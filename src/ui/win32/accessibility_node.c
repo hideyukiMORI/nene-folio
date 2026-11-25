@@ -47,7 +47,8 @@ static bool has_invoke(enum accessible_kind kind)
            kind == ACCESSIBLE_FILTER_CLEAR || kind == ACCESSIBLE_FILTER_TAG ||
            kind == ACCESSIBLE_FILTER_MORE || kind == ACCESSIBLE_SURFACE_CHOICE ||
            kind == ACCESSIBLE_SURFACE_BUTTON || kind == ACCESSIBLE_OUTLINE_ITEM ||
-           kind == ACCESSIBLE_NOTE_TAG || kind == ACCESSIBLE_NOTE_TAG_MORE;
+           kind == ACCESSIBLE_NOTE_TAG || kind == ACCESSIBLE_NOTE_TAG_MORE ||
+           kind == ACCESSIBLE_GUIDE_NEW_NOTE;
 }
 
 static bool has_selection(enum accessible_kind kind)
@@ -403,6 +404,7 @@ static const CONTROLTYPEID control_types[] = {
     [ACCESSIBLE_BODY] = UIA_DocumentControlTypeId,
     [ACCESSIBLE_NOTICE] = UIA_StatusBarControlTypeId,
     [ACCESSIBLE_GUIDE] = UIA_TextControlTypeId,
+    [ACCESSIBLE_GUIDE_NEW_NOTE] = UIA_ButtonControlTypeId,
     [ACCESSIBLE_SURFACE] = UIA_PaneControlTypeId,
     [ACCESSIBLE_SURFACE_TABS] = UIA_GroupControlTypeId,
     [ACCESSIBLE_SURFACE_TAB] = UIA_RadioButtonControlTypeId,

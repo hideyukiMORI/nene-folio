@@ -424,6 +424,8 @@ static void seed_scale(struct persistence_port disk)
     size_t prefix = scale_source_bytes - (sizeof common - 1);
     char *source = malloc(scale_source_bytes + 1);
     require(source != nullptr, "bounded scale source buffer");
+    if (source == nullptr)
+        return; /* require has left already; this tells the static analysis so (#1315) */
     memset(source, 'a', prefix);
     for (size_t at = 79; at < prefix; at += 80)
         source[at] = '\n';
@@ -17379,6 +17381,377 @@ static void run_code_copy_case(struct native_fixture *_Nonnull fixture)
     folio_window_destroy(window);
 }
 
+/* #1315: the line "New note — in {category} (Ctrl+N)" of the guide that stands in the body's
+ * place while no note is selected, as the accessible tree reports it. */
+static struct accessible_view guide_new_note(struct folio_window *_Nonnull window)
+{
+    return header_part(window, ACCESSIBLE_GUIDE_NEW_NOTE);
+}
+
+/* The line's rectangle in the main window's client pixels. */
+static RECT guide_new_note_bounds(struct folio_window *_Nonnull window)
+{
+    struct accessible_view view = guide_new_note(window);
+    require(!view.offscreen && !IsRectEmpty(&view.bounds), "the guide's new-note line is shown");
+    MapWindowPoints(nullptr, folio_window_accessible_window(window, ACCESSIBLE_WINDOW),
+                    (POINT *)&view.bounds, 2);
+    return view.bounds;
+}
+
+/* The element under a point of the main window's client area. */
+static enum accessible_kind guide_kind_at(struct folio_window *_Nonnull window, POINT point)
+{
+    ClientToScreen(folio_window_accessible_window(window, ACCESSIBLE_WINDOW), &point);
+    struct accessible_item item = {.kind = ACCESSIBLE_WINDOW};
+    require(SUCCEEDED(folio_window_accessible_at(window, ACCESSIBLE_WINDOW, point, &item)),
+            "a point of the guide is hit-tested");
+    return item.kind;
+}
+
+/* A point on the guide's heading line: text of the guide, but not the line that can be pressed. */
+static POINT guide_heading_point(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    int dpi = (int)GetDpiForWindow(root);
+    struct accessible_view guide = header_part(window, ACCESSIBLE_GUIDE);
+    require(!guide.offscreen, "the guide is shown while no note is selected");
+    MapWindowPoints(nullptr, root, (POINT *)&guide.bounds, 2);
+    return (POINT){guide.bounds.left + MulDiv(8, dpi, 96), guide.bounds.top + MulDiv(6, dpi, 96)};
+}
+
+/* A real pointer press and release at a point of the main window; the pointer then leaves. */
+static void guide_click(struct folio_window *_Nonnull window, POINT point)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    LPARAM position = MAKELPARAM(point.x, point.y);
+    SendMessageW(root, WM_MOUSEMOVE, 0, position);
+    SendMessageW(root, WM_LBUTTONDOWN, MK_LBUTTON, position);
+    SendMessageW(root, WM_LBUTTONUP, 0, position);
+    SendMessageW(root, WM_MOUSELEAVE, 0, 0);
+    pump(window);
+}
+
+static POINT rect_middle(RECT bounds)
+{
+    return (POINT){(bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2};
+}
+
+/* The line's name is the sentence the guide draws: the category a new note goes to and the
+ * key, with no mark around the key. It is a button the keyboard can stop on. */
+static void guide_new_note_named(struct folio_window *_Nonnull window,
+                                 const struct native_fixture *_Nonnull fixture)
+{
+    wchar_t category[128] = {0};
+    require(MultiByteToWideChar(CP_UTF8, 0,
+                                folio_state_category_name(
+                                    fixture->state, folio_state_current_category(fixture->state)),
+                                -1, category, 128) > 0,
+            "the category a new note goes to has a name");
+    wchar_t expected[256] = L"新しいノート — ";
+    wcscat_s(expected, 256, category);
+    wcscat_s(expected, 256, L"へ（Ctrl+N）");
+    struct accessible_view view = guide_new_note(window);
+    wprintf(L"guide new-note name-length=%zu enabled=%d focusable=%d\n",
+            wcslen((const wchar_t *)view.name), view.enabled, view.focusable);
+    require(wcscmp((const wchar_t *)view.name, expected) == 0,
+            "the line's name is the sentence the guide draws");
+    require(view.enabled && view.focusable &&
+                wcscmp((const wchar_t *)view.accelerator, L"Ctrl+N") == 0,
+            "the line is an enabled keyboard stop that names its key");
+}
+
+/* The line is a child of the window, right after the guide's text. */
+static void guide_new_note_tree(struct folio_window *_Nonnull window)
+{
+    struct accessible_item line = {.kind = ACCESSIBLE_GUIDE_NEW_NOTE};
+    struct accessible_item guide = {.kind = ACCESSIBLE_GUIDE};
+    struct accessible_item other = {.kind = ACCESSIBLE_SURFACE};
+    require(folio_window_accessible_navigate(window, &line, ACCESSIBLE_NAVIGATION_PARENT, &other) ==
+                    S_OK &&
+                other.kind == ACCESSIBLE_WINDOW,
+            "the line's parent is the window, as the guide's is");
+    require(folio_window_accessible_navigate(window, &line, ACCESSIBLE_NAVIGATION_PREVIOUS,
+                                             &other) == S_OK &&
+                other.kind == ACCESSIBLE_GUIDE,
+            "the guide's text comes right before the line");
+    require(folio_window_accessible_navigate(window, &guide, ACCESSIBLE_NAVIGATION_NEXT, &other) ==
+                    S_OK &&
+                other.kind == ACCESSIBLE_GUIDE_NEW_NOTE,
+            "the line comes right after the guide's text");
+    struct accessible_view text = header_part(window, ACCESSIBLE_GUIDE);
+    require(!text.offscreen &&
+                wcscmp((const wchar_t *)text.name, L"ノートが選ばれていません") == 0 &&
+                wcsstr((const wchar_t *)text.help, L"Ctrl+N") != nullptr,
+            "the guide's text still reads its heading and its lines");
+}
+
+/* The rectangle is the line's text: 7 DIP of room left and right of the ink, nothing drawn in
+ * that room or right of it while the line rests, and it lies inside the guide. The sentence
+ * ends in a full-width bracket, whose ink stops up to an em short of the text's end. */
+static void guide_new_note_fits_text(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    int dpi = (int)GetDpiForWindow(root);
+    RECT line = guide_new_note_bounds(window);
+    struct accessible_view guide = header_part(window, ACCESSIBLE_GUIDE);
+    MapWindowPoints(nullptr, root, (POINT *)&guide.bounds, 2);
+    int room = MulDiv(7, dpi, 96);
+    int slack = MulDiv(3, dpi, 96);
+    RECT left = {line.left, line.top, line.left + room - slack, line.bottom};
+    RECT start = {line.left, line.top, line.left + room + slack, line.bottom};
+    RECT whole = {line.left, line.top, line.right + MulDiv(120, dpi, 96), line.bottom};
+    int ink = root_ink_width(window, whole);
+    int text = line.right - line.left - 2 * room;
+    printf("guide new-note rect=%ld,%ld..%ld,%ld guide-left=%ld ink=%d text=%d dpi=%d\n", line.left,
+           line.top, line.right, line.bottom, guide.bounds.left, ink, text, dpi);
+    require(line.left + room == guide.bounds.left && line.top > guide.bounds.top &&
+                line.bottom < guide.bounds.bottom && line.right <= guide.bounds.right + room,
+            "the line starts 7 DIP left of the guide's text and lies inside the guide");
+    require(root_ink_width(window, left) == 0 && root_ink_width(window, start) > 0,
+            "the line's text starts 7 DIP inside the rectangle");
+    require(ink <= text + slack && ink >= text - MulDiv(16, dpi, 96),
+            "the rectangle ends 7 DIP right of the line's text, and nothing is drawn after it");
+    require(line.bottom - line.top >= MulDiv(14, dpi, 96) &&
+                line.bottom - line.top <= MulDiv(28, dpi, 96),
+            "the rectangle is one line of text high");
+}
+
+/* Under the pointer the line shows a frame at its edge; held, it is filled; a release outside
+ * it cancels the press, and nothing is left when the pointer leaves. The band looked at is the
+ * room left of the text, between the frame's top and bottom rows: one column of frame under the
+ * pointer, the whole room while held. The pointer does not really stand over the window, so the
+ * window is told at once that it left: the looks are read before the queue is pumped. The line
+ * has no tooltip: it is its own description. */
+static void guide_new_note_hover(struct folio_window *_Nonnull window,
+                                 const struct native_fixture *_Nonnull fixture)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    int dpi = (int)GetDpiForWindow(root);
+    RECT line = guide_new_note_bounds(window);
+    POINT middle = rect_middle(line);
+    POINT outside = guide_heading_point(window);
+    int room = MulDiv(4, dpi, 96);
+    RECT edge = {line.left - room, line.top + room, line.left + room, line.bottom - room};
+    require(root_ink_width(window, edge) == 0, "a resting line draws no frame");
+    SendMessageW(root, WM_MOUSEMOVE, 0, MAKELPARAM(middle.x, middle.y));
+    require(root_ink_width(window, edge) == 1, "the line under the pointer shows a frame");
+    SendMessageW(root, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(middle.x, middle.y));
+    require(root_ink_width(window, edge) == room, "a held line is filled");
+    SendMessageW(root, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(outside.x, outside.y));
+    SendMessageW(root, WM_LBUTTONUP, 0, MAKELPARAM(outside.x, outside.y));
+    SendMessageW(root, WM_MOUSELEAVE, 0, 0);
+    pump(window);
+    require(folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_NONE &&
+                root_ink_width(window, edge) == 0,
+            "a release outside the line cancels the press and leaves no frame");
+    TOOLINFOW tool = {.cbSize = offsetof(TOOLINFOW, lParam) + sizeof(LPARAM),
+                      .hwnd = root,
+                      .uId = ACCESSIBLE_GUIDE_NEW_NOTE};
+    HWND tooltip = status_tooltip(root);
+    require(tooltip != nullptr && SendMessageW(tooltip, TTM_GETTOOLINFOW, 0, (LPARAM)&tool) &&
+                IsRectEmpty(&tool.rect),
+            "the line has no tooltip");
+}
+
+/* A point on the line answers the line; a point on another line of the guide answers no
+ * element of its own, and a press there does nothing. */
+static void guide_new_note_hit(struct folio_window *_Nonnull window,
+                               const struct native_fixture *_Nonnull fixture)
+{
+    RECT line = guide_new_note_bounds(window);
+    POINT heading = guide_heading_point(window);
+    require(guide_kind_at(window, rect_middle(line)) == ACCESSIBLE_GUIDE_NEW_NOTE &&
+                guide_kind_at(window, (POINT){line.left, line.top}) == ACCESSIBLE_GUIDE_NEW_NOTE &&
+                guide_kind_at(window, (POINT){line.right - 1, line.bottom - 1}) ==
+                    ACCESSIBLE_GUIDE_NEW_NOTE,
+            "a point of the line's rectangle answers the line");
+    require(guide_kind_at(window, heading) == ACCESSIBLE_WINDOW &&
+                guide_kind_at(window, (POINT){line.right, line.top}) == ACCESSIBLE_WINDOW &&
+                guide_kind_at(window, (POINT){line.left, line.bottom}) == ACCESSIBLE_WINDOW,
+            "a point outside the rectangle does not answer the line");
+    guide_click(window, heading);
+    require(folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_NONE,
+            "a press on another line of the guide does nothing");
+}
+
+/* While a surface is open, Ctrl+N does not run, and neither does the line: it is disabled, a
+ * press on it and UIA's Invoke do nothing. */
+static void guide_new_note_blocked(struct folio_window *_Nonnull window,
+                                   const struct native_fixture *_Nonnull fixture)
+{
+    RECT line = guide_new_note_bounds(window);
+    struct accessible_request settings = {.item = {.kind = ACCESSIBLE_SETTINGS},
+                                          .action = ACCESSIBLE_ACTION_INVOKE};
+    struct accessible_request invoke = {.item = {.kind = ACCESSIBLE_GUIDE_NEW_NOTE},
+                                        .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &settings) == S_OK, "open the settings");
+    pump(window);
+    require(!guide_new_note(window).enabled, "under an open surface the line is disabled");
+    require(FAILED(folio_window_accessible_action(window, &invoke)),
+            "a disabled line refuses Invoke");
+    guide_click(window, rect_middle(line));
+    require(folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_NONE,
+            "a press on the disabled line creates nothing");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+    require(guide_new_note(window).enabled &&
+                folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_NONE,
+            "the line is enabled again when the surface closes");
+}
+
+/* After the line ran, an untitled note is open in the editor, as after Ctrl+N; the guide and
+ * the line are gone, for the tree and for a point where the line was. */
+static void guide_new_note_ran(struct folio_window *_Nonnull window,
+                               const struct native_fixture *_Nonnull fixture, POINT where)
+{
+    require(folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_UNTITLED &&
+                GetFocus() == folio_window_accessible_window(window, ACCESSIBLE_BODY),
+            "the line opens an untitled note in the editor, as Ctrl+N does");
+    require(guide_new_note(window).offscreen && header_part(window, ACCESSIBLE_GUIDE).offscreen,
+            "with a note open the guide and its line are gone");
+    require(guide_kind_at(window, where) != ACCESSIBLE_GUIDE_NEW_NOTE,
+            "a point where the line was no longer answers it");
+    struct accessible_request invoke = {.item = {.kind = ACCESSIBLE_GUIDE_NEW_NOTE},
+                                        .action = ACCESSIBLE_ACTION_INVOKE};
+    require(FAILED(folio_window_accessible_action(window, &invoke)) &&
+                folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_UNTITLED,
+            "a line that is gone refuses Invoke");
+}
+
+/* A fresh application (no note selected) and its window. An open note cannot be closed again,
+ * so each way of running the line starts from its own fresh state. */
+static struct folio_window *_Nonnull guide_fresh_window(struct native_fixture *_Nonnull fixture)
+{
+    destroy_fixture(fixture);
+    *fixture = (struct native_fixture){0};
+    create_fixture(fixture);
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                    FOLIO_WINDOW_CREATED &&
+                window != nullptr,
+            "real window with no note selected");
+    pump(window);
+    require(folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_NONE &&
+                folio_state_layout_mode(fixture->state) == FOLIO_LAYOUT_BOTH,
+            "the fixture starts with no note selected, the list and the note shown");
+    return window;
+}
+
+/* The list and the note: the line's name, place in the tree, rectangle and look; then a real
+ * press on it. */
+static void guide_new_note_pressed(struct native_fixture *_Nonnull fixture)
+{
+    struct folio_window *window = guide_fresh_window(fixture);
+    guide_new_note_named(window, fixture);
+    guide_new_note_tree(window);
+    guide_new_note_fits_text(window);
+    guide_new_note_hover(window, fixture);
+    guide_new_note_hit(window, fixture);
+    guide_new_note_blocked(window, fixture);
+    POINT middle = rect_middle(guide_new_note_bounds(window));
+    guide_click(window, middle);
+    guide_new_note_ran(window, fixture, middle);
+    folio_window_destroy(window);
+}
+
+/* The note alone: the drawer's mark is gone, the line is there all the same; UIA's Invoke
+ * runs it. */
+static void guide_new_note_invoked(struct native_fixture *_Nonnull fixture)
+{
+    struct folio_window *window = guide_fresh_window(fixture);
+    RECT both = guide_new_note_bounds(window);
+    action(window, ACCESSIBLE_LAYOUT_NOTE);
+    require(folio_state_layout_mode(fixture->state) == FOLIO_LAYOUT_NOTE &&
+                header_part(window, ACCESSIBLE_NEW_NOTE).offscreen,
+            "with the note alone the drawer's new-note mark is off screen");
+    guide_new_note_named(window, fixture);
+    guide_new_note_fits_text(window);
+    RECT line = guide_new_note_bounds(window);
+    require(line.left < both.left && line.right - line.left == both.right - both.left,
+            "with the note alone the line moves left with the guide and keeps its width");
+    POINT middle = rect_middle(line);
+    require(guide_kind_at(window, middle) == ACCESSIBLE_GUIDE_NEW_NOTE,
+            "with the note alone a point of the line answers the line");
+    struct accessible_request invoke = {.item = {.kind = ACCESSIBLE_GUIDE_NEW_NOTE},
+                                        .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &invoke) == S_OK, "Invoke runs the line");
+    pump(window);
+    guide_new_note_ran(window, fixture, middle);
+    folio_window_destroy(window);
+}
+
+/* The keyboard: with the list alone there is no guide and no line. With both, F6 from the
+ * drawer enters the body's part at the line, Tab stays on it (the part's only stop), and
+ * Enter runs it. */
+static void guide_new_note_keys(struct native_fixture *_Nonnull fixture)
+{
+    const struct layout_step list = {FOLIO_LAYOUT_DRAWER, ACCESSIBLE_LAYOUT_DRAWER,
+                                     FOLIO_COMMAND_LAYOUT_DRAWER, ACCESSIBLE_DRAWER,
+                                     ACCESSIBLE_DRAWER};
+    const struct layout_step both = {FOLIO_LAYOUT_BOTH, ACCESSIBLE_LAYOUT_BOTH,
+                                     FOLIO_COMMAND_LAYOUT_BOTH, ACCESSIBLE_BODY, ACCESSIBLE_BODY};
+    struct folio_window *window = guide_fresh_window(fixture);
+    (void)select_layout(window, &list);
+    require(folio_state_layout_mode(fixture->state) == FOLIO_LAYOUT_DRAWER &&
+                guide_new_note(window).offscreen,
+            "with the list alone there is no guide and no line");
+    (void)select_layout(window, &both);
+    require(folio_state_layout_mode(fixture->state) == FOLIO_LAYOUT_BOTH,
+            "the list and the note are shown again");
+    POINT middle = rect_middle(guide_new_note_bounds(window));
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_FILTER));
+    favorite_key(window, VK_F6);
+    require(root_focus_is(window, ACCESSIBLE_GUIDE_NEW_NOTE) && guide_new_note(window).focused,
+            "F6 from the drawer enters the body's part at the line");
+    favorite_key(window, VK_TAB);
+    require(root_focus_is(window, ACCESSIBLE_GUIDE_NEW_NOTE),
+            "Tab stays on the line: it is the only stop of its part");
+    favorite_key(window, VK_F6);
+    require(!root_focus_is(window, ACCESSIBLE_GUIDE_NEW_NOTE),
+            "F6 leaves the line for the next part");
+    struct accessible_request focus = {.item = {.kind = ACCESSIBLE_GUIDE_NEW_NOTE},
+                                       .action = ACCESSIBLE_ACTION_FOCUS};
+    require(folio_window_accessible_action(window, &focus) == S_OK &&
+                root_focus_is(window, ACCESSIBLE_GUIDE_NEW_NOTE),
+            "the line takes the focus");
+    favorite_key(window, VK_RETURN);
+    guide_new_note_ran(window, fixture, middle);
+    folio_window_destroy(window);
+}
+
+/* Selecting a note from the list takes the guide and its line away, and the focus is no
+ * longer reported on the line. */
+static void guide_new_note_leaves(struct native_fixture *_Nonnull fixture)
+{
+    struct folio_window *window = guide_fresh_window(fixture);
+    POINT middle = rect_middle(guide_new_note_bounds(window));
+    struct accessible_request focus = {.item = {.kind = ACCESSIBLE_GUIDE_NEW_NOTE},
+                                       .action = ACCESSIBLE_ACTION_FOCUS};
+    require(folio_window_accessible_action(window, &focus) == S_OK &&
+                root_focus_is(window, ACCESSIBLE_GUIDE_NEW_NOTE),
+            "the line takes the focus before a note is selected");
+    choose_note(window, fixture->state, 0, ACCESSIBLE_ACTION_SELECT);
+    require(folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_NAMED &&
+                guide_new_note(window).offscreen && header_part(window, ACCESSIBLE_GUIDE).offscreen,
+            "selecting a note takes the guide and its line away");
+    require(guide_kind_at(window, middle) != ACCESSIBLE_GUIDE_NEW_NOTE &&
+                !root_focus_is(window, ACCESSIBLE_GUIDE_NEW_NOTE),
+            "a line that is gone is neither hit nor focused");
+    folio_window_destroy(window);
+}
+
+/* #1315: while no note is selected, the guide's line "New note — in {category} (Ctrl+N)" can
+ * be pressed. It runs the same command as Ctrl+N. The case leaves a fresh application. */
+static void guide_new_note_case(struct native_fixture *_Nonnull fixture)
+{
+    guide_new_note_pressed(fixture);
+    guide_new_note_invoked(fixture);
+    guide_new_note_keys(fixture);
+    guide_new_note_leaves(fixture);
+    destroy_fixture(fixture);
+    *fixture = (struct native_fixture){0};
+    create_fixture(fixture);
+}
+
 static void run_existing_fixture(struct native_fixture *_Nonnull fixture, int argc,
                                  char *_Nonnull *_Nonnull argv)
 {
@@ -17397,7 +17770,10 @@ static void run_existing_fixture(struct native_fixture *_Nonnull fixture, int ar
     else if (theme_preview_case)
         run_theme_preview_case(fixture);
     else if (argc == 2 && strcmp(argv[1], "--icon") == 0)
+    {
+        guide_new_note_case(fixture);
         window_icons(fixture);
+    }
     else
         run_remaining_fixture(fixture, argc, argv);
 }

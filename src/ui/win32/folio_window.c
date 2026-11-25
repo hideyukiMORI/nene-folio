@@ -528,6 +528,10 @@ static const struct
                            ACCESSIBLE_MAIN_NONE},
     [ACCESSIBLE_GUIDE] = {ACCESSIBLE_WINDOW, UI_TEXT_EMPTY_HEADING, false, UI_TEXT_EMPTY,
                           ACCESSIBLE_MAIN_PANE},
+    /* 案内の「新しいノート」の行（#1315）。案内の次の兄弟。名前は行の文（いまの作成先とキー）で、
+     * formatted_part_name が組む。説明（tooltip）は持たない: 行そのものが説明。 */
+    [ACCESSIBLE_GUIDE_NEW_NOTE] = {ACCESSIBLE_WINDOW, UI_TEXT_COMMAND_NEW, true, UI_TEXT_EMPTY,
+                                   ACCESSIBLE_MAIN_PANE},
     [ACCESSIBLE_SURFACE] = {ACCESSIBLE_WINDOW, UI_TEXT_EMPTY, false, UI_TEXT_EMPTY,
                             ACCESSIBLE_MAIN_NONE},
     [ACCESSIBLE_SURFACE_TABS] = {ACCESSIBLE_SURFACE, UI_TEXT_COMMAND_HELP, false, UI_TEXT_EMPTY,
@@ -562,13 +566,13 @@ static const struct
 
 /* 主窓のpointer・hover・tooltip対象。buttonの様式は各描画がui_partへ渡す。 */
 static const enum accessible_kind main_parts[] = {
-    ACCESSIBLE_LAYOUT_DRAWER,  ACCESSIBLE_LAYOUT_BOTH, ACCESSIBLE_LAYOUT_NOTE,
-    ACCESSIBLE_LAYOUT_CHOOSER, ACCESSIBLE_HELP,        ACCESSIBLE_SETTINGS,
-    ACCESSIBLE_MINIMIZE,       ACCESSIBLE_MAXIMIZE,    ACCESSIBLE_CLOSE,
-    ACCESSIBLE_VIEW,           ACCESSIBLE_EDIT,        ACCESSIBLE_SAVE,
-    ACCESSIBLE_FIND,           ACCESSIBLE_MENU,        ACCESSIBLE_SPLITTER,
-    ACCESSIBLE_MINIMAP,        ACCESSIBLE_TAG_EDIT,    ACCESSIBLE_OUTLINE,
-    ACCESSIBLE_NOTE_HEADER,
+    ACCESSIBLE_LAYOUT_DRAWER,  ACCESSIBLE_LAYOUT_BOTH,    ACCESSIBLE_LAYOUT_NOTE,
+    ACCESSIBLE_LAYOUT_CHOOSER, ACCESSIBLE_HELP,           ACCESSIBLE_SETTINGS,
+    ACCESSIBLE_MINIMIZE,       ACCESSIBLE_MAXIMIZE,       ACCESSIBLE_CLOSE,
+    ACCESSIBLE_VIEW,           ACCESSIBLE_EDIT,           ACCESSIBLE_SAVE,
+    ACCESSIBLE_FIND,           ACCESSIBLE_MENU,           ACCESSIBLE_SPLITTER,
+    ACCESSIBLE_MINIMAP,        ACCESSIBLE_TAG_EDIT,       ACCESSIBLE_OUTLINE,
+    ACCESSIBLE_NOTE_HEADER,    ACCESSIBLE_GUIDE_NEW_NOTE,
 };
 
 static size_t main_part_count(void)
@@ -688,6 +692,10 @@ constexpr int base_unsaved_gap = 6;
 constexpr int base_note_header_gap = 8; /* 閲覧／編集と、上部を畳む釦の間（#1264） */
 /* 空状態の案内の行間（ADR0060 の決定 13）。 */
 constexpr int base_guide_gap = 8;
+/* 案内の「新しいノート」の行を押せる矩形が、字の上下に足す幅（#1315）。行の間（8）より小さい。 */
+constexpr int base_guide_part_lift = 2;
+/* 案内の 4 行（見出し・本文・作成先・キー）のうち、押せる「新しいノート」の行の番号。 */
+constexpr size_t guide_new_note_line = 2;
 constexpr int base_caption_height = 44; /* 右ペインの頭の帯（パンくずと閲覧／編集） */
 constexpr int base_slim_height = 28;    /* 上部を畳んだときに残る細い 1 行（#1264） */
 constexpr int base_action_height = 36;
@@ -7214,25 +7222,130 @@ static void guide_lines(const struct folio_window *_Nonnull self,
     out[3] = text[1];
 }
 
-/* 案内の 1 行（#1253）。言葉は言葉の書体、キーの名前（印の中）は等幅で、1 行に描く（下の帯と
- * 同じ 1 本）。入らない幅では、印の無い同じ文を、言葉の書体で折り返す。返すのは描いた高さ。 */
-static int draw_guide_line(const struct folio_window *_Nonnull self, HDC device,
-                           const char *_Nonnull const *_Nonnull line, RECT bounds)
+/* 案内の 1 行が、印の付いた形（言葉は言葉の書体、キーの名前は等幅）で幅に入るか。DC の書体は、
+ * 言葉の書体にして終わる（status_line は、等幅に戻して終わる）。 */
+static bool guide_line_fits(const struct folio_window *_Nonnull self, HDC device,
+                            const char *_Nonnull marked, RECT bounds)
 {
-    bool fits = status_line(self, device, line[0], nullptr) <= bounds.right - bounds.left;
-    SelectObject(device, word_font(self)); /* status_line は、等幅に戻して終わる */
-    if (!fits)
+    bool fits = status_line(self, device, marked, nullptr) <= bounds.right - bounds.left;
+    SelectObject(device, word_font(self));
+    return fits;
+}
+
+/* 案内の 1 行の字の矩形（#1315）。入る幅では字の幅と 1 行の高さ、入らない幅では案内の幅と
+ * 折り返した高さ。下端は、案内の矩形の下端を超えない（折り返しの道が、矩形で切るのと同じ）。
+ * 行を上から置く所（lay_guide）は、この下端から次の行を始める。描かない。 */
+static RECT guide_line_text(const struct folio_window *_Nonnull self, HDC device,
+                            const char *_Nonnull const *_Nonnull line, RECT bounds)
+{
+    RECT text = bounds;
+    int height = 0;
+    if (guide_line_fits(self, device, line[0], bounds))
     {
-        return draw_units(device, line[1], bounds, DT_WORDBREAK | DT_NOPREFIX);
+        TEXTMETRICW metrics = {0};
+        GetTextMetricsW(device, &metrics);
+        height = metrics.tmHeight;
+        text.right = bounds.left + status_line(self, device, line[0], nullptr);
     }
-    TEXTMETRICW metrics = {0};
-    GetTextMetricsW(device, &metrics);
-    /* 案内の矩形の下端を超えない（折り返しの道が、矩形で切るのと同じ）。 */
-    int bottom = bounds.top + metrics.tmHeight;
-    RECT row = {bounds.left, bounds.top, bounds.right,
-                bottom < bounds.bottom ? bottom : bounds.bottom};
+    else
+    {
+        height = draw_units(device, line[1], bounds, DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
+    }
+    int bottom = bounds.top + height;
+    text.bottom = bottom < bounds.bottom ? bottom : bounds.bottom;
+    return text;
+}
+
+/* 案内の 1 行（#1253）。言葉は言葉の書体、キーの名前（印の中）は等幅で、1 行に描く（下の帯と
+ * 同じ 1 本）。入らない幅では、印の無い同じ文を、言葉の書体で折り返す。返すのは字の矩形
+ * （測るだけの guide_line_text と同じ値）。 */
+static RECT draw_guide_line(const struct folio_window *_Nonnull self, HDC device,
+                            const char *_Nonnull const *_Nonnull line, RECT bounds)
+{
+    RECT text = guide_line_text(self, device, line, bounds);
+    if (!guide_line_fits(self, device, line[0], bounds))
+    {
+        (void)draw_units(device, line[1], bounds, DT_WORDBREAK | DT_NOPREFIX);
+        return text;
+    }
+    RECT row = {bounds.left, text.top, bounds.right, text.bottom};
     (void)status_line(self, device, line[0], &row);
-    return metrics.tmHeight;
+    return text;
+}
+
+/* 案内の行の字の色。「新しいノート」の行が押せるあいだは、その行の地（hover の枠・押下の塗り・
+ * focus の輪）を先に描いて、部品の字の色を返す（#1315）。枠を持たない札（字だけ）で、左の欄の
+ * 「× 解除」と同じ道（ADR0122 の2段目の決定 5）。静止の色は、前と同じ header_text。 */
+static COLORREF guide_line_ink(const struct folio_window *_Nonnull self, HDC device, size_t index)
+{
+    const COLORREF colors[4] = {self->palette.category_text, self->palette.current_text,
+                                self->palette.header_text, self->palette.header_text};
+    if (index != guide_new_note_line || !accessible_visible(self, ACCESSIBLE_GUIDE_NEW_NOTE))
+    {
+        return colors[index];
+    }
+    struct ui_part_paint part = part_paint(self, ACCESSIBLE_GUIDE_NEW_NOTE, UI_PART_STYLE_CHIP);
+    part.grouped = true;
+    return ui_part_draw(device, &self->palette, &part).text;
+}
+
+/* 案内の 4 行を、上から置く。paint なら描く。返すのは「新しいノート」の行の字の矩形（行が
+ * 案内の矩形に入らなければ空）。描く側と、押せる矩形を決める側が、この 1 つの置き方を使う。 */
+static RECT lay_guide(const struct folio_window *_Nonnull self, HDC device, bool paint)
+{
+    const char *marked[4] = {"", "", "", ""};
+    const char *plain[4] = {"", "", "", ""};
+    char marked_text[2][draw_unit_limit];
+    char plain_text[2][draw_unit_limit];
+    guide_lines(self, marked, marked_text, true);
+    guide_lines(self, plain, plain_text, false);
+    RECT bounds = guide_rect(self);
+    RECT new_note = {0};
+    int gap = scale(base_guide_gap, GetDpiForWindow(self->handle));
+    for (size_t index = 0; index < 4 && bounds.top < bounds.bottom; ++index)
+    {
+        const char *line[2] = {marked[index], plain[index]};
+        if (paint)
+        {
+            SetTextColor(device, guide_line_ink(self, device, index));
+        }
+        RECT text = paint ? draw_guide_line(self, device, line, bounds)
+                          : guide_line_text(self, device, line, bounds);
+        if (index == guide_new_note_line)
+        {
+            new_note = text;
+        }
+        bounds.top = text.bottom + gap;
+    }
+    return new_note;
+}
+
+/* 案内の「新しいノート」の行を押せる矩形（#1315）。行の字の矩形の左右に札の余白（7）、上下に 2 を
+ * 足す。描画・当たり・focus・読み上げが、この 1 つを使う。案内が出ていない・カテゴリが無い（行が、
+ * 作れない理由の文になる）・行が案内の矩形に入らないあいだは、空。 */
+static RECT guide_new_note_rect(const struct folio_window *_Nonnull self)
+{
+    if (self->handle == nullptr || !pane_visible(self) || document_open(self) ||
+        folio_state_category_count(self->state) == 0)
+    {
+        return (RECT){0};
+    }
+    HDC device = GetDC(self->handle);
+    if (device == nullptr)
+    {
+        return (RECT){0};
+    }
+    int saved = SaveDC(device);
+    RECT text = lay_guide(self, device, false);
+    RestoreDC(device, saved);
+    ReleaseDC(self->handle, device);
+    if (IsRectEmpty(&text))
+    {
+        return (RECT){0};
+    }
+    UINT dpi = GetDpiForWindow(self->handle);
+    InflateRect(&text, scale(ui_part_chip_padding, dpi), scale(base_guide_part_lift, dpi));
+    return text;
 }
 
 static void draw_guide(const struct folio_window *_Nonnull self, HDC device)
@@ -7241,22 +7354,7 @@ static void draw_guide(const struct folio_window *_Nonnull self, HDC device)
     {
         return;
     }
-    const char *marked[4] = {"", "", "", ""};
-    const char *plain[4] = {"", "", "", ""};
-    char marked_text[2][draw_unit_limit];
-    char plain_text[2][draw_unit_limit];
-    guide_lines(self, marked, marked_text, true);
-    guide_lines(self, plain, plain_text, false);
-    const COLORREF colors[4] = {self->palette.category_text, self->palette.current_text,
-                                self->palette.header_text, self->palette.header_text};
-    RECT bounds = guide_rect(self);
-    int gap = scale(base_guide_gap, GetDpiForWindow(self->handle));
-    for (size_t index = 0; index < 4 && bounds.top < bounds.bottom; ++index)
-    {
-        const char *line[2] = {marked[index], plain[index]};
-        SetTextColor(device, colors[index]);
-        bounds.top += draw_guide_line(self, device, line, bounds) + gap;
-    }
+    (void)lay_guide(self, device, true);
     SelectObject(device, self->mono_font); /* 右の欄の土台の書体へ戻す */
 }
 
@@ -15386,8 +15484,9 @@ static bool create_command_inputs(struct folio_window *_Nonnull self)
 /* 見えていない部品の tool は空の矩形にして出さない。矩形は描画と同じ 1 本。 */
 static RECT tooltip_rect(const struct folio_window *_Nonnull self, enum accessible_kind kind)
 {
-    bool visible =
-        part_enabled(self, kind) && accessible_visible(self, kind) && kind != ACCESSIBLE_OUTLINE;
+    /* 案内の「新しいノート」の行は、行そのものが説明なので、説明を出さない（#1315）。 */
+    bool visible = part_enabled(self, kind) && accessible_visible(self, kind) &&
+                   kind != ACCESSIBLE_OUTLINE && kind != ACCESSIBLE_GUIDE_NEW_NOTE;
     return visible ? accessible_main_rect(self, kind) : (RECT){0};
 }
 
@@ -19702,7 +19801,8 @@ static bool accessible_pane_control(enum accessible_kind kind)
     return kind == ACCESSIBLE_PANE_TOOLS || parent == ACCESSIBLE_PANE_TOOLS ||
            parent == ACCESSIBLE_MODE_GROUP || parent == ACCESSIBLE_ACTION_GROUP ||
            parent == ACCESSIBLE_NOTE_TAG_GROUP || kind == ACCESSIBLE_BODY ||
-           kind == ACCESSIBLE_MINIMAP || kind == ACCESSIBLE_OUTLINE;
+           kind == ACCESSIBLE_MINIMAP || kind == ACCESSIBLE_OUTLINE ||
+           kind == ACCESSIBLE_GUIDE_NEW_NOTE;
 }
 
 /* 上部を畳んでいるあいだ、描かない・押せない・Tab で止まらない・読み上げに出さない部品
@@ -19788,6 +19888,24 @@ static bool drawer_control_visible(const struct folio_window *_Nonnull self,
     return drawer_visible(self);
 }
 
+/* 空状態の案内の要素（案内の字と、押せる「新しいノート」の行・#1315）か。 */
+static bool guide_part(enum accessible_kind kind)
+{
+    return kind == ACCESSIBLE_GUIDE || kind == ACCESSIBLE_GUIDE_NEW_NOTE;
+}
+
+/* 案内は、本文の場所があって、ノートを選んでいないあいだ出る。「新しいノート」の行は、その
+ * うち、行が出ているあいだだけある（矩形が空でない。guide_new_note_rect）。 */
+static bool guide_part_visible(const struct folio_window *_Nonnull self, enum accessible_kind kind)
+{
+    if (kind == ACCESSIBLE_GUIDE)
+    {
+        return pane_visible(self) && !document_open(self);
+    }
+    RECT bounds = guide_new_note_rect(self);
+    return !IsRectEmpty(&bounds);
+}
+
 static bool accessible_visible(const struct folio_window *_Nonnull self, enum accessible_kind kind)
 {
     if (kind == ACCESSIBLE_SPLITTER)
@@ -19807,9 +19925,9 @@ static bool accessible_visible(const struct folio_window *_Nonnull self, enum ac
     {
         return drawer_control_visible(self, kind);
     }
-    if (kind == ACCESSIBLE_GUIDE)
+    if (guide_part(kind))
     {
-        return pane_visible(self) && !document_open(self);
+        return guide_part_visible(self, kind);
     }
     return !accessible_pane_control(kind) || pane_control_visible(self, kind);
 }
@@ -19851,7 +19969,8 @@ static RECT accessible_pane_rect(const struct folio_window *_Nonnull self,
                  {ACCESSIBLE_NOTE_HEADER, note_header_rect},
                  {ACCESSIBLE_OUTLINE, outline_rect},
                  {ACCESSIBLE_BREADCRUMB, breadcrumb_rect},
-                 {ACCESSIBLE_GUIDE, guide_rect}};
+                 {ACCESSIBLE_GUIDE, guide_rect},
+                 {ACCESSIBLE_GUIDE_NEW_NOTE, guide_new_note_rect}};
     for (size_t at = 0; at < sizeof parts / sizeof parts[0]; ++at)
     {
         if (parts[at].kind == kind)
@@ -20049,6 +20168,12 @@ static bool formatted_part_name(const struct folio_window *_Nonnull self, enum a
     if (kind == ACCESSIBLE_INDEX_COUNT)
     {
         index_counts_name(self, out);
+        return true;
+    }
+    if (kind == ACCESSIBLE_GUIDE_NEW_NOTE)
+    {
+        /* 行に描いている文（印は付けない。#1315）。 */
+        new_note_destination(self, out, false);
         return true;
     }
     return false;
@@ -21109,6 +21234,7 @@ static bool accessible_command(enum accessible_kind kind, enum folio_command *_N
                     {ACCESSIBLE_EDIT, FOLIO_COMMAND_EDIT},
                     {ACCESSIBLE_NOTE_HEADER, FOLIO_COMMAND_TOGGLE_NOTE_HEADER},
                     {ACCESSIBLE_NEW_NOTE, FOLIO_COMMAND_NEW},
+                    {ACCESSIBLE_GUIDE_NEW_NOTE, FOLIO_COMMAND_NEW},
                     {ACCESSIBLE_NEW_CATEGORY, FOLIO_COMMAND_NEW_CATEGORY},
                     {ACCESSIBLE_SAVE, FOLIO_COMMAND_SAVE},
                     {ACCESSIBLE_HELP, FOLIO_COMMAND_HELP},
@@ -21526,14 +21652,24 @@ static bool choice_step(struct folio_window *_Nonnull self, WPARAM key)
     return true;
 }
 
+/* 道具の区画の入口。ノートを選んでいないあいだは、案内の「新しいノート」の行（#1315。行が
+ * 無ければ、区画ごと飛ばす）。上部を畳んでいるあいだは、山形の釦（閲覧／編集は隠れている。
+ * #1264）。 */
+static enum accessible_kind pane_tools_entry(const struct folio_window *_Nonnull self)
+{
+    if (!document_open(self))
+    {
+        return ACCESSIBLE_GUIDE_NEW_NOTE;
+    }
+    return note_header_collapsed(self) ? ACCESSIBLE_NOTE_HEADER : ACCESSIBLE_VIEW;
+}
+
 static void keyboard_region_step(struct folio_window *_Nonnull self, bool forward)
 {
     const enum accessible_kind regions[] = {ACCESSIBLE_HEADER, ACCESSIBLE_DRAWER,
                                             ACCESSIBLE_PANE_TOOLS, ACCESSIBLE_BODY};
-    /* 上部を畳んでいるあいだ、道具の区画の入口は山形の釦（閲覧／編集は隠れている。#1264）。 */
-    const enum accessible_kind entries[] = {
-        ACCESSIBLE_LAYOUT_DRAWER, ACCESSIBLE_FILTER,
-        note_header_collapsed(self) ? ACCESSIBLE_NOTE_HEADER : ACCESSIBLE_VIEW, ACCESSIBLE_BODY};
+    const enum accessible_kind entries[] = {ACCESSIBLE_LAYOUT_DRAWER, ACCESSIBLE_FILTER,
+                                            pane_tools_entry(self), ACCESSIBLE_BODY};
     enum accessible_kind current = keyboard_region(keyboard_kind(self));
     size_t index = 0;
     for (size_t at = 0; at < 4; ++at)
@@ -21576,6 +21712,7 @@ static void keyboard_tab_step(struct folio_window *_Nonnull self, bool forward)
                                           ACCESSIBLE_NEW_CATEGORY,
                                           ACCESSIBLE_TREE,
                                           ACCESSIBLE_SPLITTER,
+                                          ACCESSIBLE_GUIDE_NEW_NOTE,
                                           ACCESSIBLE_VIEW,
                                           ACCESSIBLE_NOTE_HEADER,
                                           ACCESSIBLE_SAVE,

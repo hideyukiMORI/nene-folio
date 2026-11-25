@@ -544,14 +544,16 @@ static void refresh_note_tags(struct accessibility_host *_Nonnull host)
 
 static void refresh_visibility(struct accessibility_host *_Nonnull host)
 {
-    /* 解除（#1199）は、左の欄の固定の子で、条件が効いているあいだだけある。 */
+    /* 解除（#1199）は、左の欄の固定の子で、条件が効いているあいだだけある。案内の「新しい
+     * ノート」の行（#1315）は、主窓の固定の子で、行が出ているあいだだけある。 */
     const enum accessible_kind kinds[] = {ACCESSIBLE_DRAWER,
                                           ACCESSIBLE_PANE_TOOLS,
                                           ACCESSIBLE_FIND,
                                           ACCESSIBLE_OUTLINE,
                                           ACCESSIBLE_FILTER_CLEAR,
                                           ACCESSIBLE_FILTER_MATCH_GROUP,
-                                          ACCESSIBLE_SEARCH_SCOPE_GROUP};
+                                          ACCESSIBLE_SEARCH_SCOPE_GROUP,
+                                          ACCESSIBLE_GUIDE_NEW_NOTE};
     unsigned visibility = 0;
     for (size_t index = 0; index < sizeof kinds / sizeof kinds[0]; ++index)
     {
