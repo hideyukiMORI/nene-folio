@@ -61,6 +61,8 @@ enum accessible_kind : unsigned char
     ACCESSIBLE_MINIMAP,
     ACCESSIBLE_NOTICE,
     ACCESSIBLE_GUIDE,
+    /* 空の案内の「新しいノート」の行（#1315）。押せる。行が出ているときだけある。 */
+    ACCESSIBLE_GUIDE_NEW_NOTE,
     ACCESSIBLE_SURFACE,
     ACCESSIBLE_SURFACE_TABS,
     ACCESSIBLE_SURFACE_TAB,
