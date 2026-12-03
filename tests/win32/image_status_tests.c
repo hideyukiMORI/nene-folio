@@ -17736,6 +17736,14 @@ static void guide_new_note_leaves(struct native_fixture *_Nonnull fixture)
     require(guide_kind_at(window, middle) != ACCESSIBLE_GUIDE_NEW_NOTE &&
                 !root_focus_is(window, ACCESSIBLE_GUIDE_NEW_NOTE),
             "a line that is gone is neither hit nor focused");
+    /* The review of #1315: selecting does not move the focus, so the line's focus must go to a
+     * visible place (the body), not stay on nothing. */
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    struct accessible_item now = {0};
+    require(GetFocus() != nullptr &&
+                (GetFocus() != root ||
+                 folio_window_accessible_focus(window, ACCESSIBLE_WINDOW, &now) == S_OK),
+            "the focus that was on the line moves to a visible place");
     folio_window_destroy(window);
 }
 

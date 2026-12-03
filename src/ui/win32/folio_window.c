@@ -823,6 +823,7 @@ static enum folio_state_outcome command_save_as(struct folio_window *_Nonnull se
                                                 const char *_Nonnull argument);
 static void close_command_surface(struct folio_window *_Nonnull self);
 static void cancel_part_press(struct folio_window *_Nonnull self);
+static void normalize_guide_target(struct folio_window *_Nonnull self);
 static void normalize_header_target(struct folio_window *_Nonnull self);
 static void close_geometry_menu(struct folio_window *_Nonnull self);
 static void apply_layout_mode(struct folio_window *_Nonnull self, enum folio_layout_mode mode);
@@ -3168,6 +3169,7 @@ static void arrange(struct folio_window *_Nonnull self)
         return;
     }
     arrange_minimap(self, previous_body, was_visible);
+    normalize_guide_target(self);
     RECT pane_region = regions.pane;
     InvalidateRect(self->handle, &pane_region, FALSE);
     refresh_gutter(self, false);
@@ -7280,8 +7282,10 @@ static COLORREF guide_line_ink(const struct folio_window *_Nonnull self, HDC dev
 {
     const COLORREF colors[4] = {self->palette.category_text, self->palette.current_text,
                                 self->palette.header_text, self->palette.header_text};
-    if (index != guide_new_note_line || !accessible_visible(self, ACCESSIBLE_GUIDE_NEW_NOTE))
+    if (index != guide_new_note_line || !accessible_visible(self, ACCESSIBLE_GUIDE_NEW_NOTE) ||
+        !part_enabled(self, ACCESSIBLE_GUIDE_NEW_NOTE))
     {
+        /* 押せないあいだ（面が開いている・忙しい）も、ほかの行と同じ静止の色。 */
         return colors[index];
     }
     struct ui_part_paint part = part_paint(self, ACCESSIBLE_GUIDE_NEW_NOTE, UI_PART_STYLE_CHIP);
@@ -21282,6 +21286,28 @@ static void accessible_command_invoked(struct folio_window *_Nonnull self,
     }
 }
 
+/* 案内の「新しいノート」の行が消えたのに、キーボードの宛先がその行に残っていたら（ノートを
+ * focus の動かない道で開いた・最後のカテゴリを消した・窓が低くなった。#1315 のレビュー）、
+ * 見えている所へ寄せる。ノートが開いていれば本文、無ければ上の帯の入口。 */
+static void normalize_guide_target(struct folio_window *_Nonnull self)
+{
+    if (self->keyboard_target != ACCESSIBLE_GUIDE_NEW_NOTE ||
+        accessible_visible(self, ACCESSIBLE_GUIDE_NEW_NOTE))
+        return;
+    cancel_part_press(self);
+    if (GetFocus() != self->handle)
+    {
+        self->keyboard_target = layout_entry_kind(self);
+        return;
+    }
+    if (document_open(self) && body_shown(self))
+    {
+        focus_pane(self);
+        return;
+    }
+    focus_header_entry(self);
+}
+
 static HRESULT accessible_select_note(struct folio_window *_Nonnull self,
                                       const struct accessible_request *_Nonnull request)
 {
@@ -21297,6 +21323,7 @@ static HRESULT accessible_select_note(struct folio_window *_Nonnull self,
     {
         focus_pane(self);
     }
+    normalize_guide_target(self);
     redraw_drawer(self);
     return accessible_outcome(self, result);
 }
