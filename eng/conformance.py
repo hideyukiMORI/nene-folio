@@ -129,6 +129,38 @@ def aborting_call_checks(path: str, code: str, settings: dict) -> list[Finding]:
     return findings
 
 
+def abi_suppression_valid(type_name: str, comment: str, code: str, rules: dict) -> bool:
+    """ADR 0124: an OS-typed callback may drop only the size check; the alias check keeps its line and nesting limits.
+
+    The type must be listed and used as an identifier in the file's code, so the compiler checks the
+    function's signature against the OS type (a typed variable or a vtable initialised with the function).
+    """
+    settings = rules["abiCallbacks"]
+    exact = re.fullmatch(r"//\s*NOLINTNEXTLINE\(" + re.escape(settings["check"]) + r"\)\s*", comment)
+    used = re.search(r"\b" + re.escape(type_name) + r"\b", code)
+    return type_name in settings["types"] and bool(exact) and bool(used)
+
+
+def tidy_alias_checks(root: Path, rules: dict) -> list[Finding]:
+    """ADR 0124: the alias check enforces the primary's line and nesting limits and no parameter limit."""
+    settings = rules["abiCallbacks"]
+    path = root / ".clang-tidy"
+    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    checks = re.search(r"^Checks:\s*'([^']*)'", text, re.M)
+    options = dict(re.findall(r"^\s+([\w.-]+):\s*'?([^'\n]*?)'?\s*$", text, re.M))
+    primary, alias = settings["check"], settings["alias"]
+    problems = []
+    if not checks or alias not in checks[1].split(","):
+        problems.append(f"{alias} is not enabled")
+    for name in settings["keptOptions"]:
+        expected = options.get(f"{primary}.{name}")
+        if expected is None or options.get(f"{alias}.{name}") != expected:
+            problems.append(f"{alias}.{name} must equal {primary}.{name}")
+    if options.get(f"{alias}.ParameterThreshold") != "none":
+        problems.append(f"{alias}.ParameterThreshold must be none")
+    return [Finding("CNF-003", ".clang-tidy", problem) for problem in problems]
+
+
 def source_checks(path: str, text: str, rules: dict, waivers: dict) -> list[Finding]:
     findings = []
     code = c_code(text.replace("\\\n", ""))
@@ -171,6 +203,11 @@ def source_checks(path: str, text: str, rules: dict, waivers: dict) -> list[Find
             findings.append(Finding("CNF-003", path, f"line {number}: broad suppression is forbidden"))
         if rules["lineSuppressionToken"] in comment:
             previous = raw_lines[number - 2] if number > 1 else ""
+            abi = re.fullmatch(r"\s*// ABI: (\w+)\s*", previous)
+            if abi:
+                if not abi_suppression_valid(abi[1], comment, code, rules):
+                    findings.append(Finding("CNF-003", path, f"line {number}: ABI suppression must name a listed callback type used in this file and suppress only {rules['abiCallbacks']['check']}"))
+                continue
             match = re.fullmatch(r"\s*// Waiver: (WVR-\d{4})\s*", previous)
             waiver = waivers.get(match[1]) if match else None
             if not waiver or not re.search(rules["lineSuppressionPattern"], line) or waiver["scope"].split("#")[0] != path:
@@ -579,6 +616,7 @@ def check(root: Path, today: datetime.date, build_dir: Path | None = None) -> li
     findings, waivers = waiver_checks(root, paths, today)
     findings.extend(document_checks(root, paths, rules))
     findings.extend(configuration_checks(root, paths, rules))
+    findings.extend(tidy_alias_checks(root, rules))
     findings.extend(architecture_checks(root, paths, build_dir))
     findings.extend(line_table_checks(root, rules))
     findings.extend(text_catalog_checks(root, paths, rules))

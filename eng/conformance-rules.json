@@ -5,6 +5,7 @@
   "broadSuppressionPattern": "\\bNOLINT(?:BEGIN|END)?\\b",
   "lineSuppressionToken": "NOLINTNEXTLINE",
   "lineSuppressionPattern": "NOLINTNEXTLINE\\([a-z0-9,.-]+\\)",
+  "abiCallbacks": {"check": "readability-function-size", "alias": "google-readability-function-size", "keptOptions": ["LineThreshold", "NestingThreshold"], "types": ["WINHTTP_STATUS_CALLBACK", "IRichEditOleCallbackVtbl"]},
   "taskMarkerPattern": "\\b(?:TODO|FIXME)\\b",
   "forbiddenFileWords": ["baseline", "suppressions"],
   "disabledGatePatterns": ["(?i)/W[0-3](?![0-9])", "(?i)/WX-", "(?i)/wd[0-9]+", "(?<![\\w-])-Wno-error(?:=|\\b)", "(?<![\\w-])-w(?![\\w-])", "(?i)\\bignoreFailures\\s*[:=]\\s*true", "(?i)continue-on-error\\s*:\\s*true", "(?i)--exit-zero\\b", "(?i)--line-filter", "(?i)--exclude-header-filter", "(?i)WarningsAsErrors:\\s*['\"]{2}"],

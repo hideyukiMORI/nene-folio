@@ -19,7 +19,9 @@ struct image_download
     unsigned char *_Nullable bytes;
     size_t length;
 };
-// Waiver: WVR-0001
+/* 引数の数（5）は WinHTTP の型 WINHTTP_STATUS_CALLBACK が決める。上限の外にするのは引数の数だけで、
+ * 行数とネストは別名の検査が守る（ADR 0124）。 */
+// ABI: WINHTTP_STATUS_CALLBACK
 // NOLINTNEXTLINE(readability-function-size)
 static void CALLBACK status_callback(HINTERNET handle, DWORD_PTR context, DWORD status,
                                      void *_Nullable information, DWORD length)
@@ -56,9 +58,10 @@ static bool register_callback(struct image_download *_Nonnull download)
     DWORD flags = WINHTTP_CALLBACK_FLAG_SENDREQUEST_COMPLETE |
                   WINHTTP_CALLBACK_FLAG_HEADERS_AVAILABLE | WINHTTP_CALLBACK_FLAG_READ_COMPLETE |
                   WINHTTP_CALLBACK_FLAG_REQUEST_ERROR | WINHTTP_CALLBACK_FLAG_HANDLES;
-    download->callback_registered =
-        WinHttpSetStatusCallback(download->request, status_callback, flags, 0) !=
-        WINHTTP_INVALID_STATUS_CALLBACK;
+    /* 引数の数は OS の型が決める（ADR 0124）。型の変数へ入れ、署名をコンパイラに照合させる。 */
+    WINHTTP_STATUS_CALLBACK callback = status_callback;
+    download->callback_registered = WinHttpSetStatusCallback(download->request, callback, flags,
+                                                             0) != WINHTTP_INVALID_STATUS_CALLBACK;
     return download->callback_registered;
 }
 static enum image_outcome await_notification(struct image_download *_Nonnull download,

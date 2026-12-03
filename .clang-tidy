@@ -1,4 +1,4 @@
-Checks: '-*,clang-analyzer-core.CallAndMessage,clang-analyzer-core.NullDereference,clang-analyzer-core.uninitialized.Assign,clang-analyzer-core.uninitialized.Branch,clang-analyzer-core.uninitialized.UndefReturn,clang-analyzer-unix.Malloc,clang-analyzer-security.insecureAPI.strcpy,bugprone-sizeof-expression,bugprone-suspicious-memset-usage,readability-function-cognitive-complexity,readability-function-size'
+Checks: '-*,clang-analyzer-core.CallAndMessage,clang-analyzer-core.NullDereference,clang-analyzer-core.uninitialized.Assign,clang-analyzer-core.uninitialized.Branch,clang-analyzer-core.uninitialized.UndefReturn,clang-analyzer-unix.Malloc,clang-analyzer-security.insecureAPI.strcpy,bugprone-sizeof-expression,bugprone-suspicious-memset-usage,readability-function-cognitive-complexity,readability-function-size,google-readability-function-size'
 WarningsAsErrors: '*'
 HeaderFilterRegex: '.*'
 CheckOptions:
@@ -6,3 +6,6 @@ CheckOptions:
   readability-function-size.LineThreshold: 60
   readability-function-size.NestingThreshold: 3
   readability-function-size.ParameterThreshold: 4
+  google-readability-function-size.LineThreshold: 60
+  google-readability-function-size.NestingThreshold: 3
+  google-readability-function-size.ParameterThreshold: none

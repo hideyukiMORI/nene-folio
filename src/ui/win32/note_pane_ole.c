@@ -211,7 +211,7 @@ static HRESULT accept_files(struct note_pane_ole *_Nonnull ole, LPDATAOBJECT _No
  * 読み取り専用・入力を止めているあいだ）で断る。貼り付けは、欄がその判定を済ませてから
  * EM_PASTESPECIAL で頼むので、ここでは形式だけを文字に固定する。欄からの写し・切り取り・ドラッグ
  * （RECO_COPY・RECO_CUT・RECO_DRAG）は触らない。 */
-// Waiver: WVR-0002
+// ABI: IRichEditOleCallbackVtbl
 // NOLINTNEXTLINE(readability-function-size)
 static HRESULT STDMETHODCALLTYPE ole_accept(IRichEditOleCallback *_Nonnull self,
                                             LPDATAOBJECT _Nullable data,
@@ -273,7 +273,7 @@ static HRESULT STDMETHODCALLTYPE ole_effect(IRichEditOleCallback *_Nonnull self,
 /* メニューは出さない。右クリックのメニューは、欄のサブクラスが WM_CONTEXTMENU で出す（右ボタンを
  * 離した知らせは、欄が RichEdit へ渡さないので、ふつうはここへ来ない＝note_pane の pane_forward）。
  */
-// Waiver: WVR-0002
+// ABI: IRichEditOleCallbackVtbl
 // NOLINTNEXTLINE(readability-function-size)
 static HRESULT STDMETHODCALLTYPE ole_menu(IRichEditOleCallback *_Nonnull self, WORD selection,
                                           LPOLEOBJECT _Nullable object, CHARRANGE *_Nullable range,
