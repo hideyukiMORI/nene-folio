@@ -724,6 +724,10 @@ constexpr int base_command_input_height = 28;
 constexpr int base_command_palette_width = 460;
 constexpr int base_command_palette_padding = 16;
 constexpr int base_command_row_height = 32;
+constexpr int base_tag_title_icon = 16; /* タグの面の題の印（#1316） */
+constexpr int base_tag_title_gap = 8;
+constexpr int base_tag_chip_height = 20; /* 絞り込みの面の行の # の札（#1316） */
+constexpr int base_tag_chip_gap = 8;     /* 札と件数の間 */
 constexpr int base_command_status_height = 24;
 constexpr int base_command_help_row_height = 14;
 /* 札の右に出す「n/m」の幅と、それを組む領域（数字と `/` だけ・翻訳の対象を増やさない・#69）。 */
@@ -5424,11 +5428,17 @@ static void tag_row_text(const struct folio_window *_Nonnull self, size_t index,
         management_row_text(self, index, out, capacity);
         return;
     }
-    struct ui_text_request request = {
-        .id = UI_TEXT_TAG_USAGE,
-        .language = folio_state_language(self->state),
-        .name = note_tag_bytes(tag_candidates_tag(self->tag_candidates, index)),
-        .n = tag_candidates_usage(self->tag_candidates, index)};
+    const char *name = note_tag_bytes(tag_candidates_tag(self->tag_candidates, index));
+    if (self->command_surface == COMMAND_SURFACE_TAG_EDIT)
+    {
+        /* 編集の面は件数を出さない（#1316。使われている数は付ける助けにならない）。 */
+        (void)bounded_text_copy(out, capacity, name);
+        return;
+    }
+    struct ui_text_request request = {.id = UI_TEXT_TAG_USAGE,
+                                      .language = folio_state_language(self->state),
+                                      .name = name,
+                                      .n = tag_candidates_usage(self->tag_candidates, index)};
     if (ui_text_format(&request, out, capacity) != UI_TEXT_FORMAT_READY)
         out[0] = '\0';
 }
@@ -5455,6 +5465,53 @@ static void tag_catalog_line(const struct folio_window *_Nonnull self, char *_No
     (void)ui_text_format(&request, out, capacity);
 }
 
+static void paint_luggage(const struct folio_window *_Nonnull self, HDC device, RECT box,
+                          bool inverted);
+static RECT luggage_text(const struct folio_window *_Nonnull self, RECT box);
+static RECT luggage_box(const struct folio_window *_Nonnull self, HDC device, RECT room,
+                        const char *_Nonnull name);
+
+/* 絞り込みの面の行（#1316）。左の欄と同じ「# 名前」の札（枠だけ）と、右端の件数。 */
+static void draw_filter_chip_row(const struct folio_window *_Nonnull self, HDC device,
+                                 struct ui_part_ink ink, size_t index)
+{
+    bool selected = tag_row_selected(self, index);
+    UINT dpi = GetDpiForWindow(self->handle);
+    enum folio_language language = folio_state_language(self->state);
+    char count[ui_text_unit_limit];
+    struct ui_text_request counted = {.id = UI_TEXT_TAG_ROW_COUNT,
+                                      .language = language,
+                                      .n = tag_candidates_usage(self->tag_candidates, index)};
+    if (ui_text_format(&counted, count, sizeof count) != UI_TEXT_FORMAT_READY)
+        count[0] = '\0';
+    int count_width = measure_utf8(device, count);
+    RECT label = ink.label;
+    RECT number = {label.right - count_width, label.top, label.right, label.bottom};
+    SetTextColor(device, selected ? ink.text : self->palette.dialog_secondary);
+    draw_units(device, count, number, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
+    char text[draw_unit_limit];
+    struct ui_text_request labeled = {
+        .id = UI_TEXT_FILTER_TAG_LABEL,
+        .language = language,
+        .name = note_tag_bytes(tag_candidates_tag(self->tag_candidates, index))};
+    if (ui_text_format(&labeled, text, sizeof text) != UI_TEXT_FORMAT_READY)
+        text[0] = '\0';
+    int padding = scale(ui_part_chip_padding, dpi);
+    int height = scale(base_tag_chip_height, dpi);
+    int room = number.left - scale(base_tag_chip_gap, dpi) - label.left;
+    int width = measure_utf8(device, text) + 2 * padding;
+    if (width > room)
+        width = room;
+    if (width <= 2 * padding)
+        return;
+    int top = (label.top + label.bottom - height) / 2;
+    RECT chip = {label.left, top, label.left + width, top + height};
+    frame_settings_rect(device, chip, selected ? ink.text : self->palette.dialog_border);
+    SetTextColor(device, ink.text);
+    draw_utf8(device, text,
+              (RECT){chip.left + padding, chip.top, chip.right - padding, chip.bottom});
+}
+
 static void draw_tag_row(const struct folio_window *_Nonnull self, HDC device, RECT row,
                          size_t index)
 {
@@ -5472,6 +5529,17 @@ static void draw_tag_row(const struct folio_window *_Nonnull self, HDC device, R
     {
         draw_settings_mark(self, device, row, part.selected);
         ink.label.left += scale(28, part.dpi);
+        /* 形で見分ける（#1316）: 編集の面はノートの上部と同じ荷札、絞り込みの面は # の札と件数。 */
+        if (self->command_surface == COMMAND_SURFACE_TAG_FILTER)
+        {
+            draw_filter_chip_row(self, device, ink, index);
+            return;
+        }
+        const char *name = note_tag_bytes(tag_candidates_tag(self->tag_candidates, index));
+        RECT box = luggage_box(self, device, ink.label, name);
+        paint_luggage(self, device, box, part.selected);
+        draw_utf8(device, name, luggage_text(self, box));
+        return;
     }
     char text[draw_unit_limit];
     tag_row_text(self, index, text, sizeof text);
@@ -5853,6 +5921,56 @@ static void draw_management_detail(const struct folio_window *_Nonnull self, HDC
     }
 }
 
+/* 題の後ろの対象（#1316）。編集の面はノートの名前（パンくずと同じ字）、絞り込みの面は一覧。 */
+static const char *_Nonnull tag_surface_target(const struct folio_window *_Nonnull self)
+{
+    enum folio_language language = folio_state_language(self->state);
+    if (self->command_surface != COMMAND_SURFACE_TAG_EDIT)
+        return ui_text_line(UI_TEXT_TAG_FILTER_TARGET, language);
+    struct pane_title_view title = folio_state_pane_title(self->state);
+    return title.any ? breadcrumb_note(title, language) : "";
+}
+
+/* 題の後ろの「 — 対象」（薄い字。入らない分は … で切る）。 */
+static void draw_tag_target(const struct folio_window *_Nonnull self, HDC device, RECT text)
+{
+    const char *target = tag_surface_target(self);
+    if (target[0] == '\0' || text.left >= text.right)
+        return;
+    char line[draw_unit_limit];
+    struct ui_text_request suffix = {.id = UI_TEXT_TAG_SURFACE_TARGET,
+                                     .language = folio_state_language(self->state),
+                                     .name = target};
+    if (ui_text_format(&suffix, line, sizeof line) != UI_TEXT_FORMAT_READY)
+        return;
+    SetTextColor(device, self->palette.dialog_secondary);
+    draw_utf8(device, line, text);
+}
+
+/* 2つのタグの面の題（#1316）: 印（荷札／#）・題・「— 対象」。 */
+static void draw_tag_header(const struct folio_window *_Nonnull self, HDC device, bool edit)
+{
+    UINT dpi = GetDpiForWindow(self->handle);
+    RECT title = surface_frame_rect(self, UI_PART_SURFACE_TITLE_TEXT);
+    if (RectVisible(device, &title))
+    {
+        int size = scale(base_tag_title_icon, dpi);
+        int top = (title.top + title.bottom - size) / 2;
+        icon_paint_fill(device, (RECT){title.left, top, title.left + size, top + size},
+                        edit ? ICON_PAINT_TAG_LABEL : ICON_PAINT_TAG_HASH,
+                        self->palette.current_text);
+        RECT text = {title.left + size + scale(base_tag_title_gap, dpi), title.top, title.right,
+                     title.bottom};
+        const char *base = ui_text_line(edit ? UI_TEXT_TAG_EDIT_TITLE : UI_TEXT_TAG_FILTER_TITLE,
+                                        folio_state_language(self->state));
+        SetTextColor(device, self->palette.current_text);
+        draw_utf8(device, base, text);
+        text.left += measure_utf8(device, base);
+        draw_tag_target(self, device, text);
+    }
+    draw_surface_button(self, device, ACCESSIBLE_SURFACE_CLOSE);
+}
+
 static void draw_tag_dialog(const struct folio_window *_Nonnull self, HDC device, RECT bounds)
 {
     bool edit = self->command_surface == COMMAND_SURFACE_TAG_EDIT;
@@ -5860,10 +5978,10 @@ static void draw_tag_dialog(const struct folio_window *_Nonnull self, HDC device
     /* 面の中の字（題・札・行・下の行・釦）は、言葉の書体（#1258）。測る側は prepare_tag_metrics。
      */
     HGDIOBJ previous = SelectObject(device, word_font(self));
-    draw_floating_header(self, device,
-                         management_surface(self)
-                             ? UI_TEXT_TAG_MANAGE_TITLE
-                             : (edit ? UI_TEXT_TAG_EDIT_TITLE : UI_TEXT_TAG_FILTER_TITLE));
+    if (management_surface(self))
+        draw_floating_header(self, device, UI_TEXT_TAG_MANAGE_TITLE);
+    else
+        draw_tag_header(self, device, edit);
     RECT input = theme_input_rect(self);
     RECT label = {input.left, input.top - scale(20, GetDpiForWindow(self->handle)), input.right,
                   input.top};
@@ -6657,6 +6775,37 @@ static RECT tag_more_rect(const struct folio_window *_Nonnull self)
 static void draw_tag_label(const struct folio_window *_Nonnull self, HDC device, RECT box,
                            const char *_Nonnull name)
 {
+    paint_luggage(self, device, box, false);
+    draw_utf8(device, name, luggage_text(self, box));
+}
+
+/* 荷札の字の矩形（尖りと穴の分を左に空ける）。 */
+static RECT luggage_text(const struct folio_window *_Nonnull self, RECT box)
+{
+    UINT dpi = GetDpiForWindow(self->handle);
+    return (RECT){box.left + scale(base_tag_label_lead, dpi), box.top,
+                  box.right - scale(base_tag_label_trail, dpi) / 2, box.bottom};
+}
+
+/* 編集の面の行の荷札の箱（#1316）。ノートの上部と同じ高さで、行の字の矩形の上下の中央。 */
+static RECT luggage_box(const struct folio_window *_Nonnull self, HDC device, RECT room,
+                        const char *_Nonnull name)
+{
+    UINT dpi = GetDpiForWindow(self->handle);
+    int width = scale(base_tag_label_lead + base_tag_label_trail, dpi) + measure_utf8(device, name);
+    if (width > room.right - room.left)
+        width = room.right - room.left;
+    int height = scale(base_tag_label_height, dpi);
+    int top = (room.top + room.bottom - height) / 2;
+    return (RECT){room.left, top, room.left + width, top + height};
+}
+
+/* 荷札の形を描き、字の色を選ぶ（字は呼ぶ側が luggage_text へ描く）。inverted は、選ばれた行
+ * （地が selected_background）の上で、地と穴の色を入れ替える（#1316。模式図の「付いている行」）。
+ */
+static void paint_luggage(const struct folio_window *_Nonnull self, HDC device, RECT box,
+                          bool inverted)
+{
     UINT dpi = GetDpiForWindow(self->handle);
     bool high = self->palette.contrast == FOLIO_CONTRAST_HIGH;
     int point = scale(base_tag_label_point, dpi);
@@ -6669,19 +6818,25 @@ static void draw_tag_label(const struct folio_window *_Nonnull self, HDC device,
     HGDIOBJ brush = SelectObject(device, GetStockObject(DC_BRUSH));
     HGDIOBJ pen = SelectObject(device, GetStockObject(high ? DC_PEN : NULL_PEN));
     SetDCPenColor(device, self->palette.category_text);
-    SetDCBrushColor(device, high ? self->palette.pane : self->palette.selected_background);
+    COLORREF body = high ? self->palette.pane : self->palette.selected_background;
+    COLORREF hole_color = high ? self->palette.category_text : self->palette.pane;
+    if (inverted && !high)
+    {
+        body = self->palette.pane;
+        hole_color = self->palette.selected_background;
+    }
+    SetDCBrushColor(device, body);
     Polygon(device, shape, sizeof shape / sizeof shape[0]);
     int hole = scale(base_tag_label_hole, dpi);
     int x = box.left + point - hole / 4;
     SelectObject(device, GetStockObject(NULL_PEN));
-    SetDCBrushColor(device, high ? self->palette.category_text : self->palette.pane);
+    SetDCBrushColor(device, hole_color);
     Ellipse(device, x, middle - hole / 2, x + hole + 1, middle - hole / 2 + hole + 1);
     SelectObject(device, pen);
     SelectObject(device, brush);
-    RECT text = {box.left + scale(base_tag_label_lead, dpi), box.top,
-                 box.right - scale(base_tag_label_trail, dpi) / 2, box.bottom};
-    SetTextColor(device, high ? self->palette.category_text : self->palette.selected_text);
-    draw_utf8(device, name, text);
+    SetTextColor(device,
+                 high ? self->palette.category_text
+                      : (inverted ? self->palette.current_text : self->palette.selected_text));
 }
 
 static void draw_tag_more(const struct folio_window *_Nonnull self, HDC device,
@@ -18899,10 +19054,32 @@ static bool surface_about_name(const struct folio_window *_Nonnull self,
     return true;
 }
 
+/* 2つのタグの面の名前は「題 — 対象」（#1316）。対象が無ければ題だけ。 */
+static bool surface_tag_heading(const struct folio_window *_Nonnull self,
+                                struct accessible_item item, struct accessible_view *_Nonnull out)
+{
+    if (!tag_surface(self) || management_surface(self) || item.kind != ACCESSIBLE_SURFACE)
+        return false;
+    enum folio_language language = folio_state_language(self->state);
+    bool edit = self->command_surface == COMMAND_SURFACE_TAG_EDIT;
+    struct ui_text_request request = {
+        .id = UI_TEXT_TAG_SURFACE_HEADING,
+        .language = language,
+        .from = ui_text_line(edit ? UI_TEXT_TAG_EDIT_TITLE : UI_TEXT_TAG_FILTER_TITLE, language),
+        .to = tag_surface_target(self)};
+    char text[draw_unit_limit];
+    if (request.to[0] == '\0' ||
+        ui_text_format(&request, text, sizeof text) != UI_TEXT_FORMAT_READY)
+        (void)bounded_text_copy(text, sizeof text, request.from);
+    (void)wide_units(text, out->name);
+    return true;
+}
+
 static HRESULT surface_name(const struct folio_window *_Nonnull self, struct accessible_item item,
                             struct accessible_view *_Nonnull out)
 {
-    if (surface_tag_name(self, item, out) || surface_about_name(self, item, out))
+    if (surface_tag_heading(self, item, out) || surface_tag_name(self, item, out) ||
+        surface_about_name(self, item, out))
         return S_OK;
     if (item.kind == ACCESSIBLE_SURFACE_CHOICE)
         return surface_choice_name(self, item.slot, out);
@@ -19233,6 +19410,21 @@ static void tag_mode_status(const struct folio_window *_Nonnull self, struct acc
     }
 }
 
+/* 行の状態を、面ごとの言葉で読む（#1316）。切り替えの状態（オン／オフ）はそのまま。 */
+static void tag_row_status(const struct folio_window *_Nonnull self, struct accessible_item item,
+                           struct accessible_view *_Nonnull out)
+{
+    if (item.kind != ACCESSIBLE_SURFACE_TOGGLE || management_surface(self))
+        return;
+    bool on = tag_row_selected(self, item.slot);
+    bool edit = self->command_surface == COMMAND_SURFACE_TAG_EDIT;
+    enum ui_text status = edit ? (on ? UI_TEXT_TAG_ROW_ATTACHED : UI_TEXT_TAG_ROW_DETACHED)
+                               : (on ? UI_TEXT_TAG_ROW_FILTERING : UI_TEXT_TAG_ROW_NOT_FILTERING);
+    size_t written = 0;
+    (void)utf16_text_fill(ui_text_line(status, folio_state_language(self->state)), out->status,
+                          sizeof out->status / sizeof out->status[0], &written);
+}
+
 static void tag_control_view(const struct folio_window *_Nonnull self, struct accessible_item item,
                              struct accessible_view *_Nonnull out)
 {
@@ -19245,6 +19437,7 @@ static void tag_control_view(const struct folio_window *_Nonnull self, struct ac
     if (management_surface(self) && item.kind == ACCESSIBLE_SURFACE_BUTTON)
         out->enabled = out->enabled && management_button_enabled(self, item.slot);
     tag_mode_status(self, item, out);
+    tag_row_status(self, item, out);
 }
 
 static bool surface_status_live(const struct folio_window *_Nonnull self)

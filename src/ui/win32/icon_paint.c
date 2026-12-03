@@ -50,6 +50,30 @@ static const struct
     {18.0f, 22.0f}, {16.0f, 22.0f}, {16.0f, 18.0f}, {12.0f, 18.0f}, {12.0f, 16.0f}, {16.0f, 16.0f},
 };
 
+/* 荷札（#1316）。ノートの上部の荷札と同じ向き（左が尖る）。穴は Alternate で抜く。 */
+static const struct
+{
+    float x;
+    float y;
+} tag_label_points[] = {
+    {9.0f, 5.0f}, {22.0f, 5.0f}, {22.0f, 19.0f}, {9.0f, 19.0f}, {2.0f, 12.0f},
+};
+constexpr float tag_label_hole_left = 7.0f;
+constexpr float tag_label_hole_top = 10.0f;
+constexpr float tag_label_hole_size = 4.0f;
+
+/* # の 4 本の棒（#1316。左の欄の札の「# 名前」と同じ印）。重なりは Winding で塗りつぶす。 */
+static const struct
+{
+    float x;
+    float y;
+} tag_hash_points[4][4] = {
+    {{9.5f, 3.0f}, {11.5f, 3.0f}, {9.5f, 21.0f}, {7.5f, 21.0f}},
+    {{15.5f, 3.0f}, {17.5f, 3.0f}, {15.5f, 21.0f}, {13.5f, 21.0f}},
+    {{4.0f, 8.0f}, {21.0f, 8.0f}, {21.0f, 10.0f}, {4.0f, 10.0f}},
+    {{3.0f, 14.0f}, {20.0f, 14.0f}, {20.0f, 16.0f}, {3.0f, 16.0f}},
+};
+
 /* 写しの規則 (1): <path> の M/L/l は絶対座標の点列にして、続く 2 点ごとに線を足し、
  * z は図形を閉じる（最後の点から最初の点への線は GDI+ が引く）。
  * 閉じる: M8.1 6.7L12 10.6l3.9-3.9 1.4 1.4-3.9 3.9 3.9 3.9-1.4 1.4-3.9-3.9-3.9 3.9-1.4-1.4
@@ -187,6 +211,38 @@ static int add_new_note_path(struct GpPath *_Nonnull path)
                                                        new_note_plus_points[index + 1].y));
     }
     return first_failure(status, GdipClosePathFigure(path));
+}
+
+static int add_tag_label_path(struct GpPath *_Nonnull path)
+{
+    constexpr size_t count = sizeof tag_label_points / sizeof tag_label_points[0];
+    int status = gdiplus_ok;
+    for (size_t index = 0; index + 1 < count; ++index)
+    {
+        status = first_failure(
+            status, GdipAddPathLine(path, tag_label_points[index].x, tag_label_points[index].y,
+                                    tag_label_points[index + 1].x, tag_label_points[index + 1].y));
+    }
+    status = first_failure(status, GdipClosePathFigure(path));
+    return first_failure(status, GdipAddPathEllipse(path, tag_label_hole_left, tag_label_hole_top,
+                                                    tag_label_hole_size, tag_label_hole_size));
+}
+
+static int add_tag_hash_path(struct GpPath *_Nonnull path)
+{
+    int status = gdiplus_ok;
+    for (size_t bar = 0; bar < sizeof tag_hash_points / sizeof tag_hash_points[0]; ++bar)
+    {
+        for (size_t index = 0; index + 1 < 4; ++index)
+        {
+            status = first_failure(status, GdipAddPathLine(path, tag_hash_points[bar][index].x,
+                                                           tag_hash_points[bar][index].y,
+                                                           tag_hash_points[bar][index + 1].x,
+                                                           tag_hash_points[bar][index + 1].y));
+        }
+        status = first_failure(status, GdipClosePathFigure(path));
+    }
+    return status;
 }
 
 /* 点の表を線でつないで閉じる。表は 2 つとも絶対座標なので畳み直さない。 */
@@ -478,6 +534,10 @@ static int build_path(struct GpPath *_Nonnull path, enum icon_paint_kind kind)
         return add_chevron_path(path, true);
     case ICON_PAINT_CHEVRON_DOWN:
         return add_chevron_path(path, false);
+    case ICON_PAINT_TAG_LABEL:
+        return add_tag_label_path(path);
+    case ICON_PAINT_TAG_HASH:
+        return add_tag_hash_path(path);
     }
     return gdiplus_ok;
 }
@@ -496,6 +556,7 @@ static int fill_mode_for(enum icon_paint_kind kind)
     case ICON_PAINT_MENU:
     case ICON_PAINT_CHEVRON_UP:
     case ICON_PAINT_CHEVRON_DOWN:
+    case ICON_PAINT_TAG_HASH:
         return gdiplus_fill_winding;
     case ICON_PAINT_STAR:
     case ICON_PAINT_STAR_OUTLINE:
@@ -512,6 +573,7 @@ static int fill_mode_for(enum icon_paint_kind kind)
     case ICON_PAINT_HELP:
     case ICON_PAINT_COPY:
     case ICON_PAINT_CHECK:
+    case ICON_PAINT_TAG_LABEL:
         return gdiplus_fill_alternate;
     }
     return gdiplus_fill_winding;

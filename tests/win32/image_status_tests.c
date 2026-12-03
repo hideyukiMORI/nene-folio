@@ -11533,9 +11533,11 @@ static void surface_foot_fits(struct folio_window *_Nonnull window, RECT foot, R
 }
 
 /* A row of a surface says its words in the language's face. The row is read from the surface's
- * own window; nothing but the row's text is drawn right of its mark, so the ink from the first
- * inked column to the last is the text. The text must hold a non-ASCII character (such a line
- * is drawn without tracking, as it is measured here) and the window must be in Japanese. */
+ * own window. Since #1316 the filter row draws its name in a framed "# name" chip 28 DIP in, and
+ * the count at the row's right end: the band starts inside the chip's left edge, stays inside its
+ * top and bottom edges, and ends before its right edge, so the inked columns are the text. The
+ * surface draws without tracking, as the text is measured here, and the window must be in
+ * Japanese. */
 static void surface_row_word_font(struct folio_window *_Nonnull window, struct accessible_view row,
                                   const wchar_t *_Nonnull text)
 {
@@ -11557,9 +11559,12 @@ static void surface_row_word_font(struct folio_window *_Nonnull window, struct a
     HGDIOBJ old = SelectObject(dc, bitmap);
     require(PrintWindow(layer, dc, PW_CLIENTONLY), "render the surface's own window");
     int inset = MulDiv(6, dpi, 96);
-    /* The mark's box ends 28 DIP in, where the text starts. */
-    RECT band = {row.bounds.left + MulDiv(28, dpi, 96), row.bounds.top + inset,
-                 row.bounds.right - inset, row.bounds.bottom - inset};
+    /* The mark's box ends 28 DIP in, where the chip starts; its text starts 7 DIP further. */
+    (void)inset;
+    int chip = row.bounds.left + MulDiv(28, dpi, 96);
+    int middle = (row.bounds.top + row.bounds.bottom) / 2;
+    RECT band = {chip + 2, middle - MulDiv(7, dpi, 96), chip + MulDiv(7 + 4, dpi, 96) + expected,
+                 middle + MulDiv(7, dpi, 96)};
     COLORREF ground = GetPixel(dc, band.right - 1, band.top);
     int first = band.right, last = band.left;
     for (int x = band.left; x < band.right; ++x)
@@ -11759,6 +11764,56 @@ static struct accessible_view tags_view(struct folio_window *_Nonnull window,
     require(folio_window_accessible_read(window, &item, &view) == S_OK && !view.offscreen,
             "tag control has visible public bounds");
     return view;
+}
+
+/* #1316: the two tag surfaces say what they act on, and their rows read their own state. The
+ * edit surface names the note and drops the saved count; the filter surface names the note list. */
+struct tag_surface_words
+{
+    enum accessible_kind entry;
+    const wchar_t *_Nonnull heading;
+    const wchar_t *_Nonnull on;
+    const wchar_t *_Nonnull off;
+};
+
+static void tags_surface_reads(struct folio_window *_Nonnull window,
+                               struct native_fixture *_Nonnull fixture,
+                               struct tag_surface_words words)
+{
+    tags_open(window, words.entry);
+    tags_settle(window, fixture->state);
+    struct accessible_view surface = tags_view(window, ACCESSIBLE_SURFACE, 0);
+    size_t length = wcslen(words.heading);
+    if (wcsncmp(surface.name, words.heading, length) != 0 || wcslen(surface.name) < length)
+        fwprintf(stderr, L"tag surface name=[%ls]\n", surface.name);
+    require(wcsncmp(surface.name, words.heading, length) == 0,
+            "the tag surface's name says what it acts on");
+    bool edit = words.entry == ACCESSIBLE_TAG_EDIT;
+    require(!edit || wcslen(surface.name) > length, "the edit surface's name carries the note");
+    for (size_t slot = 0; slot < 2; ++slot)
+    {
+        struct accessible_view row = tags_view(window, ACCESSIBLE_SURFACE_TOGGLE, slot);
+        require(wcscmp(row.status, row.selected ? words.on : words.off) == 0,
+                "a tag row reads its own state in the surface's words");
+        require((wcsstr(row.name, L" — ") == nullptr) == edit,
+                "only the filter surface reads the saved count with the name");
+    }
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    SetFocus(input);
+    favorite_key(window, VK_ESCAPE);
+    require(!IsWindowVisible(input), "Escape closes the tag surface");
+}
+
+static void tags_surfaces_told_apart(struct folio_window *_Nonnull window,
+                                     struct native_fixture *_Nonnull fixture)
+{
+    tags_surface_reads(window, fixture,
+                       (struct tag_surface_words){ACCESSIBLE_TAG_EDIT, L"このノートのタグ — ",
+                                                  L"付いている", L"付いていない"});
+    tags_surface_reads(window, fixture,
+                       (struct tag_surface_words){ACCESSIBLE_TAG_FILTER,
+                                                  L"タグで絞り込み — ノートの一覧", L"絞り込み中",
+                                                  L"絞り込んでいない"});
 }
 
 static void tags_keyboard(struct folio_window *_Nonnull window,
@@ -12408,10 +12463,10 @@ static void tags_filter_roundtrip(struct folio_window *_Nonnull window,
             "OR can be chosen before selecting any tag");
     surface_button(window, ACCESSIBLE_SURFACE_TAG_ALL);
     /* #1258: the surface's rows say their words in the language's face. */
-    struct accessible_item first = tags_row(window, L"red");
+    struct accessible_item first = tags_row(window, L"新規");
     struct accessible_view row = {0};
-    require(folio_window_accessible_read(window, &first, &row) == S_OK, "read the red tag's row");
-    surface_row_word_font(window, row, (const wchar_t *)row.name);
+    require(folio_window_accessible_read(window, &first, &row) == S_OK, "read the new tag's row");
+    surface_row_word_font(window, row, L"# 新規 😀"); /* ASCII alone barely tells the faces apart */
     tags_filter_counts(window, L"選択中 0 個 ・ 該当 3 件");
     tags_toggle(window, L"red");
     tags_settle(window, fixture->state);
@@ -12900,6 +12955,7 @@ static void run_tags_case(struct native_fixture *_Nonnull fixture)
     note_tag_elements(window, fixture);
     tags_edit_roundtrip(window, fixture);
     tags_view_save(window, fixture);
+    tags_surfaces_told_apart(window, fixture);
     tags_keyboard(window, fixture);
     tags_filter_roundtrip(window, fixture);
     search_scope_row(window, fixture);
