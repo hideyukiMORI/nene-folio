@@ -287,7 +287,7 @@ Ready前の既存suiteを除外し、実スクリプト8テスト/9子process・
 
 ### CNF-003 — 抑制と waiver の結び付け
 
-`#pragma clang diagnostic` / `#pragma warning` / `_Pragma` / `__pragma` / `NOLINT` 系のファイル単位の抑制を拒否。行単位（`NOLINTNEXTLINE`）には直前行の有効な waiver と検査名を要求する。
+`#pragma clang diagnostic` / `#pragma warning` / `_Pragma` / `__pragma` / `NOLINT` 系のファイル単位の抑制を拒否。行単位（`NOLINTNEXTLINE`）には直前行の有効な waiver と検査名を要求する。直前行が `// ABI: <型名>` のときは、型名が `abiCallbacks.types` にあり同じファイルのコードで使われていること・抑制が `readability-function-size` だけであることを要求し、`.clang-tidy` の別名の検査 `google-readability-function-size` が本体と同じ行数・ネストの閾値で引数の上限 `none` であることも見る（ADR 0124）。
 
 - 対応する規則: C-015
 - 機械強制: **planned**（`eng/conformance.py`）

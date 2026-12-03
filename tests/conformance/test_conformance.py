@@ -78,6 +78,27 @@ class SourceChecks(unittest.TestCase):
         waivers = {"WVR-0001": {"scope": "src/core/other.h#other", "rule": "C-003"}}
         self.assertIn("CNF-003", self.ids("// Waiver: WVR-0001\n// NOLINTNEXTLINE(check)", waivers=waivers))
 
+    ABI_SOURCE = ("// ABI: WINHTTP_STATUS_CALLBACK\n// NOLINTNEXTLINE(readability-function-size)\n"
+                  "static void callback(int a, int b, int c, int d, int e) {}\n"
+                  "WINHTTP_STATUS_CALLBACK typed = callback;\n")
+
+    def test_cnf003_abi_positive(self):
+        self.assertNotIn("CNF-003", self.ids(self.ABI_SOURCE, "src/adapters/win32/image_download.c"))
+
+    def test_cnf003_abi_unlisted_type(self):
+        source = self.ABI_SOURCE.replace("WINHTTP_STATUS_CALLBACK", "folio_callback")
+        self.assertIn("CNF-003", self.ids(source, "src/adapters/win32/image_download.c"))
+
+    def test_cnf003_abi_type_unused_in_code(self):
+        source = self.ABI_SOURCE.replace("WINHTTP_STATUS_CALLBACK typed = callback;\n", "/* WINHTTP_STATUS_CALLBACK */\n")
+        self.assertIn("CNF-003", self.ids(source, "src/adapters/win32/image_download.c"))
+
+    def test_cnf003_abi_other_checks(self):
+        for check in ["readability-function-size,readability-function-cognitive-complexity", "readability-function-cognitive-complexity", "readability-function-size.extra"]:
+            with self.subTest(check=check):
+                source = self.ABI_SOURCE.replace("NOLINTNEXTLINE(readability-function-size)", f"NOLINTNEXTLINE({check})")
+                self.assertIn("CNF-003", self.ids(source, "src/adapters/win32/image_download.c"))
+
     def test_arc007_negative(self):
         for path in ["src/core/note_id.c", "tests/build/probe.c", "src/ui/win32/drawer.c"]:
             with self.subTest(path=path):
@@ -158,6 +179,38 @@ class RepositoryChecks(unittest.TestCase):
 
     def paths(self):
         return [p.relative_to(self.root) for p in self.root.rglob("*") if p.is_file()]
+
+    TIDY = ("Checks: '-*,readability-function-size,google-readability-function-size'\n"
+            "CheckOptions:\n"
+            "  readability-function-size.LineThreshold: 60\n"
+            "  readability-function-size.NestingThreshold: 3\n"
+            "  readability-function-size.ParameterThreshold: 4\n"
+            "  google-readability-function-size.LineThreshold: 60\n"
+            "  google-readability-function-size.NestingThreshold: 3\n"
+            "  google-readability-function-size.ParameterThreshold: none\n")
+
+    def test_tidy_alias_positive(self):
+        self.write(".clang-tidy", self.TIDY)
+        self.assertEqual([], cnf.tidy_alias_checks(self.root, RULES))
+
+    def test_tidy_alias_repository(self):
+        self.assertEqual([], cnf.tidy_alias_checks(ROOT, RULES))
+
+    def test_tidy_alias_negative(self):
+        cases = {
+            "missing alias": self.TIDY.replace(",google-readability-function-size'", "'"),
+            "other line limit": self.TIDY.replace("google-readability-function-size.LineThreshold: 60", "google-readability-function-size.LineThreshold: 200"),
+            "no nesting limit": self.TIDY.replace("  google-readability-function-size.NestingThreshold: 3\n", ""),
+            "parameter limit": self.TIDY.replace("ParameterThreshold: none", "ParameterThreshold: 9"),
+            "no file": None,
+        }
+        for name, text in cases.items():
+            with self.subTest(case=name):
+                (self.root / ".clang-tidy").unlink(missing_ok=True)
+                if text is not None:
+                    self.write(".clang-tidy", text)
+                self.assertTrue(cnf.tidy_alias_checks(self.root, RULES))
+                self.assertEqual({"CNF-003"}, {f.rule for f in cnf.tidy_alias_checks(self.root, RULES)})
 
     def seed_waiver(self, expires="2026-09-10"):
         self.write("src/core/note_id.h", "struct note_id;")

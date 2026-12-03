@@ -1,12 +1,15 @@
 # WVR-0002: RichEditのOLEコールバックの固定ABI
 
-- Status: active
+- Status: removed
 - Rule: C-012
 - Issue: #1195
 - Owner: NeNe Folioリナ
 - Created: 2026-11-22
 - Expires: 2026-12-22
 - Scope: `src/ui/win32/note_pane_ole.c#ole_accept` と `src/ui/win32/note_pane_ole.c#ole_menu`
+
+
+**2026-12-04: この例外は [ADR 0124](../adr/0124-os-typed-callback-parameters.md) が置き換えた（#1320、hideの判断「ADRで恒久の例外に」）。** 抑制は `// ABI: <型名>` の形になり、行数とネストは別名の検査 `google-readability-function-size` が機械で守る。
 
 **hideの判断（2026-11-23、原文）: 「例外＝＞認める。必要な理由を明記。」** 実装の席が、ほかの書き方を確かめたうえで要ると判断して書き、hideが認めた。
 

@@ -93,7 +93,7 @@ ADR0002/0070の画像埋込み非要件・ネットワーク取得なしを上�
 
 一次資料: [InsertImage](https://learn.microsoft.com/en-us/windows/win32/api/tom/nf-tom-itextrange2-insertimage)、
 [WIC縮小](https://learn.microsoft.com/en-us/windows/win32/wic/-wic-bitmapsources-howto-scale)。
-Waiver: [WVR-0001](../waivers/WVR-0001-winhttp-callback-abi.md)（WinHTTPの固定5引数callbackだけ）。
+Waiver: [WVR-0001](../waivers/WVR-0001-winhttp-callback-abi.md)（WinHTTPの固定5引数callbackだけ）。2026-12-04 に [ADR 0124](0124-os-typed-callback-parameters.md) が置き換えた。
 
 ## 2026-11-04: ZIP内のファイルとディレクトリの衝突を拒否する（#593）
 

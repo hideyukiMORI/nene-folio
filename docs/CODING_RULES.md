@@ -113,6 +113,8 @@ C に例外は無い。検証エラー・見つからない・拒否・非互換
 
 閾値を満たすためだけに意味のある処理を割るのは目的に反する。超える必要があるときは**測定可能な理由**を添えて ADR にする。
 
+OS の型が引数の数を決めているコールバック（`eng/conformance-rules.json` の `abiCallbacks.types` にある型）の定義だけは、引数の数を上限の外にする。定義の直前に `// ABI: <型名>` と `// NOLINTNEXTLINE(readability-function-size)` を置き、型名を同じファイルのコードで使う（署名をコンパイラに照合させる）。行数とネストは別名の検査 `google-readability-function-size` が守る（[ADR 0124](adr/0124-os-typed-callback-parameters.md)）。
+
 - 機械強制: **planned**
 
 ---
@@ -155,7 +157,7 @@ WinHTTPのOS callbackはadapter内の通信完了通知だけを渡す。通信�
 <!-- 言語で封じられる（Rust forbid）なら「台帳を持たない」と書き、封じられないなら waiver 台帳（CNF）で補う。
      どちらにせよ理由と規則 ID を必須にする。 -->
 
-抑制には**直前行の `// Waiver: WVR-NNNN`** と有効な waiver 台帳の項目が両方そろっているときにだけ書ける。
+抑制には**直前行の `// Waiver: WVR-NNNN`** と有効な waiver 台帳の項目が両方そろっているときにだけ書ける。例外は C-012 の OS の型のコールバックの `// ABI: <型名>` だけ（[ADR 0124](adr/0124-os-typed-callback-parameters.md)）。
 ファイル単位・ディレクトリ単位の抑制、静的解析の除外設定、lint の baseline は禁止。
 
 - 機械強制: **planned** → CNF-003 / CNF-004

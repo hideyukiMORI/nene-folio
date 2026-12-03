@@ -1,12 +1,15 @@
 # WVR-0001: WinHTTP callbackの固定ABI
 
-- Status: active
+- Status: removed
 - Rule: C-012
 - Issue: #520
 - Owner: NeNe Folioサナ
 - Created: 2026-11-02
 - Expires: 2026-12-02
 - Scope: `src/adapters/win32/image_download.c#status_callback`
+
+
+**2026-12-04: この例外は [ADR 0124](../adr/0124-os-typed-callback-parameters.md) が置き換えた（#1320、hideの判断「ADRで恒久の例外に」）。** 抑制は `// ABI: <型名>` の形になり、行数とネストは別名の検査 `google-readability-function-size` が機械で守る。
 
 ## 正確な範囲
 
