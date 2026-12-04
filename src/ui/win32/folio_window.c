@@ -3467,7 +3467,10 @@ static int wrapped_line(const struct text_wrap *_Nonnull text, int start, int st
                                                       trimmed - start, text->tracking);
     if (text->paint && trimmed > start)
     {
-        RECT line = {text->bounds.left, text->bounds.top + offset, text->bounds.right,
+        /* 中央に置く行は、字間込みの実測の幅で寄せる（DT_CENTER の測りは字間を数えない）。 */
+        int slack = text->bounds.right - text->bounds.left - measured.cx;
+        RECT line = {text->bounds.left + (text->centered && slack > 0 ? slack / 2 : 0),
+                     text->bounds.top + offset, text->bounds.right,
                      text->bounds.top + offset + measured.cy};
         DrawTextW(text->device, text->units + start, trimmed - start, &line,
                   DT_SINGLELINE | DT_NOPREFIX);
@@ -3528,6 +3531,7 @@ static int draw_text(HDC device, const char *_Nonnull text,
                              .bounds = request->bounds,
                              .tracking = tracking == tracking_unavailable ? 0 : tracking,
                              .paint = (request->format & DT_CALCRECT) == 0,
+                             .centered = request->centered,
                              .maximum_line_height = request->maximum_line_height};
     RECT bounds = request->bounds;
     UINT format = request->format;
@@ -4773,6 +4777,11 @@ static bool tag_button_focused(const struct folio_window *_Nonnull self, size_t 
            tag_focus_slot(self->tag_focus) == slot && (self->focus_cues || self->focus_cues_always);
 }
 
+static bool tag_match_slot(size_t slot)
+{
+    return slot == ACCESSIBLE_SURFACE_TAG_ALL || slot == ACCESSIBLE_SURFACE_TAG_ANY;
+}
+
 static void surface_button_text(const struct folio_window *_Nonnull self, HDC device, size_t slot,
                                 RECT label)
 {
@@ -4797,7 +4806,10 @@ static void surface_button_text(const struct folio_window *_Nonnull self, HDC de
     {
         int height = wrapped_text(device, text, label, false);
         label.top += (label.bottom - label.top - height) / 2;
-        (void)wrapped_text(device, text, label, true);
+        /* S 選択群の項目は、他の選択群と同じく行を中央に置く（ADR 0060・#1339）。 */
+        struct text_draw_request request = {
+            .bounds = label, .wrapped = true, .centered = tag_match_slot(slot)};
+        (void)draw_text(device, text, &request);
         return;
     }
     draw_utf8(device, text, label);

@@ -9,6 +9,7 @@ struct text_draw_request
     RECT bounds;
     UINT format;
     bool wrapped;
+    bool centered; /* 折り返す道だけが見る。各行を中央に置く（#1339） */
     int *_Nullable maximum_line_height;
 };
 
