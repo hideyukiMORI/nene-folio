@@ -818,6 +818,7 @@ static void files_dropped(struct folio_window *_Nonnull self, HDROP _Nullable dr
 static bool refresh_band_layout(struct folio_window *_Nonnull self);
 static enum ui_text surface_button_label(const struct folio_window *_Nonnull self, size_t slot);
 static bool surface_button_visible(const struct folio_window *_Nonnull self, size_t slot);
+static enum ui_text surface_button_hint(const struct folio_window *_Nonnull self, size_t slot);
 static enum ui_pointer_kind surface_cursor(const struct folio_window *_Nonnull self, POINT point);
 static RECT accessible_surface_button_rect(const struct folio_window *_Nonnull self, size_t slot);
 static HRESULT surface_button_action(struct folio_window *_Nonnull self, size_t slot);
@@ -13938,8 +13939,11 @@ static LRESULT tooltip_display(struct folio_window *_Nonnull self, LPARAM lparam
         notice->hdr.idFrom - surface_tooltip_base < surface_button_count)
     {
         size_t slot = notice->hdr.idFrom - surface_tooltip_base;
+        /* 字で名前を描いている釦は、説明があれば説明だけを出す（ADR0060 の決定 5・#1345）。 */
+        enum ui_text hint = surface_button_hint(self, slot);
         (void)wide_units(
-            ui_text_line(surface_button_label(self, slot), folio_state_language(self->state)),
+            ui_text_line(hint != UI_TEXT_EMPTY ? hint : surface_button_label(self, slot),
+                         folio_state_language(self->state)),
             self->tooltip_text);
     }
     if (notice->hdr.idFrom < sizeof accessible_controls / sizeof accessible_controls[0] &&
@@ -19134,6 +19138,31 @@ static bool surface_tag_heading(const struct folio_window *_Nonnull self,
     return true;
 }
 
+/* 面の釦の説明（tooltip と HelpText の 1 つの元・#1345）。無ければ UI_TEXT_EMPTY。
+ * 選択群の2つと解除は、絞り込みの面にだけある釦。 */
+static enum ui_text surface_button_hint(const struct folio_window *_Nonnull self, size_t slot)
+{
+    if (self->command_surface != COMMAND_SURFACE_TAG_FILTER)
+        return UI_TEXT_EMPTY;
+    if (slot == ACCESSIBLE_SURFACE_TAG_CLEAR)
+        return UI_TEXT_TAG_CLEAR_HINT;
+    if (slot == ACCESSIBLE_SURFACE_TAG_ALL)
+        return UI_TEXT_TAG_ALL_HINT;
+    if (slot == ACCESSIBLE_SURFACE_TAG_ANY)
+        return UI_TEXT_TAG_ANY_HINT;
+    return UI_TEXT_EMPTY;
+}
+
+static void surface_button_help(const struct folio_window *_Nonnull self,
+                                struct accessible_item item, struct accessible_view *_Nonnull out)
+{
+    enum ui_text hint = item.kind == ACCESSIBLE_SURFACE_BUTTON
+                            ? surface_button_hint(self, item.slot)
+                            : UI_TEXT_EMPTY;
+    if (hint != UI_TEXT_EMPTY)
+        (void)wide_units(ui_text_line(hint, folio_state_language(self->state)), out->help);
+}
+
 static HRESULT surface_name(const struct folio_window *_Nonnull self, struct accessible_item item,
                             struct accessible_view *_Nonnull out)
 {
@@ -19156,6 +19185,7 @@ static HRESULT surface_name(const struct folio_window *_Nonnull self, struct acc
     }
     enum folio_language language = folio_state_language(self->state);
     (void)wide_units(ui_text_line(surface_control_label(self, item), language), out->name);
+    surface_button_help(self, item, out);
     if (self->command_surface == COMMAND_SURFACE_SETTINGS &&
         item.kind == ACCESSIBLE_SURFACE_TOGGLE &&
         settings_rows[item.slot].kind == SETTINGS_ROW_MOTION)
