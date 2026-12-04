@@ -727,9 +727,12 @@ constexpr int base_command_palette_padding = 16;
 constexpr int base_command_row_height = 32;
 constexpr int base_tag_title_icon = 16; /* タグの面の題の印（#1316） */
 constexpr int base_tag_title_gap = 8;
-constexpr int base_tag_chip_height = 20; /* 絞り込みの面の行の # の札（#1316） */
+constexpr int base_tag_mark_inset = 8;   /* タグの面の行の左から箱まで（#1342） */
+constexpr int base_tag_mark_box = 16;    /* 箱の大きさ */
+constexpr int base_tag_mark_gap = 8;     /* 箱から「# 名前」まで */
+constexpr int base_tag_mark_pad = 2;     /* 箱からチェックまで */
 constexpr int base_tag_chip_gap = 8;     /* 札と件数の間 */
-constexpr int base_tag_count_trail = 4;  /* 件数から行の右端まで */
+constexpr int base_tag_count_trail = 12; /* 件数から行の右端まで（#1342） */
 constexpr int base_command_status_height = 24;
 constexpr int base_command_help_row_height = 14;
 /* 札の右に出す「n/m」の幅と、それを組む領域（数字と `/` だけ・翻訳の対象を増やさない・#69）。 */
@@ -5488,51 +5491,67 @@ static void tag_catalog_line(const struct folio_window *_Nonnull self, char *_No
 static void paint_luggage(const struct folio_window *_Nonnull self, HDC device, RECT box,
                           bool inverted);
 static RECT luggage_text(const struct folio_window *_Nonnull self, RECT box);
-static RECT luggage_box(const struct folio_window *_Nonnull self, HDC device, RECT room,
-                        const char *_Nonnull name);
 
-/* 絞り込みの面の行（#1316）。左の欄と同じ「# 名前」の札（枠だけ）と、右端の件数。 */
-static void draw_filter_chip_row(const struct folio_window *_Nonnull self, HDC device,
-                                 struct ui_part_ink ink, size_t index)
+/* タグの面の行の左の箱（#1342）。行の左 8 から 16 角、行の中心にそろえる。設定の面の印とは別。 */
+static RECT tag_mark_rect(RECT row, UINT dpi)
 {
-    bool selected = tag_row_selected(self, index);
+    int box = scale(base_tag_mark_box, dpi);
+    int left = row.left + scale(base_tag_mark_inset, dpi);
+    int top = (row.top + row.bottom - box) / 2;
+    return (RECT){left, top, left + box, top + box};
+}
+
+/* 選んでいなければ枠だけ。選んだら字の色（current_text）で塗り、その上で読める色の線のチェック。
+ * selected_background は明るい配色で地と見分けにくい（#1342 の絵）。
+ * 小さな四角の印は「一部だけ選択」に見えるのでやめた（#1342）。 */
+static void draw_tag_mark(const struct folio_window *_Nonnull self, HDC device, RECT row,
+                          bool selected)
+{
+    UINT dpi = GetDpiForWindow(self->handle);
+    RECT box = tag_mark_rect(row, dpi);
+    if (!selected)
+    {
+        frame_settings_rect(device, box, self->palette.dialog_border);
+        return;
+    }
+    fill_settings_rect(device, box, self->palette.current_text);
+    RECT mark = box;
+    InflateRect(&mark, -scale(base_tag_mark_pad, dpi), -scale(base_tag_mark_pad, dpi));
+    icon_paint_fill(device, mark, ICON_PAINT_CHECK, folio_palette_ink(self->palette.current_text));
+}
+
+/* 行の字（#1342）。どちらの面も左の欄と同じ「# 名前」を字だけで描く（枠の札・荷札は使わない。
+ * 荷札はノートの上部の、内容の中に置く値だけ）。件数は絞り込みの面だけ、右端から 12 に右揃え。 */
+static void draw_tag_row_text(const struct folio_window *_Nonnull self, HDC device, RECT label,
+                              size_t index)
+{
     UINT dpi = GetDpiForWindow(self->handle);
     enum folio_language language = folio_state_language(self->state);
-    char count[ui_text_unit_limit];
-    struct ui_text_request counted = {.id = UI_TEXT_TAG_ROW_COUNT,
-                                      .language = language,
-                                      .n = tag_candidates_usage(self->tag_candidates, index)};
-    if (ui_text_format(&counted, count, sizeof count) != UI_TEXT_FORMAT_READY)
-        count[0] = '\0';
-    int count_width = measure_utf8(device, count);
-    RECT label = ink.label;
-    label.right -= scale(base_tag_count_trail, dpi);
-    int count_left = label.right - count_width;
-    RECT number = {count_left > label.left ? count_left : label.left, label.top, label.right,
-                   label.bottom};
-    SetTextColor(device, selected ? ink.text : self->palette.dialog_secondary);
-    draw_units(device, count, number, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
+    RECT name = label;
+    if (self->command_surface == COMMAND_SURFACE_TAG_FILTER)
+    {
+        char count[ui_text_unit_limit];
+        struct ui_text_request counted = {.id = UI_TEXT_TAG_ROW_COUNT,
+                                          .language = language,
+                                          .n = tag_candidates_usage(self->tag_candidates, index)};
+        if (ui_text_format(&counted, count, sizeof count) != UI_TEXT_FORMAT_READY)
+            count[0] = '\0';
+        int right = label.right - scale(base_tag_count_trail, dpi);
+        int left = right - measure_utf8(device, count);
+        RECT number = {left > label.left ? left : label.left, label.top, right, label.bottom};
+        SetTextColor(device, self->palette.dialog_secondary);
+        draw_units(device, count, number, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
+        name.right = number.left - scale(base_tag_chip_gap, dpi);
+    }
     char text[draw_unit_limit];
     struct ui_text_request labeled = {
         .id = UI_TEXT_FILTER_TAG_LABEL,
         .language = language,
         .name = note_tag_bytes(tag_candidates_tag(self->tag_candidates, index))};
     if (ui_text_format(&labeled, text, sizeof text) != UI_TEXT_FORMAT_READY)
-        text[0] = '\0';
-    int padding = scale(ui_part_chip_padding, dpi);
-    int height = scale(base_tag_chip_height, dpi);
-    int room = number.left - scale(base_tag_chip_gap, dpi) - label.left;
-    int width = measure_utf8(device, text) + 2 * padding;
-    if (width > room)
-        width = room;
-    if (width <= 2 * padding)
         return;
-    int top = (label.top + label.bottom - height) / 2;
-    RECT chip = {label.left, top, label.left + width, top + height};
-    frame_settings_rect(device, chip, selected ? ink.text : self->palette.dialog_border);
-    SetTextColor(device, ink.text);
-    draw_utf8(device, text,
-              (RECT){chip.left + padding, chip.top, chip.right - padding, chip.bottom});
+    SetTextColor(device, self->palette.current_text);
+    draw_utf8(device, text, name);
 }
 
 static void draw_tag_row(const struct folio_window *_Nonnull self, HDC device, RECT row,
@@ -5540,31 +5559,27 @@ static void draw_tag_row(const struct folio_window *_Nonnull self, HDC device, R
 {
     bool focused = GetFocus() == self->command_layer && self->tag_focus == TAG_SURFACE_ROWS &&
                    index == self->command_selection;
+    bool selected = tag_row_selected(self, index);
+    /* 編集・絞り込みの面の行は、選ばれた状態を箱と行の薄い地で示す（選択群の塗りと棒は使わない）。
+     */
+    bool listed = !management_surface(self);
+    UINT dpi = GetDpiForWindow(self->handle);
+    if (listed && selected)
+        fill_settings_rect(device, row, self->palette.dialog_control);
     struct ui_part_paint part = {.bounds = row,
                                  .style = UI_PART_STYLE_CHOICE,
-                                 .dpi = GetDpiForWindow(self->handle),
+                                 .dpi = dpi,
                                  .labeled = true,
                                  .focused =
                                      focused && (self->focus_cues || self->focus_cues_always),
-                                 .selected = tag_row_selected(self, index)};
+                                 .selected = selected && !listed};
     struct ui_part_ink ink = ui_part_draw(device, &self->palette, &part);
-    if (!management_surface(self))
+    if (listed)
     {
-        draw_settings_mark(self, device, row, part.selected);
-        ink.label.left += scale(28, part.dpi);
-        /* 形で見分ける（#1316）: 編集の面はノートの上部と同じ荷札、絞り込みの面は # の札と件数。 */
-        if (self->command_surface == COMMAND_SURFACE_TAG_FILTER)
-        {
-            draw_filter_chip_row(self, device, ink, index);
-            return;
-        }
-        const char *name = note_tag_bytes(tag_candidates_tag(self->tag_candidates, index));
-        RECT box = luggage_box(self, device, ink.label, name);
-        if (!IsRectEmpty(&box))
-        {
-            paint_luggage(self, device, box, part.selected);
-            draw_utf8(device, name, luggage_text(self, box));
-        }
+        draw_tag_mark(self, device, row, selected);
+        ink.label.left =
+            row.left + scale(base_tag_mark_inset + base_tag_mark_box + base_tag_mark_gap, dpi);
+        draw_tag_row_text(self, device, ink.label, index);
         return;
     }
     char text[draw_unit_limit];
@@ -6815,21 +6830,6 @@ static RECT luggage_text(const struct folio_window *_Nonnull self, RECT box)
     UINT dpi = GetDpiForWindow(self->handle);
     return (RECT){box.left + scale(base_tag_label_lead, dpi), box.top,
                   box.right - scale(base_tag_label_trail, dpi) / 2, box.bottom};
-}
-
-/* 編集の面の行の荷札の箱（#1316）。ノートの上部と同じ高さで、行の字の矩形の上下の中央。 */
-static RECT luggage_box(const struct folio_window *_Nonnull self, HDC device, RECT room,
-                        const char *_Nonnull name)
-{
-    UINT dpi = GetDpiForWindow(self->handle);
-    int width = scale(base_tag_label_lead + base_tag_label_trail, dpi) + measure_utf8(device, name);
-    if (width > room.right - room.left)
-        width = room.right - room.left;
-    if (width <= scale(base_tag_label_lead + base_tag_label_trail, dpi))
-        return (RECT){0}; /* 尖りと穴と余白の分より狭いと、形が折り返し、字が入らない */
-    int height = scale(base_tag_label_height, dpi);
-    int top = (room.top + room.bottom - height) / 2;
-    return (RECT){room.left, top, room.left + width, top + height};
 }
 
 /* 荷札の形を描き、字の色を選ぶ（字は呼ぶ側が luggage_text へ描く）。inverted は、選ばれた行
