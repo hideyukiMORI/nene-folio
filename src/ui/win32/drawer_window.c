@@ -2017,6 +2017,10 @@ static void release_row(struct drawer_window *_Nonnull self)
     }
     if (moved)
     {
+        /* 絞り込み中に動かして離したら、無反応にせず理由を下の帯に出す（#1317）。 */
+        if (folio_state_filtering(self->state))
+            SendMessageW(GetParent(self->handle), folio_message_report_outcome,
+                         (WPARAM)FOLIO_STATE_FILTERED, 0);
         return;
     }
     act_on_row(self, row);
