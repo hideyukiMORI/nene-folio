@@ -29,7 +29,11 @@ enum icon_paint_kind : unsigned char
     ICON_PAINT_CHECK, /* コピー済みを示すチェック */
     /* ノートの上部を畳む・戻す釦の山形（#1264）。MENU の山形と同じ太さで、箱の上下の中央。 */
     ICON_PAINT_CHEVRON_UP,
-    ICON_PAINT_CHEVRON_DOWN
+    ICON_PAINT_CHEVRON_DOWN,
+    /* 2つのタグの面の題の印（#1316）。荷札（このノートのタグ。穴は抜く）と # （タグで絞り込み）。
+     */
+    ICON_PAINT_TAG_LABEL,
+    ICON_PAINT_TAG_HASH
 };
 
 #endif

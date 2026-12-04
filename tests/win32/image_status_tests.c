@@ -11532,10 +11532,63 @@ static void surface_foot_fits(struct folio_window *_Nonnull window, RECT foot, R
     require(gap == 0, "the foot's lines stay inside the height measured for them");
 }
 
+static bool ascii_only(const wchar_t *_Nonnull text)
+{
+    for (const wchar_t *unit = text; *unit != L'\0'; ++unit)
+        if (*unit >= 0x80)
+            return false;
+    return true;
+}
+
+/* The inked columns of text drawn by DrawTextW in a face, as the surface draws it (the same
+ * font linking for glyphs the face lacks). Advance widths include the side bearings and differ by
+ * machine where a glyph falls back (an emoji measured 47 against 48 at 96 DPI on the CI runner);
+ * ink widths match what the surface draws to the pixel. */
+static int text_ink_width(HWND root, const wchar_t *_Nonnull text, struct header_font font)
+{
+    int dpi = (int)GetDpiForWindow(root);
+    int width = header_text_width(root, text, font) + MulDiv(40, dpi, 96) + (int)wcslen(text);
+    int height = MulDiv(40, dpi, 96);
+    HDC source = GetDC(root), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, width, height);
+    HGDIOBJ old_bitmap = SelectObject(dc, bitmap);
+    require(PatBlt(dc, 0, 0, width, height, WHITENESS), "clear the ink measure");
+    HFONT handle = CreateFontW(-MulDiv(font.size, dpi, 96), 0, 0, 0, font.weight, FALSE, FALSE,
+                               FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, font.face);
+    HGDIOBJ old_font = SelectObject(dc, handle);
+    SetBkMode(dc, TRANSPARENT);
+    /* The product tracks ASCII-only text by 1 DIP and draws text with any other unit untracked,
+     * as font linking needs (ADR 0018, #260). */
+    SetTextCharacterExtra(dc, ascii_only(text) ? MulDiv(1, dpi, 96) : 0);
+    RECT box = {MulDiv(10, dpi, 96), 0, width, height};
+    DrawTextW(dc, text, -1, &box, DT_SINGLELINE | DT_NOPREFIX);
+    int first = width, last = -1;
+    for (int x = 0; x < width; ++x)
+    {
+        if (line_ink(dc, (RECT){x, 0, x + 1, height}, RGB(255, 255, 255)) != 0)
+        {
+            first = x < first ? x : first;
+            last = x;
+        }
+    }
+    SelectObject(dc, old_font);
+    DeleteObject(handle);
+    SelectObject(dc, old_bitmap);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(root, source);
+    require(first > 0 && last >= first && last < width - 1,
+            "the ink measure has text and room around it");
+    return last - first + 1;
+}
+
 /* A row of a surface says its words in the language's face. The row is read from the surface's
- * own window; nothing but the row's text is drawn right of its mark, so the ink from the first
- * inked column to the last is the text. The text must hold a non-ASCII character (such a line
- * is drawn without tracking, as it is measured here) and the window must be in Japanese. */
+ * own window. Since #1316 the filter row draws its name in a framed "# name" chip 28 DIP in, and
+ * the count at the row's right end: the band starts inside the chip's left edge, stays inside its
+ * top and bottom edges, and ends before its right edge, so the inked columns are the text. The
+ * surface draws without tracking, as the text is measured here, and the window must be in
+ * Japanese. */
 static void surface_row_word_font(struct folio_window *_Nonnull window, struct accessible_view row,
                                   const wchar_t *_Nonnull text)
 {
@@ -11547,8 +11600,8 @@ static void surface_row_word_font(struct folio_window *_Nonnull window, struct a
     wchar_t mono[LF_FACESIZE];
     int mono_size = ui_face_mono(mono, 11);
     struct header_font words = {face, 11, FW_NORMAL}, values = {mono, mono_size, FW_NORMAL};
-    int expected = header_text_width(root, text, words);
-    int monospace = header_text_width(root, text, values);
+    int expected = text_ink_width(root, text, words);
+    int monospace = text_ink_width(root, text, values);
     MapWindowPoints(nullptr, layer, (POINT *)&row.bounds, 2);
     RECT client;
     GetClientRect(layer, &client);
@@ -11556,10 +11609,13 @@ static void surface_row_word_font(struct folio_window *_Nonnull window, struct a
     HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
     HGDIOBJ old = SelectObject(dc, bitmap);
     require(PrintWindow(layer, dc, PW_CLIENTONLY), "render the surface's own window");
-    int inset = MulDiv(6, dpi, 96);
-    /* The mark's box ends 28 DIP in, where the text starts. */
-    RECT band = {row.bounds.left + MulDiv(28, dpi, 96), row.bounds.top + inset,
-                 row.bounds.right - inset, row.bounds.bottom - inset};
+    /* The mark's box ends 28 DIP in, where the chip starts; its text starts 7 DIP further, and
+     * the chip's frame is 7 DIP past the text. The band ends 4 DIP past the expected ink, so
+     * text in the wider face runs into the band's end and is measured too wide. */
+    int chip = row.bounds.left + MulDiv(28, dpi, 96);
+    int middle = (row.bounds.top + row.bounds.bottom) / 2;
+    RECT band = {chip + 2, middle - MulDiv(7, dpi, 96), chip + MulDiv(7 + 4, dpi, 96) + expected,
+                 middle + MulDiv(7, dpi, 96)};
     COLORREF ground = GetPixel(dc, band.right - 1, band.top);
     int first = band.right, last = band.left;
     for (int x = band.left; x < band.right; ++x)
@@ -11576,10 +11632,10 @@ static void surface_row_word_font(struct folio_window *_Nonnull window, struct a
     ReleaseDC(layer, source);
     int drawn = last >= first ? last - first + 1 : 0;
     printf("surface-row-face drawn=%d expected=%d monospace=%d\n", drawn, expected, monospace);
-    /* Three DIP: the side bearings of the first and last glyph, and the dash's. The two faces
-     * must differ by at least twice that for the check to tell them apart (measured: 96 against
-     * 103 at 96 DPI, 125 against 140 at 120). */
-    int slack = MulDiv(3, dpi, 96);
+    /* Ink against ink: one DIP and a pixel for the rasterizer's rounding. The two faces must
+     * differ by at least twice that for the check to tell them apart (measured for "# green":
+     * 35 against 42 at 96 DPI, 47 against 55 at 120). */
+    int slack = MulDiv(1, dpi, 96) + 1;
     require(monospace - expected >= 2 * slack || expected - monospace >= 2 * slack,
             "the row's text tells the two faces apart");
     require(drawn >= expected - slack && drawn <= expected + slack,
@@ -11759,6 +11815,56 @@ static struct accessible_view tags_view(struct folio_window *_Nonnull window,
     require(folio_window_accessible_read(window, &item, &view) == S_OK && !view.offscreen,
             "tag control has visible public bounds");
     return view;
+}
+
+/* #1316: the two tag surfaces say what they act on, and their rows read their own state. The
+ * edit surface names the note and drops the saved count; the filter surface names the note list. */
+struct tag_surface_words
+{
+    enum accessible_kind entry;
+    const wchar_t *_Nonnull heading;
+    const wchar_t *_Nonnull on;
+    const wchar_t *_Nonnull off;
+};
+
+static void tags_surface_reads(struct folio_window *_Nonnull window,
+                               struct native_fixture *_Nonnull fixture,
+                               struct tag_surface_words words)
+{
+    tags_open(window, words.entry);
+    tags_settle(window, fixture->state);
+    struct accessible_view surface = tags_view(window, ACCESSIBLE_SURFACE, 0);
+    size_t length = wcslen(words.heading);
+    if (wcsncmp(surface.name, words.heading, length) != 0 || wcslen(surface.name) < length)
+        fwprintf(stderr, L"tag surface name=[%ls]\n", surface.name);
+    require(wcsncmp(surface.name, words.heading, length) == 0,
+            "the tag surface's name says what it acts on");
+    bool edit = words.entry == ACCESSIBLE_TAG_EDIT;
+    require(!edit || wcslen(surface.name) > length, "the edit surface's name carries the note");
+    for (size_t slot = 0; slot < 2; ++slot)
+    {
+        struct accessible_view row = tags_view(window, ACCESSIBLE_SURFACE_TOGGLE, slot);
+        require(wcscmp(row.status, row.selected ? words.on : words.off) == 0,
+                "a tag row reads its own state in the surface's words");
+        require((wcsstr(row.name, L" — ") == nullptr) == edit,
+                "only the filter surface reads the saved count with the name");
+    }
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    SetFocus(input);
+    favorite_key(window, VK_ESCAPE);
+    require(!IsWindowVisible(input), "Escape closes the tag surface");
+}
+
+static void tags_surfaces_told_apart(struct folio_window *_Nonnull window,
+                                     struct native_fixture *_Nonnull fixture)
+{
+    tags_surface_reads(window, fixture,
+                       (struct tag_surface_words){ACCESSIBLE_TAG_EDIT, L"このノートのタグ — ",
+                                                  L"付いている", L"付いていない"});
+    tags_surface_reads(window, fixture,
+                       (struct tag_surface_words){ACCESSIBLE_TAG_FILTER,
+                                                  L"タグで絞り込み — ノートの一覧", L"絞り込み中",
+                                                  L"絞り込んでいない"});
 }
 
 static void tags_keyboard(struct folio_window *_Nonnull window,
@@ -12408,10 +12514,11 @@ static void tags_filter_roundtrip(struct folio_window *_Nonnull window,
             "OR can be chosen before selecting any tag");
     surface_button(window, ACCESSIBLE_SURFACE_TAG_ALL);
     /* #1258: the surface's rows say their words in the language's face. */
-    struct accessible_item first = tags_row(window, L"red");
+    struct accessible_item first = tags_row(window, L"green");
     struct accessible_view row = {0};
-    require(folio_window_accessible_read(window, &first, &row) == S_OK, "read the red tag's row");
-    surface_row_word_font(window, row, (const wchar_t *)row.name);
+    require(folio_window_accessible_read(window, &first, &row) == S_OK, "read the green tag's row");
+    /* No CJK or emoji: the monospace face lacks them, so they fall back to the same glyphs. */
+    surface_row_word_font(window, row, L"# green");
     tags_filter_counts(window, L"選択中 0 個 ・ 該当 3 件");
     tags_toggle(window, L"red");
     tags_settle(window, fixture->state);
@@ -12900,6 +13007,7 @@ static void run_tags_case(struct native_fixture *_Nonnull fixture)
     note_tag_elements(window, fixture);
     tags_edit_roundtrip(window, fixture);
     tags_view_save(window, fixture);
+    tags_surfaces_told_apart(window, fixture);
     tags_keyboard(window, fixture);
     tags_filter_roundtrip(window, fixture);
     search_scope_row(window, fixture);
