@@ -13,6 +13,7 @@ struct text_wrap
     RECT bounds;
     int tracking;
     bool paint;
+    bool centered; /* 各行を矩形の中央に置く（#1339） */
     int *_Nullable maximum_line_height;
 };
 

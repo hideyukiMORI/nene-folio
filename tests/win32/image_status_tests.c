@@ -12551,6 +12551,44 @@ static void tags_filter_minimum(struct native_fixture *_Nonnull fixture)
     folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_BOTH);
 }
 
+/* #1339: the label of a choice in the S group sits in the middle of its cell, as the other choice
+ * groups' labels do. Measured on the surface's own window, between the cell's edges, inside the
+ * one-pixel rules and above the selected bar. The choice measured is the one not chosen. */
+static void surface_choice_centered(struct folio_window *_Nonnull window,
+                                    enum accessible_surface_button slot)
+{
+    struct accessible_view cell = tags_view(window, ACCESSIBLE_SURFACE_BUTTON, slot);
+    HWND layer = folio_window_accessible_window(window, ACCESSIBLE_SURFACE);
+    MapWindowPoints(nullptr, layer, (POINT *)&cell.bounds, 2);
+    int dpi = (int)GetDpiForWindow(layer), rule = MulDiv(2, dpi, 96) + 1;
+    RECT inside = {cell.bounds.left + rule, cell.bounds.top + rule, cell.bounds.right - rule,
+                   cell.bounds.bottom - MulDiv(4, dpi, 96)};
+    RECT client;
+    GetClientRect(layer, &client);
+    HDC source = GetDC(layer), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    require(PrintWindow(layer, dc, PW_CLIENTONLY), "render the surface's own window for a choice");
+    COLORREF ground = GetPixel(dc, inside.left, inside.top);
+    int first = -1, last = -1;
+    for (int x = inside.left; x < inside.right; ++x)
+        if (line_ink(dc, (RECT){x, inside.top, x + 1, inside.bottom}, ground) != 0)
+        {
+            first = first < 0 ? x : first;
+            last = x;
+        }
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(layer, source);
+    int left = first - (int)cell.bounds.left, right = (int)cell.bounds.right - 1 - last;
+    printf("surface-choice slot=%d cell=%ld..%ld ink=%d..%d left=%d right=%d\n", (int)slot,
+           cell.bounds.left, cell.bounds.right, first, last, left, right);
+    require(first >= 0, "the choice has a label to measure");
+    require(abs(left - right) <= MulDiv(2, dpi, 96) + 1,
+            "the choice's label sits in the middle of its cell");
+}
+
 static void tags_filter_roundtrip(struct folio_window *_Nonnull window,
                                   struct native_fixture *_Nonnull fixture)
 {
@@ -12562,6 +12600,7 @@ static void tags_filter_roundtrip(struct folio_window *_Nonnull window,
     require(folio_state_tag_match_mode(fixture->state) == TAG_MATCH_ANY,
             "OR can be chosen before selecting any tag");
     surface_button(window, ACCESSIBLE_SURFACE_TAG_ALL);
+    surface_choice_centered(window, ACCESSIBLE_SURFACE_TAG_ANY);
     /* #1258: the surface's rows say their words in the language's face. */
     struct accessible_item first = tags_row(window, L"green");
     struct accessible_view row = {0};
