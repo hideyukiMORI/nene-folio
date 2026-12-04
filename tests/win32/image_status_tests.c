@@ -11807,14 +11807,33 @@ static void tags_view_save(struct folio_window *_Nonnull window,
     tags_expect_saved(fixture, tags_saved);
 }
 
+/* #1333: a control without visible bounds failed once and never again (body_discovery_96,
+ * 2026-12-04). Say which one, and how the window looked, before the check stops the run. */
+static void tags_view_report(struct folio_window *_Nonnull window, struct accessible_item item,
+                             HRESULT read, struct accessible_view view)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    RECT frame = {0};
+    (void)GetWindowRect(root, &frame);
+    printf("tags-view kind=%d slot=%zu revision=%llu hr=0x%08lx offscreen=%d "
+           "bounds=%ld,%ld,%ld,%ld window=%ld,%ld,%ld,%ld iconic=%d visible=%d foreground=%d\n",
+           (int)item.kind, item.slot, (unsigned long long)item.revision, (unsigned long)read,
+           view.offscreen, view.bounds.left, view.bounds.top, view.bounds.right, view.bounds.bottom,
+           frame.left, frame.top, frame.right, frame.bottom, IsIconic(root), IsWindowVisible(root),
+           GetForegroundWindow() == root);
+    fflush(stdout);
+}
+
 static struct accessible_view tags_view(struct folio_window *_Nonnull window,
                                         enum accessible_kind kind, size_t slot)
 {
     struct accessible_item item = {
         .kind = kind, .slot = slot, .revision = folio_window_accessible_surface_revision(window)};
     struct accessible_view view = {0};
-    require(folio_window_accessible_read(window, &item, &view) == S_OK && !view.offscreen,
-            "tag control has visible public bounds");
+    HRESULT read = folio_window_accessible_read(window, &item, &view);
+    if (read != S_OK || view.offscreen)
+        tags_view_report(window, item, read, view);
+    require(read == S_OK && !view.offscreen, "tag control has visible public bounds");
     return view;
 }
 
