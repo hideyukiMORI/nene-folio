@@ -12769,6 +12769,38 @@ static void surface_button_help_is(struct folio_window *_Nonnull window,
             "a tag filter button's help explains what it does");
 }
 
+/* #1352: a chosen tag outside the search term stays first in the list, before the matches. */
+static void tags_row_at(struct folio_window *_Nonnull window, size_t slot,
+                        const wchar_t *_Nonnull name)
+{
+    struct accessible_item item = {.kind = ACCESSIBLE_SURFACE_TOGGLE,
+                                   .slot = slot,
+                                   .revision = folio_window_accessible_surface_revision(window)};
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &item, &view) == S_OK &&
+                wcsncmp(view.name, name, wcslen(name)) == 0,
+            "the checklist row at the slot carries the tag");
+}
+
+static void tags_filter_pinned(struct folio_window *_Nonnull window,
+                               struct native_fixture *_Nonnull fixture)
+{
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    require(input != nullptr && SetWindowTextW(input, L"BLU"), "search the tags for blue");
+    pump(window);
+    tags_settle(window, fixture->state);
+    /* red, then green: the order they were chosen in. blue is the one match. */
+    tags_row_at(window, 0, L"red");
+    tags_row_at(window, 1, L"green");
+    tags_row_at(window, 2, L"blue");
+    if (tags_visual_case)
+        tags_capture(folio_window_accessible_window(window, ACCESSIBLE_WINDOW),
+                     "tags-filter-pinned.bmp");
+    require(SetWindowTextW(input, L""), "clear the tag search");
+    pump(window);
+    tags_settle(window, fixture->state);
+}
+
 static void tags_filter_roundtrip(struct folio_window *_Nonnull window,
                                   struct native_fixture *_Nonnull fixture)
 {
@@ -12813,6 +12845,7 @@ static void tags_filter_roundtrip(struct folio_window *_Nonnull window,
     require(folio_state_index_filter_count(fixture->state) == 2,
             "ANY tags match either saved source");
     tags_filter_counts(window, L"選択中 2 個 ・ 該当 2 件");
+    tags_filter_pinned(window, fixture);
     surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
     tags_filter_scoped(window, fixture);
     tags_open(window, ACCESSIBLE_TAG_FILTER);
