@@ -733,6 +733,10 @@ constexpr int base_tag_mark_gap = 8;     /* 箱から「# 名前」まで */
 constexpr int base_tag_mark_pad = 2;     /* 箱からチェックまで */
 constexpr int base_tag_chip_gap = 8;     /* 札と件数の間 */
 constexpr int base_tag_count_trail = 12; /* 件数から行の右端まで（#1342） */
+/* 入力欄の直下の誤り（#1347）: 入力欄の外の警告の枠（2）の下に間 4、警告の印 16、印と字の間 8。 */
+constexpr int base_tag_error_gap = 6;
+constexpr int base_tag_error_mark = 16;
+constexpr int base_tag_error_text = 24;
 constexpr int base_command_status_height = 24;
 constexpr int base_command_help_row_height = 14;
 /* 札の右に出す「n/m」の幅と、それを組む領域（数字と `/` だけ・翻訳の対象を増やさない・#69）。 */
@@ -2194,9 +2198,32 @@ static RECT tag_footer_rect(const struct folio_window *_Nonnull self)
     return bounds;
 }
 
-/* 読み上げの状態の行の矩形。絞り込みの面は、案内・知らせから、いちばん下の件数の行まで。 */
+/* 「このノートのタグ」の面で、入力した名前の誤り（#1347）。下の段ではなく、入力欄の直下に
+ * 出す（専門家の推し A を hide が選んだ）。 */
+static bool tag_field_error(const struct folio_window *_Nonnull self)
+{
+    return self->command_surface == COMMAND_SURFACE_TAG_EDIT &&
+           (self->command_failure == FOLIO_STATE_TAG_INVALID ||
+            self->command_failure == FOLIO_STATE_TAG_LIMIT);
+}
+
+/* 入力欄の直下の誤りの段。誤りが無ければ、高さ 0 で入力欄の下端に置く。 */
+static RECT tag_field_error_rect(const struct folio_window *_Nonnull self)
+{
+    RECT bounds = theme_input_rect(self);
+    int height = tag_field_error(self) ? self->settings_metrics.tag_error_height : 0;
+    bounds.top =
+        bounds.bottom + (height > 0 ? scale(base_tag_error_gap, GetDpiForWindow(self->handle)) : 0);
+    bounds.bottom += height;
+    return bounds;
+}
+
+/* 読み上げの状態の行の矩形。絞り込みの面は、案内・知らせから、いちばん下の件数の行まで。
+ * 入力の誤りがあるときは、その誤りを描いた段（名前も誤りの文・#1347）。 */
 static RECT tag_status_rect(const struct folio_window *_Nonnull self)
 {
+    if (tag_field_error(self))
+        return tag_field_error_rect(self);
     RECT bounds = tag_footer_rect(self);
     if (tag_filter_surface(self))
     {
@@ -2219,7 +2246,7 @@ static RECT tag_rows_rect(const struct folio_window *_Nonnull self)
 {
     RECT bounds = theme_input_rect(self);
     UINT dpi = GetDpiForWindow(self->handle);
-    bounds.top = bounds.bottom + scale(8, dpi);
+    bounds.top = tag_field_error_rect(self).bottom + scale(8, dpi);
     int bottom = tag_foot_top(self) - scale(8, dpi);
     int height = bottom > bounds.top ? bottom - bounds.top : 0;
     int row = scale(base_command_row_height, dpi);
@@ -5885,8 +5912,50 @@ static void tag_footer_notice(const struct folio_window *_Nonnull self, char *_N
 {
     if (management_surface(self))
         management_notice(self, out, capacity);
-    if (!management_surface(self))
+    if (!management_surface(self) && !tag_field_error(self))
         tag_notice_text(self, out, capacity);
+    /* 入力の誤りは入力欄の直下に描く。下の段は、目録の知らせだけ（#1347）。 */
+    if (tag_field_error(self))
+        tag_catalog_line(self, out, capacity);
+}
+
+/* 入力欄の直下の誤りの段の高さ（上の間 4 を含む）。字は印の右から測る（#1347）。 */
+static int tag_error_height(const struct folio_window *_Nonnull self, HDC device, RECT bounds)
+{
+    if (!tag_field_error(self))
+        return 0;
+    UINT dpi = GetDpiForWindow(self->handle);
+    bounds.left += scale(base_tag_error_text, dpi);
+    int text = wrapped_text(
+        device, folio_state_failure_line(self->command_failure, folio_state_language(self->state)),
+        bounds, false);
+    int mark = scale(base_tag_error_mark, dpi);
+    return scale(base_tag_error_gap, dpi) + (text > mark ? text : mark);
+}
+
+/* 入力の誤りの見せ方（#1347・専門家の推し A）: 入力欄の外側に、未保存の合図の色の枠
+ * （どのテーマでも地に 3:1
+ * 以上。焦点の輪は入力欄の縁のまま見える。内側は編集欄が覆う）。直下に、失敗の箱と
+ * 同じ警告の印と、本文の色の字（説明の灰色にしない）。色だけに頼らず、印と場所でも示す。 */
+static void draw_tag_field_error(const struct folio_window *_Nonnull self, HDC device, RECT input)
+{
+    if (!tag_field_error(self))
+        return;
+    UINT dpi = GetDpiForWindow(self->handle);
+    for (int ring = 0; ring < ui_part_focus_width(dpi); ++ring)
+    {
+        InflateRect(&input, 1, 1);
+        frame_settings_rect(device, input, self->palette.unsaved_fill);
+    }
+    RECT band = tag_field_error_rect(self);
+    int mark = scale(base_tag_error_mark, dpi);
+    icon_paint_fill(device, (RECT){band.left, band.top, band.left + mark, band.top + mark},
+                    ICON_PAINT_WARNING, self->palette.current_text);
+    band.left += scale(base_tag_error_text, dpi);
+    SetTextColor(device, self->palette.current_text);
+    (void)wrapped_text(
+        device, folio_state_failure_line(self->command_failure, folio_state_language(self->state)),
+        band, true);
 }
 
 /* 絞り込みの面のいちばん下の行: 左に件数（行の中で上下の中央）、右に「閉じる」（#1283）。 */
@@ -6045,6 +6114,7 @@ static void draw_tag_dialog(const struct folio_window *_Nonnull self, HDC device
     draw_utf8(device, ui_text_line(tag_input_label(self), folio_state_language(self->state)),
               label);
     draw_input_field(self, device, self->command_input, input);
+    draw_tag_field_error(self, device, input);
     if (!management_surface(self) || self->tag_management_view != TAG_MANAGEMENT_NAME)
         draw_tag_rows(self, device);
     draw_management_detail(self, device, input);
@@ -8261,6 +8331,7 @@ static bool prepare_tag_metrics(struct folio_window *_Nonnull self)
     SetTextCharacterExtra(device, scale(base_tracking, dpi));
     RECT bounds = surface_frame_rect(self, UI_PART_SURFACE_CONTENT);
     self->settings_metrics.tag_button_height = tag_buttons_height(self, device, bounds);
+    self->settings_metrics.tag_error_height = tag_error_height(self, device, bounds);
     char text[draw_unit_limit];
     tag_footer_notice(self, text, sizeof text);
     int notice = text[0] == '\0' ? 0 : wrapped_text(device, text, bounds, false);
@@ -8281,8 +8352,9 @@ static bool prepare_tag_metrics(struct folio_window *_Nonnull self)
         self->settings_metrics.tag_bottom_height = bottom;
         fixed = self->settings_metrics.tag_button_height + notice + bottom + scale(16, dpi);
     }
-    int available =
-        bounds.bottom - theme_input_rect(self).bottom - scale(base_command_row_height + 16, dpi);
+    int available = bounds.bottom - theme_input_rect(self).bottom -
+                    self->settings_metrics.tag_error_height -
+                    scale(base_command_row_height + 16, dpi);
     fixed -= tag_notice_saving(self, device, available < fixed, notice);
     self->settings_metrics.tag_hint_visible = available >= fixed + guidance;
     self->settings_metrics.tags_footer =

@@ -22,6 +22,7 @@ struct command_surface_metrics
     int tags_footer;
     int tag_button_height;
     int tag_bottom_height; /* 絞り込みの面のいちばん下の行（件数と「閉じる」。#1283） */
+    int tag_error_height;  /* 入力欄の直下の誤りの段。上の間 4 を含む。無ければ 0（#1347） */
     int settings_band;     /* 設定の面のいちばん下の帯（左に知らせ、右に「閉じる」。#1283） */
     bool tag_hint_visible;
     /* 行が1つも入らないとき、知らせを1行に切る（… で。読み上げには全文。#1323） */

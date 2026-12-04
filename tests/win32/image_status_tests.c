@@ -11959,6 +11959,28 @@ static void tags_regions(struct folio_window *_Nonnull window,
     require(list.checklist && !list.selection_required, "tag list exposes independent toggles");
 }
 
+/* #1347: an input error is shown right under the field (a gap of 4 under the drawn box, which is\n
+ * * a little outside the edit control UIA reports), above a usable tag row, not in the footer with
+ * the guidance. Its status element is the band the error is drawn in. */
+static void tags_field_error_placed(struct folio_window *_Nonnull window,
+                                    const struct accessible_view *_Nonnull error_band)
+{
+    struct accessible_view input = tags_view(window, ACCESSIBLE_COMMAND_INPUT, 0);
+    struct accessible_view list = tags_view(window, ACCESSIBLE_SURFACE_LIST, 0);
+    struct accessible_view button =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_TAG_APPLY);
+    int dpi = (int)GetDpiForWindow(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    printf("tag-field-error input=%ld error=%ld-%ld list=%ld-%ld\n", input.bounds.bottom,
+           error_band->bounds.top, error_band->bounds.bottom, list.bounds.top, list.bounds.bottom);
+    require(error_band->bounds.top >= input.bounds.bottom &&
+                error_band->bounds.top <= input.bounds.bottom + MulDiv(16, dpi, 96) &&
+                error_band->bounds.bottom > error_band->bounds.top &&
+                error_band->bounds.bottom <= list.bounds.top,
+            "an input error sits right under the field and above the tag rows");
+    require(list.bounds.bottom > list.bounds.top && list.bounds.bottom <= button.bounds.top,
+            "a usable tag row and the action buttons remain under an input error");
+}
+
 static void tags_geometry(struct folio_window *_Nonnull window, size_t index)
 {
     struct accessible_view footer = tags_footer_before(window);
@@ -11966,11 +11988,7 @@ static void tags_geometry(struct folio_window *_Nonnull window, size_t index)
     surface_button(window, ACCESSIBLE_SURFACE_TAG_ADD);
     struct accessible_view failure_text = tags_view(window, ACCESSIBLE_SURFACE_STATUS, 0);
     require(failure_text.name[0] != 0, "empty tag input has an accessible failure reason");
-    tags_regions(window, &failure_text);
-    if (tags_metrics_case)
-        require(failure_text.bounds.bottom - failure_text.bounds.top >
-                    footer.bounds.bottom - footer.bounds.top,
-                "an input error allocates new footer height when no catalog notice existed");
+    tags_field_error_placed(window, &failure_text);
     struct accessible_view list = tags_view(window, ACCESSIBLE_SURFACE_LIST, 0);
     struct accessible_view button =
         tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_TAG_APPLY);
