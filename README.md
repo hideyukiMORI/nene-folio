@@ -10,6 +10,14 @@ A frameless Markdown notebook for Windows with a category drawer. Plain C (C23),
 > Windows 10 version 2004 or later is required. Notes and settings use `data/` beside the executable
 > by default; Settings can select another location.
 
+The current source is the **1.6.0 release candidate**, adding reloading of notes changed by other
+programs (saving never overwrites an outside change), image drag and drop, ways for other programs
+to open a note, a reworked drawer and note header, and more CommonMark compliance. Search while
+filtering now looks through all notes by default, and the settings file moves to version 8, which
+1.5.0 cannot read.
+See the [1.6.0 changes and update instructions](docs/release/1.6.0.md) (Japanese) and the
+[candidate verification record](docs/quality/2026-12-04-release-1.6.0.md).
+The 1.6.0 candidate has not been tagged, published on GitHub, or submitted to the Store.
 The latest published GitHub release is [1.5.0 Beta](https://github.com/hideyukiMORI/nene-folio/releases/tag/v1.5.0)
 (November 19), adding a Headings column beside the note body, keyboard improvements in the note finder,
 moving a note to another category from the list, definition lists, multi-paragraph footnotes, and
@@ -33,7 +41,7 @@ The maintainer [submitted the 1.5.0 update to the Store](https://github.com/hide
 · [Portable download and checksums](https://github.com/hideyukiMORI/nene-folio/releases)
 · [Supported Markdown and Mermaid syntax](docs/MARKDOWN.md)
 · [Import and export](docs/TRANSFER.md)
-· [Opening notes from other programs](docs/OPEN_REQUESTS.md) (Japanese; on `main`, not in 1.5.0)
+· [Opening notes from other programs](docs/OPEN_REQUESTS.md) (Japanese; from 1.6.0)
 
 ![NeNe Folio 1.3.2 showing categories, a Markdown note and a Mermaid flowchart](docs/images/1.3.2-main-en.png)
 
@@ -41,8 +49,9 @@ v1.3.2 with the English UI, Light theme, and sample notes. [Screenshot provenanc
 
 ## What it does
 
-The [1.5.0 release notes](docs/release/1.5.0.md) describe the current changes, update steps,
-and limitations; the previous changes are in the [1.4.0 notes](docs/release/1.4.0.md). Images, Mermaid diagrams, and image-aware export are covered in the
+The [1.6.0 release notes](docs/release/1.6.0.md) describe the current changes, update steps,
+and limitations; the previous changes are in the [1.5.0 notes](docs/release/1.5.0.md) and the
+[1.4.0 notes](docs/release/1.4.0.md). Images, Mermaid diagrams, and image-aware export are covered in the
 [1.3.0 notes](docs/release/1.3.0.md); earlier changes remain in the [1.2.0 Store notes](docs/release/1.2.0.md)
 and [1.1.0 notes](docs/release/1.1.0.md).
 
