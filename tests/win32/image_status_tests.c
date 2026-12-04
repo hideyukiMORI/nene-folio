@@ -11610,13 +11610,13 @@ static void surface_row_word_font(struct folio_window *_Nonnull window, struct a
     HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
     HGDIOBJ old = SelectObject(dc, bitmap);
     require(PrintWindow(layer, dc, PW_CLIENTONLY), "render the surface's own window");
-    /* The mark's box ends 28 DIP in, where the chip starts; its text starts 7 DIP further, and
-     * the chip's frame is 7 DIP past the text. The band ends 4 DIP past the expected ink, so
-     * text in the wider face runs into the band's end and is measured too wide. */
-    int chip = row.bounds.left + MulDiv(28, dpi, 96);
+    /* #1342: the mark's box ends 24 DIP in and the text starts 8 DIP further, with no frame
+     * around it. The band starts 4 DIP before the text (past the box) and ends 4 DIP past the
+     * expected ink, so text in the wider face runs into the band's end and is measured too wide. */
+    int text_left = row.bounds.left + MulDiv(32, dpi, 96);
     int middle = (row.bounds.top + row.bounds.bottom) / 2;
-    RECT band = {chip + 2, middle - MulDiv(7, dpi, 96), chip + MulDiv(7 + 4, dpi, 96) + expected,
-                 middle + MulDiv(7, dpi, 96)};
+    RECT band = {text_left - MulDiv(4, dpi, 96), middle - MulDiv(7, dpi, 96),
+                 text_left + MulDiv(4, dpi, 96) + expected, middle + MulDiv(7, dpi, 96)};
     COLORREF ground = GetPixel(dc, band.right - 1, band.top);
     int first = band.right, last = band.left;
     for (int x = band.left; x < band.right; ++x)
@@ -12554,6 +12554,80 @@ static void tags_filter_minimum(struct native_fixture *_Nonnull fixture)
 /* #1339: the label of a choice in the S group sits in the middle of its cell, as the other choice
  * groups' labels do. Measured on the surface's own window, between the cell's edges, inside the
  * one-pixel rules and above the selected bar. The choice measured is the one not chosen. */
+/* The first and last columns (or rows) of a rectangle that hold ink; -1 when none do. */
+struct ink_span
+{
+    int first;
+    int last;
+};
+
+static struct ink_span ink_columns(HDC dc, RECT area, COLORREF ground)
+{
+    struct ink_span span = {-1, -1};
+    for (int x = area.left; x < area.right; ++x)
+        if (line_ink(dc, (RECT){x, area.top, x + 1, area.bottom}, ground) != 0)
+            span = (struct ink_span){span.first < 0 ? x : span.first, x};
+    return span;
+}
+
+static struct ink_span ink_lines(HDC dc, RECT area, COLORREF ground)
+{
+    struct ink_span span = {-1, -1};
+    for (int y = area.top; y < area.bottom; ++y)
+        if (line_ink(dc, (RECT){area.left, y, area.right, y + 1}, ground) != 0)
+            span = (struct ink_span){span.first < 0 ? y : span.first, y};
+    return span;
+}
+
+/* #1342: a tag row's box is 16 DIP, 8 DIP in from the row's left, centred on the row, and 8 DIP
+ * of nothing separate it from the row's text. Before, the box was 24 DIP, 4 DIP in, and the
+ * label's frame touched it. Measured on the surface's own window. */
+static void tag_row_mark_spacing(struct folio_window *_Nonnull window, const wchar_t *_Nonnull name)
+{
+    struct accessible_item item = tags_row(window, name);
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &item, &view) == S_OK, "read a tag row");
+    HWND layer = folio_window_accessible_window(window, ACCESSIBLE_SURFACE);
+    MapWindowPoints(nullptr, layer, (POINT *)&view.bounds, 2);
+    RECT row = view.bounds;
+    int dpi = (int)GetDpiForWindow(layer);
+    RECT client;
+    GetClientRect(layer, &client);
+    HDC source = GetDC(layer), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    require(PrintWindow(layer, dc, PW_CLIENTONLY), "render the surface's own window for a row");
+    int middle = (row.top + row.bottom) / 2;
+    COLORREF ground = GetPixel(dc, row.left + MulDiv(4, dpi, 96), middle);
+    int edge = MulDiv(3, dpi, 96); /* past a focus ring on the row's edge */
+    RECT inner = {row.left + edge, row.top + edge, row.left + MulDiv(30, dpi, 96),
+                  row.bottom - edge};
+    struct ink_span across = ink_columns(dc, inner, ground);
+    int first = across.first, last = across.last;
+    struct ink_span down =
+        first >= 0 ? ink_lines(dc, (RECT){first, inner.top, first + 1, inner.bottom}, ground)
+                   : (struct ink_span){-1, -1};
+    int top = down.first, bottom = down.last;
+    size_t gap = line_ink(dc,
+                          (RECT){row.left + MulDiv(24, dpi, 96) + 1, inner.top,
+                                 row.left + MulDiv(32, dpi, 96) - 1, inner.bottom},
+                          ground);
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(layer, source);
+    int box = MulDiv(16, dpi, 96), slack = 1;
+    printf("tag-row-mark row=%ld..%ld box=%d..%d/%d..%d gap-ink=%zu\n", row.left, row.top, first,
+           last, top, bottom, gap);
+    require(first >= 0 && abs(first - ((int)row.left + MulDiv(8, dpi, 96))) <= slack,
+            "the row's box starts 8 DIP in");
+    require(abs(last - first + 1 - box) <= slack && abs(bottom - top + 1 - box) <= slack,
+            "the row's box is 16 DIP square");
+    require(abs((top + bottom + 1) / 2 - middle) <= slack,
+            "the row's box sits on the row's middle");
+    require(gap == 0, "nothing is drawn between the box and the row's text");
+}
+
 static void surface_choice_centered(struct folio_window *_Nonnull window,
                                     enum accessible_surface_button slot)
 {
@@ -12608,8 +12682,10 @@ static void tags_filter_roundtrip(struct folio_window *_Nonnull window,
     /* No CJK or emoji: the monospace face lacks them, so they fall back to the same glyphs. */
     surface_row_word_font(window, row, L"# green");
     tags_filter_counts(window, L"選択中 0 個 ・ 該当 3 件");
+    tag_row_mark_spacing(window, L"green");
     tags_toggle(window, L"red");
     tags_settle(window, fixture->state);
+    tag_row_mark_spacing(window, L"red");
     require(folio_state_index_filter_count(fixture->state) == 1,
             "one tag matches its saved source");
     tags_filter_counts(window, L"選択中 1 個 ・ 該当 1 件");
