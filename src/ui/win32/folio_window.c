@@ -5876,7 +5876,11 @@ static void draw_tag_footer(const struct folio_window *_Nonnull self, HDC device
     if (self->settings_metrics.tag_hint_visible)
         line.top += wrapped_text(device, ui_text_line(hint, language), line, true);
     tag_footer_notice(self, text, sizeof text);
-    (void)wrapped_text(device, text, line, true);
+    if (self->settings_metrics.tag_notice_clamped)
+        /* 1行に切る（#1323）。上に寄せて、折り返すときの1行目と同じ場所に描く。 */
+        (void)draw_units(device, text, line, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    else
+        (void)wrapped_text(device, text, line, true);
     size_t first = tag_button_first(self);
     size_t count = tag_button_count(self);
     for (size_t slot = first; slot < first + count; ++slot)
@@ -8200,6 +8204,18 @@ static int tag_buttons_height(const struct folio_window *_Nonnull self, HDC devi
     return height;
 }
 
+/* 案内を外しても行が1つも入らないときは、知らせを1行に切る（#1323。最小の窓で、知らせが
+ * 折り返すと、絞り込みの面に行が無くなった）。全文は、読み上げの状態の行に残る。返すのは、
+ * 切って空いた高さ。 */
+static int tag_notice_saving(struct folio_window *_Nonnull self, HDC device, bool short_of_room,
+                             int notice)
+{
+    TEXTMETRICW metrics = {0};
+    int line = GetTextMetricsW(device, &metrics) ? metrics.tmHeight : notice;
+    self->settings_metrics.tag_notice_clamped = short_of_room && notice > line;
+    return self->settings_metrics.tag_notice_clamped ? notice - line : 0;
+}
+
 static bool prepare_tag_metrics(struct folio_window *_Nonnull self)
 {
     HDC device = GetDC(self->command_layer);
@@ -8233,6 +8249,7 @@ static bool prepare_tag_metrics(struct folio_window *_Nonnull self)
     }
     int available =
         bounds.bottom - theme_input_rect(self).bottom - scale(base_command_row_height + 16, dpi);
+    fixed -= tag_notice_saving(self, device, available < fixed, notice);
     self->settings_metrics.tag_hint_visible = available >= fixed + guidance;
     self->settings_metrics.tags_footer =
         fixed + (self->settings_metrics.tag_hint_visible ? guidance : 0);

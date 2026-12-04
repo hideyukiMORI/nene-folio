@@ -12502,6 +12502,35 @@ static void search_scope_narrow(struct native_fixture *_Nonnull fixture)
             "back to Japanese after the search scope row");
 }
 
+/* #1323: in the smallest drawer-only window, with the catalog's notice that counts are
+ * incomplete, the filter surface still shows a tag row (the notice is cut to one line). Before
+ * the fix the notice wrapped to two lines and the rows had no room at all. */
+static void tags_filter_minimum(struct native_fixture *_Nonnull fixture)
+{
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "minimum filter window");
+    pump(window);
+    action(window, ACCESSIBLE_LAYOUT_DRAWER);
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    require(SetWindowPos(root, nullptr, 20, 20, 320, 360, SWP_NOZORDER | SWP_NOACTIVATE),
+            "minimum drawer-only window");
+    pump(window);
+    tags_open(window, ACCESSIBLE_TAG_FILTER);
+    tags_settle(window, fixture->state);
+    struct accessible_view status = tags_view(window, ACCESSIBLE_SURFACE_STATUS, 0);
+    require(wcsstr((const wchar_t *)status.name, L"件のタグを取得できません") != nullptr,
+            "the case has the catalog's notice, so the cut is exercised");
+    struct accessible_view list = tags_view(window, ACCESSIBLE_SURFACE_LIST, 0);
+    struct accessible_view row = tags_view(window, ACCESSIBLE_SURFACE_TOGGLE, 0);
+    require(list.bounds.bottom > list.bounds.top && row.bounds.top >= list.bounds.top &&
+                row.bounds.bottom <= list.bounds.bottom,
+            "the smallest filter surface keeps a whole tag row");
+    folio_window_destroy(window);
+    folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_BOTH);
+}
+
 static void tags_filter_roundtrip(struct folio_window *_Nonnull window,
                                   struct native_fixture *_Nonnull fixture)
 {
@@ -13014,6 +13043,7 @@ static void run_tags_case(struct native_fixture *_Nonnull fixture)
     require(controlled.requests == 0, "tag fixtures start no unrelated media work");
     folio_window_destroy(window);
     search_scope_narrow(fixture);
+    tags_filter_minimum(fixture);
 }
 
 static void management_set_input(struct folio_window *_Nonnull window, const wchar_t *_Nonnull text)
