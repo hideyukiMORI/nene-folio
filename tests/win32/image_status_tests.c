@@ -12001,6 +12001,71 @@ static void tags_geometry(struct folio_window *_Nonnull window, size_t index)
     tags_capture(folio_window_accessible_window(window, ACCESSIBLE_WINDOW), path);
 }
 
+struct ink_span
+{
+    int first;
+    int last;
+};
+
+static struct ink_span ink_columns(HDC dc, RECT area, COLORREF ground)
+{
+    struct ink_span span = {-1, -1};
+    for (int x = area.left; x < area.right; ++x)
+        if (line_ink(dc, (RECT){x, area.top, x + 1, area.bottom}, ground) != 0)
+            span = (struct ink_span){span.first < 0 ? x : span.first, x};
+    return span;
+}
+
+static struct ink_span ink_lines(HDC dc, RECT area, COLORREF ground)
+{
+    struct ink_span span = {-1, -1};
+    for (int y = area.top; y < area.bottom; ++y)
+        if (line_ink(dc, (RECT){area.left, y, area.right, y + 1}, ground) != 0)
+            span = (struct ink_span){span.first < 0 ? y : span.first, y};
+    return span;
+}
+
+/* The rows of ink in a band of the surface's own window. band is a screen rectangle. */
+static struct ink_span surface_ink_lines(struct folio_window *_Nonnull window, RECT band)
+{
+    HWND layer = folio_window_accessible_window(window, ACCESSIBLE_SURFACE);
+    MapWindowPoints(nullptr, layer, (POINT *)&band, 2);
+    RECT client;
+    GetClientRect(layer, &client);
+    HDC source = GetDC(layer), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    require(PrintWindow(layer, dc, PW_CLIENTONLY), "render the surface's own window for a band");
+    struct ink_span down = ink_lines(dc, band, GetPixel(dc, band.right - 1, band.top));
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(layer, source);
+    return down;
+}
+
+/* #1348: in the minimum window, when the labels fit on one line, the two choices are as tall as
+ * Close (they were measured at the padded width and took two lines' height), and the notice
+ * about the catalog is shown whole on two lines, not cut to one. */
+static void tags_filter_footer_whole(struct folio_window *_Nonnull window)
+{
+    struct accessible_view all =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_TAG_ALL);
+    struct accessible_view done =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_DONE);
+    struct accessible_view footer = tags_view(window, ACCESSIBLE_SURFACE_STATUS, 0);
+    RECT band = {footer.bounds.left, footer.bounds.top, footer.bounds.right, done.bounds.top};
+    struct ink_span down = surface_ink_lines(window, band);
+    int dpi = (int)GetDpiForWindow(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    printf("tags-filter-footer all=%ld done=%ld notice=%d..%d\n",
+           all.bounds.bottom - all.bounds.top, done.bounds.bottom - done.bounds.top, down.first,
+           down.last);
+    require(all.bounds.bottom - all.bounds.top == done.bounds.bottom - done.bounds.top,
+            "the filter choices are as tall as Close when their labels fit on one line");
+    require(down.first >= 0 && down.last - down.first > MulDiv(24, dpi, 96),
+            "the footer's lines are not cut down to one: the notice is shown whole");
+}
+
 static void tags_filter_geometry(struct folio_window *_Nonnull window,
                                  struct native_fixture *_Nonnull fixture, size_t at)
 {
@@ -12026,6 +12091,7 @@ static void tags_filter_geometry(struct folio_window *_Nonnull window,
     require(footer.bounds.right <= done.bounds.left && done.bounds.bottom == footer.bounds.bottom &&
                 done.bounds.top >= button.bounds.bottom && done.bounds.top >= footer.bounds.top,
             "Close sits at the bottom right, beside the counts and under the filter controls");
+    tags_filter_footer_whole(window);
     char path[64];
     require(snprintf(path, sizeof path, "tags-filter-%zu.bmp", at) > 0, "filter screenshot path");
     tags_capture(root, path);
@@ -12544,30 +12610,6 @@ static void search_scope_narrow(struct native_fixture *_Nonnull fixture)
  * incomplete, the filter surface still shows a tag row (the notice is cut to one line). Before
  * the fix the notice wrapped to two lines and the rows had no room at all. */
 /* The first and last columns (or rows) of a rectangle that hold ink; -1 when none do. */
-struct ink_span
-{
-    int first;
-    int last;
-};
-
-static struct ink_span ink_columns(HDC dc, RECT area, COLORREF ground)
-{
-    struct ink_span span = {-1, -1};
-    for (int x = area.left; x < area.right; ++x)
-        if (line_ink(dc, (RECT){x, area.top, x + 1, area.bottom}, ground) != 0)
-            span = (struct ink_span){span.first < 0 ? x : span.first, x};
-    return span;
-}
-
-static struct ink_span ink_lines(HDC dc, RECT area, COLORREF ground)
-{
-    struct ink_span span = {-1, -1};
-    for (int y = area.top; y < area.bottom; ++y)
-        if (line_ink(dc, (RECT){area.left, y, area.right, y + 1}, ground) != 0)
-            span = (struct ink_span){span.first < 0 ? y : span.first, y};
-    return span;
-}
-
 /* #1341: a tag surface's wrapped button keeps the 12 DIP of ADR 0060 on its right as on its
  * left, and its lines stay inside it. Before, the wrap ran to the frame (「清除全部筛选」 touched
  * it). Measured on the surface's own window, inside the frame and a focus ring. */
@@ -18113,7 +18155,7 @@ static void tracked_ellipsis_case(void)
     require(dc != nullptr && font != nullptr, "a DC and the bundled face for the ellipsis case");
     HGDIOBJ old = SelectObject(dc, font);
     SetTextCharacterExtra(dc, 1);
-    char16_t line[] = u"Tags unavailable for 1 notes. Counts are incomplete.";
+    char16_t line[] = u"Notes with unreadable tags: 1. Counts are incomplete.";
     int count = (int)(sizeof line / sizeof line[0]) - 1;
     int whole = tracked_width(dc, line, count);
     require(whole > 300, "the case line is wider than its room once tracked");
