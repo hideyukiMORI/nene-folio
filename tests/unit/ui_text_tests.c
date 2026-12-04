@@ -145,6 +145,17 @@ static const char *_Nonnull const expected[] = {
         "編集中の本文を「{to}」として保存します。「{from}」のファイルは変えません。",
     [UI_TEXT_REQUEST_PROMPT_DECLINE] = "開かない(&N)",
     [UI_TEXT_REQUEST_PROMPT_DECLINE_HINT] = "このまま編集を続けます。",
+    [UI_TEXT_OUTSIDE_PROMPT_TITLE] = "外部で変更されたノート",
+    [UI_TEXT_OUTSIDE_PROMPT_MESSAGE] =
+        "「{from}」のファイルが、NeNe Folio "
+        "の外で変更されました。編集中の変更は、まだ保存していません。",
+    [UI_TEXT_OUTSIDE_PROMPT_KEEP] = "編集中の本文を別の名前で残す(&K)",
+    [UI_TEXT_OUTSIDE_PROMPT_KEEP_HINT] =
+        "編集中の本文を「{to}」として保存します。「{from}」は外部の版のままです。",
+    [UI_TEXT_OUTSIDE_PROMPT_RELOAD] = "外部の変更を読み込む(&R)",
+    [UI_TEXT_OUTSIDE_PROMPT_RELOAD_HINT] = "編集中の変更を捨てて、ファイルから読み直します。",
+    [UI_TEXT_OUTSIDE_PROMPT_CONTINUE] = "このまま編集を続ける(&C)",
+    [UI_TEXT_OUTSIDE_PROMPT_CONTINUE_HINT] = "保存すると、また聞きます。",
     [UI_TEXT_REQUEST_KEPT] = "編集中の本文を「{to}」として残しました。",
     [UI_TEXT_TAG_MANAGE_SOURCE] = "対象のタグ: {name}",
     [UI_TEXT_TAG_MANAGE_CHANGE] = "変更内容",
