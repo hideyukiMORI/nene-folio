@@ -866,7 +866,8 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
     [UI_TEXT_TAG_ADD] = {"追加", "Add", "添加"},
     [UI_TEXT_TAG_APPLY] = {"適用", "Apply", "应用"},
     [UI_TEXT_TAG_CANCEL] = {"取消", "Cancel", "取消"},
-    [UI_TEXT_TAG_CLEAR] = {"すべての条件を解除", "Clear all filters", "清除全部筛选"},
+    [UI_TEXT_TAG_CLEAR] = {"条件を解除", "Clear filters",
+                           "清除筛选"}, /* 狭い面でも1行に収める（#1341） */
     [UI_TEXT_TAG_ALL] = {"すべて含む", "All selected", "包含全部"},
     [UI_TEXT_TAG_ANY] = {"いずれか含む", "Any selected", "包含任一"},
     [UI_TEXT_TAG_SELECTED] = {"選択中 {n} 個", "{n} selected", "已选择 {n} 个"},

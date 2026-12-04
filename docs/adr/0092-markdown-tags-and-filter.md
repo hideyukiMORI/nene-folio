@@ -246,3 +246,4 @@ hide の依頼（2026-12-04）「チェックボックスの高さが他と違�
 4. **件数**: 絞り込みの面だけ。行の右端から 12 DIP 内側に右揃え、`dialog_secondary` の字。1つ目の補正の 7 の「選ばれていない行の件数は薄い字」は、選んだ行でも薄い字にそろえた。
 5. 行の高さ（`base_command_row_height` = 32）は前のまま。
 6. 検証: 実窓の試験 `tags_native` の `tag_row_mark_spacing`（選んでいない行と選んだ行で、箱が行の左 8 から 16 角・行の中央・箱と字の間に何も描かれていない）と、`surface_row_word_font`（字が言葉の書体）。絵: D:/NeNeFolio/evidence/20261204/tag-rows-unified-edit-ja.png・tag-rows-unified-filter-ja.png。
+7. **下の段の釦の余白と、解除の言葉**（#1341）: 折り返すタグの面の釦は、右にも左と同じ `ui_part_padding`（12）を空けて描き、高さも同じ幅（区画 − 24）で測る（前は −16 で測り、描く側は右の余白なしで、字が右の枠に届いていた）。余白を空けると、最小の窓で「すべての条件を解除」が「すべての条 / 件を解除」と言葉の途中で折り返したので、hide の決定（2026-12-04「短くする」）で言葉を「条件を解除」「Clear filters」「清除筛选」にした。押したときの動き（タグの条件と検索語を消す）は変えない。試験: `tags_native` の `surface_button_padded`（通常の大きさと最小の窓で、右の余白が 12 以上・行が釦の中）。絵: D:/NeNeFolio/evidence/20261204/tag-button-padded-ja.png・tag-button-padded-zh.png。
