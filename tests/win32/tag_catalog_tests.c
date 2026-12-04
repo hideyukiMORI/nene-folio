@@ -99,10 +99,74 @@ static void measure(size_t count)
     free(notes);
 }
 
+static struct note_tags *_Nonnull named_tags(const char *_Nonnull const *_Nonnull names,
+                                             size_t count)
+{
+    struct note_tag *made[3] = {nullptr, nullptr, nullptr};
+    require(count <= 3, "small named set");
+    for (size_t at = 0; at < count; ++at)
+        require(note_tag_create(names[at], strlen(names[at]), &made[at]) == NOTE_TAG_READY,
+                "valid named tag");
+    struct note_tags *tags = nullptr;
+    require(note_tags_create((const struct note_tag *const *)made, count, &tags) == NOTE_TAGS_READY,
+            "named set");
+    for (size_t at = 0; at < count; ++at)
+        note_tag_destroy(made[at]);
+    return tags;
+}
+
+static void require_order(const struct tag_candidates *_Nonnull candidates,
+                          const char *_Nonnull const *_Nonnull names, size_t count)
+{
+    require(tag_candidates_count(candidates) == count, "candidate count");
+    for (size_t at = 0; at < count; ++at)
+        require(strcmp(note_tag_bytes(tag_candidates_tag(candidates, at)), names[at]) == 0,
+                "candidate order");
+}
+
+/* #1352: a selected tag outside the query stays first, with its saved count. */
+static void pinned_selected(void)
+{
+    const char *one[] = {"blue"}, *two[] = {"blue", "red"}, *chosen[] = {"blue", "red", "zzz"};
+    struct note_tags *first = named_tags(one, 1), *second = named_tags(two, 2);
+    const struct note_tags *notes[] = {first, second};
+    struct tag_catalog *catalog = nullptr;
+    require(tag_catalog_create(notes, 2, &catalog) == TAG_CATALOG_READY, "small catalog");
+    struct note_tags *selected = named_tags(chosen, 3);
+    struct utf8_text *query = nullptr, *empty = nullptr;
+    struct tag_candidates *candidates = nullptr;
+    require(utf8_text_create(u"BL", 2, &query) == UTF8_TEXT_CONVERTED &&
+                utf8_text_create(u"", 0, &empty) == UTF8_TEXT_CONVERTED &&
+                tag_candidates_create(&candidates) == CANDIDATE_CREATED,
+            "pinned owners");
+    struct tag_candidates_source source = {
+        .catalog = catalog, .selected = selected, .query = query, .revision = 1};
+    require(tag_candidates_prepare(candidates, &source) == CANDIDATE_CREATED, "pinned prepare");
+    const char *pinned[] = {"red", "zzz", "blue"};
+    require_order(candidates, pinned, 3);
+    require(tag_candidates_pinned(candidates) == 2 && tag_candidates_usage(candidates, 0) == 1 &&
+                tag_candidates_usage(candidates, 1) == 0 &&
+                tag_candidates_usage(candidates, 2) == 2,
+            "selected outside the query come first with their saved counts");
+    source.query = empty;
+    require(tag_candidates_prepare(candidates, &source) == CANDIDATE_CREATED, "unpinned prepare");
+    const char *all[] = {"blue", "red", "zzz"};
+    require_order(candidates, all, 3);
+    require(tag_candidates_pinned(candidates) == 0, "nothing is pinned without a query");
+    tag_candidates_destroy(candidates);
+    utf8_text_destroy(query);
+    utf8_text_destroy(empty);
+    note_tags_destroy(selected);
+    tag_catalog_destroy(catalog);
+    note_tags_destroy(first);
+    note_tags_destroy(second);
+}
+
 int main(int argc, char *_Nonnull argv[])
 {
     measured = argc == 2 && strcmp(argv[1], "--measure") == 0;
     require(argc == 1 || measured, "optional --measure protocol");
+    pinned_selected();
     const size_t counts[] = {100, 1000, 10000};
     for (size_t at = 0; at < sizeof counts / sizeof counts[0]; ++at)
         measure(counts[at]);

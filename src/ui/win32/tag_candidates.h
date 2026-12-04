@@ -20,6 +20,8 @@ tag_candidates_prepare(struct tag_candidates *_Nonnull candidates,
 /* index < count. Copy lives until invalidate/prepare/destroy. */
 [[nodiscard]] const struct note_tag *_Nonnull tag_candidates_tag(
     const struct tag_candidates *_Nonnull candidates, size_t index);
+/* Selected tags that do not match the query come first (#1352); this is how many. */
+[[nodiscard]] size_t tag_candidates_pinned(const struct tag_candidates *_Nonnull candidates);
 [[nodiscard]] size_t tag_candidates_usage(const struct tag_candidates *_Nonnull candidates,
                                           size_t index);
 #endif

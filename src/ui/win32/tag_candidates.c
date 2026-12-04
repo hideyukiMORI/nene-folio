@@ -13,6 +13,7 @@ struct tag_candidates
     bool valid;
     uint64_t revision;
     size_t count;
+    size_t pinned;
     struct note_tag *_Nonnull *_Nullable names;
     size_t *_Nullable uses;
 };
@@ -35,6 +36,7 @@ void tag_candidates_invalidate(struct tag_candidates *_Nonnull candidates)
     candidates->names = nullptr;
     candidates->uses = nullptr;
     candidates->count = 0;
+    candidates->pinned = 0;
     candidates->valid = false;
 }
 
@@ -71,16 +73,55 @@ static bool matches(const struct note_tag *_Nonnull tag, const struct utf8_text 
     return false;
 }
 
-static bool append(struct tag_candidates *_Nonnull candidates, const struct note_tag *_Nonnull tag,
-                   size_t usage, const struct utf8_text *_Nonnull query)
+static bool keep(struct tag_candidates *_Nonnull candidates, const struct note_tag *_Nonnull tag,
+                 size_t usage)
 {
-    if (!matches(tag, query))
-        return true;
     struct note_tag *_Nullable copied = nullptr;
     if (note_tag_create(note_tag_bytes(tag), note_tag_length(tag), &copied) != NOTE_TAG_READY)
         return false;
     candidates->names[candidates->count] = copied;
     candidates->uses[candidates->count++] = usage;
+    return true;
+}
+
+static bool append(struct tag_candidates *_Nonnull candidates, const struct note_tag *_Nonnull tag,
+                   size_t usage, const struct utf8_text *_Nonnull query)
+{
+    return !matches(tag, query) || keep(candidates, tag, usage);
+}
+
+static bool same_tag(const struct note_tag *_Nonnull left, const struct note_tag *_Nonnull right)
+{
+    return note_tag_length(left) == note_tag_length(right) &&
+           memcmp(note_tag_bytes(left), note_tag_bytes(right), note_tag_length(left)) == 0;
+}
+
+static size_t catalog_usage(const struct tag_catalog *_Nullable catalog,
+                            const struct note_tag *_Nonnull tag)
+{
+    if (catalog == nullptr)
+        return 0;
+    for (size_t at = 0; at < tag_catalog_count(catalog); ++at)
+        if (same_tag(tag_catalog_tag(catalog, at), tag))
+            return tag_catalog_usage(catalog, at);
+    return 0;
+}
+
+/* 選んだのに検索語に一致しないタグを先頭に残す（#1352・hide の決定 A）。
+ * 見えないまま結果を絞らせない。 */
+static bool copy_pinned(struct tag_candidates *_Nonnull candidates,
+                        const struct tag_candidates_source *_Nonnull source)
+{
+    if (source->selected == nullptr)
+        return true;
+    for (size_t at = 0; at < note_tags_count(source->selected); ++at)
+    {
+        const struct note_tag *_Nonnull tag = note_tags_at(source->selected, at);
+        if (!matches(tag, source->query) &&
+            !keep(candidates, tag, catalog_usage(source->catalog, tag)))
+            return false;
+    }
+    candidates->pinned = candidates->count;
     return true;
 }
 
@@ -129,8 +170,8 @@ tag_candidates_prepare(struct tag_candidates *_Nonnull candidates,
                        const struct tag_candidates_source *_Nonnull source)
 {
     tag_candidates_invalidate(candidates);
-    if (!reserve(candidates, source) || !copy_catalog(candidates, source) ||
-        !copy_selected(candidates, source))
+    if (!reserve(candidates, source) || !copy_pinned(candidates, source) ||
+        !copy_catalog(candidates, source) || !copy_selected(candidates, source))
     {
         tag_candidates_invalidate(candidates);
         return CANDIDATE_OUT_OF_MEMORY;
@@ -149,6 +190,11 @@ const struct note_tag *_Nonnull tag_candidates_tag(const struct tag_candidates *
                                                    size_t index)
 {
     return candidates->names[index];
+}
+
+size_t tag_candidates_pinned(const struct tag_candidates *_Nonnull candidates)
+{
+    return candidates->valid ? candidates->pinned : 0;
 }
 
 size_t tag_candidates_usage(const struct tag_candidates *_Nonnull candidates, size_t index)
