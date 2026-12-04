@@ -12525,35 +12525,6 @@ static void search_scope_narrow(struct native_fixture *_Nonnull fixture)
 /* #1323: in the smallest drawer-only window, with the catalog's notice that counts are
  * incomplete, the filter surface still shows a tag row (the notice is cut to one line). Before
  * the fix the notice wrapped to two lines and the rows had no room at all. */
-static void tags_filter_minimum(struct native_fixture *_Nonnull fixture)
-{
-    struct folio_window *window = nullptr;
-    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
-                FOLIO_WINDOW_CREATED,
-            "minimum filter window");
-    pump(window);
-    action(window, ACCESSIBLE_LAYOUT_DRAWER);
-    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
-    require(SetWindowPos(root, nullptr, 20, 20, 320, 360, SWP_NOZORDER | SWP_NOACTIVATE),
-            "minimum drawer-only window");
-    pump(window);
-    tags_open(window, ACCESSIBLE_TAG_FILTER);
-    tags_settle(window, fixture->state);
-    struct accessible_view status = tags_view(window, ACCESSIBLE_SURFACE_STATUS, 0);
-    require(wcsstr((const wchar_t *)status.name, L"件のタグを取得できません") != nullptr,
-            "the case has the catalog's notice, so the cut is exercised");
-    struct accessible_view list = tags_view(window, ACCESSIBLE_SURFACE_LIST, 0);
-    struct accessible_view row = tags_view(window, ACCESSIBLE_SURFACE_TOGGLE, 0);
-    require(list.bounds.bottom > list.bounds.top && row.bounds.top >= list.bounds.top &&
-                row.bounds.bottom <= list.bounds.bottom,
-            "the smallest filter surface keeps a whole tag row");
-    folio_window_destroy(window);
-    folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_BOTH);
-}
-
-/* #1339: the label of a choice in the S group sits in the middle of its cell, as the other choice
- * groups' labels do. Measured on the surface's own window, between the cell's edges, inside the
- * one-pixel rules and above the selected bar. The choice measured is the one not chosen. */
 /* The first and last columns (or rows) of a rectangle that hold ink; -1 when none do. */
 struct ink_span
 {
@@ -12579,6 +12550,72 @@ static struct ink_span ink_lines(HDC dc, RECT area, COLORREF ground)
     return span;
 }
 
+/* #1341: a tag surface's wrapped button keeps the 12 DIP of ADR 0060 on its right as on its
+ * left, and its lines stay inside it. Before, the wrap ran to the frame (「清除全部筛选」 touched
+ * it). Measured on the surface's own window, inside the frame and a focus ring. */
+static void surface_button_padded(struct folio_window *_Nonnull window,
+                                  enum accessible_surface_button slot)
+{
+    struct accessible_view cell = tags_view(window, ACCESSIBLE_SURFACE_BUTTON, slot);
+    HWND layer = folio_window_accessible_window(window, ACCESSIBLE_SURFACE);
+    MapWindowPoints(nullptr, layer, (POINT *)&cell.bounds, 2);
+    int dpi = (int)GetDpiForWindow(layer), edge = MulDiv(4, dpi, 96);
+    RECT inside = {cell.bounds.left + edge, cell.bounds.top + edge, cell.bounds.right - edge,
+                   cell.bounds.bottom - edge};
+    RECT client;
+    GetClientRect(layer, &client);
+    HDC source = GetDC(layer), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    require(PrintWindow(layer, dc, PW_CLIENTONLY), "render the surface's own window for a button");
+    COLORREF ground = GetPixel(dc, inside.left, inside.top);
+    struct ink_span across = ink_columns(dc, inside, ground);
+    struct ink_span down = ink_lines(dc, inside, ground);
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(layer, source);
+    int left = across.first - (int)cell.bounds.left,
+        right = (int)cell.bounds.right - 1 - across.last;
+    printf("surface-button slot=%d cell=%ld..%ld ink=%d..%d left=%d right=%d rows=%d..%d\n",
+           (int)slot, cell.bounds.left, cell.bounds.right, across.first, across.last, left, right,
+           down.first, down.last);
+    require(across.first >= 0, "the button has a label to measure");
+    require(right >= MulDiv(12, dpi, 96), "the button's label keeps 12 DIP on its right");
+    require(down.first > (int)cell.bounds.top + 1 && down.last < (int)cell.bounds.bottom - 2,
+            "the button's lines stay inside it");
+}
+
+static void tags_filter_minimum(struct native_fixture *_Nonnull fixture)
+{
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "minimum filter window");
+    pump(window);
+    action(window, ACCESSIBLE_LAYOUT_DRAWER);
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    require(SetWindowPos(root, nullptr, 20, 20, 320, 360, SWP_NOZORDER | SWP_NOACTIVATE),
+            "minimum drawer-only window");
+    pump(window);
+    tags_open(window, ACCESSIBLE_TAG_FILTER);
+    tags_settle(window, fixture->state);
+    struct accessible_view status = tags_view(window, ACCESSIBLE_SURFACE_STATUS, 0);
+    require(wcsstr((const wchar_t *)status.name, L"件のタグを取得できません") != nullptr,
+            "the case has the catalog's notice, so the cut is exercised");
+    struct accessible_view list = tags_view(window, ACCESSIBLE_SURFACE_LIST, 0);
+    struct accessible_view row = tags_view(window, ACCESSIBLE_SURFACE_TOGGLE, 0);
+    require(list.bounds.bottom > list.bounds.top && row.bounds.top >= list.bounds.top &&
+                row.bounds.bottom <= list.bounds.bottom,
+            "the smallest filter surface keeps a whole tag row");
+    surface_button_padded(window, ACCESSIBLE_SURFACE_TAG_CLEAR);
+    folio_window_destroy(window);
+    folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_BOTH);
+}
+
+/* #1339: the label of a choice in the S group sits in the middle of its cell, as the other choice
+ * groups' labels do. Measured on the surface's own window, between the cell's edges, inside the
+ * one-pixel rules and above the selected bar. The choice measured is the one not chosen. */
 /* #1342: a tag row's box is 16 DIP, 8 DIP in from the row's left, centred on the row, and 8 DIP
  * of nothing separate it from the row's text. Before, the box was 24 DIP, 4 DIP in, and the
  * label's frame touched it. Measured on the surface's own window. */
@@ -12675,6 +12712,7 @@ static void tags_filter_roundtrip(struct folio_window *_Nonnull window,
             "OR can be chosen before selecting any tag");
     surface_button(window, ACCESSIBLE_SURFACE_TAG_ALL);
     surface_choice_centered(window, ACCESSIBLE_SURFACE_TAG_ANY);
+    surface_button_padded(window, ACCESSIBLE_SURFACE_TAG_CLEAR);
     /* #1258: the surface's rows say their words in the language's face. */
     struct accessible_item first = tags_row(window, L"green");
     struct accessible_view row = {0};

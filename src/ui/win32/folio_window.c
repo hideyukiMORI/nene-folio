@@ -4818,6 +4818,16 @@ static void surface_button_text(const struct folio_window *_Nonnull self, HDC de
     draw_utf8(device, text, label);
 }
 
+/* 折り返すタグの面の釦は、右にも左と同じ余白を空ける（ADR 0060 の決定 2・#1341）。字の幅で
+ * 決まる釦と違い、幅が決まっているので、右の余白を測り誤差の逃げに使えない。 */
+static RECT padded_button_label(const struct folio_window *_Nonnull self, size_t slot, RECT bounds,
+                                RECT label)
+{
+    if (tag_surface(self) && slot >= ACCESSIBLE_SURFACE_TAG_ADD && !tag_match_slot(slot))
+        label.right = bounds.right - (label.left - bounds.left);
+    return label;
+}
+
 /* boundsは切り取り前の矩形。スクロールする内容の釦は呼び出し側のclipで切る。 */
 static void draw_surface_button_in(const struct folio_window *_Nonnull self, HDC device,
                                    size_t slot, RECT bounds)
@@ -4844,7 +4854,7 @@ static void draw_surface_button_in(const struct folio_window *_Nonnull self, HDC
     if (!close)
     {
         SetTextColor(device, ink.text);
-        surface_button_text(self, device, slot, ink.label);
+        surface_button_text(self, device, slot, padded_button_label(self, slot, bounds, ink.label));
     }
 }
 
@@ -8206,7 +8216,11 @@ static int tag_buttons_height(const struct folio_window *_Nonnull self, HDC devi
 {
     UINT dpi = GetDpiForWindow(self->handle);
     int count = (int)tag_button_count(self);
-    int width = (bounds.right - bounds.left - scale(6 * (count - 1), dpi)) / count - scale(16, dpi);
+    /* 描く側（draw_surface_button_in）と同じく、左右に余白 12
+     * を空けて測る（字の矩形は焦点で縮まない） （#1341。前は −16
+     * で測り、描く側は右の余白なしで、字が右の枠に届いていた）。 */
+    int width = (bounds.right - bounds.left - scale(6 * (count - 1), dpi)) / count -
+                2 * scale(ui_part_padding, dpi);
     RECT label = {0, 0, width, 0};
     size_t first = tag_button_first(self);
     int height = scale(ui_part_height, dpi);
