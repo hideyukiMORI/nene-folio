@@ -294,6 +294,7 @@ set_tests_properties(diagram_render PROPERTIES TIMEOUT 60)
 nenefolio_target(tag_catalog_tests win32_tests EXECUTABLE tests/win32/tag_catalog_tests.c)
 nenefolio_link(tag_catalog_tests nenefolio_core)
 nenefolio_link(tag_catalog_tests nenefolio_window)
+add_test(NAME tag_catalog_projection COMMAND tag_catalog_tests)
 
 # #1069 / ADR0117: ledgers on real files are read again before each write. No window.
 nenefolio_target(ledger_refresh_tests win32_tests EXECUTABLE

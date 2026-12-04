@@ -5592,6 +5592,17 @@ static void draw_tag_row_text(const struct folio_window *_Nonnull self, HDC devi
     draw_utf8(device, text, name);
 }
 
+/* 先頭に残した選択中（#1352）と一致するタグの境に、行の上端の 1 の線。 */
+static void draw_tag_pin_rule(const struct folio_window *_Nonnull self, HDC device, RECT row,
+                              size_t index)
+{
+    size_t pinned = tag_candidates_pinned(self->tag_candidates);
+    if (pinned == 0 || index != pinned)
+        return;
+    RECT rule = {row.left, row.top, row.right, row.top + scale(1, GetDpiForWindow(self->handle))};
+    fill_settings_rect(device, rule, self->palette.dialog_border);
+}
+
 static void draw_tag_row(const struct folio_window *_Nonnull self, HDC device, RECT row,
                          size_t index)
 {
@@ -5614,6 +5625,7 @@ static void draw_tag_row(const struct folio_window *_Nonnull self, HDC device, R
     struct ui_part_ink ink = ui_part_draw(device, &self->palette, &part);
     if (listed)
     {
+        draw_tag_pin_rule(self, device, row, index);
         draw_tag_mark(self, device, row, selected);
         ink.label.left =
             row.left + scale(base_tag_mark_inset + base_tag_mark_box + base_tag_mark_gap, dpi);
