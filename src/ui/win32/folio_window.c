@@ -93,6 +93,7 @@
 #include "text_wrap.h"
 #include "theme_candidates.h"
 #include "theme_row.h"
+#include "tracked_ellipsis.h"
 #include "ui_face.h"
 #include "ui_part.h"
 #include "ui_part_metrics.h"
@@ -3529,8 +3530,14 @@ static int draw_text(HDC device, const char *_Nonnull text,
                              .paint = (request->format & DT_CALCRECT) == 0,
                              .maximum_line_height = request->maximum_line_height};
     RECT bounds = request->bounds;
-    int height = request->wrapped ? wrapped_units(&wrap)
-                                  : DrawTextW(device, units, count, &bounds, request->format);
+    UINT format = request->format;
+    if (!request->wrapped && wrap.tracking != 0 && (format & DT_END_ELLIPSIS) != 0)
+    {
+        count = tracked_ellipsis_fit(device, units, count, bounds.right - bounds.left);
+        format &= ~(UINT)DT_END_ELLIPSIS;
+    }
+    int height =
+        request->wrapped ? wrapped_units(&wrap) : DrawTextW(device, units, count, &bounds, format);
     if (linked)
         SetTextCharacterExtra(device, previous == tracking_unavailable ? 0 : previous);
     return height;

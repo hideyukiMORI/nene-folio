@@ -19,6 +19,7 @@
 #include "note_tag.h"
 #include "note_tags.h"
 #include "tag_match_mode.h"
+#include "tracked_ellipsis.h"
 #include "ui_face.h"
 #include "ui_part.h"
 #include "ui_pointer.h"
@@ -300,6 +301,12 @@ static void draw_utf8(HDC device, const char *_Nonnull text, RECT bounds, UINT f
     if (count == 0)
     {
         return;
+    }
+    int tracking = GetTextCharacterExtra(device);
+    if (tracking > 0 && (format & DT_END_ELLIPSIS) != 0)
+    {
+        count = tracked_ellipsis_fit(device, units, count, bounds.right - bounds.left);
+        format &= ~(UINT)DT_END_ELLIPSIS;
     }
     DrawTextW(device, units, count, &bounds, format | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
 }
