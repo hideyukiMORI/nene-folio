@@ -11558,9 +11558,7 @@ static void surface_row_word_font(struct folio_window *_Nonnull window, struct a
     HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
     HGDIOBJ old = SelectObject(dc, bitmap);
     require(PrintWindow(layer, dc, PW_CLIENTONLY), "render the surface's own window");
-    int inset = MulDiv(6, dpi, 96);
     /* The mark's box ends 28 DIP in, where the chip starts; its text starts 7 DIP further. */
-    (void)inset;
     int chip = row.bounds.left + MulDiv(28, dpi, 96);
     int middle = (row.bounds.top + row.bounds.bottom) / 2;
     RECT band = {chip + 2, middle - MulDiv(7, dpi, 96), chip + MulDiv(7 + 4, dpi, 96) + expected,
@@ -11581,7 +11579,7 @@ static void surface_row_word_font(struct folio_window *_Nonnull window, struct a
     ReleaseDC(layer, source);
     int drawn = last >= first ? last - first + 1 : 0;
     printf("surface-row-face drawn=%d expected=%d monospace=%d\n", drawn, expected, monospace);
-    /* Three DIP: the side bearings of the first and last glyph, and the dash's. The two faces
+    /* Three DIP: the side bearings of the first and last glyph, and rounding. The two faces
      * must differ by at least twice that for the check to tell them apart (measured: 96 against
      * 103 at 96 DPI, 125 against 140 at 120). */
     int slack = MulDiv(3, dpi, 96);

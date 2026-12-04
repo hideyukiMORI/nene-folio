@@ -728,6 +728,7 @@ constexpr int base_tag_title_icon = 16; /* タグの面の題の印（#1316） *
 constexpr int base_tag_title_gap = 8;
 constexpr int base_tag_chip_height = 20; /* 絞り込みの面の行の # の札（#1316） */
 constexpr int base_tag_chip_gap = 8;     /* 札と件数の間 */
+constexpr int base_tag_count_trail = 4;  /* 件数から行の右端まで */
 constexpr int base_command_status_height = 24;
 constexpr int base_command_help_row_height = 14;
 /* 札の右に出す「n/m」の幅と、それを組む領域（数字と `/` だけ・翻訳の対象を増やさない・#69）。 */
@@ -5486,7 +5487,10 @@ static void draw_filter_chip_row(const struct folio_window *_Nonnull self, HDC d
         count[0] = '\0';
     int count_width = measure_utf8(device, count);
     RECT label = ink.label;
-    RECT number = {label.right - count_width, label.top, label.right, label.bottom};
+    label.right -= scale(base_tag_count_trail, dpi);
+    int count_left = label.right - count_width;
+    RECT number = {count_left > label.left ? count_left : label.left, label.top, label.right,
+                   label.bottom};
     SetTextColor(device, selected ? ink.text : self->palette.dialog_secondary);
     draw_units(device, count, number, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
     char text[draw_unit_limit];
@@ -5537,8 +5541,11 @@ static void draw_tag_row(const struct folio_window *_Nonnull self, HDC device, R
         }
         const char *name = note_tag_bytes(tag_candidates_tag(self->tag_candidates, index));
         RECT box = luggage_box(self, device, ink.label, name);
-        paint_luggage(self, device, box, part.selected);
-        draw_utf8(device, name, luggage_text(self, box));
+        if (!IsRectEmpty(&box))
+        {
+            paint_luggage(self, device, box, part.selected);
+            draw_utf8(device, name, luggage_text(self, box));
+        }
         return;
     }
     char text[draw_unit_limit];
@@ -6795,6 +6802,8 @@ static RECT luggage_box(const struct folio_window *_Nonnull self, HDC device, RE
     int width = scale(base_tag_label_lead + base_tag_label_trail, dpi) + measure_utf8(device, name);
     if (width > room.right - room.left)
         width = room.right - room.left;
+    if (width <= scale(base_tag_label_lead + base_tag_label_trail, dpi))
+        return (RECT){0}; /* 尖りと穴と余白の分より狭いと、形が折り返し、字が入らない */
     int height = scale(base_tag_label_height, dpi);
     int top = (room.top + room.bottom - height) / 2;
     return (RECT){room.left, top, room.left + width, top + height};
