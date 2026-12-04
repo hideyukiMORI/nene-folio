@@ -16328,8 +16328,11 @@ static void fit_work_area(HWND window, RECT *_Nonnull client)
     }
 }
 
-/* 枠なし窓の client は窓の矩形そのもの（ADR 0011 の決定 1）。TRUE でも FALSE でも 0 を返し、
- * 既定処理には一度も渡さない（FALSE の lParam は RECT * で、触らなければ窓の矩形のまま）。
+/* 枠なし窓の client は窓の矩形そのもの（ADR 0011 の決定 1）。既定処理には一度も渡さない
+ * （FALSE の lParam は RECT * で、触らなければ窓の矩形のまま）。
+ * TRUE では、古い client の絵を新しい client へ写させない（#1364）。写すと、左の辺や角で大きさを
+ * 変えたとき、古い絵が新しい左端に寄せて置かれ、右寄せの釦やミニマップが描き直されるまで
+ * ずれて見える。写す元と先を同じ 1 画素にして WVR_VALIDRECTS を返すと、何も写らない。
  * 窓の構造体を要らないので、GWLP_USERDATA を結ぶ前に届く計算にも自分で答える。 */
 static LRESULT calculate_client(HWND window, WPARAM wparam, LPARAM lparam)
 {
@@ -16337,7 +16340,11 @@ static LRESULT calculate_client(HWND window, WPARAM wparam, LPARAM lparam)
     {
         NCCALCSIZE_PARAMS *_Nonnull calculation = (NCCALCSIZE_PARAMS *)lparam;
         fit_work_area(window, &calculation->rgrc[0]);
-        return 0;
+        RECT nothing = {calculation->rgrc[0].left, calculation->rgrc[0].top,
+                        calculation->rgrc[0].left + 1, calculation->rgrc[0].top + 1};
+        calculation->rgrc[1] = nothing;
+        calculation->rgrc[2] = nothing;
+        return WVR_VALIDRECTS;
     }
     fit_work_area(window, (RECT *)lparam);
     return 0;
@@ -17039,6 +17046,9 @@ static void resize(struct folio_window *_Nonnull self)
         return;
     }
     rearrange_keeping_line(self);
+    /* #1364: 大きさを変えている間は、DWM が次の絵を出す前に描き終える。待つと、まだ描いていない
+     * 所（左へ広げたときの右側など）が透けて見える。 */
+    RedrawWindow(self->handle, nullptr, nullptr, RDW_UPDATENOW | RDW_ALLCHILDREN);
 }
 
 /* OS通知とモーダルの再取得要求はここへ合流する。enumのテーマ名で色変更を判定しない。 */

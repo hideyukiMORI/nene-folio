@@ -1231,6 +1231,25 @@ static void icon_pair(HWND root, UINT dpi)
     verify_icon(small_icon, GetSystemMetricsForDpi(SM_CXSMICON, dpi));
 }
 
+/* #1364 / ADR 0011: when the size changes, the client stays the whole window and nothing of the
+ * old client is copied (a copy put the old picture at the new left edge, so the parts held to the
+ * right shook while the left edge was dragged). */
+static void client_not_copied(HWND root)
+{
+    RECT bounds;
+    require(GetWindowRect(root, &bounds), "the window's rectangle");
+    NCCALCSIZE_PARAMS calculation = {.rgrc = {bounds, bounds, bounds}};
+    calculation.rgrc[0].left -= 40; /* the left edge dragged 40 pixels out */
+    LRESULT answer = SendMessageW(root, WM_NCCALCSIZE, TRUE, (LPARAM)&calculation);
+    RECT copied = calculation.rgrc[1];
+    require(answer == WVR_VALIDRECTS && EqualRect(&calculation.rgrc[1], &calculation.rgrc[2]) &&
+                copied.right - copied.left == 1 && copied.bottom - copied.top == 1,
+            "the calculation lets nothing of the old client be copied");
+    require(calculation.rgrc[0].left == bounds.left - 40 &&
+                calculation.rgrc[0].right == bounds.right,
+            "and the client is the whole new window");
+}
+
 static void window_icons(struct native_fixture *_Nonnull fixture)
 {
     struct folio_window *window = nullptr;
@@ -1238,6 +1257,7 @@ static void window_icons(struct native_fixture *_Nonnull fixture)
                 FOLIO_WINDOW_CREATED,
             "real window with application icons");
     HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    client_not_copied(root);
     icon_pair(root, GetDpiForWindow(root));
     RECT bounds;
     require(GetWindowRect(root, &bounds), "icon DPI rectangle");
