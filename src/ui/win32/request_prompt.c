@@ -1,6 +1,7 @@
 #include "request_prompt.h"
 #include "folio_message.h"
 #include "modal_owner.h"
+#include "request_prompt_wording.h"
 
 #include "dialog_theme.h"
 #include "folio_palette.h"
@@ -49,11 +50,33 @@ static const struct
 
 /* 縦に並ぶ 3 つ。添字は buttons / hints と同じ。 */
 static const int identities[choice_count] = {IDOK, keep_identity, IDCANCEL};
-static const enum ui_text labels[choice_count] = {
-    UI_TEXT_REQUEST_PROMPT_SAVE, UI_TEXT_REQUEST_PROMPT_KEEP, UI_TEXT_REQUEST_PROMPT_DECLINE};
-static const enum ui_text explanations[choice_count] = {UI_TEXT_REQUEST_PROMPT_SAVE_HINT,
-                                                        UI_TEXT_REQUEST_PROMPT_KEEP_HINT,
-                                                        UI_TEXT_REQUEST_PROMPT_DECLINE_HINT};
+/* 聞くことごとの文言。釦の番号（identities）は同じで、上から IDOK（Enter）・3・IDCANCEL（Esc）。
+ * 外部の変更（#1365）では、いちばん上を何も失わない「残す」にする。 */
+static const struct request_prompt_wording wordings[] = {
+    [REQUEST_PROMPT_OPEN] = {.title = UI_TEXT_REQUEST_PROMPT_TITLE,
+                             .message = UI_TEXT_REQUEST_PROMPT_MESSAGE,
+                             .labels = {UI_TEXT_REQUEST_PROMPT_SAVE, UI_TEXT_REQUEST_PROMPT_KEEP,
+                                        UI_TEXT_REQUEST_PROMPT_DECLINE},
+                             .explanations = {UI_TEXT_REQUEST_PROMPT_SAVE_HINT,
+                                              UI_TEXT_REQUEST_PROMPT_KEEP_HINT,
+                                              UI_TEXT_REQUEST_PROMPT_DECLINE_HINT},
+                             .answers = {REQUEST_PROMPT_SAVE, REQUEST_PROMPT_KEEP,
+                                         REQUEST_PROMPT_DECLINE}},
+    [REQUEST_PROMPT_OUTSIDE] =
+        {.title = UI_TEXT_OUTSIDE_PROMPT_TITLE,
+         .message = UI_TEXT_OUTSIDE_PROMPT_MESSAGE,
+         .labels = {UI_TEXT_OUTSIDE_PROMPT_KEEP, UI_TEXT_OUTSIDE_PROMPT_RELOAD,
+                    UI_TEXT_OUTSIDE_PROMPT_CONTINUE},
+         .explanations = {UI_TEXT_OUTSIDE_PROMPT_KEEP_HINT, UI_TEXT_OUTSIDE_PROMPT_RELOAD_HINT,
+                          UI_TEXT_OUTSIDE_PROMPT_CONTINUE_HINT},
+         .answers = {REQUEST_PROMPT_KEEP, REQUEST_PROMPT_RELOAD, REQUEST_PROMPT_DECLINE}},
+};
+
+static const struct request_prompt_wording *_Nonnull wording_of(
+    const struct request_prompt *_Nonnull prompt)
+{
+    return &wordings[prompt->request->kind];
+}
 
 static int scaled(const struct request_prompt *_Nonnull prompt, int value)
 {
@@ -150,13 +173,13 @@ static bool guard_button(struct request_prompt *_Nonnull prompt, size_t at)
 static bool make_choice(struct request_prompt *_Nonnull prompt, size_t at)
 {
     char16_t units[line_units];
-    if (!line(prompt, labels[at], units))
+    if (!line(prompt, wording_of(prompt)->labels[at], units))
         return false;
     DWORD style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW | (at == 0 ? WS_GROUP : 0);
     prompt->buttons[at] =
         CreateWindowExW(0, L"BUTTON", units, style, 0, 0, 0, 0, prompt->dialog,
                         (HMENU)(INT_PTR)identities[at], GetModuleHandleW(nullptr), nullptr);
-    prompt->hints[at] = label(prompt, explanations[at]);
+    prompt->hints[at] = label(prompt, wording_of(prompt)->explanations[at]);
     return prompt->buttons[at] != nullptr && prompt->hints[at] != nullptr &&
            dialog_theme_track_control(prompt->buttons[at], DIALOG_POINTER_BUTTON) ==
                DIALOG_THEME_CONTROL_READY &&
@@ -165,7 +188,7 @@ static bool make_choice(struct request_prompt *_Nonnull prompt, size_t at)
 
 static bool make_controls(struct request_prompt *_Nonnull prompt)
 {
-    prompt->message = label(prompt, UI_TEXT_REQUEST_PROMPT_MESSAGE);
+    prompt->message = label(prompt, wording_of(prompt)->message);
     if (prompt->message == nullptr)
         return false;
     for (size_t at = 0; at < choice_count; ++at)
@@ -319,7 +342,7 @@ static bool initialize(struct request_prompt *_Nonnull prompt, HWND dialog)
         return false;
     }
     dialog_theme_decorate(prompt->theme, dialog);
-    if (!line(prompt, UI_TEXT_REQUEST_PROMPT_TITLE, title))
+    if (!line(prompt, wording_of(prompt)->title, title))
         return false;
     SetWindowTextW(dialog, title);
     if (!make_font(prompt) || !make_controls(prompt) || !lay_out(prompt, modal_owner_root(dialog)))
@@ -472,9 +495,8 @@ request_prompt_show(HWND _Nullable owner, const struct request_prompt_request *_
     dialog_theme_destroy(prompt.theme);
     if (prompt.font != nullptr)
         DeleteObject(prompt.font);
-    if (ended == IDOK)
-        return REQUEST_PROMPT_SAVE;
-    if (ended == keep_identity)
-        return REQUEST_PROMPT_KEEP;
-    return ended == IDCANCEL ? REQUEST_PROMPT_DECLINE : REQUEST_PROMPT_UNAVAILABLE;
+    for (size_t at = 0; at < choice_count; ++at)
+        if (ended == identities[at])
+            return wordings[request->kind].answers[at];
+    return REQUEST_PROMPT_UNAVAILABLE;
 }
