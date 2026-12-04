@@ -12700,6 +12700,15 @@ static void surface_choice_centered(struct folio_window *_Nonnull window,
             "the choice's label sits in the middle of its cell");
 }
 
+static void surface_button_help_is(struct folio_window *_Nonnull window,
+                                   enum accessible_surface_button slot,
+                                   const wchar_t *_Nonnull expected)
+{
+    struct accessible_view view = tags_view(window, ACCESSIBLE_SURFACE_BUTTON, slot);
+    require(wcscmp((const wchar_t *)view.help, expected) == 0,
+            "a tag filter button's help explains what it does");
+}
+
 static void tags_filter_roundtrip(struct folio_window *_Nonnull window,
                                   struct native_fixture *_Nonnull fixture)
 {
@@ -12713,6 +12722,13 @@ static void tags_filter_roundtrip(struct folio_window *_Nonnull window,
     surface_button(window, ACCESSIBLE_SURFACE_TAG_ALL);
     surface_choice_centered(window, ACCESSIBLE_SURFACE_TAG_ANY);
     surface_button_padded(window, ACCESSIBLE_SURFACE_TAG_CLEAR);
+    /* #1345: the short labels are explained on hover and to readers, from one source. */
+    surface_button_help_is(window, ACCESSIBLE_SURFACE_TAG_CLEAR,
+                           L"タグ・検索語・お気に入りの条件をまとめて外します");
+    surface_button_help_is(window, ACCESSIBLE_SURFACE_TAG_ALL,
+                           L"選んだタグをすべて持つノートだけを出します");
+    surface_button_help_is(window, ACCESSIBLE_SURFACE_TAG_ANY,
+                           L"選んだタグのどれかを持つノートを出します");
     /* #1258: the surface's rows say their words in the language's face. */
     struct accessible_item first = tags_row(window, L"green");
     struct accessible_view row = {0};

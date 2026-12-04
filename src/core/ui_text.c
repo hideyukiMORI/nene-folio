@@ -870,6 +870,16 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
                            "清除筛选"}, /* 狭い面でも1行に収める（#1341） */
     [UI_TEXT_TAG_ALL] = {"すべて含む", "All selected", "包含全部"},
     [UI_TEXT_TAG_ANY] = {"いずれか含む", "Any selected", "包含任一"},
+    /* 釦の説明（tooltip と HelpText・#1345）。解除は tag_clear_filters の外すもの全部。 */
+    [UI_TEXT_TAG_CLEAR_HINT] = {"タグ・検索語・お気に入りの条件をまとめて外します",
+                                "Removes the tag, search and favorites conditions together",
+                                "一并清除标签、搜索词和收藏条件"},
+    [UI_TEXT_TAG_ALL_HINT] = {"選んだタグをすべて持つノートだけを出します",
+                              "Shows only notes that have every selected tag",
+                              "仅显示包含全部所选标签的笔记"},
+    [UI_TEXT_TAG_ANY_HINT] = {"選んだタグのどれかを持つノートを出します",
+                              "Shows notes that have any of the selected tags",
+                              "显示包含任一所选标签的笔记"},
     [UI_TEXT_TAG_SELECTED] = {"選択中 {n} 個", "{n} selected", "已选择 {n} 个"},
     /* 絞り込みの面だけに出す（#1281）。{k} は、いま一覧に見えているノートの数。 */
     [UI_TEXT_TAG_FILTER_MATCHING] = {"選択中 {n} 個 ・ 該当 {k} 件", "{n} selected · {k} matching",
