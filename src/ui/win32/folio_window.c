@@ -5919,6 +5919,60 @@ static void tag_footer_notice(const struct folio_window *_Nonnull self, char *_N
         tag_catalog_line(self, out, capacity);
 }
 
+/* 下の段の知らせ（目録が読めない・失敗）に、警告の印を付けるか（#1348）。準備中の知らせと、
+ * 全体管理の面の知らせは、警告ではないので付けない。 */
+static bool tag_notice_marked(const struct folio_window *_Nonnull self)
+{
+    if (management_surface(self))
+        return false;
+    bool failure = self->command_failure != FOLIO_STATE_READY && !tag_field_error(self);
+    return failure || folio_state_tag_catalog_status(self->state) != TAG_CATALOG_PREPARING;
+}
+
+/* 知らせの字の場所。印を付けるときは、印と間の右から。 */
+static RECT tag_notice_room(const struct folio_window *_Nonnull self, RECT bounds)
+{
+    if (tag_notice_marked(self))
+        bounds.left += scale(base_tag_error_text, GetDpiForWindow(self->handle));
+    return bounds;
+}
+
+/* 知らせの高さ（字と印の高い方）。字が無ければ 0。 */
+static int tag_notice_height(const struct folio_window *_Nonnull self, HDC device, RECT bounds,
+                             const char *_Nonnull text)
+{
+    if (text[0] == '\0')
+        return 0;
+    int height = wrapped_text(device, text, tag_notice_room(self, bounds), false);
+    int mark =
+        tag_notice_marked(self) ? scale(base_tag_error_mark, GetDpiForWindow(self->handle)) : 0;
+    return height > mark ? height : mark;
+}
+
+/* 下の段の知らせ（#1348・専門家の推し A）。警告は入力の誤りと同じ印と本文の色で、案内の灰色と
+ * 分ける。狭いときは先に案内を畳み、知らせは全文を出す。それでも行が1つも入らないときだけ
+ * 1行に切る（#1323。全文は読み上げの状態の行に残る）。 */
+static void draw_tag_notice(const struct folio_window *_Nonnull self, HDC device,
+                            const char *_Nonnull text, RECT line)
+{
+    if (text[0] == '\0')
+        return;
+    bool marked = tag_notice_marked(self);
+    if (marked)
+    {
+        int mark = scale(base_tag_error_mark, GetDpiForWindow(self->handle));
+        icon_paint_fill(device, (RECT){line.left, line.top, line.left + mark, line.top + mark},
+                        ICON_PAINT_WARNING, self->palette.current_text);
+    }
+    line = tag_notice_room(self, line);
+    SetTextColor(device, marked ? self->palette.current_text : self->palette.dialog_secondary);
+    if (self->settings_metrics.tag_notice_clamped)
+        /* 上に寄せて、折り返すときの1行目と同じ場所に描く。 */
+        (void)draw_units(device, text, line, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    else
+        (void)wrapped_text(device, text, line, true);
+}
+
 /* 入力欄の直下の誤りの段の高さ（上の間 4 を含む）。字は印の右から測る（#1347）。 */
 static int tag_error_height(const struct folio_window *_Nonnull self, HDC device, RECT bounds)
 {
@@ -5990,11 +6044,7 @@ static void draw_tag_footer(const struct folio_window *_Nonnull self, HDC device
     if (self->settings_metrics.tag_hint_visible)
         line.top += wrapped_text(device, ui_text_line(hint, language), line, true);
     tag_footer_notice(self, text, sizeof text);
-    if (self->settings_metrics.tag_notice_clamped)
-        /* 1行に切る（#1323）。上に寄せて、折り返すときの1行目と同じ場所に描く。 */
-        (void)draw_units(device, text, line, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
-    else
-        (void)wrapped_text(device, text, line, true);
+    draw_tag_notice(self, device, text, line);
     size_t first = tag_button_first(self);
     size_t count = tag_button_count(self);
     for (size_t slot = first; slot < first + count; ++slot)
@@ -8297,10 +8347,15 @@ static int tag_buttons_height(const struct folio_window *_Nonnull self, HDC devi
     int height = scale(ui_part_height, dpi);
     for (size_t slot = first; slot < first + tag_button_count(self); ++slot)
     {
+        /* 2択は余白なしの区画に描く（CHOICE）ので、その幅で測る。余白の幅で測ると、1行に
+         * 収まる字が2行分の高さを取り、「閉じる」と高さがずれた（#1348）。 */
+        RECT room = label;
+        if (tag_match_slot(slot))
+            room.right += 2 * scale(ui_part_padding, dpi);
         int measured = wrapped_text(device,
                                     ui_text_line(surface_button_label(self, slot),
                                                  folio_state_language(self->state)),
-                                    label, false) +
+                                    room, false) +
                        scale(8, dpi);
         if (measured > height)
             height = measured;
@@ -8334,7 +8389,7 @@ static bool prepare_tag_metrics(struct folio_window *_Nonnull self)
     self->settings_metrics.tag_error_height = tag_error_height(self, device, bounds);
     char text[draw_unit_limit];
     tag_footer_notice(self, text, sizeof text);
-    int notice = text[0] == '\0' ? 0 : wrapped_text(device, text, bounds, false);
+    int notice = tag_notice_height(self, device, bounds, text);
     enum ui_text hint = tag_footer_hint(self);
     int guidance =
         wrapped_text(device, ui_text_line(hint, folio_state_language(self->state)), bounds, false);

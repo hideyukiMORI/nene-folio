@@ -866,8 +866,8 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
     [UI_TEXT_TAG_ADD] = {"追加", "Add", "添加"},
     [UI_TEXT_TAG_APPLY] = {"適用", "Apply", "应用"},
     [UI_TEXT_TAG_CANCEL] = {"取消", "Cancel", "取消"},
-    [UI_TEXT_TAG_CLEAR] = {"条件を解除", "Clear filters",
-                           "清除筛选"}, /* 狭い面でも1行に収める（#1341） */
+    /* 狭い面でも1行に収める（#1341）。英語は最小の窓でも折れない Reset（#1348）。 */
+    [UI_TEXT_TAG_CLEAR] = {"条件を解除", "Reset", "清除筛选"},
     [UI_TEXT_TAG_ALL] = {"すべて含む", "All selected", "包含全部"},
     [UI_TEXT_TAG_ANY] = {"いずれか含む", "Any selected", "包含任一"},
     /* 釦の説明（tooltip と HelpText・#1345）。解除は tag_clear_filters の外すもの全部。 */
@@ -886,12 +886,13 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
                                      "已选择 {n} 个 ・ 符合 {k} 篇"},
     [UI_TEXT_TAG_FILTER_COUNTING] = {"選択中 {n} 個 ・ 数えています…", "{n} selected · counting…",
                                      "已选择 {n} 个 ・ 正在统计…"},
-    [UI_TEXT_TAG_USAGE] = {"{name} — 保存済み {n} 件", "{name} — {n} saved notes",
+    [UI_TEXT_TAG_USAGE] = {"{name} — 保存済み {n} 件", "{name} — saved notes: {n}",
                            "{name} — {n} 篇已保存笔记"},
     [UI_TEXT_TAG_PREPARING] = {"保存済みノートのタグを準備中…", "Preparing tags from saved notes…",
                                "正在准备已保存笔记的标签…"},
+    /* 英語は数で形が変わらない言い方（#1348。前は「1 notes」になった）。 */
     [UI_TEXT_TAG_UNAVAILABLE] = {"{n} 件のタグを取得できません。使用数は不完全です。",
-                                 "Tags unavailable for {n} notes. Counts are incomplete.",
+                                 "Notes with unreadable tags: {n}. Counts are incomplete.",
                                  "无法获取 {n} 篇笔记的标签，使用数不完整。"},
     [UI_TEXT_TAG_EMPTY] = {"保存済みのタグはまだありません。", "No saved tags yet.",
                            "尚无已保存的标签。"},
