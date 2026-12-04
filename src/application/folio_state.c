@@ -2706,13 +2706,16 @@ enum folio_state_outcome folio_state_move_note(struct folio_state *_Nonnull stat
         return FOLIO_STATE_NO_SUCH_CATEGORY;
     }
     /* Asked of the ledgers in memory, as before, and before anything is read: under stars the
-     * drop's place is a place of the shown order, not of the ledger. */
-    if (favorites_lead(state, from.category) || favorites_lead(state, to.category))
-        return FOLIO_STATE_ORDERED;
+     * drop's place is a place of the shown order, not of the ledger. So a reorder is refused, but
+     * a move to another category goes to the destination's end, as the category picker does
+     * (#1317: refusing it read as "the drop did nothing"). */
+    bool led = favorites_lead(state, from.category) || favorites_lead(state, to.category);
     if (from.category == to.category)
     {
-        return reorder_note(state, from.category, from.note, to.note);
+        return led ? FOLIO_STATE_ORDERED : reorder_note(state, from.category, from.note, to.note);
     }
+    if (led)
+        to.note = note_ledger_count(state->notes[to.category]);
     return transfer_note(state, from, to);
 }
 

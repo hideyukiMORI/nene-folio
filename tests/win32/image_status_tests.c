@@ -1231,6 +1231,25 @@ static void icon_pair(HWND root, UINT dpi)
     verify_icon(small_icon, GetSystemMetricsForDpi(SM_CXSMICON, dpi));
 }
 
+/* #1364 / ADR 0011: when the size changes, the client stays the whole window and nothing of the
+ * old client is copied (a copy put the old picture at the new left edge, so the parts held to the
+ * right shook while the left edge was dragged). */
+static void client_not_copied(HWND root)
+{
+    RECT bounds;
+    require(GetWindowRect(root, &bounds), "the window's rectangle");
+    NCCALCSIZE_PARAMS calculation = {.rgrc = {bounds, bounds, bounds}};
+    calculation.rgrc[0].left -= 40; /* the left edge dragged 40 pixels out */
+    LRESULT answer = SendMessageW(root, WM_NCCALCSIZE, TRUE, (LPARAM)&calculation);
+    RECT copied = calculation.rgrc[1];
+    require(answer == WVR_VALIDRECTS && EqualRect(&calculation.rgrc[1], &calculation.rgrc[2]) &&
+                copied.right - copied.left == 1 && copied.bottom - copied.top == 1,
+            "the calculation lets nothing of the old client be copied");
+    require(calculation.rgrc[0].left == bounds.left - 40 &&
+                calculation.rgrc[0].right == bounds.right,
+            "and the client is the whole new window");
+}
+
 static void window_icons(struct native_fixture *_Nonnull fixture)
 {
     struct folio_window *window = nullptr;
@@ -1238,6 +1257,7 @@ static void window_icons(struct native_fixture *_Nonnull fixture)
                 FOLIO_WINDOW_CREATED,
             "real window with application icons");
     HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    client_not_copied(root);
     icon_pair(root, GetDpiForWindow(root));
     RECT bounds;
     require(GetWindowRect(root, &bounds), "icon DPI rectangle");
@@ -6119,6 +6139,52 @@ static void save_returned_body(struct folio_window *_Nonnull window,
     }
 }
 
+/* #1317: a press, a move past the threshold and a release, from a note row to a category row. */
+static void drag_rows(struct folio_window *_Nonnull window, struct folio_state *_Nonnull state,
+                      size_t from, size_t to)
+{
+    POINT source = move_row_point(window, state, ACCESSIBLE_NOTE, from);
+    POINT target = move_row_point(window, state, ACCESSIBLE_CATEGORY, to);
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    SendMessageW(drawer, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM((WORD)source.x, (WORD)source.y));
+    SendMessageW(drawer, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM((WORD)target.x, (WORD)target.y));
+    SendMessageW(drawer, WM_LBUTTONUP, 0, MAKELPARAM((WORD)target.x, (WORD)target.y));
+    pump(window);
+}
+
+/* #1317: the drops that did nothing. With favorites first and a star, a drop into another
+ * category moves the note to its end; while filtering, a drop says why it did nothing. */
+static void move_edit_guarded(struct folio_window *_Nonnull window,
+                              struct folio_state *_Nonnull state)
+{
+    struct note_ref starred = {0};
+    require(folio_state_selection(state, &starred) && starred.category == 0 &&
+                folio_state_toggle_favorite(state, starred) == FOLIO_STATE_READY &&
+                folio_state_set_note_order(state, NOTE_ORDER_FAVORITES_FIRST) == FOLIO_STATE_READY,
+            "the moved note has a star while favorites come first");
+    pump(window);
+    drag_rows(window, state, 0, 1);
+    struct note_ref moved = {0};
+    require(folio_state_selection(state, &moved) && moved.category == 1,
+            "a drop into another category moves the starred note in the favorites-first order");
+    require(folio_state_set_index_filter(state, u"one", 3) == FOLIO_STATE_READY,
+            "filter the index");
+    pump(window);
+    drag_rows(window, state, 1, 0);
+    expect_notice(window,
+                  L"絞り込み中はこの操作ができません。絞り込みを解いてからやり直してください。");
+    require(folio_state_selection(state, &moved) && moved.category == 1,
+            "a drop while filtering moves nothing");
+    /* Put the data back: the fixture's files outlive the run. */
+    require(folio_state_set_index_filter(state, u"", 0) == FOLIO_STATE_READY &&
+                folio_state_move_note_to_category(state, moved, 0) == FOLIO_STATE_READY &&
+                folio_state_selection(state, &moved) && moved.category == 0 &&
+                folio_state_toggle_favorite(state, moved) == FOLIO_STATE_READY &&
+                folio_state_set_note_order(state, NOTE_ORDER_MANUAL) == FOLIO_STATE_READY,
+            "the note returns without its star, in the manual order");
+    pump(window);
+}
+
 static void move_edit_roundtrip(struct folio_window *_Nonnull window,
                                 struct native_fixture *_Nonnull fixture,
                                 const struct move_snapshot *_Nonnull history)
@@ -6179,6 +6245,7 @@ static void run_move_edit_case(struct native_fixture *_Nonnull fixture)
     require(SendMessageW(body, EM_CANUNDO, 0, 0) != 0, "outward drag starts with native Undo");
     verify_history_unchanged(fixture, &history.source);
     move_edit_roundtrip(window, fixture, &history);
+    move_edit_guarded(window, fixture->state);
     require(controlled.requests == 0, "plain drag note does not request image work");
     folio_window_destroy(window);
     for (size_t version = 0; version <= note_history_depth; ++version)
