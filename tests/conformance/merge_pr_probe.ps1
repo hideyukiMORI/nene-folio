@@ -12,6 +12,7 @@ $global:MergeProbeCount = 0
 $global:MergeProbeFrame = 0
 $global:MergeProbeMerged = $false
 $global:MergeProbeDraft = $global:MergeProbeScenario.draft
+$global:MergeProbeSuiteReads = 0
 
 function Write-MergeProbeCall {
     param([string]$Program, [string[]]$Arguments)
@@ -48,7 +49,13 @@ function gh {
     if ($Arguments[0] -eq 'api' -and $Arguments[1] -match '/check-suites\?') {
         $global:LASTEXITCODE = $global:MergeProbeScenario.suiteExit
         if ($LASTEXITCODE -ne 0) { return 'suite read failed' }
-        foreach ($suite in $global:MergeProbeScenario.knownSuites) { "$suite" }
+        # The first read is the one Ready takes; later reads see laterSuites when the scenario has them (#1328).
+        $global:MergeProbeSuiteReads++
+        $suites = $global:MergeProbeScenario.knownSuites
+        if ($global:MergeProbeSuiteReads -gt 1 -and $null -ne $global:MergeProbeScenario.laterSuites) {
+            $suites = $global:MergeProbeScenario.laterSuites
+        }
+        foreach ($suite in $suites) { "$suite" }
         return
     }
     if ($Arguments[0] -eq 'api' -and $Arguments[1] -match '/check-runs\?') {

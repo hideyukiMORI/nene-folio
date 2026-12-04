@@ -34,13 +34,14 @@ class MergePrTests(unittest.TestCase):
             raise ValueError("test root must be absolute")
         cls.test_root.mkdir(parents=True, exist_ok=True)
 
-    def invoke(self, draft, frames, *, known_suites=(1,), suite_exit=0):
+    def invoke(self, draft, frames, *, known_suites=(1,), suite_exit=0, later_suites=None):
         # Keep raw logs and each scenario for the task owner's preservation and cleanup.
         directory = Path(tempfile.mkdtemp(prefix=self._testMethodName + "-", dir=self.test_root))
         scenario = directory / "scenario.json"
         calls = directory / "calls.jsonl"
         scenario.write_text(json.dumps({"draft": draft, "frames": frames,
-                                        "knownSuites": known_suites, "suiteExit": suite_exit}),
+                                        "knownSuites": known_suites, "suiteExit": suite_exit,
+                                        "laterSuites": later_suites}),
                             encoding="utf-8")
         command = [self.shell, "-NoProfile", "-File", str(PROBE), "-Tool", str(TOOL),
                    "-Scenario", str(scenario), "-Calls", str(calls)]
@@ -132,6 +133,27 @@ class MergePrTests(unittest.TestCase):
                 self.assertEqual([], self.actions(calls, "gh", ["pr", "ready"]))
                 self.assertEqual([], self.actions(calls, "gh", ["pr", "merge"]))
                 self.assertEqual([], self.actions(calls, "git", []))
+
+    def test_queued_ci_is_not_cancelled_by_resending_ready(self):
+        # #1328: Ready started CI, but its suite waits for a runner and has no check-run yet. The
+        # tool must keep waiting, not resend Ready (concurrency would cancel the queued run).
+        empty = {"rows": []}
+        result, calls = self.invoke(True, [empty, empty, empty, frame("success")],
+                                    known_suites=(1,), later_suites=(1, 2))
+        self.assertEqual(0, result.returncode, result.stderr.decode("utf-8", errors="replace"))
+        self.assertIn(b"a new check suite exists; waiting", result.stderr)
+        self.assertEqual([["pr", "ready", "99"]], self.actions(calls, "gh", ["pr", "ready"]))
+        self.assertEqual(1, len(self.actions(calls, "gh", ["pr", "merge"])))
+
+    def test_ci_that_never_started_gets_ready_once_more(self):
+        empty = {"rows": []}
+        result, calls = self.invoke(True, [empty, empty, empty, frame("success")],
+                                    known_suites=(1,), later_suites=(1,))
+        self.assertEqual(0, result.returncode, result.stderr.decode("utf-8", errors="replace"))
+        self.assertIn(b"resending ready once", result.stderr)
+        self.assertEqual([["pr", "ready", "99"], ["pr", "ready", "99", "--undo"],
+                          ["pr", "ready", "99"]], self.actions(calls, "gh", ["pr", "ready"]))
+        self.assertEqual(1, len(self.actions(calls, "gh", ["pr", "merge"])))
 
     def test_already_ready_success_merges_without_restarting_ci(self):
         result, calls = self.invoke(False, [frame("success")])
