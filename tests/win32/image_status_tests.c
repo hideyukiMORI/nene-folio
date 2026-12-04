@@ -16495,6 +16495,9 @@ static void outside_watched(struct native_fixture *_Nonnull fixture,
 }
 
 /* Entering the edit reads a changed file first; an edit that is open is only told. */
+static void outside_return_declined(struct folio_window *_Nonnull window,
+                                    struct native_fixture *_Nonnull fixture);
+
 static void outside_editing(struct native_fixture *_Nonnull fixture,
                             struct folio_window *_Nonnull window)
 {
@@ -16528,7 +16531,7 @@ static void outside_editing(struct native_fixture *_Nonnull fixture,
     action(window, ACCESSIBLE_EDIT);
     append_switch_text(window);
     outside_write(fixture, "one", "# 編集中\n\n編集中に外で書いた。\n");
-    outside_return(window);
+    outside_return_declined(window, fixture);
     HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
     require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT &&
                 outside_shows(window, L"追記") && !outside_shows(window, L"編集中に外で書いた。") &&
@@ -17090,6 +17093,73 @@ static void request_pictured(struct native_fixture *_Nonnull fixture,
     request_cramped(fixture, window, request_dialog.height);
 }
 
+/* #1365: the user comes back to an edit whose file changed outside, and is asked. "Continue". */
+static void outside_return_declined(struct folio_window *_Nonnull window,
+                                    struct native_fixture *_Nonnull fixture)
+{
+    static const struct request_step decline[] = {{.identity = IDCANCEL, .by_key = true}};
+    request_expect(window, fixture, decline, 1);
+    outside_return(window);
+    request_settled(window, 1);
+    /* The observer keeps the line under the second choice: here, reloading. */
+    require(wcsstr(request_dialog.message, L"NeNe Folio の外で変更されました") != nullptr &&
+                wcsstr(request_dialog.keep_hint, L"ファイルから読み直します") != nullptr,
+            "the surface says the file changed outside, and what reloading does");
+}
+
+/* #1365 / ADR0119: what each answer does. Comes in editing "one" with nothing unsaved and its
+ * file gone (outside_discarded). */
+static void outside_prompted(struct native_fixture *_Nonnull fixture,
+                             struct folio_window *_Nonnull window)
+{
+    outside_write(fixture, "one", "# 戻った\n\n外で書き直した。\n");
+    outside_return(window);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT &&
+                outside_shows(window, L"外で書き直した。"),
+            "with nothing unsaved, the changed file is read without asking");
+    append_switch_text(window);
+    outside_write(fixture, "one", "# 二度目\n\n外で書いた二度目。\n");
+    static const struct request_step keep[] = {{.identity = IDOK, .by_key = true}};
+    request_expect(window, fixture, keep, 1);
+    outside_return(window);
+    request_settled(window, 1);
+    require(strcmp(folio_state_document_name(fixture->state), "1_one") == 0 &&
+                request_file_holds(fixture, "1_one", "追記") &&
+                request_file_holds(fixture, "one", "外で書いた二度目。") &&
+                outside_told(window, L"編集中の本文を「1_one」として残しました。"),
+            "Enter keeps the edits as 1_one; the file of one keeps the outside version");
+    open_link_send(window, "nenefolio://open?category=schedule&note=one");
+    request_edit(window, fixture);
+    append_switch_text(window);
+    outside_write(fixture, "one", "# 三度目\n\n外で書いた三度目。\n");
+    static const struct request_step reload[] = {{.identity = 3, .by_key = true}};
+    request_expect(window, fixture, reload, 1);
+    outside_return(window);
+    request_settled(window, 1);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT &&
+                outside_shows(window, L"外で書いた三度目。") && !outside_shows(window, L"追記"),
+            "reloading drops the edits and shows the outside version, still editing");
+    append_switch_text(window);
+    outside_write(fixture, "one", "# 四度目\n\n外で書いた四度目。\n");
+    static const struct request_step twice[] = {{.identity = IDCANCEL, .by_key = true},
+                                                {.identity = IDCANCEL, .by_key = true}};
+    request_expect(window, fixture, twice, 2);
+    outside_return(window);
+    outside_return(window); /* answered "continue": coming back again does not ask again */
+    (void)native_key_input(window, 'S', FCONTROL);
+    pump(window);
+    outside_idle(window); /* but a save that the change stopped asks again */
+    request_settled(window, 2);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT &&
+                outside_shows(window, L"追記") && !request_file_holds(fixture, "one", "追記"),
+            "continuing keeps the edit and the outside file");
+    invoke_operation(window, FOLIO_COMMAND_DISCARD_EDITS);
+    pump(window);
+    request_forget(fixture, L"1_one.md", "1_one");
+    folio_window_data_changed(window);
+    require(outside_gathered(window), "the kept note is gone again");
+}
+
 static void request_prompt(struct native_fixture *_Nonnull fixture)
 {
     require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
@@ -17154,6 +17224,9 @@ static void outside_refresh(struct native_fixture *_Nonnull fixture)
     puts("outside refresh: discard reads the file");
     fflush(stdout);
     outside_discarded(fixture, window);
+    puts("outside refresh: the surface that asks (#1365)");
+    fflush(stdout);
+    outside_prompted(fixture, window);
     folio_window_destroy(window);
 }
 

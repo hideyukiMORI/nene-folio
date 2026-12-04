@@ -310,6 +310,10 @@ struct folio_window
      * 1 つだけを扱う。 */
     bool request_answered;
     bool outside_due; /* そこから戻った。静かになったら data を読み直す（ADR0119 の決定 1・2） */
+    /* #1365: 編集中のノートの外の変更を、面で聞いて「続ける」と答えられた（同じノートでは、保存が
+     * 断られるまで聞き直さない）。外の変更で保存が断られた（静かな回に面で聞く）。 */
+    bool outside_asked;
+    bool outside_ask_due;
     char *_Nullable queued_link; /* 預かった「開く」依頼。メッセージの待ちの先頭で開く */
     size_t queued_length;
     bool session_reason_owned;
@@ -7992,6 +7996,8 @@ static enum folio_state_outcome show_note(struct folio_window *_Nonnull self)
     {
         return FOLIO_STATE_OUT_OF_MEMORY;
     }
+    /* #1365: 出し直す本文は、いまのファイルか別のノート。前の「続ける」は、もう効かない。 */
+    self->outside_asked = false;
     if (folio_state_pane_mode(self->state) == PANE_MODE_EDIT)
     {
         enum folio_state_outcome prepared = folio_state_pane_edit_rtf(self->state);
@@ -8853,6 +8859,13 @@ static void report_outcome(struct folio_window *_Nonnull self, enum folio_state_
     {
         clear_report_outcome(self);
         return;
+    }
+    /* #1365: 外の変更で保存が止まった。1 行で言ったうえで、静かになったら面でどうするかを聞く
+     * （ここは保存や切り替えの途中なので、ここでは面を出さない）。 */
+    if (outcome == FOLIO_STATE_NOTE_SOURCE_CHANGED)
+    {
+        self->outside_ask_due = true;
+        self->outside_due = true;
     }
     if (outcome == FOLIO_STATE_CANCELLED)
     {
@@ -17232,17 +17245,24 @@ static bool open_link_blocked(const struct folio_window *_Nonnull self)
 /* #1070 / ADR0119 decision 3: the open note's file is no longer what was read. The reading view
  * reads it again and stays where it was being read; an edit is only told, and neither its text
  * nor its Undo is touched (decision 4). A file that cannot be read says nothing here. */
+static void answer_outside_change(struct folio_window *_Nonnull self);
+
 static void show_outside_change(struct folio_window *_Nonnull self)
 {
     bool stale = false;
     if (self->pane == nullptr || pane_unavailable(self) ||
-        folio_state_document_stale(self->state, &stale) != FOLIO_STATE_READY || !stale)
+        folio_state_document_stale(self->state, &stale) != FOLIO_STATE_READY)
         return;
+    if (!stale)
+    {
+        self->outside_asked = false; /* 読み直したか保存した: 次の外の変更は、また聞く */
+        self->outside_ask_due = false;
+        return;
+    }
     if (folio_state_pane_mode(self->state) == PANE_MODE_EDIT)
     {
-        /* Said once: a line that is still up is not raised (and read out) again. */
-        if (self->notice != PANE_NOTICE_OPEN_LINK || self->open_line != UI_TEXT_OUTSIDE_CHANGED)
-            open_link_notice(self, UI_TEXT_OUTSIDE_CHANGED);
+        /* #1365 (hide の判断 2026-12-04): 1 行で知らせるだけでは、次の一手が分からなかった。 */
+        answer_outside_change(self);
         return;
     }
     size_t line = note_pane_first_visible_line(self->pane);
@@ -17477,6 +17497,7 @@ static void answer_request(struct folio_window *_Nonnull self,
     self->request_answered = true;
     self->outside_due = true;
     struct request_prompt_request prompt = {.state = self->state,
+                                            .kind = REQUEST_PROMPT_OPEN,
                                             .requested = note_name_stem(open_request_note(request)),
                                             .current = folio_state_pane_title(self->state).note,
                                             .kept = text_buffer_bytes(kept)};
@@ -17489,12 +17510,77 @@ static void answer_request(struct folio_window *_Nonnull self,
         keep_and_open(self, request);
         break;
     case REQUEST_PROMPT_DECLINE:
-        break; /* 依頼のファイルは、取ったときに消えている */
+    case REQUEST_PROMPT_RELOAD: /* 依頼の面には無い */
+        break;                  /* 依頼のファイルは、取ったときに消えている */
     case REQUEST_PROMPT_UNAVAILABLE:
         report_outcome(self, FOLIO_STATE_OUT_OF_MEMORY); /* 面を作れなかった。黙って捨てない */
         break;
     }
     text_buffer_destroy(kept);
+}
+
+/* #1365: 外で変わったノートの編集中の本文を、番号つきの名前の新しいノートとして残す。元のノートの
+ * ファイルは外の版のまま。残したノートが、変更の無い状態で開く。 */
+static void keep_outside_edit(struct folio_window *_Nonnull self)
+{
+    char kept[name_list_max_length + 1];
+    if (!keep_edit_aside(self))
+        return;
+    (void)bounded_text_copy(kept, sizeof kept, folio_state_pane_title(self->state).note);
+    show_kept_line(self, kept);
+}
+
+static void answer_outside_choice(struct folio_window *_Nonnull self,
+                                  enum request_prompt_choice choice)
+{
+    switch (choice)
+    {
+    case REQUEST_PROMPT_KEEP:
+        keep_outside_edit(self);
+        break;
+    case REQUEST_PROMPT_RELOAD:
+        execute_discard_command(self, ""); /* `:e!` と同じ道: ファイルから読み直す */
+        break;
+    case REQUEST_PROMPT_DECLINE:
+        self->outside_asked = true;
+        open_link_notice(self, UI_TEXT_OUTSIDE_CHANGED);
+        break;
+    case REQUEST_PROMPT_SAVE: /* この面には無い */
+        break;
+    case REQUEST_PROMPT_UNAVAILABLE:
+        report_outcome(self, FOLIO_STATE_OUT_OF_MEMORY); /* 面を作れなかった。黙って捨てない */
+        break;
+    }
+}
+
+/* #1365 / ADR0119: 編集中のノートのファイルが外で変わった。保存していない変更があれば、どうするかを
+ * 依頼と同じ面で聞く（いちばん上は、何も失わない「残す」）。変更が無ければ、聞かずに読み直す。
+ * 「続ける」と答えたノートでは、保存が外の変更で断られるまで聞き直さない。静かな回にだけ来る。 */
+static void answer_outside_change(struct folio_window *_Nonnull self)
+{
+    bool due = self->outside_ask_due;
+    self->outside_ask_due = false;
+    if (!request_needs_answer(self))
+    {
+        execute_discard_command(self, "");
+        return;
+    }
+    if (self->outside_asked && !due)
+        return;
+    struct text_buffer *_Nullable kept = nullptr;
+    if (!request_kept_name(self, &kept) || kept == nullptr)
+    {
+        text_buffer_destroy(kept);
+        return;
+    }
+    struct request_prompt_request prompt = {.state = self->state,
+                                            .kind = REQUEST_PROMPT_OUTSIDE,
+                                            .requested = "",
+                                            .current = folio_state_pane_title(self->state).note,
+                                            .kept = text_buffer_bytes(kept)};
+    enum request_prompt_choice choice = show_request_prompt(self, &prompt);
+    text_buffer_destroy(kept);
+    answer_outside_choice(self, choice);
 }
 
 static void open_requested(struct folio_window *_Nonnull self)
