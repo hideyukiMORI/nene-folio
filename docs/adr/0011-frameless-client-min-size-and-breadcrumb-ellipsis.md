@@ -84,3 +84,11 @@ SPECIFICATION 第 2 節は「窓の初期サイズとドロワー幅 | 960×640�
 - [ADR 0002](0002-plain-win32-no-ui-library.md)（枠なし窓）/ [ADR 0005](0005-rigid-design-and-os-theme.md)（右ペインの頭の寸法）
 - [WM_NCCALCSIZE](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-nccalcsize) /
   [WM_GETMINMAXINFO](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-getminmaxinfo)
+
+## 2026-12-04 の補正（#1364 — 左の辺や角で大きさを変えても、右寄せの部品が揺れず、右側が透けない。決定本文は書き換えない）
+
+hide の実機確認（2026-12-04）: 左の辺や角で大きさを変えると、右上の閉じる・メニュー・ミニマップがガクガク動き、右側に窓の向こうが透けて見える（右の辺では起きない）。
+
+1. `WM_NCCALCSIZE`（TRUE）で、client は今までどおり窓の矩形のまま（最大化では作業領域）にし、写す元と先（`rgrc[1]`・`rgrc[2]`）を同じ 1 画素にして `WVR_VALIDRECTS` を返す。古い client の絵を新しい client へ写させない。前は 0 を返していたので、Windows が古い絵を新しい左上に寄せて写し、右寄せの部品が描き直されるまで左の辺の動きぶんずれて見えた。
+2. 大きさが変わったとき（`WM_SIZE` の `resize`）の最後に、`RedrawWindow(RDW_UPDATENOW | RDW_ALLCHILDREN)` で描き終える。写さない分は全体が描き直しになるので、DWM が次の絵を出す前に描いておかないと、まだ描いていない所が透ける。
+3. 確かめ方の限界: 揺れと透けは、大きさを変えている間の DWM の絵の出し方で、試験の窓（見えない desktop・PrintWindow）では写らない。hide の実機で確かめる。
