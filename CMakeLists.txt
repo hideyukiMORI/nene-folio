@@ -152,7 +152,8 @@ nenefolio_target(nenefolio_window ui_win32 STATIC
     src/ui/win32/ui_face.c src/ui/win32/icon_paint.c src/ui/win32/dialog_theme.c
     src/ui/win32/ui_part.c src/ui/win32/ui_pointer.c src/ui/win32/modal_owner.c src/ui/win32/name_prompt_metrics.c
     src/ui/win32/command_candidates.c src/ui/win32/theme_candidates.c
-    src/ui/win32/tag_candidates.c src/ui/win32/tag_filter_text.c src/ui/win32/discovery_text.c)
+    src/ui/win32/tag_candidates.c src/ui/win32/tag_filter_text.c src/ui/win32/discovery_text.c
+    src/ui/win32/tracked_ellipsis.c)
 nenefolio_link(nenefolio_window nenefolio_core)
 nenefolio_link(nenefolio_window nenefolio_application)
 nenefolio_system_link(nenefolio_window user32)

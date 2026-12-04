@@ -47,6 +47,7 @@
 #include "tag_catalog.h"
 #include "test_window_file.h"
 #include "text_buffer.h"
+#include "tracked_ellipsis.h"
 #include "transfer_adapter.h"
 #include "ui_face.h"
 #include "ui_part.h"
@@ -17887,6 +17888,53 @@ static void guide_new_note_leaves(struct native_fixture *_Nonnull fixture)
 
 /* #1315: while no note is selected, the guide's line "New note — in {category} (Ctrl+N)" can
  * be pressed. It runs the same command as Ctrl+N. The case leaves a fresh application. */
+/* #1335: a tracked line cut to fit ends in "..." and stays inside its width. DrawTextW's own
+ * DT_END_ELLIPSIS measures without the tracking, so the line ran past its rectangle and the dots
+ * were clipped away (English notice in the smallest filter surface). */
+static int tracked_width(HDC dc, const char16_t *_Nonnull units, int count)
+{
+    SIZE size = {0};
+    require(GetTextExtentPoint32W(dc, units, count, &size) != 0, "measure a tracked line");
+    return size.cx;
+}
+
+static void tracked_ellipsis_case(void)
+{
+    HDC dc = CreateCompatibleDC(nullptr);
+    HFONT font = CreateFontW(-14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                             DEFAULT_PITCH | FF_DONTCARE, L"Noto Sans JP");
+    require(dc != nullptr && font != nullptr, "a DC and the bundled face for the ellipsis case");
+    HGDIOBJ old = SelectObject(dc, font);
+    SetTextCharacterExtra(dc, 1);
+    char16_t line[] = u"Tags unavailable for 1 notes. Counts are incomplete.";
+    int count = (int)(sizeof line / sizeof line[0]) - 1;
+    int whole = tracked_width(dc, line, count);
+    require(whole > 300, "the case line is wider than its room once tracked");
+    int fitted = tracked_ellipsis_fit(dc, line, count, 300);
+    require(fitted > 10 && fitted < count && line[fitted - 1] == u'.' && line[fitted - 2] == u'.' &&
+                line[fitted - 3] == u'.' && line[fitted - 4] != u'.',
+            "a tracked line cut to fit ends in three dots after kept text");
+    require(tracked_width(dc, line, fitted) <= 300,
+            "the cut line with its dots fits the room, tracking included");
+    char16_t roomy[] = u"Counts";
+    require(tracked_ellipsis_fit(dc, roomy, 6, 300) == 6 && roomy[5] == u's',
+            "a line that fits is left as it is");
+    char16_t pair[] = u"abcdefghij\U0001F600klmnopqrstuvwxyz";
+    int units = (int)(sizeof pair / sizeof pair[0]) - 1;
+    for (int width = 20; width < tracked_width(dc, pair, units); width += 3)
+    {
+        char16_t copy[sizeof pair / sizeof pair[0]];
+        memcpy(copy, pair, sizeof pair);
+        int kept = tracked_ellipsis_fit(dc, copy, units, width) - 3;
+        require(kept >= 0 && (kept == 0 || copy[kept - 1] < 0xD800 || copy[kept - 1] > 0xDBFF),
+                "the cut never splits a surrogate pair");
+    }
+    SelectObject(dc, old);
+    DeleteObject(font);
+    DeleteDC(dc);
+}
+
 static void guide_new_note_case(struct native_fixture *_Nonnull fixture)
 {
     guide_new_note_pressed(fixture);
@@ -17917,6 +17965,7 @@ static void run_existing_fixture(struct native_fixture *_Nonnull fixture, int ar
         run_theme_preview_case(fixture);
     else if (argc == 2 && strcmp(argv[1], "--icon") == 0)
     {
+        tracked_ellipsis_case();
         guide_new_note_case(fixture);
         window_icons(fixture);
     }
