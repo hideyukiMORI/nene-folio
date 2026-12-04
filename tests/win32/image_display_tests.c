@@ -279,11 +279,12 @@ static void table_image(struct note_pane *_Nonnull pane, const struct image_bitm
             "table image native geometry follows cell width");
     minimap(pane);
 }
-static void settle_wheel(void)
+/* Runs the message loop for a while (in 100 ns units). */
+static void pump_for(LONGLONG interval)
 {
     HANDLE timer = CreateWaitableTimerW(nullptr, TRUE, nullptr);
     require(timer != nullptr, "wheel completion timer");
-    LARGE_INTEGER due = {.QuadPart = -4000000};
+    LARGE_INTEGER due = {.QuadPart = -interval};
     require(SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE), "relative wheel interval");
     DWORD result = WAIT_FAILED;
     for (unsigned batch = 0; batch < 1000; ++batch)
@@ -304,6 +305,24 @@ static LONG scroll_y(HWND window)
     POINT point = {0};
     SendMessageW(window, EM_GETSCROLLPOS, 0, (LPARAM)&point);
     return point.y;
+}
+
+/* #1374: the glide counts its time from its first timer turn, which comes late on a busy machine
+ * (the required CI once read 7 of 60 pixels after a fixed 0.4 s). Wait until the position has
+ * not moved in two turns of 0.2 s in a row, at most 5 s. */
+static void settle_wheel(HWND window)
+{
+    pump_for(4000000);
+    unsigned still = 0;
+    for (unsigned round = 0; round < 23; ++round)
+    {
+        LONG before = scroll_y(window);
+        pump_for(2000000);
+        still = scroll_y(window) == before ? still + 1 : 0;
+        if (still == 2)
+            return;
+    }
+    require(false, "the wheel glide comes to rest within 5 seconds");
 }
 
 static void wheel_geometry(struct note_pane *_Nonnull pane,
@@ -334,7 +353,7 @@ static void wheel_geometry(struct note_pane *_Nonnull pane,
     {
         note_pane_scroll_pixels(pane, start);
         note_pane_scroll_wheel(pane, -WHEEL_DELTA);
-        settle_wheel();
+        settle_wheel(window);
         LONG distance = scroll_y(window) - start;
         printf("wheel start=%d distance=%ld expected=%lld\n", start, distance, expected);
         require(llabs(distance - expected) <= 1, "same wheel amount before inside and after image");
@@ -344,7 +363,7 @@ static void wheel_geometry(struct note_pane *_Nonnull pane,
     note_pane_scroll_pixels(pane, INT_MAX);
     require(scroll_y(window) == note_pane_geometry_limit(view), "bottom does not scroll to blank");
     note_pane_scroll_wheel(pane, -WHEEL_DELTA);
-    settle_wheel();
+    settle_wheel(window);
     require(scroll_y(window) == note_pane_geometry_limit(view), "wheel stops at real bottom");
     note_pane_scroll_pixels(pane, -1);
     require(scroll_y(window) == 0, "negative target clamps to top");
@@ -423,7 +442,7 @@ static void image_anchor(struct note_pane *_Nonnull pane, const struct image_bit
     note_pane_scroll_wheel(pane, -WHEEL_DELTA);
     require(note_pane_insert_image(pane, 0, image) == IMAGE_READY,
             "image replacement while wheel is active");
-    settle_wheel();
+    settle_wheel(window);
     UINT lines = 0;
     require(SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0), "wheel lines");
     require(lines == 0 || scroll_y(window) > 100, "image arrival retains active wheel movement");
