@@ -4980,6 +4980,36 @@ static void header_left_is_caption(struct folio_window *_Nonnull window)
             "F6 enters the top band at the selected layout choice");
 }
 
+/* #1386: the maximize button answers HTMAXBUTTON so that Windows 11 offers its snap layouts;
+ * a press there still maximizes and a second one restores, through the same part press. */
+static void maximize_answers_snap(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    struct accessible_item item = {.kind = ACCESSIBLE_MAXIMIZE};
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &item, &view) == S_OK && !view.offscreen,
+            "the maximize button is shown");
+    POINT screen = {(view.bounds.left + view.bounds.right) / 2,
+                    (view.bounds.top + view.bounds.bottom) / 2};
+    require(SendMessageW(root, WM_NCHITTEST, 0, MAKELPARAM(screen.x, screen.y)) == HTMAXBUTTON,
+            "the maximize button is a maximize button to Windows");
+    POINT client = screen;
+    ScreenToClient(root, &client);
+    for (int round = 0; round < 2; ++round)
+    {
+        bool before = IsZoomed(root) != 0;
+        SendMessageW(root, WM_NCLBUTTONDOWN, HTMAXBUTTON, MAKELPARAM(screen.x, screen.y));
+        require(GetCapture() == root, "the press holds the pointer like the other buttons");
+        SendMessageW(root, WM_LBUTTONUP, 0, MAKELPARAM(client.x, client.y));
+        require((IsZoomed(root) != 0) != before, "a press on the button maximizes or restores");
+        require(folio_window_accessible_read(window, &item, &view) == S_OK, "read again");
+        screen = (POINT){(view.bounds.left + view.bounds.right) / 2,
+                         (view.bounds.top + view.bounds.bottom) / 2};
+        client = screen;
+        ScreenToClient(root, &client);
+    }
+}
+
 /* A focus on the mark does not stay there when the drawer goes away; in the list alone (the
  * narrow window) the mark still sits right of the search field. */
 static void new_note_mark_layouts(struct folio_window *_Nonnull window)
@@ -5061,6 +5091,7 @@ static void run_layout_case(struct native_fixture *_Nonnull fixture)
     verify_history_unchanged(fixture, &history);
     require(controlled.requests == 0, "plain layout changes do not request image work");
     header_left_is_caption(window);
+    maximize_answers_snap(window);
     new_note_mark_layouts(window);
     new_note_mark_keys(window, fixture);
     folio_window_destroy(window);
