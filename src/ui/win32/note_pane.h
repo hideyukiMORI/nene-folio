@@ -84,6 +84,9 @@ constexpr int note_pane_control_id = 3;
 [[nodiscard]] enum note_pane_load_outcome note_pane_load(struct note_pane *_Nonnull pane,
                                                          const char *_Nonnull rtf, size_t length,
                                                          enum pane_mode mode);
+/* #1387: 本文が変わった後に、最後の段落の後ろの間隔（見えている高さの半分）を付け直す。
+ * 文字・選択・変更印・Undo は変えない。準備ができていなければ何もしない。 */
+void note_pane_settle_tail(struct note_pane *_Nonnull pane);
 /* Reflow the native VIEW tables after layout or zoom; no RTF reinsertion. */
 [[nodiscard]] enum note_pane_load_outcome note_pane_reflow(struct note_pane *_Nonnull pane,
                                                            enum pane_mode mode);
