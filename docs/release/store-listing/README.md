@@ -1,6 +1,7 @@
 # Microsoft Storeの掲載原稿
 
 商品: [NeNe Folio](https://apps.microsoft.com/detail/9PCHS225SWBX)（9PCHS225SWBX）。
+**2026-12-05: 1.6.0 の機能を足した（[Issue #1384](https://github.com/hideyukiMORI/nene-folio/issues/1384)）。** 説明に5文（閲覧から段落の原文の編集・コピー、画像のドラッグ＆ドロップ、絞り込み中の検索の範囲、ノートの上部を畳む表示、外部の変更の読み直しと上書きしないこと）、機能の画像の項目に取り込みを足し、外部の変更の項目を1つ足した（12項目）。説明の字数は日本語1675・英語3405・中国語1241文字。リンク（`nenefolio://`）と依頼のファイルは、Store 版の登録が入るまで書かない。貼り付け用テキストは `D:/NeNeFolio/releases/1.6.0/store-listing-text-20261205/`（`source-manifest.json` の正本の commit は JSON を直した `793f899`）。1.6.0 の申請と同時にだけ使う。以下の段落は 1.5.0 のときの記録。
 **現在の正本は1.5.0の機能に合わせた案（2026-11-19、[Issue #1000](https://github.com/hideyukiMORI/nene-folio/issues/1000)）で、Storeで公開されている。**
 1.5.0（2026-11-19にGitHubで公開）の更新と一緒に、hideが同日21時ごろに申請し（[Issue #1065](https://github.com/hideyukiMORI/nene-folio/issues/1065)）、同日23時台に公開を報告した（[Issue #1083](https://github.com/hideyukiMORI/nene-folio/issues/1083)）。
 2026-11-20に公開カタログ（ja-JP・en-US・zh-CN）を取得し、説明・短い説明・機能と「このバージョンの新機能」（[1.5.0更新文](../1.5.0-store-notes.txt)）の1.5.0の段落が、この原稿と空白を除いて一致することを確かめた（掲載の最終更新は2026-11-19T13:34:54Z。[品質記録](../../quality/2026-11-19-release-1.5.0.md)）。
