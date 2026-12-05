@@ -60,6 +60,10 @@ enum folio_command : unsigned char
     FOLIO_COMMAND_TOGGLE_OUTLINE,
     /* #1264: ノートの上部（題・タグ・道具の行）を畳む・戻す。設定に覚える。 */
     FOLIO_COMMAND_TOGGLE_NOTE_HEADER,
+    /* #1381 / ADR0125: ノートの .md を選んだ状態でエクスプローラーを開く。 */
+    FOLIO_COMMAND_REVEAL_NOTE,
+    /* #1381 / ADR0125: カテゴリのフォルダーをエクスプローラーで開く。 */
+    FOLIO_COMMAND_REVEAL_CATEGORY,
 
 };
 

@@ -87,6 +87,14 @@ static const struct
                                           UI_TEXT_COMMAND_TOGGLE_NOTE_HEADER,
                                           0,
                                           {"", ""}},
+    [FOLIO_COMMAND_REVEAL_NOTE] = {FOLIO_COMMAND_REVEAL_NOTE,
+                                   UI_TEXT_COMMAND_REVEAL_NOTE,
+                                   0,
+                                   {"", ""}},
+    [FOLIO_COMMAND_REVEAL_CATEGORY] = {FOLIO_COMMAND_REVEAL_CATEGORY,
+                                       UI_TEXT_COMMAND_REVEAL_CATEGORY,
+                                       0,
+                                       {"", ""}},
     [FOLIO_COMMAND_TOGGLE_NUMBER] = {FOLIO_COMMAND_TOGGLE_NUMBER,
                                      UI_TEXT_COMMAND_TOGGLE_NUMBER,
                                      0,
@@ -182,6 +190,8 @@ static enum folio_argument_kind argument_kind(enum folio_command command)
     case FOLIO_COMMAND_MANAGE_TAGS:
     case FOLIO_COMMAND_DISCOVER_NOTES:
     case FOLIO_COMMAND_MOVE_NOTE:
+    case FOLIO_COMMAND_REVEAL_NOTE:
+    case FOLIO_COMMAND_REVEAL_CATEGORY:
     case FOLIO_COMMAND_EXPORT_NOTE:
     case FOLIO_COMMAND_EXPORT_CATEGORY:
     case FOLIO_COMMAND_EXPORT_ALL:
@@ -227,6 +237,8 @@ bool folio_command_listed(enum folio_command command)
     case FOLIO_COMMAND_MANAGE_TAGS:
     case FOLIO_COMMAND_DISCOVER_NOTES:
     case FOLIO_COMMAND_MOVE_NOTE:
+    case FOLIO_COMMAND_REVEAL_NOTE:
+    case FOLIO_COMMAND_REVEAL_CATEGORY:
     case FOLIO_COMMAND_IMPORT:
     case FOLIO_COMMAND_EXPORT_NOTE:
     case FOLIO_COMMAND_EXPORT_CATEGORY:
@@ -610,6 +622,7 @@ enum folio_command_scope folio_command_scope(enum folio_command command)
     case FOLIO_COMMAND_NEW_CATEGORY:
     case FOLIO_COMMAND_DELETE_CATEGORY:
     case FOLIO_COMMAND_RENAME_CATEGORY:
+    case FOLIO_COMMAND_REVEAL_CATEGORY:
         return FOLIO_COMMAND_SCOPE_CATEGORY;
     case FOLIO_COMMAND_LAYOUT_DRAWER:
     case FOLIO_COMMAND_LAYOUT_BOTH:
@@ -631,6 +644,7 @@ enum folio_command_scope folio_command_scope(enum folio_command command)
     case FOLIO_COMMAND_HISTORY:
     case FOLIO_COMMAND_TRASH_NOTE:
     case FOLIO_COMMAND_MOVE_NOTE:
+    case FOLIO_COMMAND_REVEAL_NOTE:
         return FOLIO_COMMAND_SCOPE_NOTE;
     }
     return FOLIO_COMMAND_SCOPE_NOTE;

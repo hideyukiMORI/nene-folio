@@ -1,5 +1,6 @@
 #include "persistence_adapter.h"
 #include "request_file.h"
+#include "shell_reveal.h"
 
 #include "category_contents.h"
 #include "category_ledger.h"
@@ -1817,6 +1818,29 @@ static enum request_outcome take_open_request(struct persistence_adapter *_Nonnu
     return request_file_take(folder, buffer, capacity, length);
 }
 
+/* #1381 / ADR0125: 在るものだけをシェルへ渡す。ノートはファイル、カテゴリはフォルダーであること。
+ * シェルの道の項目（ILCreateFromPathW）は長いパスの前置きを受けないので、普通の道にして渡す。 */
+static enum reveal_outcome reveal(struct persistence_adapter *_Nonnull adapter,
+                                  const char *_Nonnull category, const char *_Nullable note)
+{
+    wchar_t leaf[MAX_PATH];
+    wchar_t path[path_capacity];
+    if (note != nullptr && !note_leaf(note, leaf, MAX_PATH))
+        return REVEAL_UNAVAILABLE;
+    if (!compose(adapter, category, note != nullptr ? leaf : nullptr, path))
+        return REVEAL_UNAVAILABLE;
+    DWORD attributes = GetFileAttributesW(path);
+    if (attributes == INVALID_FILE_ATTRIBUTES)
+        return REVEAL_ABSENT;
+    bool folder = (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    if (folder != (note == nullptr))
+        return REVEAL_ABSENT;
+    wchar_t shown[path_capacity];
+    if (!storage_native_path_regular(path, shown))
+        return REVEAL_UNAVAILABLE;
+    return note != nullptr ? shell_reveal_select(shown) : shell_reveal_open(shown);
+}
+
 struct persistence_port persistence_adapter_port(struct persistence_adapter *_Nonnull adapter)
 {
     struct persistence_port port = {
@@ -1840,6 +1864,7 @@ struct persistence_port persistence_adapter_port(struct persistence_adapter *_No
         .recover_rename = recover_rename,
         .read_note_ledger = read_note_ledger,
         .write_note_ledger = write_note_ledger,
+        .reveal = reveal,
         .take_open_request = take_open_request,
     };
     return port;
