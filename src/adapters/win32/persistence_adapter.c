@@ -1819,7 +1819,7 @@ static enum request_outcome take_open_request(struct persistence_adapter *_Nonnu
 }
 
 /* #1381 / ADR0125: 在るものだけをシェルへ渡す。ノートはファイル、カテゴリはフォルダーであること。
- */
+ * シェルの道の項目（ILCreateFromPathW）は長いパスの前置きを受けないので、普通の道にして渡す。 */
 static enum reveal_outcome reveal(struct persistence_adapter *_Nonnull adapter,
                                   const char *_Nonnull category, const char *_Nullable note)
 {
@@ -1835,7 +1835,10 @@ static enum reveal_outcome reveal(struct persistence_adapter *_Nonnull adapter,
     bool folder = (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
     if (folder != (note == nullptr))
         return REVEAL_ABSENT;
-    return note != nullptr ? shell_reveal_select(path) : shell_reveal_open(path);
+    wchar_t shown[path_capacity];
+    if (!storage_native_path_regular(path, shown))
+        return REVEAL_UNAVAILABLE;
+    return note != nullptr ? shell_reveal_select(shown) : shell_reveal_open(shown);
 }
 
 struct persistence_port persistence_adapter_port(struct persistence_adapter *_Nonnull adapter)
