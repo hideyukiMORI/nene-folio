@@ -1982,6 +1982,40 @@ static void switch_and_return(struct folio_window *_Nonnull window,
     note_text_destroy(saved);
 }
 
+static void append_switch_lines(struct folio_window *_Nonnull window)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    CHARRANGE end = {.cpMin = -1, .cpMax = -1};
+    SendMessageW(body, EM_EXSETSEL, 0, (LPARAM)&end);
+    for (int line = 0; line < 150; ++line)
+        SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"\r\rline");
+    pump(window);
+}
+
+/* #1391: the other note opens at its beginning, not where the previous one was scrolled. */
+static void switch_starts_at_top(struct folio_window *_Nonnull window,
+                                 struct native_fixture *_Nonnull fixture)
+{
+    append_switch_lines(window);
+    action(window, ACCESSIBLE_VIEW); /* the reading view, where the report was made */
+    choose_note(window, fixture->state, 1, ACCESSIBLE_ACTION_SELECT);
+    expect_note_selection(window, fixture->state, 1);
+    action(window, ACCESSIBLE_EDIT);
+    append_switch_lines(window);
+    action(window, ACCESSIBLE_VIEW);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SendMessageW(body, WM_VSCROLL, SB_BOTTOM, 0);
+    pump(window);
+    require(SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0) > 0, "the long note is scrolled");
+    choose_note(window, fixture->state, 0, ACCESSIBLE_ACTION_SELECT);
+    expect_note_selection(window, fixture->state, 0);
+    body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    POINT scroll = {0};
+    SendMessageW(body, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
+    require(SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0) == 0 && scroll.y == 0,
+            "the other note opens at its beginning");
+}
+
 static void run_note_switch_case(struct native_fixture *_Nonnull fixture)
 {
     require(strcmp(folio_state_note_name(fixture->state, (struct note_ref){0, 0}), "one") == 0 &&
@@ -2005,6 +2039,7 @@ static void run_note_switch_case(struct native_fixture *_Nonnull fixture)
     reselect_unsaved(window, fixture, &snapshot);
     switch_and_return(window, fixture, &snapshot);
     require(controlled.requests == 0, "plain note switching does not request image work");
+    switch_starts_at_top(window, fixture);
     folio_window_destroy(window);
     for (size_t version = 0; version <= note_history_depth; ++version)
         note_text_destroy(snapshot.files[version]);
