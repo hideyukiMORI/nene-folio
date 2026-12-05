@@ -15554,6 +15554,27 @@ static void mode_keeps_caret(struct folio_window *_Nonnull window,
     action(window, ACCESSIBLE_VIEW);
 }
 
+/* #1390 (hide): reading at the end with the caret left at the top, the editing view opens
+ * where it was being read, not back at the top. */
+static void mode_starts_where_read(struct folio_window *_Nonnull window,
+                                   struct native_fixture *_Nonnull fixture)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SendMessageW(body, EM_SETSEL, 0, 0);
+    SendMessageW(body, WM_VSCROLL, SB_BOTTOM, 0);
+    pump(window);
+    action(window, ACCESSIBLE_EDIT);
+    body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    CHARRANGE caret = {0, 0};
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&caret);
+    LRESULT edited = SendMessageW(body, EM_EXLINEFROMCHAR, 0, caret.cpMin);
+    printf("start where read: edit line %lld\n", (long long)edited);
+    fflush(stdout);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT && edited > 0,
+            "the editing view opens where the reading view was read");
+    action(window, ACCESSIBLE_VIEW);
+}
+
 /* #1052: the reading view's menu is as wide as its longest row, up to a ceiling (360 at 96
  * DPI) past which text would be cut. In every language its rows stay under that ceiling. */
 static void text_menu_languages(struct native_fixture *_Nonnull fixture)
@@ -15674,6 +15695,7 @@ static void text_menu_visual(struct native_fixture *_Nonnull fixture)
                 "Select all runs in the body and the focus returns to it");
         text_menu_edit_here(window, fixture);
         mode_keeps_caret(window, fixture);
+        mode_starts_where_read(window, fixture);
         text_menu_mismatch(window);
         action(window, ACCESSIBLE_EDIT);
         body = folio_window_accessible_window(window, ACCESSIBLE_BODY);

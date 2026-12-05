@@ -824,6 +824,24 @@ bool note_pane_select_paragraphs(struct note_pane *_Nonnull pane,
     return true;
 }
 
+void note_pane_caret_into_view(struct note_pane *_Nonnull pane)
+{
+    if (pane->handle == nullptr || pane->readiness != NOTE_PANE_READINESS_READY)
+        return;
+    CHARRANGE at = {0};
+    SendMessageW(pane->handle, EM_EXGETSEL, 0, (LPARAM)&at);
+    POINTL place = {0};
+    SendMessageW(pane->handle, EM_POSFROMCHAR, (WPARAM)&place, at.cpMin);
+    RECT client = {0};
+    GetClientRect(pane->handle, &client);
+    if (place.y >= 0 && place.y < client.bottom)
+        return;
+    LRESULT line = SendMessageW(pane->handle, EM_GETFIRSTVISIBLELINE, 0, 0);
+    LRESULT first = SendMessageW(pane->handle, EM_LINEINDEX, (WPARAM)line, 0);
+    CHARRANGE moved = {(LONG)first, (LONG)first};
+    SendMessageW(pane->handle, EM_EXSETSEL, 0, (LPARAM)&moved);
+}
+
 bool note_pane_paragraph_selection(struct note_pane *_Nonnull pane,
                                    struct markdown_source_selection *_Nonnull out,
                                    size_t *_Nonnull total)
