@@ -1976,6 +1976,19 @@ static void expect_room_below(struct folio_window *_Nonnull window, const char *
     require(top > 0 && top < client.bottom * 3 / 5, "the last line rises to about the middle");
 }
 
+/* #1387 (hide): from the end of the editing view, the reading view does not open scrolled past
+ * its own end (one line at the top, jumping to the middle on the next scroll). */
+static void expect_no_overshoot(struct folio_window *_Nonnull window)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    RECT client = {0};
+    GetClientRect(body, &client);
+    LONG top = last_line_top(body);
+    printf("room below (edit to view): last line at %ld of %ld\n", top, client.bottom);
+    fflush(stdout);
+    require(top >= client.bottom * 2 / 5, "the reading view does not open past its end");
+}
+
 static void tail_room_below(struct folio_window *_Nonnull window,
                             struct native_fixture *_Nonnull fixture)
 {
@@ -2004,6 +2017,14 @@ static void tail_room_below(struct folio_window *_Nonnull window,
     require(SendMessageW(body, EM_CANUNDO, 0, 0) != 0, "the typing is still undone step by step");
     action(window, ACCESSIBLE_VIEW);
     expect_room_below(window, "view");
+    /* hide: without typing, the caret at the top and the editing view at its end. */
+    action(window, ACCESSIBLE_EDIT);
+    body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SendMessageW(body, EM_SETSEL, 0, 0);
+    SendMessageW(body, WM_VSCROLL, SB_BOTTOM, 0);
+    pump(window);
+    action(window, ACCESSIBLE_VIEW);
+    expect_no_overshoot(window);
     (void)fixture;
 }
 

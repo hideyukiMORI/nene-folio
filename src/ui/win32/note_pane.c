@@ -1568,8 +1568,8 @@ static void apply_tail(struct note_pane *_Nonnull pane, ITextDocument *_Nonnull 
 
 /* 本文が余白なしで表示の高さを越えるか（スクロールが出るときだけ、下に余白を足す）。
  * 最後の字の下端は、その段落に付けた余白に動かされない。 */
-static bool overflows(const struct note_pane *_Nonnull pane, ITextDocument *_Nonnull document,
-                      long length)
+static bool last_bottom(const struct note_pane *_Nonnull pane, ITextDocument *_Nonnull document,
+                        long length, LONG *_Nonnull bottom)
 {
     ITextRange *_Nullable range = nullptr;
     if (length <= 0 || FAILED(document->lpVtbl->Range(document, length - 1, length, &range)) ||
@@ -1581,11 +1581,50 @@ static bool overflows(const struct note_pane *_Nonnull pane, ITextDocument *_Non
     range->lpVtbl->Release(range);
     if (FAILED(placed) || !ScreenToClient(pane->handle, &end))
         return false;
-    POINT scroll = {0};
-    SendMessageW(pane->handle, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
+    *bottom = end.y;
+    return true;
+}
+
+static LONG client_height(const struct note_pane *_Nonnull pane)
+{
     RECT client = {0};
     GetClientRect(pane->handle, &client);
-    return end.y + scroll.y > client.bottom;
+    return client.bottom - client.top;
+}
+
+static bool overflows(const struct note_pane *_Nonnull pane, ITextDocument *_Nonnull document,
+                      long length)
+{
+    LONG bottom = 0;
+    if (!last_bottom(pane, document, length, &bottom))
+        return false;
+    POINT scroll = {0};
+    SendMessageW(pane->handle, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
+    return bottom + scroll.y > client_height(pane);
+}
+
+/* 本文を流し直すと、RichEdit は前の本文の縦の画素位置を残す。新しい本文の終わりを越えていると
+ * 余白より下が空いて見え、次に送ったときに飛ぶ。最後の行が余白の上（真ん中）に来る所まで戻す。 */
+static void settle_scroll(struct note_pane *_Nonnull pane, ITextDocument *_Nonnull document,
+                          long length, bool padded)
+{
+    LONG bottom = 0;
+    POINT scroll = {0};
+    SendMessageW(pane->handle, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
+    if (scroll.y <= 0 || !last_bottom(pane, document, length, &bottom))
+        return;
+    UINT dpi = GetDpiForWindow(pane->handle);
+    LONG base = (LONG)(pane->tail_base * (float)(dpi == 0 ? 96 : dpi) / 72.0f *
+                       (float)pane->zoom_percent / 100.0f);
+    LONG height = client_height(pane);
+    LONG lowest = padded ? height / 2 - base : height;
+    if (bottom >= lowest - 2)
+        return;
+    scroll.y = padded ? scroll.y - (lowest - bottom) : 0;
+    scroll.y = scroll.y < 0 ? 0 : scroll.y;
+    pane->scroll_projecting = true;
+    SendMessageW(pane->handle, EM_SETSCROLLPOS, 0, (LPARAM)&scroll);
+    pane->scroll_projecting = false;
 }
 
 static void pad_document(struct note_pane *_Nonnull pane, ITextDocument *_Nonnull document,
@@ -1600,9 +1639,11 @@ static void pad_document(struct note_pane *_Nonnull pane, ITextDocument *_Nonnul
     (void)last->lpVtbl->GetSpaceAfter(last, &plan.now);
     if (fresh)
         pane->tail_base = plan.now;
-    plan.wanted = pane->tail_base + (overflows(pane, document, length) ? tail_room(pane) : 0.0f);
+    bool padded = overflows(pane, document, length);
+    plan.wanted = pane->tail_base + (padded ? tail_room(pane) : 0.0f);
     apply_tail(pane, document, &plan);
     last->lpVtbl->Release(last);
+    settle_scroll(pane, document, length, padded);
 }
 
 static void pad_tail(struct note_pane *_Nonnull pane, bool fresh)
