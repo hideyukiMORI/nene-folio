@@ -1582,6 +1582,48 @@ static void verify_category_refresh_refuses(void)
     folio_state_destroy(state);
 }
 
+static void expect_cursor(const struct folio_state *_Nonnull state, const char *_Nonnull expected,
+                          const char *_Nonnull description);
+
+/* #1388: every category folds or unfolds in one write; the open note stays, the hidden cursor
+ * goes to its category's row. B and C start open, A closed. */
+static void verify_all_expansion(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_select_note(state, 2, 1, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY,
+            "C/two is open");
+    size_t writes = adapter.writes;
+    require(folio_state_set_all_expanded(state, false) == FOLIO_STATE_READY &&
+                adapter.writes == writes + 1 && row_count(state) == 3 &&
+                !adapter.written_expanded[0] && !adapter.written_expanded[1] &&
+                !adapter.written_expanded[2],
+            "one write closes every category");
+    struct note_ref held = {0};
+    require(folio_state_selection(state, &held) && held.category == 2 && held.note == 1 &&
+                folio_state_document_kind(state) == FOLIO_DOCUMENT_NAMED,
+            "the open note stays open");
+    expect_cursor(state, "c2", "the hidden cursor goes to its category's row");
+    require(folio_state_set_all_expanded(state, false) == FOLIO_STATE_READY &&
+                adapter.writes == writes + 1,
+            "nothing to change writes nothing");
+    adapter.write_outcome = PERSISTENCE_UNWRITABLE;
+    require(folio_state_set_all_expanded(state, true) == FOLIO_STATE_STORE_FAILED &&
+                row_count(state) == 3,
+            "a failed write changes nothing");
+    adapter.write_outcome = PERSISTENCE_STORED;
+    require(folio_state_set_all_expanded(state, true) == FOLIO_STATE_READY &&
+                adapter.writes == writes + 3 && row_count(state) == 12 &&
+                adapter.written_expanded[0] && adapter.written_expanded[1] &&
+                adapter.written_expanded[2],
+            "one write opens every category");
+    require(test_index_filter_complete(state, u"three", 5) == FOLIO_STATE_READY &&
+                folio_state_set_all_expanded(state, false) == FOLIO_STATE_FILTERED &&
+                adapter.writes == writes + 3,
+            "while filtering the list is not written");
+    folio_state_destroy(state);
+}
+
 /* Opening checks the fresh ledger: a category already opened outside is not closed again. */
 static void verify_category_refresh_expansion(void)
 {
@@ -2279,6 +2321,7 @@ static void verify_category_refresh(void)
     verify_category_refresh_follows_names();
     verify_category_refresh_refuses();
     verify_category_refresh_expansion();
+    verify_all_expansion();
     verify_category_refresh_create_remove();
     verify_category_refresh_keeps_open();
     verify_category_pending_follows();

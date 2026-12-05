@@ -5885,6 +5885,67 @@ static void rename_edit(struct folio_window *_Nonnull window,
 }
 
 /* #717: Save changed text before rename, moving every history slot without reloading the editor. */
+/* #1389: the rename surface's name field shows the name from its first character. The field was
+ * filled and selected while it had no size, so it stayed scrolled to the end when it grew. */
+static struct
+{
+    HWND root;
+    UINT_PTR timer;
+    unsigned ticks;
+    bool seen;
+    LRESULT first;
+    LRESULT length;
+} rename_field;
+
+static BOOL CALLBACK inspect_rename_field(HWND dialog, LPARAM parameter)
+{
+    wchar_t kind[32];
+    if (GetAncestor(dialog, GA_ROOTOWNER) != (HWND)parameter || !IsWindowVisible(dialog) ||
+        GetClassNameW(dialog, kind, 32) == 0 || wcscmp(kind, L"#32770") != 0)
+        return TRUE;
+    HWND name = FindWindowExW(dialog, nullptr, L"EDIT", nullptr);
+    require(name != nullptr, "the rename surface has a name field");
+    RECT client = {0};
+    GetClientRect(name, &client);
+    LRESULT margins = SendMessageW(name, EM_GETMARGINS, 0, 0);
+    LRESULT hit =
+        SendMessageW(name, EM_CHARFROMPOS, 0, MAKELPARAM(LOWORD(margins) + 1, client.bottom / 2));
+    rename_field.first = (LRESULT)LOWORD(hit);
+    rename_field.length = GetWindowTextLengthW(name);
+    require(KillTimer(nullptr, rename_field.timer), "stop the rename field observer");
+    rename_field.timer = 0;
+    rename_field.seen = true;
+    SendMessageW(GetDlgItem(dialog, IDCANCEL), BM_CLICK, 0, 0);
+    return FALSE;
+}
+
+static void CALLBACK observe_rename_field(HWND window, UINT message, UINT_PTR timer,
+                                          DWORD tick_millis)
+{
+    (void)window;
+    (void)message;
+    (void)timer;
+    (void)tick_millis;
+    require(++rename_field.ticks < 400, "the rename surface opens");
+    EnumThreadWindows(GetCurrentThreadId(), inspect_rename_field, (LPARAM)rename_field.root);
+}
+
+static void rename_field_starts_left(struct folio_window *_Nonnull window)
+{
+    rename_field.root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    rename_field.ticks = 0;
+    rename_field.seen = false;
+    rename_field.timer = SetTimer(nullptr, 0, 10, observe_rename_field);
+    require(rename_field.timer != 0, "observe the rename surface");
+    submit_ex(window, L":rename");
+    pump(window);
+    printf("rename field: first visible %lld of %lld units\n", (long long)rename_field.first,
+           (long long)rename_field.length);
+    fflush(stdout);
+    require(rename_field.seen && rename_field.length > 0 && rename_field.first == 0,
+            "the name field shows the name from its first character");
+}
+
 static void run_rename_case(struct native_fixture *_Nonnull fixture)
 {
     select_rename_source(fixture);
@@ -5915,6 +5976,7 @@ static void run_rename_case(struct native_fixture *_Nonnull fixture)
             "rename preserves VIEW and readonly mode");
     expect_renamed_files(fixture, &expected);
     require(controlled.requests == 0, "plain rename does not request image work");
+    rename_field_starts_left(window);
     folio_window_destroy(window);
     note_text_destroy(edited);
     for (size_t version = 0; version <= note_history_depth; ++version)
