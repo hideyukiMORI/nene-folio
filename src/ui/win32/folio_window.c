@@ -12575,6 +12575,12 @@ static enum folio_state_outcome opened(struct folio_window *_Nonnull self,
         return selected;
     }
     enum folio_state_outcome loaded = reflect_note(self);
+    /* #1391: RichEdit は本文を流し直しても前の縦の位置を残す。別のノートは先頭から見せる。 */
+    if (loaded == FOLIO_STATE_READY && !pane_unavailable(self))
+    {
+        note_pane_select(self->pane, 0, 0);
+        note_pane_scroll_to_line(self->pane, 1);
+    }
     redraw_drawer(self);
     return loaded;
 }
