@@ -18172,6 +18172,8 @@ static WORD shortcut_virtual_key(enum folio_shortcut_key key)
         return VK_OEM_4;
     case FOLIO_SHORTCUT_KEY_RIGHT_BRACKET:
         return VK_OEM_6;
+    case FOLIO_SHORTCUT_KEY_COMMA:
+        return VK_OEM_COMMA;
     case FOLIO_SHORTCUT_KEY_P:
         return 'P';
     case FOLIO_SHORTCUT_KEY_F:

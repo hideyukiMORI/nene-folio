@@ -827,6 +827,9 @@ static void verify_menu_captions(void)
             "save shortcut unchanged");
     require(same_text(folio_shortcut_command_hint(FOLIO_COMMAND_RENAME, FOLIO_LANGUAGE_EN), "F2"),
             "rename shortcut unchanged");
+    require(
+        same_text(folio_shortcut_command_hint(FOLIO_COMMAND_SETTINGS, FOLIO_LANGUAGE_JA), "Ctrl+,"),
+        "#1392: settings opens with Ctrl+comma");
     require(same_text(folio_shortcut_command_hint(FOLIO_COMMAND_VIEW, FOLIO_LANGUAGE_JA), ""),
             "one-way view does not misrepresent the mode toggle as a direct shortcut");
     for (size_t language = 0; language < folio_language_count; ++language)
