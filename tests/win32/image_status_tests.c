@@ -15509,6 +15509,51 @@ static void text_menu_edit_here(struct folio_window *_Nonnull window,
     action(window, ACCESSIBLE_VIEW);
 }
 
+static size_t body_line(HWND body, LRESULT line, wchar_t *_Nonnull text, size_t capacity)
+{
+    text[0] = (wchar_t)(capacity - 1);
+    LRESULT copied = SendMessageW(body, EM_GETLINE, (WPARAM)line, (LPARAM)text);
+    size_t length = copied >= 0 && (size_t)copied < capacity ? (size_t)copied : 0;
+    text[length] = L'\0';
+    for (size_t at = 0; at < length; ++at)
+        if (text[at] == L'\r' || text[at] == L'\v' || text[at] == L'\a')
+            text[at] = L'\0';
+    return wcslen(text);
+}
+
+/* #1390: the caret put in a later paragraph of the reading view is on that paragraph's
+ * source line when the editing view opens (not back at the top). */
+static void mode_keeps_caret(struct folio_window *_Nonnull window,
+                             struct native_fixture *_Nonnull fixture)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    wchar_t text[512] = {0};
+    LRESULT line = SendMessageW(body, EM_GETLINECOUNT, 0, 0) - 1;
+    while (line > 0 &&
+           (body_line(body, line, text, 512) < 3 || wcsstr(text, L"HYPERLINK") != nullptr))
+        --line;
+    require(line > 0, "the reading view has a later line with text");
+    wchar_t chosen[4] = {0};
+    for (size_t at = 0; at < 3 && text[at] != L'\t'; ++at)
+        chosen[at] = text[at]; /* a table row's cells are tab-separated in the reading view */
+    LRESULT start = SendMessageW(body, EM_LINEINDEX, (WPARAM)line, 0);
+    CHARRANGE at = {.cpMin = (LONG)start + 1, .cpMax = (LONG)start + 1};
+    SendMessageW(body, EM_EXSETSEL, 0, (LPARAM)&at);
+    action(window, ACCESSIBLE_EDIT);
+    body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    CHARRANGE caret = {0, 0};
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&caret);
+    LRESULT edited = SendMessageW(body, EM_EXLINEFROMCHAR, 0, caret.cpMin);
+    (void)body_line(body, edited, text, 512);
+    printf("keep caret: view line %lld, edit line %lld, chosen %ls, found %d\n", (long long)line,
+           (long long)edited, chosen, wcsstr(text, chosen) != nullptr);
+    fflush(stdout);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT && edited > 0 &&
+                wcsstr(text, chosen) != nullptr,
+            "the editing view opens with the caret on the paragraph read last");
+    action(window, ACCESSIBLE_VIEW);
+}
+
 /* #1052: the reading view's menu is as wide as its longest row, up to a ceiling (360 at 96
  * DPI) past which text would be cut. In every language its rows stay under that ceiling. */
 static void text_menu_languages(struct native_fixture *_Nonnull fixture)
@@ -15628,6 +15673,7 @@ static void text_menu_visual(struct native_fixture *_Nonnull fixture)
         require(all.cpMin == 0 && all.cpMax > 9 && GetFocus() == body,
                 "Select all runs in the body and the focus returns to it");
         text_menu_edit_here(window, fixture);
+        mode_keeps_caret(window, fixture);
         text_menu_mismatch(window);
         action(window, ACCESSIBLE_EDIT);
         body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
