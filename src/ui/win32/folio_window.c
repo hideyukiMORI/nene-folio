@@ -10301,10 +10301,29 @@ static void execute_save_quit_command(struct folio_window *_Nonnull self,
  * そこでは本文を入れ替えない。 */
 static enum folio_state_outcome edit_current_file(struct folio_window *_Nonnull self)
 {
-    if (folio_state_pane_mode(self->state) == PANE_MODE_VIEW &&
-        self->command_surface == COMMAND_SURFACE_CLOSED)
+    bool viewing = folio_state_pane_mode(self->state) == PANE_MODE_VIEW;
+    if (viewing && self->command_surface == COMMAND_SURFACE_CLOSED)
         show_outside_change(self);
-    return enter_edit(self);
+    /* #1390: 閲覧でキャレットを置いた段落の原文へ、編集のキャレットを置く（「ここを編集」と同じ
+     * 段落の対応・ADR0116）。対応が取れなければ従来どおり（先頭）。読み直した後の本文で測る。
+     * キャレットが画面の外なら、見えている一番上の段落を使う（読んでいる所から始める）。
+     * 編集では、その行を閲覧で読んでいた高さに置く（切り替えの前後で読む行が動かない）。 */
+    size_t native = 0;
+    bool placed = false;
+    LONG height = 0;
+    if (viewing && !pane_unavailable(self))
+    {
+        struct markdown_source_selection at = {0};
+        size_t total = 0;
+        height = note_pane_caret_into_view(self->pane);
+        placed =
+            note_pane_paragraph_selection(self->pane, &at, &total) &&
+            folio_state_source_caret(self->state, at.first, total, &native) == FOLIO_STATE_READY;
+    }
+    enum folio_state_outcome outcome = enter_edit(self);
+    if (outcome == FOLIO_STATE_READY && placed)
+        note_pane_select_at(self->pane, native, height);
+    return outcome;
 }
 
 static void execute_mode_command(struct folio_window *_Nonnull self, enum pane_mode mode)
