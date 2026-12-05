@@ -15568,10 +15568,17 @@ static void mode_starts_where_read(struct folio_window *_Nonnull window,
     CHARRANGE caret = {0, 0};
     SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&caret);
     LRESULT edited = SendMessageW(body, EM_EXLINEFROMCHAR, 0, caret.cpMin);
-    printf("start where read: edit line %lld\n", (long long)edited);
+    POINTL place = {0};
+    SendMessageW(body, EM_POSFROMCHAR, (WPARAM)&place, caret.cpMin);
+    RECT client = {0};
+    GetClientRect(body, &client);
+    printf("start where read: edit line %lld at %ld of %ld\n", (long long)edited, place.y,
+           client.bottom);
     fflush(stdout);
     require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT && edited > 0,
             "the editing view opens where the reading view was read");
+    require(place.y >= 0 && place.y < client.bottom / 4,
+            "the line read at the top of the reading view is at the top of the editing view");
     action(window, ACCESSIBLE_VIEW);
 }
 
