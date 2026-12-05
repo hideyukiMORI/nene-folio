@@ -68,6 +68,9 @@ static const struct folio_menu_action category[] = {
      FOLIO_TEXT_EDIT_NONE},
     {FOLIO_MENU_ACTION_COMMAND, FOLIO_COMMAND_EXPORT_CATEGORY, FOLIO_MENU_GROUP_THIRD, 'X',
      FOLIO_TEXT_EDIT_NONE},
+    /* #1381: the category's folder in Explorer. */
+    {FOLIO_MENU_ACTION_COMMAND, FOLIO_COMMAND_REVEAL_CATEGORY, FOLIO_MENU_GROUP_THIRD, 'E',
+     FOLIO_TEXT_EDIT_NONE},
     {FOLIO_MENU_ACTION_COMMAND, FOLIO_COMMAND_DELETE_CATEGORY, FOLIO_MENU_GROUP_DESTRUCTIVE, 'D',
      FOLIO_TEXT_EDIT_NONE}};
 static const struct folio_menu_action note[] = {
@@ -77,6 +80,9 @@ static const struct folio_menu_action note[] = {
      FOLIO_TEXT_EDIT_NONE},
     /* #941: to another category; the destination is chosen on its own surface. */
     {FOLIO_MENU_ACTION_COMMAND, FOLIO_COMMAND_MOVE_NOTE, FOLIO_MENU_GROUP_FIRST, 'M',
+     FOLIO_TEXT_EDIT_NONE},
+    /* #1381: the note's file, selected, in Explorer. */
+    {FOLIO_MENU_ACTION_COMMAND, FOLIO_COMMAND_REVEAL_NOTE, FOLIO_MENU_GROUP_SECOND, 'E',
      FOLIO_TEXT_EDIT_NONE},
     {FOLIO_MENU_ACTION_COMMAND, FOLIO_COMMAND_TRASH_NOTE, FOLIO_MENU_GROUP_DESTRUCTIVE, 'T',
      FOLIO_TEXT_EDIT_NONE}};
