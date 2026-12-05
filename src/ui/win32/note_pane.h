@@ -187,6 +187,13 @@ void note_pane_scroll_wheel(struct note_pane *_Nonnull pane, int delta);
 void note_pane_cancel_wheel(struct note_pane *_Nonnull pane);
 /* #883: the body's context menu offers the edits the keys already do. Available follows the
  * mode (viewing is read-only), the selection, the clipboard and the pane's input locks. */
+/* #1390: when the caret is outside the view, put it at the start of the first line shown, so
+ * the paragraph read last is the one in view rather than one scrolled away. Returns the
+ * caret's height in the view (pixels from its top, at least 0). */
+[[nodiscard]] LONG note_pane_caret_into_view(struct note_pane *_Nonnull pane);
+/* #1390: select the source position and scroll so its line is `height` pixels from the top of
+ * the view (where it was read in the other mode), as far as the text allows. */
+void note_pane_select_at(struct note_pane *_Nonnull pane, size_t position, LONG height);
 /* #1012 / ADR0116: the reading view's paragraphs the selection touches, as ordinals (paragraph
  * marks, CR and U+0007, before each end; a selection that ends where a paragraph begins leaves
  * it out), and the marks in the whole text. False when the text is not ready or out of memory. */

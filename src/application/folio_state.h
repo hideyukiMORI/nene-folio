@@ -363,6 +363,11 @@ folio_state_toggle_category(struct folio_state *_Nonnull state, size_t index);
 /* 展開状態だけを採用する。別ノートを選択せず、消えたcursorだけ可視の行へ戻す。 */
 [[nodiscard]] enum folio_state_outcome folio_state_set_expansion(struct folio_state *_Nonnull state,
                                                                  size_t index, bool expanded);
+/* #1388: すべてのカテゴリの展開状態を expanded にして、台帳を 1 回だけ書く。読み直した台帳で比べ、
+ * 変わるものが無ければ書かずに READY。選択と開いている文書は変えず、隠れたカーソルだけを
+ * 見える行へ戻す。絞り込み中は FILTERED。書けなければ状態は変えない。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_set_all_expanded(struct folio_state *_Nonnull state, bool expanded);
 /* カテゴリの展開状態を expanded にする（FR-018 の h / l・ADR 0015 の決定 3）。
  * index が範囲外なら NO_SUCH_CATEGORY。既にそうなら書かずに READY（カーソルも動かさない）。
  * 変わるときは folio_state_toggle_category と同じ経路で書き戻す。
