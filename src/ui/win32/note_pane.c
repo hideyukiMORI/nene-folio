@@ -64,6 +64,7 @@ struct note_pane
     bool lines_stale;                   /* 次に番号を描くときに作り直す */
     enum note_pane_readiness readiness;
     bool recolor_undo_pending; /* 自分が停止したUndo。再開成功まで新たな停止をしない。 */
+    float tail_base;           /* #1387: 最後の段落が投入時に持っていた後ろの間隔（ポイント） */
     bool recolor_input_locked; /* Undo停止中の入力だけを止め、本文のREADYは保持する。 */
 };
 
@@ -72,6 +73,7 @@ static bool finish_recolor(struct note_pane *_Nonnull pane, ITextDocument *_Nonn
 static bool display_line_top(const struct note_pane *_Nonnull pane, LRESULT display,
                              size_t *_Nonnull position, LONG *_Nonnull top);
 static void cancel_scroll(struct note_pane *_Nonnull pane);
+static void pad_tail(struct note_pane *_Nonnull pane, bool fresh);
 static ITextRange *_Nullable measuring_range(struct note_pane *_Nonnull pane);
 
 static const wchar_t library_name[] = L"Msftedit.dll";
@@ -1355,6 +1357,7 @@ enum note_pane_load_outcome note_pane_load(struct note_pane *_Nonnull pane,
     }
     EnableWindow(pane->handle, TRUE);
     pane->readiness = NOTE_PANE_READINESS_READY;
+    pad_tail(pane, true);
     return NOTE_PANE_LOAD_READY;
 }
 
@@ -1450,6 +1453,215 @@ static bool layout_tables(struct note_pane *_Nonnull pane, enum pane_mode mode)
     return placed;
 }
 
+/* #1387: 最後の段落の「後ろの間隔」に、見えている高さの半分を足す。最後の行を表示の真ん中あたり
+ * まで送れる。本文の文字は変えず（保存・検索・段落の対応に触れない）、Undo にも残さない。
+ * base はその段落が初めに持っていた間隔（閲覧の RTF の \sa、編集では全段落の共通の値）。 */
+static float tail_room(const struct note_pane *_Nonnull pane)
+{
+    RECT client = {0};
+    GetClientRect(pane->handle, &client);
+    UINT dpi = GetDpiForWindow(pane->handle);
+    float points =
+        (float)(client.bottom - client.top) / 2.0f * 72.0f / (float)(dpi == 0 ? 96 : dpi);
+    return points * 100.0f / (float)pane->zoom_percent;
+}
+
+static ITextPara *_Nullable paragraph_at(ITextDocument *_Nonnull document, long position,
+                                         long *_Nullable start)
+{
+    ITextRange *_Nullable range = nullptr;
+    if (FAILED(document->lpVtbl->Range(document, position, position, &range)) || range == nullptr)
+        return nullptr;
+    ITextPara *_Nullable paragraph = nullptr;
+    long delta = 0;
+    if (SUCCEEDED(range->lpVtbl->Expand(range, tomParagraph, &delta)) &&
+        (start == nullptr || SUCCEEDED(range->lpVtbl->GetStart(range, start))))
+        (void)range->lpVtbl->GetPara(range, &paragraph);
+    range->lpVtbl->Release(range);
+    return paragraph;
+}
+
+static bool differs(float left, float right)
+{
+    float gap = left - right;
+    return gap > 0.25f || gap < -0.25f;
+}
+
+static long story_length(ITextDocument *_Nonnull document)
+{
+    ITextRange *_Nullable story = nullptr;
+    long length = 0;
+    if (SUCCEEDED(document->lpVtbl->Range(document, 0, 0, &story)) && story != nullptr)
+    {
+        (void)story->lpVtbl->GetStoryLength(story, &length);
+        story->lpVtbl->Release(story);
+    }
+    return length;
+}
+
+/* 編集で最後の段落を割ると、上の段落も同じ間隔を継ぐ。そのときだけ最後より前を base に戻す。 */
+static void reset_body(ITextDocument *_Nonnull document, long end, float base)
+{
+    ITextRange *_Nullable body = nullptr;
+    if (FAILED(document->lpVtbl->Range(document, 0, end, &body)) || body == nullptr)
+        return;
+    ITextPara *_Nullable paragraph = nullptr;
+    if (SUCCEEDED(body->lpVtbl->GetPara(body, &paragraph)) && paragraph != nullptr)
+    {
+        (void)paragraph->lpVtbl->SetSpaceAfter(paragraph, base);
+        paragraph->lpVtbl->Release(paragraph);
+    }
+    body->lpVtbl->Release(body);
+}
+
+/* 最後の段落と、そこへ付けたい間隔。 */
+struct tail_plan
+{
+    ITextPara *_Nonnull last;
+    long last_start;
+    float now;
+    float wanted;
+};
+
+/* 編集で、最後の段落のすぐ上の段落が base と違う間隔を持っているか（割ったときに継いだ）。 */
+static bool leaked_above(const struct note_pane *_Nonnull pane, ITextDocument *_Nonnull document,
+                         long last_start)
+{
+    if (!pane_writable(pane) || last_start <= 0)
+        return false;
+    ITextPara *_Nullable previous = paragraph_at(document, last_start - 1, nullptr);
+    if (previous == nullptr)
+        return false;
+    float before = pane->tail_base;
+    (void)previous->lpVtbl->GetSpaceAfter(previous, &before);
+    previous->lpVtbl->Release(previous);
+    return differs(before, pane->tail_base);
+}
+
+static void apply_tail(struct note_pane *_Nonnull pane, ITextDocument *_Nonnull document,
+                       const struct tail_plan *_Nonnull plan)
+{
+    bool leaked = leaked_above(pane, document, plan->last_start);
+    if (!leaked && !differs(plan->now, plan->wanted))
+        return;
+    if (pane->recolor_undo_pending || FAILED(document->lpVtbl->Undo(document, tomSuspend, nullptr)))
+        return;
+    LRESULT modified = SendMessageW(pane->handle, EM_GETMODIFY, 0, 0);
+    /* 書式を変えると RichEdit がキャレットへ寄せることがある。読んでいた位置はそのまま。 */
+    POINT scroll = {0};
+    SendMessageW(pane->handle, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
+    /* 閲覧の本文は読み取り専用で、TOM の書式の変更も断られる。付け直すあいだだけ外す。 */
+    bool locked = (GetWindowLongPtrW(pane->handle, GWL_STYLE) & ES_READONLY) != 0;
+    if (locked)
+        SendMessageW(pane->handle, EM_SETREADONLY, FALSE, 0);
+    if (leaked)
+        reset_body(document, plan->last_start, pane->tail_base);
+    (void)plan->last->lpVtbl->SetSpaceAfter(plan->last, plan->wanted);
+    if (locked)
+        SendMessageW(pane->handle, EM_SETREADONLY, TRUE, 0);
+    (void)finish_recolor(pane, document);
+    pane->scroll_projecting = true;
+    SendMessageW(pane->handle, EM_SETSCROLLPOS, 0, (LPARAM)&scroll);
+    pane->scroll_projecting = false;
+    SendMessageW(pane->handle, EM_SETMODIFY, (WPARAM)(modified != 0), 0);
+}
+
+/* 本文が余白なしで表示の高さを越えるか（スクロールが出るときだけ、下に余白を足す）。
+ * 最後の字の下端は、その段落に付けた余白に動かされない。 */
+static bool last_bottom(const struct note_pane *_Nonnull pane, ITextDocument *_Nonnull document,
+                        long length, LONG *_Nonnull bottom)
+{
+    ITextRange *_Nullable range = nullptr;
+    if (length <= 0 || FAILED(document->lpVtbl->Range(document, length - 1, length, &range)) ||
+        range == nullptr)
+        return false;
+    POINT end = {0};
+    HRESULT placed = range->lpVtbl->GetPoint(
+        range, tomEnd | TA_BOTTOM | TA_LEFT | tomAllowOffClient, &end.x, &end.y);
+    range->lpVtbl->Release(range);
+    if (FAILED(placed) || !ScreenToClient(pane->handle, &end))
+        return false;
+    *bottom = end.y;
+    return true;
+}
+
+static LONG client_height(const struct note_pane *_Nonnull pane)
+{
+    RECT client = {0};
+    GetClientRect(pane->handle, &client);
+    return client.bottom - client.top;
+}
+
+static bool overflows(const struct note_pane *_Nonnull pane, ITextDocument *_Nonnull document,
+                      long length)
+{
+    LONG bottom = 0;
+    if (!last_bottom(pane, document, length, &bottom))
+        return false;
+    POINT scroll = {0};
+    SendMessageW(pane->handle, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
+    return bottom + scroll.y > client_height(pane);
+}
+
+/* 本文を流し直すと、RichEdit は前の本文の縦の画素位置を残す。新しい本文の終わりを越えていると
+ * 余白より下が空いて見え、次に送ったときに飛ぶ。最後の行が余白の上（真ん中）に来る所まで戻す。 */
+static void settle_scroll(struct note_pane *_Nonnull pane, ITextDocument *_Nonnull document,
+                          long length, bool padded)
+{
+    LONG bottom = 0;
+    POINT scroll = {0};
+    SendMessageW(pane->handle, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
+    if (scroll.y <= 0 || !last_bottom(pane, document, length, &bottom))
+        return;
+    UINT dpi = GetDpiForWindow(pane->handle);
+    LONG base = (LONG)(pane->tail_base * (float)(dpi == 0 ? 96 : dpi) / 72.0f *
+                       (float)pane->zoom_percent / 100.0f);
+    LONG height = client_height(pane);
+    LONG lowest = padded ? height / 2 - base : height;
+    if (bottom >= lowest - 2)
+        return;
+    scroll.y = padded ? scroll.y - (lowest - bottom) : 0;
+    scroll.y = scroll.y < 0 ? 0 : scroll.y;
+    pane->scroll_projecting = true;
+    SendMessageW(pane->handle, EM_SETSCROLLPOS, 0, (LPARAM)&scroll);
+    pane->scroll_projecting = false;
+}
+
+static void pad_document(struct note_pane *_Nonnull pane, ITextDocument *_Nonnull document,
+                         bool fresh)
+{
+    long length = story_length(document);
+    long last_start = 0;
+    ITextPara *_Nullable last = paragraph_at(document, length > 0 ? length - 1 : 0, &last_start);
+    if (last == nullptr)
+        return;
+    struct tail_plan plan = {.last = last, .last_start = last_start};
+    (void)last->lpVtbl->GetSpaceAfter(last, &plan.now);
+    if (fresh)
+        pane->tail_base = plan.now;
+    bool padded = overflows(pane, document, length);
+    plan.wanted = pane->tail_base + (padded ? tail_room(pane) : 0.0f);
+    apply_tail(pane, document, &plan);
+    last->lpVtbl->Release(last);
+    settle_scroll(pane, document, length, padded);
+}
+
+static void pad_tail(struct note_pane *_Nonnull pane, bool fresh)
+{
+    if (pane->handle == nullptr || pane->readiness != NOTE_PANE_READINESS_READY)
+        return;
+    ITextDocument *_Nullable document = text_document(pane);
+    if (document == nullptr)
+        return;
+    pad_document(pane, document, fresh);
+    document->lpVtbl->Release(document);
+}
+
+void note_pane_settle_tail(struct note_pane *_Nonnull pane)
+{
+    pad_tail(pane, false);
+}
+
 enum note_pane_load_outcome note_pane_reflow(struct note_pane *_Nonnull pane, enum pane_mode mode)
 {
     if (pane->handle == nullptr)
@@ -1459,7 +1671,10 @@ enum note_pane_load_outcome note_pane_reflow(struct note_pane *_Nonnull pane, en
     if (pane->readiness != NOTE_PANE_READINESS_READY)
         return NOTE_PANE_LOAD_FAILED;
     if (layout_tables(pane, mode))
+    {
+        pad_tail(pane, false);
         return NOTE_PANE_LOAD_READY;
+    }
     return failed_load(pane, SendMessageW(pane->handle, EM_GETMODIFY, 0, 0));
 }
 
