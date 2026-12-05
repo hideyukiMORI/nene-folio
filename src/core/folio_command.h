@@ -60,6 +60,9 @@ enum folio_command : unsigned char
     FOLIO_COMMAND_TOGGLE_OUTLINE,
     /* #1264: ノートの上部（題・タグ・道具の行）を畳む・戻す。設定に覚える。 */
     FOLIO_COMMAND_TOGGLE_NOTE_HEADER,
+    /* #1388: 左の欄のカテゴリを、すべて畳む・すべて開く。開いているノートは変えない。 */
+    FOLIO_COMMAND_COLLAPSE_ALL,
+    FOLIO_COMMAND_EXPAND_ALL,
 
 };
 
