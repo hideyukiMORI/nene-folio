@@ -824,6 +824,49 @@ bool note_pane_select_paragraphs(struct note_pane *_Nonnull pane,
     return true;
 }
 
+static LONG caret_height(const struct note_pane *_Nonnull pane)
+{
+    CHARRANGE at = {0};
+    SendMessageW(pane->handle, EM_EXGETSEL, 0, (LPARAM)&at);
+    POINTL place = {0};
+    SendMessageW(pane->handle, EM_POSFROMCHAR, (WPARAM)&place, at.cpMin);
+    return place.y;
+}
+
+LONG note_pane_caret_into_view(struct note_pane *_Nonnull pane)
+{
+    if (pane->handle == nullptr || pane->readiness != NOTE_PANE_READINESS_READY)
+        return 0;
+    CHARRANGE at = {0};
+    SendMessageW(pane->handle, EM_EXGETSEL, 0, (LPARAM)&at);
+    POINTL place = {0};
+    SendMessageW(pane->handle, EM_POSFROMCHAR, (WPARAM)&place, at.cpMin);
+    RECT client = {0};
+    GetClientRect(pane->handle, &client);
+    if (place.y >= 0 && place.y < client.bottom)
+        return place.y;
+    LRESULT line = SendMessageW(pane->handle, EM_GETFIRSTVISIBLELINE, 0, 0);
+    LRESULT first = SendMessageW(pane->handle, EM_LINEINDEX, (WPARAM)line, 0);
+    CHARRANGE moved = {(LONG)first, (LONG)first};
+    SendMessageW(pane->handle, EM_EXSETSEL, 0, (LPARAM)&moved);
+    LONG height = caret_height(pane);
+    return height < 0 ? 0 : height;
+}
+
+void note_pane_select_at(struct note_pane *_Nonnull pane, size_t position, LONG height)
+{
+    note_pane_select(pane, position, position);
+    if (pane->handle == nullptr)
+        return;
+    POINT scroll = {0};
+    SendMessageW(pane->handle, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
+    scroll.y += caret_height(pane) - height;
+    scroll.y = scroll.y < 0 ? 0 : scroll.y;
+    pane->scroll_projecting = true;
+    SendMessageW(pane->handle, EM_SETSCROLLPOS, 0, (LPARAM)&scroll);
+    pane->scroll_projecting = false;
+}
+
 bool note_pane_paragraph_selection(struct note_pane *_Nonnull pane,
                                    struct markdown_source_selection *_Nonnull out,
                                    size_t *_Nonnull total)

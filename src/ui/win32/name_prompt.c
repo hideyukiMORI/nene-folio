@@ -750,6 +750,19 @@ static void reflow_result(const struct name_prompt *_Nonnull prompt)
     ShowScrollBar(prompt->failure, SB_VERT, prompt->pending || prompt->result_scroll);
 }
 
+/* #1389: 名前は欄の大きさが 0 のうちに入れて選ぶので、欄は末尾まで横にずれたまま広がる。
+ * 置き直したら、いったん先頭へ戻してから同じ選択を付け直す（収まる名前は左端から見える）。 */
+static void rescroll_name(HWND _Nonnull name)
+{
+    DWORD start = 0;
+    DWORD end = 0;
+    SendMessageW(name, EM_GETSEL, (WPARAM)&start, (LPARAM)&end);
+    SendMessageW(name, EM_SETSEL, 0, 0);
+    SendMessageW(name, EM_SCROLLCARET, 0, 0);
+    SendMessageW(name, EM_SETSEL, start, end);
+    SendMessageW(name, EM_SCROLLCARET, 0, 0);
+}
+
 static void reflow_prompt(struct name_prompt *_Nonnull prompt)
 {
     enum folio_language language = prompt_language(prompt);
@@ -763,6 +776,7 @@ static void reflow_prompt(struct name_prompt *_Nonnull prompt)
                                     prompt->dpi);
     place_control(prompt->name, field);
     ui_part_field_margins(prompt->name, prompt->dpi, 0);
+    rescroll_name(prompt->name);
     place_control(prompt->name_label, prompt->name_label_bounds);
     reflow_category(prompt);
     reflow_result(prompt);
