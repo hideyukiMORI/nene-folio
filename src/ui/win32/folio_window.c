@@ -271,6 +271,8 @@ struct folio_window
     enum folio_document_kind settled_kind;
     enum pane_mode settled_mode;
     bool hover_tracking; /* TrackMouseEvent の WM_MOUSELEAVE を待っている。 */
+    /* #1386: 最大化の釦の hover は非クライアントの移動で立てた。client の離脱では下げない。 */
+    bool snap_hover;
     /* キーボードで動かした後だけ focus を描く（ADR0060 の決定 3）。押下で下ろす。 */
     bool focus_cues;
     bool focus_cues_always; /* OS の「常にキーボードの印を表示」（SPI_GETKEYBOARDCUES） */
@@ -6770,6 +6772,10 @@ static LRESULT hit_test(const struct folio_window *_Nonnull self, LPARAM lparam)
     RECT minimize = minimize_rect(self);
     RECT maximize = maximize_rect(self);
     RECT group = layout_slot_rect(self);
+    /* #1386: 最大化の釦は Windows に釦と答える。載せてしばらくするとスナップレイアウトが出る。
+     * 押下と hover は非クライアントのマウスメッセージで受けて、ほかの釦と同じ処理へ渡す。 */
+    if (PtInRect(&maximize, point) && part_enabled(self, ACCESSIBLE_MAXIMIZE))
+        return HTMAXBUTTON;
     bool button = PtInRect(&group, point) || PtInRect(&close, point) ||
                   PtInRect(&settings, point) || PtInRect(&help, point) ||
                   PtInRect(&minimize, point) || PtInRect(&maximize, point);
@@ -13771,7 +13777,8 @@ static void track_pointer(struct folio_window *_Nonnull self, LPARAM lparam)
 static void leave_pointer(struct folio_window *_Nonnull self)
 {
     self->hover_tracking = false;
-    set_hover(self, ACCESSIBLE_WINDOW);
+    if (!self->snap_hover)
+        set_hover(self, ACCESSIBLE_WINDOW);
     hover_outline(self, note_outline_none);
 }
 
@@ -17936,6 +17943,69 @@ static void application_activation(struct folio_window *_Nonnull self, WPARAM wp
     }
 }
 
+/* #1386: 最大化の釦の上の指の形は、ほかの釦と同じ。 */
+static bool snap_pointer_cursor(const struct folio_window *_Nonnull self, WPARAM wparam,
+                                LPARAM lparam)
+{
+    if ((HWND)wparam != self->handle || LOWORD(lparam) != HTMAXBUTTON)
+        return false;
+    ui_pointer_show(UI_POINTER_ACTION);
+    return true;
+}
+
+static void set_snap_hover(struct folio_window *_Nonnull self, bool over)
+{
+    if (over && !self->snap_hover)
+    {
+        TRACKMOUSEEVENT track = {.cbSize = sizeof track,
+                                 .dwFlags = TME_LEAVE | TME_NONCLIENT,
+                                 .hwndTrack = self->handle};
+        TrackMouseEvent(&track);
+    }
+    bool was = self->snap_hover;
+    self->snap_hover = over;
+    if (over)
+        set_hover(self, ACCESSIBLE_MAXIMIZE);
+    else if (was && self->hover_part == ACCESSIBLE_MAXIMIZE)
+        set_hover(self, ACCESSIBLE_WINDOW);
+}
+
+/* #1386: 最大化の釦は HTMAXBUTTON なので、押下も hover も非クライアントで届く。押下は client の
+ * 座標へ直して、ほかの釦と同じ press_part へ渡す（capture を取るので、離すのは WM_LBUTTONUP）。
+ * 既定処理へ渡すと古い形の釦を描いて追いかけるので、釦の上のものは渡さない。 */
+static LRESULT on_snap_message(struct folio_window *_Nonnull self, UINT message, WPARAM wparam,
+                               LPARAM lparam)
+{
+    bool over = wparam == HTMAXBUTTON;
+    switch (message)
+    {
+    case WM_NCMOUSEMOVE:
+        set_snap_hover(self, over);
+        break;
+    case WM_NCMOUSELEAVE:
+        set_snap_hover(self, false);
+        return 0;
+    case WM_NCLBUTTONDOWN:
+    case WM_NCLBUTTONDBLCLK:
+        if (!over)
+            break;
+        if (!root_blocks_message(self, WM_LBUTTONDOWN, 0) &&
+            (!self->removal_running || self->native_modal_depth > 0))
+        {
+            POINT point = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+            ScreenToClient(self->handle, &point);
+            set_snap_hover(self, false);
+            press_part(self, MAKELPARAM(point.x, point.y));
+        }
+        return 0;
+    default:
+        break; /* Win32 のメッセージは開いた集合（C-017）。 */
+    }
+    return over && message == WM_NCMOUSEMOVE
+               ? 0
+               : DefWindowProcW(self->handle, message, wparam, lparam);
+}
+
 static LRESULT on_shell_message(struct folio_window *_Nonnull self, UINT message, WPARAM wparam,
                                 LPARAM lparam)
 {
@@ -17944,9 +18014,15 @@ static LRESULT on_shell_message(struct folio_window *_Nonnull self, UINT message
     case WM_TIMER:
         return on_minimap_timer(self, wparam, lparam);
     case WM_SETCURSOR:
-        if (client_pointer_cursor(self, wparam, lparam))
+        if (client_pointer_cursor(self, wparam, lparam) ||
+            snap_pointer_cursor(self, wparam, lparam))
             return TRUE;
         return DefWindowProcW(self->handle, message, wparam, lparam);
+    case WM_NCMOUSEMOVE:
+    case WM_NCMOUSELEAVE:
+    case WM_NCLBUTTONDOWN:
+    case WM_NCLBUTTONDBLCLK:
+        return on_snap_message(self, message, wparam, lparam);
     case WM_WINDOWPOSCHANGED:
     {
         LRESULT result = DefWindowProcW(self->handle, message, wparam, lparam);
