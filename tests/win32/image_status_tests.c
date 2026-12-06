@@ -1946,6 +1946,88 @@ static void reselect_unsaved(struct folio_window *_Nonnull window,
     verify_history_unchanged(fixture, snapshot);
 }
 
+/* #1387: the last line of a long note can be scrolled up to about the middle of the view. */
+static LONG last_line_top(HWND body)
+{
+    LRESULT length = GetWindowTextLengthW(body);
+    POINTL at = {0};
+    SendMessageW(body, EM_POSFROMCHAR, (WPARAM)&at, length > 0 ? length - 1 : 0);
+    return at.y;
+}
+
+static LONG paragraph_top(HWND body, LRESULT line)
+{
+    POINTL at = {0};
+    SendMessageW(body, EM_POSFROMCHAR, (WPARAM)&at,
+                 SendMessageW(body, EM_LINEINDEX, (WPARAM)line, 0));
+    return at.y;
+}
+
+static void expect_room_below(struct folio_window *_Nonnull window, const char *_Nonnull what)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SendMessageW(body, WM_VSCROLL, SB_BOTTOM, 0);
+    pump(window);
+    RECT client = {0};
+    GetClientRect(body, &client);
+    LONG top = last_line_top(body);
+    printf("room below (%s): last line at %ld of %ld\n", what, top, client.bottom);
+    fflush(stdout);
+    require(top > 0 && top < client.bottom * 3 / 5, "the last line rises to about the middle");
+}
+
+/* #1387 (hide): from the end of the editing view, the reading view does not open scrolled past
+ * its own end (one line at the top, jumping to the middle on the next scroll). */
+static void expect_no_overshoot(struct folio_window *_Nonnull window)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    RECT client = {0};
+    GetClientRect(body, &client);
+    LONG top = last_line_top(body);
+    printf("room below (edit to view): last line at %ld of %ld\n", top, client.bottom);
+    fflush(stdout);
+    require(top >= client.bottom * 2 / 5, "the reading view does not open past its end");
+}
+
+static void tail_room_below(struct folio_window *_Nonnull window,
+                            struct native_fixture *_Nonnull fixture)
+{
+    action(window, ACCESSIBLE_EDIT);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    LRESULT modified = SendMessageW(body, EM_GETMODIFY, 0, 0);
+    CHARRANGE end = {.cpMin = -1, .cpMax = -1};
+    SendMessageW(body, EM_EXSETSEL, 0, (LPARAM)&end);
+    for (int line = 0; line < 80; ++line)
+        SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"\r\rroom");
+    pump(window);
+    expect_room_below(window, "edit");
+    /* Enter at the very end: the paragraph above must not keep the large space. */
+    SendMessageW(body, EM_EXSETSEL, 0, (LPARAM)&end);
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"\rlast");
+    pump(window);
+    LRESULT lines = SendMessageW(body, EM_GETLINECOUNT, 0, 0);
+    LONG gap = paragraph_top(body, lines - 1) - paragraph_top(body, lines - 2);
+    LONG step = paragraph_top(body, lines - 2) - paragraph_top(body, lines - 3);
+    printf("room below: gap %ld, step %ld, modified %lld -> %lld\n", gap, step, (long long)modified,
+           (long long)SendMessageW(body, EM_GETMODIFY, 0, 0));
+    fflush(stdout);
+    require(gap > 0 && gap <= step + 2, "the paragraph above the new last one keeps its own space");
+    SendMessageW(body, EM_UNDO, 0, 0);
+    pump(window);
+    require(SendMessageW(body, EM_CANUNDO, 0, 0) != 0, "the typing is still undone step by step");
+    action(window, ACCESSIBLE_VIEW);
+    expect_room_below(window, "view");
+    /* hide: without typing, the caret at the top and the editing view at its end. */
+    action(window, ACCESSIBLE_EDIT);
+    body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SendMessageW(body, EM_SETSEL, 0, 0);
+    SendMessageW(body, WM_VSCROLL, SB_BOTTOM, 0);
+    pump(window);
+    action(window, ACCESSIBLE_VIEW);
+    expect_no_overshoot(window);
+    (void)fixture;
+}
+
 static void switch_and_return(struct folio_window *_Nonnull window,
                               struct native_fixture *_Nonnull fixture,
                               const struct history_snapshot *_Nonnull snapshot)
@@ -2040,6 +2122,7 @@ static void run_note_switch_case(struct native_fixture *_Nonnull fixture)
     switch_and_return(window, fixture, &snapshot);
     require(controlled.requests == 0, "plain note switching does not request image work");
     switch_starts_at_top(window, fixture);
+    tail_room_below(window, fixture);
     folio_window_destroy(window);
     for (size_t version = 0; version <= note_history_depth; ++version)
         note_text_destroy(snapshot.files[version]);
@@ -17803,6 +17886,16 @@ static void outline_resize(struct folio_window *_Nonnull window, int height)
     pump(window);
 }
 
+static void expect_walk(size_t held, size_t gone, bool rose)
+{
+    printf("outline: chosen heading rose %d, stayed marked for %zu lines in view, then %zu lines "
+           "out\n",
+           rose, held, gone);
+    fflush(stdout);
+    require((held > 0 || rose) && gone > 0,
+            "the chosen heading stayed marked while in view, and the walk took it out of the view");
+}
+
 /* #1056 (review of #1040): scrolling the body up a line at a time from the chosen last
  * heading, that heading is never the one being read once its line has left the view. */
 static void outline_chosen_leaves(struct folio_window *_Nonnull window, size_t chosen)
@@ -17811,6 +17904,9 @@ static void outline_chosen_leaves(struct folio_window *_Nonnull window, size_t c
     LONG mark = footnote_find(body, L"付録", 0);
     RECT client = {0};
     require(GetClientRect(body, &client), "body client");
+    /* #1387: with room below the end, the chosen heading may rise to the top; then the body
+     * itself reads it and a line up reads the one above, as for any heading. */
+    bool rose = SendMessageW(body, EM_EXLINEFROMCHAR, 0, mark) == outline_first_line(window);
     size_t held = 0;
     size_t gone = 0;
     for (int step = 0; step < 120 && outline_first_line(window) > 0; ++step)
@@ -17825,11 +17921,7 @@ static void outline_chosen_leaves(struct folio_window *_Nonnull window, size_t c
         gone += visible ? 0 : 1;
         require(visible || !marked, "a heading that left the view is not the one being read");
     }
-    printf("outline: chosen heading stayed marked for %zu lines in view, then %zu lines out\n",
-           held, gone);
-    fflush(stdout);
-    require(held > 0 && gone > 0,
-            "the chosen heading stayed marked while in view, and the walk took it out of the view");
+    expect_walk(held, gone, rose);
 }
 
 /* #1056 (review of #1026): with a chosen heading and the column wheeled away from it, new
@@ -17883,8 +17975,8 @@ static void outline_shorten(struct folio_window *_Nonnull window)
                                          .action = ACCESSIBLE_ACTION_INVOKE};
     require(folio_window_accessible_action(window, &request) == S_OK, "UIA invokes the last row");
     pump(window);
-    /* #1040: the last heading cannot rise to the top of the body, yet it is the one being read
-     * until the body moves; then the body's place decides again. */
+    /* #1040: when the last heading cannot rise to the top of the body, it is still the one being
+     * read until the body moves; then the body's place decides again. */
     HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
     LRESULT low = outline_first_line(window);
     require(outline_current(window) == count - 1 &&

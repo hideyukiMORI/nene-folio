@@ -17051,6 +17051,7 @@ static bool pane_notification(struct folio_window *_Nonnull self, WPARAM wparam,
             note_minimap_clear(self->minimap);
             return true; /* loaded_pane publishes the completed document once. */
         }
+        note_pane_settle_tail(self->pane);
         request_minimap(self, MINIMAP_UPDATE_SETTLE);
         refresh_gutter(self, false);
         return true;
