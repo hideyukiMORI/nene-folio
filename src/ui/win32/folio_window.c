@@ -320,6 +320,7 @@ struct folio_window
     size_t queued_length;
     bool session_reason_owned;
     bool layout_changing;     /* 同期WM_SIZEを含む一つの表示切替の間だけ立つ。 */
+    POINT sized_origin;       /* 前に大きさが変わったときの、窓の左上（画面の座標）。#1378 */
     int drawer_width;         /* 実行中に選んだlogical幅。窓縮小時の制限で上書きしない。 */
     int split_origin_width;   /* pressed_part == SPLITTERの間だけ有効な取消先。 */
     int split_pointer_offset; /* drag開始時のroot座標と境界との差（device px）。 */
@@ -17107,6 +17108,26 @@ static LRESULT on_window_command(struct folio_window *_Nonnull self, WPARAM wpar
     return 0;
 }
 
+/* #1378: 左や上の辺で大きさを変えると、窓の左上が動く。そのとき DWM が「窓の位置は新しく、中の
+ * 絵は 1 歩前」のフレームを出すことがあり、右寄せの部品が 1 歩ぶん揺れて見える。描き終えた後に
+ * 合成を 1 回待つと、次の 1 歩がこの絵の出た後になり、揺れるフレームが 10 分の 1 ほどに減る
+ * （測定は品質記録の 2026-12-07-left-resize-jitter）。左上が動かない大きさ変更（右・下の辺）は
+ * 揺れないので待たない。待てなくても（合成が止まっている等）害は無いので、結果は見ない。 */
+static void wait_moved_origin(struct folio_window *_Nonnull self)
+{
+    RECT frame = {0};
+    if (!GetWindowRect(self->handle, &frame))
+    {
+        return;
+    }
+    bool moved = frame.left != self->sized_origin.x || frame.top != self->sized_origin.y;
+    self->sized_origin = (POINT){.x = frame.left, .y = frame.top};
+    if (moved)
+    {
+        (void)DwmFlush();
+    }
+}
+
 /* 通常のresizeは本文矩形の変化を保持する。表示切替中の同期WM_SIZEは外側の退避に含める。 */
 static void resize(struct folio_window *_Nonnull self)
 {
@@ -17122,6 +17143,7 @@ static void resize(struct folio_window *_Nonnull self)
     /* #1364: 大きさを変えている間は、DWM が次の絵を出す前に描き終える。待つと、まだ描いていない
      * 所（左へ広げたときの右側など）が透けて見える。 */
     RedrawWindow(self->handle, nullptr, nullptr, RDW_UPDATENOW | RDW_ALLCHILDREN);
+    wait_moved_origin(self);
 }
 
 /* OS通知とモーダルの再取得要求はここへ合流する。enumのテーマ名で色変更を判定しない。 */
