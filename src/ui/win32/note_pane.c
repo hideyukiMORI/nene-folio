@@ -12,6 +12,7 @@
 #include "note_pane_links.h"
 #include "note_pane_ole.h"
 #include "note_pane_table.h"
+#include "note_pane_tail.h"
 #include "pane_mode.h"
 #include "pane_zoom_command.h"
 #include "rtf_stream.h"
@@ -1557,15 +1558,6 @@ static void reset_body(ITextDocument *_Nonnull document, long end, float base)
     body->lpVtbl->Release(body);
 }
 
-/* 最後の段落と、そこへ付けたい間隔。 */
-struct tail_plan
-{
-    ITextPara *_Nonnull last;
-    long last_start;
-    float now;
-    float wanted;
-};
-
 /* 編集で、最後の段落のすぐ上の段落が base と違う間隔を持っているか（割ったときに継いだ）。 */
 static bool leaked_above(const struct note_pane *_Nonnull pane, ITextDocument *_Nonnull document,
                          long last_start)
@@ -1582,7 +1574,7 @@ static bool leaked_above(const struct note_pane *_Nonnull pane, ITextDocument *_
 }
 
 static void apply_tail(struct note_pane *_Nonnull pane, ITextDocument *_Nonnull document,
-                       const struct tail_plan *_Nonnull plan)
+                       ITextPara *_Nonnull last, const struct note_pane_tail *_Nonnull plan)
 {
     bool leaked = leaked_above(pane, document, plan->last_start);
     if (!leaked && !differs(plan->now, plan->wanted))
@@ -1599,7 +1591,7 @@ static void apply_tail(struct note_pane *_Nonnull pane, ITextDocument *_Nonnull 
         SendMessageW(pane->handle, EM_SETREADONLY, FALSE, 0);
     if (leaked)
         reset_body(document, plan->last_start, pane->tail_base);
-    (void)plan->last->lpVtbl->SetSpaceAfter(plan->last, plan->wanted);
+    (void)last->lpVtbl->SetSpaceAfter(last, plan->wanted);
     if (locked)
         SendMessageW(pane->handle, EM_SETREADONLY, TRUE, 0);
     (void)finish_recolor(pane, document);
@@ -1678,13 +1670,13 @@ static void pad_document(struct note_pane *_Nonnull pane, ITextDocument *_Nonnul
     ITextPara *_Nullable last = paragraph_at(document, length > 0 ? length - 1 : 0, &last_start);
     if (last == nullptr)
         return;
-    struct tail_plan plan = {.last = last, .last_start = last_start};
+    struct note_pane_tail plan = {.last_start = last_start};
     (void)last->lpVtbl->GetSpaceAfter(last, &plan.now);
     if (fresh)
         pane->tail_base = plan.now;
     bool padded = overflows(pane, document, length);
     plan.wanted = pane->tail_base + (padded ? tail_room(pane) : 0.0f);
-    apply_tail(pane, document, &plan);
+    apply_tail(pane, document, last, &plan);
     last->lpVtbl->Release(last);
     settle_scroll(pane, document, length, padded);
 }
