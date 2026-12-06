@@ -2499,12 +2499,6 @@ static enum folio_state_outcome store_notes(struct folio_state *_Nonnull state, 
 
 /* お気に入りを先に並べる設定で、このカテゴリに星があるか。そのときは手動の並べ替えを受けない（ADR0090）。
  */
-static bool favorites_lead(const struct folio_state *_Nonnull state, size_t category)
-{
-    return folio_state_note_order(state) == NOTE_ORDER_FAVORITES_FIRST &&
-           note_ledger_favorite_count(state->notes[category]) != 0;
-}
-
 /* 同じカテゴリ内の並び替え（ADR 0007 の決定 3）。 */
 static enum folio_state_outcome reorder_note(struct folio_state *_Nonnull state, size_t category,
                                              size_t from, size_t to)
@@ -2518,16 +2512,13 @@ static enum folio_state_outcome reorder_note(struct folio_state *_Nonnull state,
     {
         return FOLIO_STATE_READY; /* nothing to write, so nothing is read again */
     }
-    /* #1069: both the moved note and the note it is dropped on are found again by name. Stars
-     * that came from outside forbid the move as stars in memory do (the caller asked those). */
+    /* #1069: both the moved note and the note it is dropped on are found again by name. The
+     * place is one of the manual order whatever the shown order is (#1382): the layout turns the
+     * line into it, so stars forbid nothing here. */
     enum folio_state_outcome refreshed = refresh_notes(state, category, &from, &to);
     if (refreshed != FOLIO_STATE_READY)
     {
         return refreshed;
-    }
-    if (favorites_lead(state, category))
-    {
-        return FOLIO_STATE_ORDERED;
     }
     return from == to ? FOLIO_STATE_READY : store_notes(state, category, from, to);
 }
@@ -2681,12 +2672,6 @@ static enum folio_state_outcome refresh_transfer(struct folio_state *_Nonnull st
     {
         to->note = note_ledger_count(state->notes[to->category]);
     }
-    /* A drop before a note is a place of the manual order; stars that came from outside forbid
-     * it as stars in memory do. A move to the end is the same place in both orders (ADR0111). */
-    if (!end && (favorites_lead(state, from->category) || favorites_lead(state, to->category)))
-    {
-        return FOLIO_STATE_ORDERED;
-    }
     return transfer_allowed(state, *from, *to);
 }
 
@@ -2756,17 +2741,14 @@ enum folio_state_outcome folio_state_move_note(struct folio_state *_Nonnull stat
     {
         return FOLIO_STATE_NO_SUCH_CATEGORY;
     }
-    /* Asked of the ledgers in memory, as before, and before anything is read: under stars the
-     * drop's place is a place of the shown order, not of the ledger. So a reorder is refused, but
-     * a move to another category goes to the destination's end, as the category picker does
-     * (#1317: refusing it read as "the drop did nothing"). */
-    bool led = favorites_lead(state, from.category) || favorites_lead(state, to.category);
+    /* The place is one of the manual order, also while favorites come first: the drawer's layout
+     * keeps the line inside the notes of the same kind (starred or not) and turns it into a
+     * ledger place (#1382; before that a reorder under stars was refused and a move went to the
+     * destination's end, #1317). */
     if (from.category == to.category)
     {
-        return led ? FOLIO_STATE_ORDERED : reorder_note(state, from.category, from.note, to.note);
+        return reorder_note(state, from.category, from.note, to.note);
     }
-    if (led)
-        to.note = note_ledger_count(state->notes[to.category]);
     return transfer_note(state, from, to);
 }
 
@@ -5732,7 +5714,6 @@ static const enum ui_text failure_lines[] = {
     [FOLIO_STATE_DISCOVERY_QUERY_LIMIT] = UI_TEXT_FAILURE_DISCOVERY_QUERY_LIMIT,
     [FOLIO_STATE_DISCOVERY_QUERY_INVALID] = UI_TEXT_FAILURE_DISCOVERY_QUERY_INVALID,
     [FOLIO_STATE_FILTERED] = UI_TEXT_FAILURE_FILTERED,
-    [FOLIO_STATE_ORDERED] = UI_TEXT_FAILURE_ORDERED,
     [FOLIO_STATE_MOVE_ROLLBACK_PENDING] = UI_TEXT_FAILURE_MOVE_ROLLBACK_PENDING,
     [FOLIO_STATE_SETTINGS_UNREADABLE] = UI_TEXT_FAILURE_SETTINGS_UNREADABLE,
     [FOLIO_STATE_SETTINGS_STORE_FAILED] = UI_TEXT_FAILURE_SETTINGS_STORE_FAILED,

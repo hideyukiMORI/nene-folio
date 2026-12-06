@@ -8257,7 +8257,6 @@ static const bool inline_outcomes[] = {
     [FOLIO_STATE_DISCOVERY_QUERY_LIMIT] = true,
     [FOLIO_STATE_DISCOVERY_QUERY_INVALID] = true,
     [FOLIO_STATE_FILTERED] = true,
-    [FOLIO_STATE_ORDERED] = true,
     [FOLIO_STATE_MOVE_ROLLBACK_PENDING] = true,
     [FOLIO_STATE_PANE_UNAVAILABLE] = false,
     [FOLIO_STATE_PANE_LOAD_FAILED] = false,
@@ -23532,9 +23531,8 @@ static bool move_navigate(struct folio_window *_Nonnull self, WPARAM key)
  * has moved (a ledger that could not be written back), and the source would be stale. */
 static bool move_refused(enum folio_state_outcome outcome)
 {
-    return outcome == FOLIO_STATE_FILTERED || outcome == FOLIO_STATE_ORDERED ||
-           outcome == FOLIO_STATE_NAME_TAKEN || outcome == FOLIO_STATE_NO_SUCH_CATEGORY ||
-           outcome == FOLIO_STATE_NO_SUCH_NOTE;
+    return outcome == FOLIO_STATE_FILTERED || outcome == FOLIO_STATE_NAME_TAKEN ||
+           outcome == FOLIO_STATE_NO_SUCH_CATEGORY || outcome == FOLIO_STATE_NO_SUCH_NOTE;
 }
 
 /* The move itself is the application's one path (the drag uses it too). A refusal stays on the

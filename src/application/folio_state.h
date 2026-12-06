@@ -405,12 +405,14 @@ folio_state_delete_category(struct folio_state *_Nonnull state, size_t category)
 /* ノートを from から to へ動かす（FR-008 / FR-009）。同じカテゴリなら表示順を変えて index.json を
  * 書き戻し（from == to は書かずに READY・書き戻せなければ状態は変えない）、別のカテゴリなら md を
  * 移してから移動先・移動元の index.json を書き戻す（ADR 0008 の決定 3）。to.note は移動先の
- * ノート数と等しければ末尾。移動先に同じ名前があれば NAME_TAKEN で何もしない。 */
+ * ノート数と等しければ末尾。移動先に同じ名前があれば NAME_TAKEN で何もしない。
+ * 番号はどれも台帳（手動の順）の番号で、お気に入り優先の表示中でも断らない。見えている線を
+ * 台帳の番号へ直すのは drawer_layout_drop（#1382 / ADR 0090 の 2026-12-07 の補正）。 */
 [[nodiscard]] enum folio_state_outcome
 folio_state_move_note(struct folio_state *_Nonnull state, struct note_ref from, struct note_ref to);
 /* ノートを別のカテゴリの末尾へ動かす（#941）。移動先の位置を UI に数えさせないための入口で、
- * 絞り込み中・同名の拒否と失敗は folio_state_move_note と同じ。末尾は表示順に依らないので、
- * お気に入り優先の表示中でも断らない（ADR0111）。いまと同じカテゴリなら何もせず READY。 */
+ * 絞り込み中・同名の拒否と失敗は folio_state_move_note と同じ。いまと同じカテゴリなら何もせず
+ * READY（ADR0111）。 */
 [[nodiscard]] enum folio_state_outcome
 folio_state_move_note_to_category(struct folio_state *_Nonnull state, struct note_ref from,
                                   size_t category);
