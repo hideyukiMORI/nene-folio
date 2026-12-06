@@ -5128,6 +5128,29 @@ static void maximize_answers_snap(struct folio_window *_Nonnull window)
     }
 }
 
+/* #1400: a window without a caption maximizes over the whole monitor by default, taskbar
+ * included. The window answers with the work area plus the frame overhang the system proposed,
+ * and tells the shell it is never a full-screen window. */
+static void maximize_keeps_taskbar(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    MONITORINFO monitor = {.cbSize = sizeof monitor};
+    require(GetMonitorInfoW(MonitorFromWindow(root, MONITOR_DEFAULTTONEAREST), &monitor),
+            "the monitor of the window");
+    MINMAXINFO limits = {.ptMaxSize = {1, 1}, .ptMaxPosition = {-8, -6}};
+    SendMessageW(root, WM_GETMINMAXINFO, 0, (LPARAM)&limits);
+    require(limits.ptMaxPosition.x == monitor.rcWork.left - monitor.rcMonitor.left - 8 &&
+                limits.ptMaxPosition.y == monitor.rcWork.top - monitor.rcMonitor.top - 6,
+            "the maximized corner is the work area's, out by the frame");
+    require(limits.ptMaxSize.x == monitor.rcWork.right - monitor.rcWork.left + 16 &&
+                limits.ptMaxSize.y == monitor.rcWork.bottom - monitor.rcWork.top + 12,
+            "the maximized size is the work area plus the frame on both sides");
+    require(limits.ptMinTrackSize.x > 0 && limits.ptMinTrackSize.y > 0,
+            "the smallest size is still answered");
+    require(GetPropW(root, L"NonRudeHWND") != nullptr,
+            "the shell is told the window is not a full-screen window");
+}
+
 /* A focus on the mark does not stay there when the drawer goes away; in the list alone (the
  * narrow window) the mark still sits right of the search field. */
 static void new_note_mark_layouts(struct folio_window *_Nonnull window)
@@ -5210,6 +5233,7 @@ static void run_layout_case(struct native_fixture *_Nonnull fixture)
     require(controlled.requests == 0, "plain layout changes do not request image work");
     header_left_is_caption(window);
     maximize_answers_snap(window);
+    maximize_keeps_taskbar(window);
     new_note_mark_layouts(window);
     new_note_mark_keys(window, fixture);
     folio_window_destroy(window);

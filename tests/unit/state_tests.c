@@ -2923,9 +2923,9 @@ static void verify_move_to_category(void)
     row_order(state, order, sizeof order);
     require(same_text(order, "B/one/three/A/four/five/two/C/one/two/three"),
             "the note lands at the end of the destination");
-    /* 優先表示中に星があっても、別のカテゴリへのドラッグは断らず、移動先の末尾へ（#1317。
-     * 前は断り、「落としたのに移らない」に見えた）。同じカテゴリの並べ替えは断る（下の
-     * verify_favorite_failure_and_order）。 */
+    /* 優先表示中に星があっても、別のカテゴリへのドラッグは断らず、渡された手動の順の位置へ
+     * 入る（#1382。その前は移動先の末尾 #1317、さらに前は断っていた）。見えている線を手動の順の
+     * 番号へ直すのは drawer_layout_drop で、ここは番号をそのまま使う。 */
     require(folio_state_toggle_favorite(state, at(0, 0)) == FOLIO_STATE_READY &&
                 folio_state_set_note_order(state, NOTE_ORDER_FAVORITES_FIRST) == FOLIO_STATE_READY,
             "a star in B while favorites come first");
@@ -2933,8 +2933,8 @@ static void verify_move_to_category(void)
                 same_text(adapter.moved_note, "three") && same_text(adapter.move_to, "A"),
             "a drop into another category moves the note in the favorites-first order");
     row_order(state, order, sizeof order);
-    require(same_text(order, "B/one/A/four/five/two/three/C/one/two/three"),
-            "the drop's place is not a place of that order, so the note goes to the end");
+    require(same_text(order, "B/one/A/three/four/five/two/C/one/two/three"),
+            "the place is one of the manual order, and the note lands there");
     folio_state_destroy(state);
 }
 
@@ -4080,8 +4080,6 @@ static const char *_Nonnull const expected_failure_lines[] = {
     [FOLIO_STATE_DISCOVERY_QUERY_LIMIT] = "検索語は256文字以内で入力してください。",
     [FOLIO_STATE_DISCOVERY_QUERY_INVALID] =
         "検索できない文字があります。検索語を入力し直してください。",
-    [FOLIO_STATE_ORDERED] =
-        "ノートを並べ替えるには、お気に入り優先を解除して手動順へ戻してください。",
     [FOLIO_STATE_MOVE_ROLLBACK_PENDING] =
         "ノートを移動できず、移動先の台帳も戻せませんでした。次の操作で台帳の同期を再試行します。",
     [FOLIO_STATE_FILTERED] =
@@ -10035,8 +10033,10 @@ static void verify_favorite_failure_and_order(void)
     adapter.ledger_write_outcome = PERSISTENCE_STORED;
     require(folio_state_toggle_favorite(state, at(0, 1)) == FOLIO_STATE_READY,
             "star retry succeeds");
-    require(folio_state_move_note(state, at(0, 1), at(0, 0)) == FOLIO_STATE_ORDERED,
-            "manual reorder is rejected while priority changes the order");
+    /* #1382: the place is one of the manual order, so stars refuse nothing. */
+    require(folio_state_move_note(state, at(0, 1), at(0, 0)) == FOLIO_STATE_READY &&
+                folio_state_note_favorite(state, at(0, 0)),
+            "a reorder under stars moves the note in the manual order and keeps its star");
     adapter.settings_write_outcome = PERSISTENCE_UNWRITABLE;
     require(folio_state_set_note_order(state, NOTE_ORDER_MANUAL) ==
                     FOLIO_STATE_SETTINGS_STORE_FAILED &&
@@ -10047,9 +10047,9 @@ static void verify_favorite_failure_and_order(void)
             "manual preference saved");
     char order[160] = {0};
     row_order(state, order, sizeof order);
-    require(same_text(order, "B/one/two/three/A/C/one/two/three"),
-            "manual order is restored exactly");
-    require(folio_state_move_note(state, at(0, 1), at(1, 1)) == FOLIO_STATE_READY &&
+    require(same_text(order, "B/two/one/three/A/C/one/two/three"),
+            "the manual order shows the reorder that was done under stars");
+    require(folio_state_move_note(state, at(0, 0), at(1, 1)) == FOLIO_STATE_READY &&
                 folio_state_note_favorite(state, at(1, 1)) && adapter.move_favorite_count == 1,
             "destination star is saved before md moves and adopted at destination");
     folio_state_destroy(state);
