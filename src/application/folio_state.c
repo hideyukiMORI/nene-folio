@@ -5643,10 +5643,11 @@ static bool diff_line_view(const struct folio_state *_Nonnull state,
     if (version == nullptr || state->body == nullptr)
         return false;
     const struct note_text *source = row->kind == LINE_DIFF_ONLY_NEW ? state->body : version;
+    bool gap = row->kind == LINE_DIFF_GAP;
     out->kind = row->kind;
-    out->text = row->kind == LINE_DIFF_GAP ? "" : note_text_bytes(source) + row->offset;
-    out->length = row->length;
-    out->line = row->line;
+    out->text = gap ? "" : note_text_bytes(source) + row->offset;
+    out->length = gap ? 0 : row->length;
+    out->line = gap ? row->length : row->line;
     return true;
 }
 

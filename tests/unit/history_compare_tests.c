@@ -136,8 +136,39 @@ static void verify_history_too_different(void)
     free(huge);
 }
 
+/* 要約の中の省いた並びは、字を持たず、省いた行の数だけを持つ（text と length を一緒に読んでも
+ * 本文の外を読まない）。 */
+static void verify_history_gap(void)
+{
+    struct persistence_adapter *adapter = test_adapter_create(categories_text, notes_text);
+    test_adapter_history(adapter, 1, "1\n2\n3\n4\n5\n# Hello\n\nbody\nchanged");
+    struct folio_state *state = compare_state(adapter);
+    require(folio_state_open_history(state) == FOLIO_STATE_READY &&
+                folio_state_compare_history(state, 0) == FOLIO_STATE_READY,
+            "compare a version with lines before and after the stored body");
+    /* 違う行に挟まれた同じ 3 行は、どれも前後 2 行に入るので省かれない。 */
+    require(folio_state_history_diff_kind_count(state, LINE_DIFF_GAP) == 0,
+            "three shared lines between two changes are all kept");
+    folio_state_destroy(state);
+    test_adapter_destroy(adapter);
+    adapter = test_adapter_create(categories_text, notes_text);
+    test_adapter_history(adapter, 1, "new first\n# Hello\n\nbody");
+    state = compare_state(adapter);
+    require(folio_state_open_history(state) == FOLIO_STATE_READY &&
+                folio_state_compare_history(state, 0) == FOLIO_STATE_READY &&
+                folio_state_history_digest_count(state) == 4,
+            "one added first line keeps two lines after it and one gap");
+    struct history_diff_line gap = {};
+    require(folio_state_history_digest_line(state, 3, &gap) && gap.kind == LINE_DIFF_GAP &&
+                gap.length == 0 && gap.text[0] == '\0' && gap.line == 1,
+            "a gap carries no text, only the number of skipped lines");
+    folio_state_destroy(state);
+    test_adapter_destroy(adapter);
+}
+
 void run_history_compare_tests(void)
 {
+    verify_history_gap();
     verify_history_compare();
     verify_history_too_different();
 }
