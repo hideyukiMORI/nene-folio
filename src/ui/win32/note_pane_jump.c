@@ -79,12 +79,6 @@ enum note_pane_outcome note_pane_jump_create(HWND _Nonnull window,
         return NOTE_PANE_OUT_OF_MEMORY;
     jump->window = window;
     jump->zoom_percent = 100;
-    jump->layer = create_layer(window);
-    if (jump->layer == nullptr)
-    {
-        free(jump);
-        return NOTE_PANE_NOT_CREATED;
-    }
     *out = jump;
     return NOTE_PANE_CREATED;
 }
@@ -229,6 +223,12 @@ bool note_pane_jump_begin(struct note_pane_jump *_Nonnull jump)
 {
     finish(jump);
     if (jump->document == nullptr)
+        return false;
+    /* 子窓は初めて札を出すときに作る。透ける子窓は Windows 8 以降の対応を宣言した exe でだけ作れる
+     * ので、作れない所（マニフェストの無い試験の exe など）では札を出さず、本文の窓は作れる。 */
+    if (jump->layer == nullptr)
+        jump->layer = create_layer(jump->window);
+    if (jump->layer == nullptr)
         return false;
     collect_lines(jump);
     if (jump->count == 0)
