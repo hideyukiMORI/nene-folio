@@ -21,6 +21,7 @@
 
 #include "ascii_fold.h"
 #include "breadcrumb_layout.h"
+#include "caret_glide.h"
 #include "category_name.h"
 #include "chip_flow.h"
 #include "close_phase.h"
@@ -405,10 +406,11 @@ static const struct
      ACCESSIBLE_SURFACE_CLOSE},
     {UI_TEXT_SETTINGS_MOTION, SETTINGS_ROW_MOTION, 1, 5, 0, ACCESSIBLE_SURFACE_CLOSE},
     {UI_TEXT_SETTINGS_CARET_MOTION, SETTINGS_ROW_CARET_MOTION, 1, 6, 0, ACCESSIBLE_SURFACE_CLOSE},
-    {UI_TEXT_SETTINGS_CARET_SPARKS, SETTINGS_ROW_CARET_SPARKS, 1, 7, 0, ACCESSIBLE_SURFACE_CLOSE},
-    {UI_TEXT_SETTINGS_WINDOW, SETTINGS_ROW_WINDOW, 1, 8, 0, ACCESSIBLE_SURFACE_CLOSE},
-    {UI_TEXT_STORAGE_ENTRY, SETTINGS_ROW_STORAGE, 0, 9, 0, ACCESSIBLE_SURFACE_STORAGE},
-    {UI_TEXT_ABOUT_ENTRY, SETTINGS_ROW_ABOUT, 0, 10, 0, ACCESSIBLE_SURFACE_ABOUT},
+    {UI_TEXT_SETTINGS_CARET_TIME, SETTINGS_ROW_CARET_TIME, 0, 7, 0, ACCESSIBLE_SURFACE_CLOSE},
+    {UI_TEXT_SETTINGS_CARET_SPARKS, SETTINGS_ROW_CARET_SPARKS, 1, 8, 0, ACCESSIBLE_SURFACE_CLOSE},
+    {UI_TEXT_SETTINGS_WINDOW, SETTINGS_ROW_WINDOW, 1, 9, 0, ACCESSIBLE_SURFACE_CLOSE},
+    {UI_TEXT_STORAGE_ENTRY, SETTINGS_ROW_STORAGE, 0, 10, 0, ACCESSIBLE_SURFACE_STORAGE},
+    {UI_TEXT_ABOUT_ENTRY, SETTINGS_ROW_ABOUT, 0, 11, 0, ACCESSIBLE_SURFACE_ABOUT},
 };
 static const struct
 {
@@ -775,6 +777,9 @@ constexpr int base_search_button_width = 64;
 /* 頭の釦の字の左の字下げと右の余白、釦と釦の間隔（96 DPI・#122）。 */
 /* 番号の右端と本文の左端のあいだ（96 DPI・ADR 0026 の決定 1）。 */
 constexpr int base_gutter_gap = 8;
+constexpr int base_settings_step_box = 24;   /* 「動きの時間」の ◀ ▶ のボタンの辺（#1434） */
+constexpr int base_settings_step_value = 72; /* ◀ と ▶ の間の、値の幅 */
+constexpr int base_settings_step_inset = 8;  /* 行の右端から ▶ まで */
 /* 数字を測れなかったときの目安（96 DPI の 等幅の書体（Consolas 11px・IBM Plex Mono
  * 10px）の実寸に近い値）。 */
 constexpr int base_digit_fallback = 7;
@@ -1908,6 +1913,7 @@ static RECT settings_item_rect(const struct folio_window *_Nonnull self, size_t 
         settings_rows[index].kind == SETTINGS_ROW_MOTION ||
         settings_rows[index].kind == SETTINGS_ROW_WINDOW ||
         settings_rows[index].kind == SETTINGS_ROW_CARET_MOTION ||
+        settings_rows[index].kind == SETTINGS_ROW_CARET_TIME ||
         settings_rows[index].kind == SETTINGS_ROW_CARET_SPARKS ||
         settings_rows[index].kind == SETTINGS_ROW_STORAGE ||
         settings_rows[index].kind == SETTINGS_ROW_ABOUT)
@@ -5394,6 +5400,7 @@ static bool settings_row_current(const struct folio_window *_Nonnull self, size_
     case SETTINGS_ROW_HEADING:
     case SETTINGS_ROW_STORAGE:
     case SETTINGS_ROW_ABOUT:
+    case SETTINGS_ROW_CARET_TIME:
         return false;
     case SETTINGS_ROW_THEME:
         return false;
@@ -5427,6 +5434,92 @@ static void draw_settings_theme(const struct folio_window *_Nonnull self, HDC de
                folio_theme_choice_label(folio_state_theme_choice(self->state),
                                         folio_state_language(self->state)),
                row, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+}
+
+/* #1434 / ADR 0129: 「動きの時間」の行の、◀（短く）と ▶（長く）のボタンの場所。行の右端に
+ * ◀ 値 ▶ の順で並ぶ。描画と当たりの両方がここを通る。 */
+static RECT settings_time_step_rect(const struct folio_window *_Nonnull self, RECT row,
+                                    bool forward)
+{
+    UINT dpi = GetDpiForWindow(self->handle);
+    int box = scale(base_settings_step_box, dpi);
+    int right = row.right - scale(base_settings_step_inset, dpi);
+    if (!forward)
+        right -= box + scale(base_settings_step_value, dpi);
+    int top = (row.top + row.bottom - box) / 2;
+    return (RECT){right - box, top, right, top + box};
+}
+
+/* 「120 ms」の形。値は 40〜300（caret_glide）なので 4 桁を超えない。 */
+static void caret_time_text(unsigned milliseconds, char *_Nonnull out)
+{
+    char digits[12];
+    size_t count = 0;
+    do
+    {
+        digits[count++] = (char)('0' + milliseconds % 10);
+        milliseconds /= 10;
+    } while (milliseconds != 0 && count < sizeof digits);
+    size_t at = 0;
+    while (count > 0)
+        out[at++] = digits[--count];
+    memcpy(out + at, " ms", 4);
+}
+
+/* その向きへまだ動かせるか（動きが入で、端に着いていない）。 */
+static bool settings_step_enabled(const struct folio_window *_Nonnull self, bool forward)
+{
+    struct caret_effects caret = folio_state_caret(self->state);
+    if (!caret.motion)
+        return false;
+    return forward ? caret.duration < caret_glide_time_maximum
+                   : caret.duration > caret_glide_time_minimum;
+}
+
+static void draw_settings_step(const struct folio_window *_Nonnull self, HDC device, RECT box,
+                               bool forward)
+{
+    bool enabled = settings_step_enabled(self, forward);
+    HBRUSH line = CreateSolidBrush(self->palette.dialog_border);
+    FrameRect(device, &box, line);
+    DeleteObject(line);
+    COLORREF ink = enabled ? self->palette.current_text : self->palette.dialog_border;
+    int half = (box.right - box.left) / 5;
+    int x = (box.left + box.right) / 2, y = (box.top + box.bottom) / 2;
+    int back = forward ? x - half : x + half, tip = forward ? x + half : x - half;
+    const POINT points[] = {{back, y - half}, {back, y + half}, {tip, y}};
+    HBRUSH fill = CreateSolidBrush(ink);
+    HPEN pen = CreatePen(PS_SOLID, 1, ink);
+    HGDIOBJ old_brush = SelectObject(device, fill);
+    HGDIOBJ old_pen = SelectObject(device, pen);
+    Polygon(device, points, 3);
+    SelectObject(device, old_pen);
+    SelectObject(device, old_brush);
+    DeleteObject(pen);
+    DeleteObject(fill);
+}
+
+/* 行の右側の ◀ 値 ▶。動きが切のときは値を薄くし、ボタンも押せない色にする（行は残す）。 */
+static void draw_settings_time(const struct folio_window *_Nonnull self, HDC device, RECT row)
+{
+    struct caret_effects caret = folio_state_caret(self->state);
+    RECT previous = settings_time_step_rect(self, row, false);
+    RECT next = settings_time_step_rect(self, row, true);
+    draw_settings_step(self, device, previous, false);
+    draw_settings_step(self, device, next, true);
+    char text[16];
+    caret_time_text(caret.duration, text);
+    RECT value = {previous.right, row.top, next.left, row.bottom};
+    SetTextColor(device,
+                 caret.motion ? self->palette.current_text : self->palette.dialog_secondary);
+    draw_units(device, text, value, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
+}
+
+/* 薄く描く行（いまは効かない設定）。動きが切のときの「動きの時間」。 */
+static bool settings_row_dim(const struct folio_window *_Nonnull self, size_t index)
+{
+    return settings_rows[index].kind == SETTINGS_ROW_CARET_TIME &&
+           !folio_state_caret(self->state).motion;
 }
 
 static bool settings_row_toggle(size_t index)
@@ -5501,10 +5594,13 @@ static void draw_settings_row(const struct folio_window *_Nonnull self, HDC devi
         draw_settings_theme(self, device, row);
         return;
     }
+    if (settings_rows[index].kind == SETTINGS_ROW_CARET_TIME)
+        draw_settings_time(self, device, row);
     RECT label = row;
     label.left += scale(choice ? 32 : 0, dpi);
     label.right -= scale(4, dpi);
-    SetTextColor(device, self->palette.current_text);
+    SetTextColor(device, settings_row_dim(self, index) ? self->palette.dialog_secondary
+                                                       : self->palette.current_text);
     /* 言語の名前（日本語・English・简体中文）は、その行の言語の書体で描く。日本語・英語の
      * 言葉の書体には「简」が無く、いまの言語の書体では 1 つの名前の中で書体が混ざる（#1279）。 */
     bool language = settings_rows[index].kind == SETTINGS_ROW_LANGUAGE;
@@ -11081,6 +11177,25 @@ static void apply_caret(struct folio_window *_Nonnull self, bool motion)
     accessibility_host_schedule(self->accessibility);
 }
 
+/* #1434: 設定の面の「動きの時間」。動きが切の間は変えない（行は薄く残る）。 */
+static void apply_caret_time(struct folio_window *_Nonnull self, unsigned wanted)
+{
+    struct caret_effects caret = folio_state_caret(self->state);
+    if (!caret.motion || caret.duration == wanted)
+        return;
+    caret.duration = wanted;
+    enum folio_state_outcome outcome = folio_state_set_caret(self->state, caret);
+    if (outcome != FOLIO_STATE_READY)
+    {
+        report_outcome(self, outcome);
+        return;
+    }
+    clear_command_status(self);
+    sync_caret(self);
+    redraw_command_layer(self);
+    accessibility_host_schedule(self->accessibility);
+}
+
 static void apply_minimap(struct folio_window *_Nonnull self)
 {
     enum folio_state_outcome outcome =
@@ -13507,6 +13622,8 @@ static void adopt_settings_row(struct folio_window *_Nonnull self)
     case SETTINGS_ROW_CARET_SPARKS:
         apply_caret(self, false);
         return;
+    case SETTINGS_ROW_CARET_TIME:
+        return; /* ← → と ◀ ▶ で変える。Enter には決めることが無い */
     case SETTINGS_ROW_WINDOW:
         apply_window_restore(self);
         return;
@@ -13514,6 +13631,22 @@ static void adopt_settings_row(struct folio_window *_Nonnull self)
         apply_number(self, !folio_state_number(self->state));
         return;
     }
+}
+
+/* 「動きの時間」の行のクリック。◀ ▶ の上なら 1 刻み変え、ほかの所は行を選ぶだけ。 */
+static void click_settings_time(struct folio_window *_Nonnull self, size_t index, RECT item,
+                                POINT point)
+{
+    if (settings_rows[index].kind != SETTINGS_ROW_CARET_TIME)
+        return;
+    RECT previous = settings_time_step_rect(self, item, false);
+    RECT next = settings_time_step_rect(self, item, true);
+    unsigned now = folio_state_caret(self->state).duration;
+    if (PtInRect(&previous, point))
+        apply_caret_time(self, caret_glide_time_stepped(now, false));
+    if (PtInRect(&next, point))
+        apply_caret_time(self, caret_glide_time_stepped(now, true));
+    redraw_command_layer(self);
 }
 
 /* 描画と同じ矩形だけを採用する。header/footerは値の選択に参加しない。 */
@@ -13536,6 +13669,7 @@ static void click_settings_surface(struct folio_window *_Nonnull self, POINT poi
         if (settings_row_choice(index) && PtInRect(&item, point))
         {
             self->command_selection = index;
+            click_settings_time(self, index, item, point);
             adopt_settings_row(self);
             return;
         }
@@ -15648,6 +15782,7 @@ static size_t settings_vertical_choice(const struct folio_window *_Nonnull self,
             settings_rows[index].kind == SETTINGS_ROW_MOTION ||
             settings_rows[index].kind == SETTINGS_ROW_WINDOW ||
             settings_rows[index].kind == SETTINGS_ROW_CARET_MOTION ||
+            settings_rows[index].kind == SETTINGS_ROW_CARET_TIME ||
             settings_rows[index].kind == SETTINGS_ROW_CARET_SPARKS ||
             settings_rows[index].kind == SETTINGS_ROW_THEME ||
             settings_rows[index].kind == SETTINGS_ROW_STORAGE ||
@@ -15659,8 +15794,33 @@ static size_t settings_vertical_choice(const struct folio_window *_Nonnull self,
     return from;
 }
 
+/* 「動きの時間」の行の上の鍵。← → で 1 刻み、Home / End で最短 / 最長。ほかの鍵は面の移動へ。 */
+static bool settings_time_key(struct folio_window *_Nonnull self, WPARAM key)
+{
+    if (settings_rows[self->command_selection].kind != SETTINGS_ROW_CARET_TIME)
+        return false;
+    unsigned now = folio_state_caret(self->state).duration;
+    switch (key)
+    {
+    case VK_LEFT:
+    case VK_RIGHT:
+        apply_caret_time(self, caret_glide_time_stepped(now, key == VK_RIGHT));
+        return true;
+    case VK_HOME:
+        apply_caret_time(self, caret_glide_time_minimum);
+        return true;
+    case VK_END:
+        apply_caret_time(self, caret_glide_time_maximum);
+        return true;
+    default:
+        return false; /* Win32の仮想キーは開いた集合。 */
+    }
+}
+
 static bool settings_navigate(struct folio_window *_Nonnull self, WPARAM key)
 {
+    if (settings_time_key(self, key))
+        return true;
     size_t from = self->command_selection;
     size_t next = from;
     switch (key)
@@ -19730,6 +19890,7 @@ static enum accessible_kind surface_row_kind(const struct folio_window *_Nonnull
     switch (settings_rows[at].kind)
     {
     case SETTINGS_ROW_HEADING:
+    case SETTINGS_ROW_CARET_TIME: /* 名前は行の題、値は補足（surface_time_help） */
         return ACCESSIBLE_SURFACE_TEXT;
     case SETTINGS_ROW_THEME:
     case SETTINGS_ROW_STORAGE:
@@ -20430,6 +20591,27 @@ static void surface_button_help(const struct folio_window *_Nonnull self,
         (void)wide_units(ui_text_line(hint, folio_state_language(self->state)), out->help);
 }
 
+/* #1434: 設定の面の「動きの時間」の行か。見出しと同じ「文字」の種類だが、注目を受けて鍵で変わる。
+ */
+static bool settings_time_item(const struct folio_window *_Nonnull self,
+                               struct accessible_item item)
+{
+    return self->command_surface == COMMAND_SURFACE_SETTINGS &&
+           item.kind == ACCESSIBLE_SURFACE_TEXT && item.slot < settings_row_count() &&
+           settings_rows[item.slot].kind == SETTINGS_ROW_CARET_TIME;
+}
+
+/* 「動きの時間」の行は、いまの値（120 ms の形）を補足に出す。 */
+static void surface_time_help(const struct folio_window *_Nonnull self, struct accessible_item item,
+                              struct accessible_view *_Nonnull out)
+{
+    if (!settings_time_item(self, item))
+        return;
+    char text[16];
+    caret_time_text(folio_state_caret(self->state).duration, text);
+    (void)wide_units(text, out->help);
+}
+
 static HRESULT surface_name(const struct folio_window *_Nonnull self, struct accessible_item item,
                             struct accessible_view *_Nonnull out)
 {
@@ -20453,6 +20635,7 @@ static HRESULT surface_name(const struct folio_window *_Nonnull self, struct acc
     enum folio_language language = folio_state_language(self->state);
     (void)wide_units(ui_text_line(surface_control_label(self, item), language), out->name);
     surface_button_help(self, item, out);
+    surface_time_help(self, item, out);
     if (self->command_surface == COMMAND_SURFACE_SETTINGS &&
         item.kind == ACCESSIBLE_SURFACE_TOGGLE &&
         settings_rows[item.slot].kind == SETTINGS_ROW_MOTION)
@@ -20844,7 +21027,8 @@ static void surface_control_view(const struct folio_window *_Nonnull self,
         about_control_view(self, item, out);
         return;
     }
-    out->focusable = surface_row_focusable(item.kind) || settings_button_item(item);
+    out->focusable = surface_row_focusable(item.kind) || settings_button_item(item) ||
+                     settings_time_item(self, item);
     out->focused = out->focusable && GetFocus() == self->command_layer &&
                    self->command_selection == surface_selection_ordinal(item);
 }
@@ -21320,7 +21504,8 @@ static HRESULT surface_list_action(struct folio_window *_Nonnull self,
         surface_reveal(self, item);
         return S_OK;
     }
-    bool row = surface_row_focusable(item.kind) || settings_button_item(item);
+    bool row = surface_row_focusable(item.kind) || settings_button_item(item) ||
+               settings_time_item(self, item);
     if (!row)
         return accessibility_node_invalid;
     return surface_row_action(self, request);
