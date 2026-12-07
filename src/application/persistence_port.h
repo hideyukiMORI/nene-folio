@@ -67,6 +67,12 @@ struct persistence_port
     enum persistence_outcome (*_Nonnull read_history)(struct persistence_adapter *_Nonnull adapter,
                                                       const struct history_version *_Nonnull which,
                                                       struct note_text *_Nullable *_Nonnull out);
+    /* 履歴の 1 版のファイルの時刻（#1419 / ADR 0130）。本文は読まない。updated は、その版が次の
+     * 保存で置き換えられた時刻（履歴へ書かれた時刻）。無ければ ABSENT、読めなければ UNREADABLE。
+     * 時刻が取れなくても、一覧は時刻なしで出せる。 */
+    enum persistence_outcome (*_Nonnull read_history_times)(
+        struct persistence_adapter *_Nonnull adapter, const struct history_version *_Nonnull which,
+        struct note_file_times *_Nullable *_Nonnull out);
     /* 新規mdを完書き後に公開。同名はNAME_TAKEN、上書きしない（ADR0020）。 */
     enum persistence_outcome (*_Nonnull create_note)(struct persistence_adapter *_Nonnull adapter,
                                                      const char *_Nonnull category,
