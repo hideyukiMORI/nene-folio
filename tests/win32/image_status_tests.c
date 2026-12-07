@@ -21752,6 +21752,75 @@ static void caret_step(struct folio_window *_Nonnull window, HWND body)
     SendMessageW(body, EM_SETSEL, 1, 1);
 }
 
+/* 設定の面を開いて「動きの時間」の行に注目を置き、鍵を 1 つ送る。面は開いたままにする。 */
+static struct accessible_item caret_time_row(struct folio_window *_Nonnull window,
+                                             struct native_fixture *_Nonnull fixture)
+{
+    struct accessible_request open = {.item = {.kind = ACCESSIBLE_SETTINGS},
+                                      .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &open) == S_OK, "open settings");
+    struct accessible_request focus = {
+        .item =
+            setting_row(window, folio_state_language(fixture->state), UI_TEXT_SETTINGS_CARET_TIME),
+        .action = ACCESSIBLE_ACTION_FOCUS};
+    require(folio_window_accessible_action(window, &focus) == S_OK, "focus the glide time row");
+    pump(window);
+    return focus.item;
+}
+
+static void caret_time_help(struct folio_window *_Nonnull window, struct accessible_item row,
+                            const wchar_t *_Nonnull expected)
+{
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &row, &view) == S_OK &&
+                wcscmp(view.help, expected) == 0,
+            "the glide time row reports its value");
+}
+
+/* #1434 / ADR 0129: 「動きの時間」の行。← → で 20 ms ずつ、Home / End で最短 / 最長、端では
+ * 動かない。Enter は何も変えない。値は読み上げの補足に出る。始めと終わりは 120 ms。 */
+static void caret_time_steps(struct folio_window *_Nonnull window,
+                             struct native_fixture *_Nonnull fixture)
+{
+    struct folio_state *state = fixture->state;
+    struct accessible_item row = caret_time_row(window, fixture);
+    caret_time_help(window, row, L"120 ms");
+    history_key(window, VK_RIGHT);
+    require(folio_state_caret(state).duration == 140, "Right lengthens the glide by one step");
+    caret_time_help(window, row, L"140 ms");
+    history_key(window, VK_RETURN);
+    require(folio_state_caret(state).duration == 140 && folio_state_caret(state).motion,
+            "Enter on the row changes nothing");
+    history_key(window, VK_HOME);
+    history_key(window, VK_LEFT);
+    require(folio_state_caret(state).duration == 40, "Home is the shortest and Left stops there");
+    history_key(window, VK_END);
+    history_key(window, VK_RIGHT);
+    require(folio_state_caret(state).duration == 300, "End is the longest and Right stops there");
+    for (int step = 0; step < 9; ++step)
+        history_key(window, VK_LEFT);
+    require(folio_state_caret(state).duration == 120, "nine steps back is the default");
+    struct persistence_port disk = persistence_adapter_port(fixture->files);
+    struct folio_settings *_Nullable stored = nullptr;
+    require(disk.read_settings(disk.adapter, &stored) == PERSISTENCE_LOADED && stored != nullptr &&
+                folio_settings_caret(stored).duration == 120,
+            "the chosen time is in data/settings.json");
+    folio_settings_destroy(stored);
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+}
+
+/* 動きが切の間、行は残るが値は変わらない。 */
+static void caret_time_off(struct folio_window *_Nonnull window,
+                           struct native_fixture *_Nonnull fixture)
+{
+    (void)caret_time_row(window, fixture);
+    history_key(window, VK_RIGHT);
+    history_key(window, VK_END);
+    require(folio_state_caret(fixture->state).duration == 120,
+            "with the motion off the glide time stays");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+}
+
 /* #1414: キャレットの動きは、設定の行で入り、OS の「アニメーション効果」が切なら止まる。
  * こまを進めるタイマーは pump が捨てるので、始まった動きは止めるまで子窓に残る。 */
 static void caret_motion_boundary(struct folio_window *_Nonnull window,
@@ -21773,6 +21842,7 @@ static void caret_motion_boundary(struct folio_window *_Nonnull window,
     toggle_setting(window, fixture, UI_TEXT_SETTINGS_CARET_MOTION);
     require(folio_state_caret(fixture->state).motion && !folio_state_caret(fixture->state).sparks,
             "the settings row saves the caret motion alone");
+    caret_time_steps(window, fixture);
     caret_step(window, body);
     require(caret_layer_shown(body), "moving the caret starts a glide on the layer");
     motion_observation = APPEARANCE_MOTION_DISABLED;
@@ -21792,6 +21862,7 @@ static void caret_motion_boundary(struct folio_window *_Nonnull window,
     require(!caret_layer_shown(body) && !folio_state_caret(fixture->state).motion &&
                 folio_state_caret(fixture->state).sparks,
             "switching the motion off stops the glide; sparks are a separate choice");
+    caret_time_off(window, fixture);
     toggle_setting(window, fixture, UI_TEXT_SETTINGS_CARET_SPARKS);
     /* 選択と鍵の有無を、始めの形へ戻す（この後の試験は本文が変わっていないことを見る）。 */
     SendMessageW(body, EM_EXSETSEL, 0, (LPARAM)&selection);

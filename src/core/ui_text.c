@@ -1205,6 +1205,7 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
     [UI_TEXT_SETTINGS_MOTION] = {"動きの演出", "Motion effects", "动态效果"},
     [UI_TEXT_SETTINGS_CARET_MOTION] = {"キャレットを滑らかに動かす", "Glide the caret",
                                        "平滑移动光标"},
+    [UI_TEXT_SETTINGS_CARET_TIME] = {"動きの時間", "Glide time", "移动时间"},
     [UI_TEXT_SETTINGS_CARET_SPARKS] = {"打ったときに粒を出す", "Sparks while typing",
                                        "输入时显示粒子"},
     [UI_TEXT_SETTINGS_WINDOW] = {"前回の窓の位置と大きさで開く",
