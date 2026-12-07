@@ -1,6 +1,8 @@
 /* #1417 / ADR 0132: ブックマークの付け外しと保存（状態の側）。保存してある本文は、共有の偽物の
  * 既定の "# Hello\n\nbody"。 */
+#include "allocation_probe.h"
 #include "appearance_port.h"
+#include "bookmark_list.h"
 #include "category_name.h"
 #include "category_rename_target.h"
 #include "folio_state.h"
@@ -249,8 +251,93 @@ static void verify_follow_move_and_trash(void)
     drop(made);
 }
 
+/* 確保の失敗（測定ビルドでだけ注入が効く）。各筋書きは、最後まで行けたら true。 */
+static bool list_scenario(void)
+{
+    static const char text[] =
+        "{\"version\": 1, \"bookmarks\": ["
+        "{\"category\": \"B\", \"note\": \"one\", \"line\": 1, \"text\": \"a\"},"
+        "{\"category\": \"B\", \"note\": \"two\", \"line\": 2, \"text\": \"b\"}]}";
+    struct bookmark_entry extra = {.category = "A", .note = "n", .line = 4, .text = "t"};
+    struct bookmark_entry from = {.category = "B", .note = "one", .line = 0, .text = ""};
+    struct bookmark_entry to = {.category = "C", .note = "uno", .line = 0, .text = ""};
+    struct bookmark_list *made[6] = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+    bool completed =
+        bookmark_list_parse(text, sizeof text - 1, &made[0]) == BOOKMARK_LIST_ACCEPTED &&
+        bookmark_list_added(made[0], &extra, &made[1]) == BOOKMARK_LIST_ACCEPTED &&
+        bookmark_list_removed(made[1], 0, &made[2]) == BOOKMARK_LIST_ACCEPTED &&
+        bookmark_list_retargeted(made[0], &from, &to, &made[3]) == BOOKMARK_LIST_ACCEPTED &&
+        bookmark_list_recategorized(made[0], "B", "Z", &made[4]) == BOOKMARK_LIST_ACCEPTED &&
+        bookmark_list_without(made[0], &from, &made[5]) == BOOKMARK_LIST_ACCEPTED;
+    for (size_t at = 0; at < 6; ++at)
+        bookmark_list_destroy(made[at]);
+    return completed;
+}
+
+/* 状態の側: 読む・付ける・外す・ごみ箱への追随。どの確保が落ちても型のある結果で、壊れない。 */
+static bool state_scenario(void)
+{
+    struct persistence_adapter *adapter = test_adapter_create(categories_text, notes_text);
+    test_adapter_bookmarks(adapter,
+                           "{\"version\": 1, \"bookmarks\": [{\"category\": \"gone\", "
+                           "\"note\": \"none\", \"line\": 9, \"text\": \"x\"}]}",
+                           true);
+    port = test_adapter_port(adapter);
+    looks = test_appearance_port();
+    finder = test_regex_port();
+    struct folio_state *state = nullptr;
+    bool now = false;
+    enum folio_state_outcome outcome =
+        folio_state_create(test_ports(&port, &looks, &finder), &state);
+    if (outcome == FOLIO_STATE_READY)
+        outcome = folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT);
+    if (outcome == FOLIO_STATE_READY)
+        outcome = folio_state_toggle_bookmark(state, 3, &now);
+    if (outcome == FOLIO_STATE_READY)
+        outcome = folio_state_toggle_bookmark(state, 3, &now);
+    if (outcome == FOLIO_STATE_READY)
+        outcome = folio_state_toggle_bookmark(state, 1, &now);
+    if (outcome == FOLIO_STATE_READY)
+        outcome =
+            folio_state_trash_note(state, (struct note_ref){.category = 0, .note = 0}, u"", 0);
+    require(outcome == FOLIO_STATE_READY || outcome == FOLIO_STATE_OUT_OF_MEMORY ||
+                outcome == FOLIO_STATE_STORE_FAILED,
+            "a failed allocation around bookmarks remains typed");
+    folio_state_destroy(state);
+    test_adapter_destroy(adapter);
+    return outcome == FOLIO_STATE_READY;
+}
+
+static void exhaust(bool (*_Nonnull scenario)(void), const char *_Nonnull description)
+{
+    for (size_t nth = 1; nth < 4096; ++nth)
+    {
+        allocation_probe_fail_at(nth);
+        bool completed = scenario();
+        allocation_probe_fail_at(0);
+        if (completed)
+            return;
+    }
+    require(false, description);
+}
+
+/* 注入が効くのは測定ビルドだけ（正典のビルドでは中核が本物の CRT を呼ぶ）。 */
+static void verify_allocations(void)
+{
+    allocation_probe_fail_at(1);
+    struct bookmark_list *list = nullptr;
+    bool active = bookmark_list_empty(&list) == BOOKMARK_LIST_OUT_OF_MEMORY;
+    allocation_probe_fail_at(0);
+    bookmark_list_destroy(list);
+    if (!active)
+        return;
+    exhaust(list_scenario, "bookmark list scenario never completed");
+    exhaust(state_scenario, "bookmark state scenario never completed");
+}
+
 void run_bookmark_state_tests(void)
 {
+    verify_allocations();
     verify_follow_note_rename();
     verify_follow_category_rename();
     verify_follow_move_and_trash();
