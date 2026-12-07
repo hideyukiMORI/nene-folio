@@ -629,10 +629,71 @@ static enum folio_state_outcome recopy_rename(struct folio_state *_Nonnull state
 /* 名前も判定の対象なので、写しを付け替えたら一致集合も作り直す。どの意図が改名を完了させても
  * （`apply_rename` でも `resume_rename` でも）同じ結果になるよう、ここ 1 か所で行う
  * （ADR 0024 の補正 3）。絞り込んでいなければ `refresh_filter` は何もしない。 */
+/* ブックマークの追随（#1417 / ADR 0132 の決定 5）。名前変更・移動・ごみ箱は、もう済んだ事実
+ * なので、一覧はそれに合わせて採用し、ファイルへは書けるときに書く（書けなければ、次に書けた
+ * ときに揃う）。作れなかった一覧（メモリ不足）は捨て、元の一覧のまま。 */
+static void follow_bookmarks(struct folio_state *_Nonnull state, enum bookmark_list_outcome made,
+                             struct bookmark_list *_Nullable changed)
+{
+    if (made != BOOKMARK_LIST_ACCEPTED || changed == nullptr)
+    {
+        bookmark_list_destroy(changed);
+        return;
+    }
+    bookmark_list_destroy(state->bookmarks);
+    state->bookmarks = changed;
+    if (state->bookmarks_notice != FOLIO_STATE_READY)
+        return;
+    enum persistence_outcome stored = state->port.write_bookmarks(state->port.adapter, changed);
+    (void)stored;
+}
+
+/* 追随する件があり得るか（1 件も無ければ、何も作らず何も書かない）。 */
+static bool bookmarks_follow(const struct folio_state *_Nonnull state)
+{
+    return state->bookmarks != nullptr && bookmark_list_count(state->bookmarks) > 0;
+}
+
+/* from のノートを指す件を to のノートへ向け直す（ノートの名前変更と、カテゴリの間の移動）。 */
+static void retarget_bookmarks(struct folio_state *_Nonnull state,
+                               const struct bookmark_entry *_Nonnull from,
+                               const struct bookmark_entry *_Nonnull to)
+{
+    if (!bookmarks_follow(state))
+        return;
+    struct bookmark_list *_Nullable changed = nullptr;
+    enum bookmark_list_outcome made =
+        bookmark_list_retargeted(state->bookmarks, from, to, &changed);
+    follow_bookmarks(state, made, changed);
+}
+
+static void follow_note_rename(struct folio_state *_Nonnull state,
+                               const struct rename_plan *_Nonnull intent)
+{
+    const char *_Nonnull category = rename_plan_category(intent);
+    struct bookmark_entry from = {
+        .category = category, .note = rename_plan_from(intent), .line = 0, .text = ""};
+    struct bookmark_entry to = {
+        .category = category, .note = rename_plan_to(intent), .line = 0, .text = ""};
+    retarget_bookmarks(state, &from, &to);
+}
+
+static void follow_category_rename(struct folio_state *_Nonnull state,
+                                   const struct rename_plan *_Nonnull intent)
+{
+    if (!bookmarks_follow(state))
+        return;
+    struct bookmark_list *_Nullable changed = nullptr;
+    enum bookmark_list_outcome made = bookmark_list_recategorized(
+        state->bookmarks, rename_plan_from(intent), rename_plan_to(intent), &changed);
+    follow_bookmarks(state, made, changed);
+}
+
 static enum folio_state_outcome adopt_note_rename(struct folio_state *_Nonnull state)
 {
     enum folio_state_outcome copied = recopy_rename(state);
     struct rename_plan *_Nonnull intent = state->rename;
+    follow_note_rename(state, intent);
     struct note_ledger *_Nonnull renamed = rename_plan_take_note_ledger(intent);
     note_ledger_destroy(state->notes[state->rename_category]);
     state->notes[state->rename_category] = renamed;
@@ -647,6 +708,7 @@ static enum folio_state_outcome adopt_category_rename(struct folio_state *_Nonnu
 {
     image_origin_changed(state);
     struct rename_plan *_Nonnull intent = state->rename;
+    follow_category_rename(state, intent);
     category_ledger_destroy(state->categories);
     state->categories = rename_plan_take_category_ledger(intent);
     note_corpus_destroy(state->corpus);
@@ -2745,6 +2807,24 @@ static enum folio_state_outcome refresh_transfer(struct folio_state *_Nonnull st
 }
 
 /* 別カテゴリへ移す。移動先台帳→md→移動元台帳の順で星を守る（ADR0090）。 */
+/* カテゴリの間を移したノートの件は、移した先を指す（同じカテゴリの中の並べ替えは何も変えない）。 */
+static void follow_transfer(struct folio_state *_Nonnull state, struct note_ref from,
+                            size_t category)
+{
+    if (from.category == category)
+        return;
+    const char *_Nonnull note = note_ledger_name(state->notes[from.category], from.note);
+    struct bookmark_entry old = {.category = category_ledger_name(state->categories, from.category),
+                                 .note = note,
+                                 .line = 0,
+                                 .text = ""};
+    struct bookmark_entry moved = {.category = category_ledger_name(state->categories, category),
+                                   .note = note,
+                                   .line = 0,
+                                   .text = ""};
+    retarget_bookmarks(state, &old, &moved);
+}
+
 static enum folio_state_outcome transfer_note(struct folio_state *_Nonnull state,
                                               struct note_ref from, struct note_ref to)
 {
@@ -2778,6 +2858,7 @@ static enum folio_state_outcome transfer_note(struct folio_state *_Nonnull state
         state->selected_note == from.note)
         image_origin_changed(state);
     enum folio_state_outcome copied = recopy_move(state, from, to.category);
+    follow_transfer(state, from, to.category);
     note_ledger_destroy(state->notes[from.category]);
     state->notes[from.category] = pair[0];
     note_ledger_destroy(state->notes[to.category]);
@@ -4302,6 +4383,21 @@ static enum folio_state_outcome finish_trash(struct folio_state *_Nonnull state,
     return outcome;
 }
 
+/* target のノートを指す件を除いた一覧を作る。件が 1 つも無ければ作らない（out は nullptr）。 */
+static enum bookmark_list_outcome bookmarks_without(const struct folio_state *_Nonnull state,
+                                                    struct note_ref target,
+                                                    struct bookmark_list *_Nullable *_Nonnull out)
+{
+    if (!bookmarks_follow(state))
+        return BOOKMARK_LIST_ACCEPTED;
+    struct bookmark_entry note = {
+        .category = category_ledger_name(state->categories, target.category),
+        .note = note_ledger_name(state->notes[target.category], target.note),
+        .line = 0,
+        .text = ""};
+    return bookmark_list_without(state->bookmarks, &note, out);
+}
+
 /* The note to bin is there, and the repairs before the intent left the list as the caller saw
  * it (synchronize_places). */
 static enum folio_state_outcome trash_target(struct folio_state *_Nonnull state,
@@ -4349,7 +4445,13 @@ enum folio_state_outcome folio_state_trash_note(struct folio_state *_Nonnull sta
         note_ledger_destroy(ledger);
         return FOLIO_STATE_OUT_OF_MEMORY;
     }
-    return finish_trash(state, target, ledger, filter);
+    /* ごみ箱へ移したノートの件は外す。名前は一覧を替える前に読むので、先に作っておく。 */
+    struct bookmark_list *_Nullable left = nullptr;
+    enum bookmark_list_outcome made = bookmarks_without(state, target, &left);
+    enum folio_state_outcome outcome = finish_trash(state, target, ledger, filter);
+    bool binned = outcome == FOLIO_STATE_READY || outcome == FOLIO_STATE_LEDGER_STALE;
+    follow_bookmarks(state, binned ? made : BOOKMARK_LIST_INVALID, left);
+    return outcome;
 }
 
 /* カテゴリ名もディレクトリ名なので、大小文字だけ違う名前を衝突として断る（ADR 0039 の決定 10）。 */
