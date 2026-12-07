@@ -163,6 +163,7 @@ struct persistence_adapter
     bool written_minimap;
     bool written_motion;
     bool written_note_header;
+    struct caret_effects written_caret;
     bool written_number;                   /* 最後に書かれた設定の number */
     enum folio_theme_choice written_theme; /* 最後に書かれた設定の theme */
     enum folio_language written_language;  /* 最後に書かれた設定の language */
@@ -1006,6 +1007,7 @@ static enum persistence_outcome fake_write_settings(struct persistence_adapter *
     adapter->written_minimap = folio_settings_minimap(settings);
     adapter->written_motion = folio_settings_motion(settings);
     adapter->written_note_header = folio_settings_note_header(settings);
+    adapter->written_caret = folio_settings_caret(settings);
     adapter->written_number = folio_settings_number(settings);
     adapter->written_theme = folio_settings_theme(settings);
     adapter->written_language = folio_settings_language(settings);
@@ -6278,8 +6280,46 @@ static void verify_note_header_restart(void)
     folio_state_destroy(state);
 }
 
+/* #1414: the caret's three choices are one saved preference; the OS can only switch them off. */
+static void verify_set_caret(void)
+{
+    struct persistence_adapter files = healthy_adapter();
+    struct appearance_adapter looks = {.theme = FOLIO_THEME_DARK,
+                                       .snapshot.motion = APPEARANCE_MOTION_ALLOWED};
+    struct folio_state *state = appearance_state(&files, &looks);
+    struct caret_effects caret = folio_state_caret(state);
+    require(!caret.motion && caret.duration == 120 && !caret.sparks,
+            "the caret is plain by default");
+    require(folio_state_set_caret(state, caret) == FOLIO_STATE_READY && files.settings_writes == 0,
+            "an unchanged caret is not written");
+    const char *pane = folio_state_pane_rtf(state);
+    caret = (struct caret_effects){.motion = true, .duration = 5000, .sparks = true};
+    require(folio_state_set_caret(state, caret) == FOLIO_STATE_READY &&
+                files.settings_writes == 1 && files.written_caret.motion &&
+                files.written_caret.duration == 300 && files.written_caret.sparks &&
+                folio_state_caret(state).duration == 300 && folio_state_pane_rtf(state) == pane,
+            "a caret change commits once, clamps the time and keeps the body");
+    require(folio_state_set_caret(state, caret) == FOLIO_STATE_READY && files.settings_writes == 1,
+            "a change that clamps to the saved value is not written again");
+    require(folio_state_caret_shown(state).motion && folio_state_caret_shown(state).sparks,
+            "with OS animation allowed the saved caret is what is shown");
+    looks.snapshot.motion = APPEARANCE_MOTION_DISABLED;
+    require(folio_state_refresh_theme(state) == FOLIO_STATE_READY &&
+                !folio_state_caret_shown(state).motion && !folio_state_caret_shown(state).sparks &&
+                folio_state_caret_shown(state).duration == 300 && folio_state_caret(state).motion &&
+                folio_state_caret(state).sparks && files.settings_writes == 1,
+            "OS animation off stills the caret without changing the saved choice");
+    files.settings_write_outcome = PERSISTENCE_UNWRITABLE;
+    caret.sparks = false;
+    require(folio_state_set_caret(state, caret) == FOLIO_STATE_SETTINGS_STORE_FAILED &&
+                folio_state_caret(state).sparks,
+            "failed storage keeps the saved caret");
+    folio_state_destroy(state);
+}
+
 static void run_note_header_state_tests(void)
 {
+    verify_set_caret();
     verify_set_note_header();
     verify_note_header_restart();
     verify_note_header_write_failure(PERSISTENCE_UNWRITABLE, FOLIO_STATE_SETTINGS_STORE_FAILED);

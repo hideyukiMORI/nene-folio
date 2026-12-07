@@ -851,6 +851,8 @@ static const char *_Nonnull const expected[] = {
     [UI_TEXT_OUTLINE_EMPTY] = "見出しはありません",
     [UI_TEXT_SETTINGS_MINIMAP] = "ミニマップを表示",
     [UI_TEXT_SETTINGS_MOTION] = "動きの演出",
+    [UI_TEXT_SETTINGS_CARET_MOTION] = "キャレットを滑らかに動かす",
+    [UI_TEXT_SETTINGS_CARET_SPARKS] = "打ったときに粒を出す",
     [UI_TEXT_SETTINGS_WINDOW] = "前回の窓の位置と大きさで開く",
     [UI_TEXT_MOTION_HELP] =
         "「ノートを探す」の枠・選択・検索中に光を動かします。操作や結果は変わりません。",
