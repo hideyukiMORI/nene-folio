@@ -691,6 +691,10 @@ static void verify_view_motion_sequences(void)
                 typed(&keys, "/", &count) == VIEW_MOTION_NONE &&
                 typed(&keys, "\x1b", &count) == VIEW_MOTION_NONE,
             "the search keys and Esc are not motions");
+    require(typed(&keys, "5gg", &count) == VIEW_MOTION_DOCUMENT_START && count == 5 &&
+                keys.count == 0 && typed(&keys, "3zt", &count) == VIEW_MOTION_CARET_TO_TOP &&
+                count == 3 && keys.count == 0,
+            "the number is reported with every motion; the pane ignores it where it means nothing");
     require(typed(&keys, "5", &count) == VIEW_MOTION_CONSUMED, "a pending number");
     view_motion_reset(&keys);
     require(keys.count == 0 && typed(&keys, "l", &count) == VIEW_MOTION_RIGHT && count == 1,

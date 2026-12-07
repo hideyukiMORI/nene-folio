@@ -2170,7 +2170,23 @@ static void view_motion_keys(struct folio_window *_Nonnull window)
     motion_type(window, body, "zz");
     require(SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0) < motion_line(body),
             "zz scrolls the caret line away from the top edge");
+    motion_type(window, body, "gg");
+    motion_type(window, body, "d");
     motion_type(window, body, "u");
+    require(motion_line(body) == 0 && SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0) == 0,
+            "u undoes d: the scroll and the caret come back");
+    motion_type(window, body, "5j");
+    motion_type(window, body, "zt");
+    require(motion_line(body) == 5 && SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0) == 5,
+            "zt scrolls the caret line to the top without moving the caret");
+    motion_type(window, body, "gg");
+    /* A number typed before the keyboard leaves the body is forgotten. */
+    motion_type(window, body, "7");
+    SendMessageW(body, WM_KILLFOCUS, 0, 0);
+    SendMessageW(body, WM_SETFOCUS, 0, 0);
+    pump(window);
+    motion_type(window, body, "j");
+    require(motion_line(body) == 1, "a pending number does not survive losing the focus");
     motion_type(window, body, "gg");
     wchar_t after[64] = {0};
     GetWindowTextW(body, after, 64);

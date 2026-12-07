@@ -20,6 +20,7 @@
 #include "note_pane_text_outcome.h"
 #include "note_search_span.h"
 #include "pane_mode.h"
+#include "view_motion_keys.h"
 #include "view_motion_kind.h"
 
 #include <stddef.h>
@@ -77,6 +78,10 @@ constexpr int note_pane_control_id = 3;
 [[nodiscard]] bool note_pane_text_open(HWND _Nonnull window);
 /* #1409 / ADR 0126: 閲覧の本文のキャレットと送り位置を、Vim 風の移動 1 つぶん動かす。閲覧（読み取り
  * 専用）で、準備ができていて、変換の途中でないときだけ。それ以外は何もしない。 */
+/* 閲覧の、打ちかけの移動の鍵。本文の窓が持ち、鍵が離れる・押される・中身が入れ替わるときに自分で
+ * 忘れる。 */
+[[nodiscard]] struct view_motion_keys *_Nonnull note_pane_view_keys(
+    struct note_pane *_Nonnull pane);
 void note_pane_view_motion(struct note_pane *_Nonnull pane, enum view_motion_kind kind,
                            unsigned count);
 /* 本文のzoomは両モード、Ctrl+hjklは編集だけで翻訳する。処理済みなら再翻訳しない。 */
