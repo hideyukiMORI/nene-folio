@@ -82,3 +82,62 @@ size_t bookmark_place_resolve(const char *_Nonnull body, size_t length, size_t l
         return best;
     return line < last ? line : last;
 }
+
+static size_t blanks(const char *_Nonnull text, size_t at)
+{
+    while (text[at] == ' ' || text[at] == '\t')
+        ++at;
+    return at;
+}
+
+/* 番号の印（数字と点）の先。番号でなければ at のまま。 */
+static size_t numbered(const char *_Nonnull text, size_t at)
+{
+    size_t end = at;
+    while (text[end] >= '0' && text[end] <= '9')
+        ++end;
+    return end > at && text[end] == '.' ? end + 1 : at;
+}
+
+/* at から始まる印を 1 つ飛ばした先。印でなければ at のまま。 */
+static size_t marker(const char *_Nonnull text, size_t at)
+{
+    bool bullet = text[at] == '-' || text[at] == '*' || text[at] == '+' || text[at] == '>';
+    size_t end = bullet ? at + 1 : numbered(text, at);
+    if (end == at)
+        return at;
+    return text[end] == ' ' || text[end] == '\t' ? blanks(text, end) : at;
+}
+
+static size_t checkbox(const char *_Nonnull text, size_t at)
+{
+    bool box =
+        text[at] == '[' && (text[at + 1] == ' ' || text[at + 1] == 'x' || text[at + 1] == 'X');
+    if (!box || text[at + 2] != ']' || text[at + 3] != ' ')
+        return at;
+    return blanks(text, at + 3);
+}
+
+size_t bookmark_place_label(const char *_Nonnull text, bool *_Nonnull heading)
+{
+    *heading = false;
+    size_t at = 0;
+    while (text[at] == '#')
+        ++at;
+    if (at >= 1 && at <= 6 && text[at] == ' ')
+    {
+        *heading = true;
+        at = blanks(text, at);
+    }
+    else if (strncmp(text, "```", 3) == 0)
+        at = blanks(text, 3);
+    else
+    {
+        at = marker(text, 0);
+        at = checkbox(text, at);
+    }
+    if (text[at] != '\0')
+        return at;
+    *heading = false; /* 印だけの行は、そのまま見せる */
+    return 0;
+}

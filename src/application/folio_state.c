@@ -1,6 +1,7 @@
 #include "folio_state.h"
 #include "bookmark_list.h"
 #include "bookmark_place.h"
+#include "bookmark_view.h"
 #include "caret_glide.h"
 #include "line_diff.h"
 #include "line_diff_text.h"
@@ -210,6 +211,17 @@ struct folio_state
     /* 一覧の面のプレビュー（#1425）。指す先のノートの本文の写しと、突き合わせた行 */
     struct note_text *_Nullable bookmark_body;
     size_t bookmark_target;
+    /* 一覧の面の並び（ノートごと・絞り込み）と、その絞り込みの字。面を閉じると捨てる */
+    struct bookmark_view *_Nullable bookmark_view;
+    char bookmark_query[bookmark_list_name_limit + 1];
+    /* 「元に戻す」の控え。面を開いてから外した、いちばん新しい 1 件（removed_held のときだけ有効）
+     */
+    bool removed_held;
+    size_t removed_index;
+    size_t removed_line;
+    char removed_category[bookmark_list_name_limit + 1];
+    char removed_note[bookmark_list_name_limit + 1];
+    char removed_text[bookmark_list_text_limit + 1];
     /* 見比べ（#1413）。history_diff は history_diff_row 行目の版と body の行ごとの違い */
     struct line_diff *_Nullable history_diff;
     size_t history_diff_row;
@@ -662,6 +674,9 @@ static void follow_bookmarks(struct folio_state *_Nonnull state, enum bookmark_l
     }
     bookmark_list_destroy(state->bookmarks);
     state->bookmarks = changed;
+    bookmark_view_destroy(state->bookmark_view); /* 古い一覧の番号を持つ並びは残さない */
+    state->bookmark_view = nullptr;
+    state->removed_held = false;
     if (state->bookmarks_notice != FOLIO_STATE_READY)
         return;
     enum persistence_outcome stored = state->port.write_bookmarks(state->port.adapter, changed);
@@ -5934,6 +5949,82 @@ size_t folio_state_bookmark_line(const struct folio_state *_Nonnull state, size_
                                   entry.line, entry.text);
 }
 
+/* 並びを、いまの一覧と絞り込みの字で作り直す。作れなければ前の並びを捨てる（古い番号を残さない）。
+ */
+static enum folio_state_outcome rebuild_bookmark_view(struct folio_state *_Nonnull state)
+{
+    bookmark_view_destroy(state->bookmark_view);
+    state->bookmark_view = nullptr;
+    if (state->bookmarks == nullptr)
+        return FOLIO_STATE_READY;
+    return from_bookmarks(
+        bookmark_view_create(state->bookmarks, state->bookmark_query, &state->bookmark_view));
+}
+
+enum folio_state_outcome folio_state_filter_bookmarks(struct folio_state *_Nonnull state,
+                                                      const char *_Nonnull query)
+{
+    size_t length = strlen(query);
+    if (length > bookmark_list_name_limit)
+    {
+        length = bookmark_list_name_limit;
+        while (length > 0 && ((unsigned char)query[length] & 0xC0U) == 0x80U)
+            --length; /* 文字の途中では切らない */
+    }
+    memcpy(state->bookmark_query, query, length);
+    state->bookmark_query[length] = '\0';
+    return rebuild_bookmark_view(state);
+}
+
+size_t folio_state_bookmark_row_count(const struct folio_state *_Nonnull state)
+{
+    return state->bookmark_view == nullptr ? 0 : bookmark_view_count(state->bookmark_view);
+}
+
+size_t folio_state_bookmark_shown(const struct folio_state *_Nonnull state)
+{
+    return state->bookmark_view == nullptr ? 0 : bookmark_view_entries(state->bookmark_view);
+}
+
+bool folio_state_bookmark_row(const struct folio_state *_Nonnull state, size_t row,
+                              struct bookmark_view_row *_Nonnull out)
+{
+    return state->bookmark_view != nullptr && bookmark_view_at(state->bookmark_view, row, out);
+}
+
+bool folio_state_bookmark_row_of(const struct folio_state *_Nonnull state, size_t index,
+                                 size_t *_Nonnull row)
+{
+    return state->bookmark_view != nullptr &&
+           bookmark_view_row_of(state->bookmark_view, index, row);
+}
+
+void folio_state_leave_bookmarks(struct folio_state *_Nonnull state)
+{
+    folio_state_close_bookmarks(state);
+    bookmark_view_destroy(state->bookmark_view);
+    state->bookmark_view = nullptr;
+    state->bookmark_query[0] = '\0';
+    state->removed_held = false;
+}
+
+bool folio_state_bookmark_removed(const struct folio_state *_Nonnull state)
+{
+    return state->removed_held;
+}
+
+/* index 番目の件を「元に戻す」の控えに写す。名前と字は上限の中にある（一覧が受け付けた長さ）。 */
+static void hold_removed(struct folio_state *_Nonnull state, size_t index)
+{
+    struct bookmark_entry entry = {.category = "", .note = "", .line = 0, .text = ""};
+    state->removed_held = bookmark_list_at(state->bookmarks, index, &entry);
+    state->removed_index = index;
+    state->removed_line = entry.line;
+    memcpy(state->removed_category, entry.category, strlen(entry.category) + 1);
+    memcpy(state->removed_note, entry.note, strlen(entry.note) + 1);
+    memcpy(state->removed_text, entry.text, strlen(entry.text) + 1);
+}
+
 enum folio_state_outcome folio_state_remove_bookmark(struct folio_state *_Nonnull state,
                                                      size_t index)
 {
@@ -5944,11 +6035,44 @@ enum folio_state_outcome folio_state_remove_bookmark(struct folio_state *_Nonnul
     struct bookmark_list *_Nullable changed = nullptr;
     enum folio_state_outcome outcome =
         from_bookmarks(bookmark_list_removed(state->bookmarks, index, &changed));
+    if (outcome != FOLIO_STATE_READY || changed == nullptr)
+        return outcome;
+    bool listed = state->bookmark_view != nullptr;
+    if (listed)
+        hold_removed(state, index); /* 名前は一覧を替える前に写す */
+    outcome = store_bookmarks(state, changed);
+    if (outcome != FOLIO_STATE_READY)
+    {
+        state->removed_held = false;
+        return outcome;
+    }
+    folio_state_close_bookmarks(state);
+    return listed ? rebuild_bookmark_view(state) : FOLIO_STATE_READY;
+}
+
+enum folio_state_outcome folio_state_restore_bookmark(struct folio_state *_Nonnull state,
+                                                      size_t *_Nonnull index)
+{
+    if (!state->removed_held || state->bookmarks == nullptr)
+        return FOLIO_STATE_NO_SUCH_NOTE;
+    if (state->bookmarks_notice != FOLIO_STATE_READY)
+        return state->bookmarks_notice;
+    struct bookmark_entry entry = {.category = state->removed_category,
+                                   .note = state->removed_note,
+                                   .line = state->removed_line,
+                                   .text = state->removed_text};
+    struct bookmark_list *_Nullable changed = nullptr;
+    enum folio_state_outcome outcome = from_bookmarks(
+        bookmark_list_inserted(state->bookmarks, state->removed_index, &entry, &changed));
     if (outcome == FOLIO_STATE_READY && changed != nullptr)
         outcome = store_bookmarks(state, changed);
-    if (outcome == FOLIO_STATE_READY)
-        folio_state_close_bookmarks(state);
-    return outcome;
+    if (outcome != FOLIO_STATE_READY)
+        return outcome;
+    state->removed_held = false;
+    size_t count = bookmark_list_count(state->bookmarks);
+    *index = state->removed_index < count ? state->removed_index : count - 1;
+    folio_state_close_bookmarks(state);
+    return rebuild_bookmark_view(state);
 }
 
 enum folio_state_outcome folio_state_compare_history(struct folio_state *_Nonnull state,
@@ -6393,6 +6517,7 @@ void folio_state_destroy(struct folio_state *_Nullable state)
     free(state->found);
     folio_state_close_history(state);
     folio_state_close_bookmarks(state);
+    bookmark_view_destroy(state->bookmark_view);
     bookmark_list_destroy(state->bookmarks);
     free(state);
 }

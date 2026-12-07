@@ -38,6 +38,12 @@ void bookmark_list_write(const struct bookmark_list *_Nonnull list,
 bookmark_list_added(const struct bookmark_list *_Nonnull list,
                     const struct bookmark_entry *_Nonnull entry,
                     struct bookmark_list *_Nullable *_Nonnull out);
+/* index 番目の前に 1 件入れた一覧（index が count
+ * 以上なら末尾）。外した件を元の場所へ戻すのに使う。 */
+[[nodiscard]] enum bookmark_list_outcome
+bookmark_list_inserted(const struct bookmark_list *_Nonnull list, size_t index,
+                       const struct bookmark_entry *_Nonnull entry,
+                       struct bookmark_list *_Nullable *_Nonnull out);
 /* index 番目を除いた一覧。index は count 未満であること。 */
 [[nodiscard]] enum bookmark_list_outcome
 bookmark_list_removed(const struct bookmark_list *_Nonnull list, size_t index,

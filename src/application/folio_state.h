@@ -38,6 +38,7 @@ folio_state_tag_management_phase(const struct folio_state *_Nonnull state);
     const struct folio_state *_Nonnull state);
 
 #include "bookmark_entry.h"
+#include "bookmark_view_row.h"
 #include "category_rename_target.h"
 #include "discovery_summary.h"
 #include "discovery_target_check.h"
@@ -881,14 +882,37 @@ folio_state_preview_bookmark(struct folio_state *_Nonnull state, size_t index);
 [[nodiscard]] bool folio_state_bookmark_preview_line(const struct folio_state *_Nonnull state,
                                                      size_t at,
                                                      struct history_diff_line *_Nonnull out);
-/* プレビューを捨てる（面を閉じるとき）。 */
+/* プレビューを捨てる。 */
 void folio_state_close_bookmarks(struct folio_state *_Nonnull state);
+/* 一覧の面の並び（ノートごと・絞り込み。ADR 0132 の決定 17・18）を、query
+ * で作り直す。面を開くときは 空の query で呼ぶ。長すぎる query
+ * は、文字の途中で切らずに先頭だけを使う。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_filter_bookmarks(struct folio_state *_Nonnull state, const char *_Nonnull query);
+/* 並びの行の数（見出しの行を含む）と、絞り込みに合った件の数。並びが無ければ 0。 */
+[[nodiscard]] size_t folio_state_bookmark_row_count(const struct folio_state *_Nonnull state);
+[[nodiscard]] size_t folio_state_bookmark_shown(const struct folio_state *_Nonnull state);
+/* 並びの row 行目。範囲の外・並びが無いときは false で out に触れない。 */
+[[nodiscard]] bool folio_state_bookmark_row(const struct folio_state *_Nonnull state, size_t row,
+                                            struct bookmark_view_row *_Nonnull out);
+/* 一覧の index 番目の件が出ている行。出ていなければ false。 */
+[[nodiscard]] bool folio_state_bookmark_row_of(const struct folio_state *_Nonnull state,
+                                               size_t index, size_t *_Nonnull row);
+/* 面を閉じる。プレビュー・並び・絞り込み・「元に戻す」の控えを捨てる。 */
+void folio_state_leave_bookmarks(struct folio_state *_Nonnull state);
+/* 外した件を戻せるか（面を開いてから外した、いちばん新しい 1 件だけ）。 */
+[[nodiscard]] bool folio_state_bookmark_removed(const struct folio_state *_Nonnull state);
+/* 外した件を、元の場所へ戻す。先に書いてから採用する。控えが無ければ NO_SUCH_NOTE。戻したら、
+ * その件の一覧の中の番号を index に書く。並びは作り直す。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_restore_bookmark(struct folio_state *_Nonnull state, size_t *_Nonnull index);
 /* 一覧の index 番目が、いま開いているノートの保存してある本文のどの行か（決定 7 の突き合わせ）。
  * 指す先を開いた直後に使う。index が範囲の外・本文が無いなら 1。 */
 [[nodiscard]] size_t folio_state_bookmark_line(const struct folio_state *_Nonnull state,
                                                size_t index);
 /* 一覧の index 番目を外す。先に書いてから採用する。範囲の外は
- * NO_SUCH_NOTE、ファイルが読めない形なら BOOKMARKS_UNREADABLE。外したらプレビューは捨てる。 */
+ * NO_SUCH_NOTE、ファイルが読めない形なら BOOKMARKS_UNREADABLE。外したらプレビューは捨て、並びが
+ * あれば作り直し、外した件を「元に戻す」の控えに取る。 */
 [[nodiscard]] enum folio_state_outcome
 folio_state_remove_bookmark(struct folio_state *_Nonnull state, size_t index);
 /* index 行の版と、保存してある本文（最後に読んだ・書いた本文）を行ごとに見比べる（#1413 /
