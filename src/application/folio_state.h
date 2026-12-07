@@ -852,6 +852,9 @@ folio_state_pane_edit_rtf(struct folio_state *_Nonnull state);
  * BOOKMARKS_UNREADABLE、上限なら BOOKMARKS_FULL。 */
 [[nodiscard]] enum folio_state_outcome
 folio_state_toggle_bookmark(struct folio_state *_Nonnull state, size_t line, bool *_Nonnull now);
+/* 一覧を変えられるか。data/bookmarks.json が読めない形なら BOOKMARKS_UNREADABLE、ほかは READY。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_bookmarks_outcome(const struct folio_state *_Nonnull state);
 /* いまのノートの line 行目に印があるか。 */
 [[nodiscard]] bool folio_state_bookmarked(const struct folio_state *_Nonnull state, size_t line);
 /* 一覧の件数と、その index 番目（文字列は次の意図まで有効）。範囲の外は false で out に触れない。

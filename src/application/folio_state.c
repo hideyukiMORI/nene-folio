@@ -5829,6 +5829,11 @@ bool folio_state_bookmarked(const struct folio_state *_Nonnull state, size_t lin
            bookmark_list_find(state->bookmarks, &place, &index);
 }
 
+enum folio_state_outcome folio_state_bookmarks_outcome(const struct folio_state *_Nonnull state)
+{
+    return state->bookmarks_notice;
+}
+
 size_t folio_state_bookmark_count(const struct folio_state *_Nonnull state)
 {
     return state->bookmarks == nullptr ? 0 : bookmark_list_count(state->bookmarks);

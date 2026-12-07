@@ -111,6 +111,7 @@ static void verify_refusals(void)
     select_first(state);
     require(folio_state_bookmark_count(state) == 0 &&
                 folio_state_toggle_bookmark(state, 1, &now) == FOLIO_STATE_BOOKMARKS_UNREADABLE &&
+                folio_state_bookmarks_outcome(state) == FOLIO_STATE_BOOKMARKS_UNREADABLE &&
                 test_adapter_bookmarks_written(adapter)[0] == '\0',
             "an unreadable file is never overwritten");
     folio_state_destroy(state);
