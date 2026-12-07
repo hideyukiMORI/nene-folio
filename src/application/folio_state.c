@@ -1,5 +1,7 @@
 #include "folio_state.h"
 #include "caret_glide.h"
+#include "line_diff.h"
+#include "line_diff_text.h"
 #include "line_place.h"
 #include "open_place.h"
 #include "open_request.h"
@@ -200,11 +202,18 @@ struct folio_state
     /* 開いている履歴の一覧（ADR 0038 の決定 7）。版番号の昇順に history_count 行。
      * 本文が null の行は読めない版。閉じる・別の文書へ移る・保存するときに捨てる（決定 10） */
     struct note_text *_Nullable history[note_history_depth];
+    /* 見比べ（#1413）。history_diff は history_diff_row 行目の版と body の行ごとの違い */
+    struct line_diff *_Nullable history_diff;
+    size_t history_diff_row;
+    enum history_diff_state history_diff_state;
     /* 各行の版のファイルの時刻（#1419）。読めなかった行は nullptr */
     struct note_file_times *_Nullable history_times[note_history_depth];
     size_t history_versions[note_history_depth];
     size_t history_count;
 };
+
+/* 見比べは body の中の位置を持つ。body を取り替える所は、先にこれで見比べを捨てる（#1413）。 */
+static void discard_history_diff(struct folio_state *_Nonnull state);
 
 static void document_changed(struct folio_state *_Nonnull state, enum folio_document_kind kind)
 {
@@ -2865,6 +2874,7 @@ static enum folio_state_outcome render_note(struct folio_state *_Nonnull state,
     }
     discard_view(state);
     markdown_rtf_destroy(state->edit);
+    discard_history_diff(state);
     note_text_destroy(state->body);
     state->pane = rendered;
     state->edit = edit;
@@ -3347,6 +3357,7 @@ enum folio_state_outcome folio_state_new_note(struct folio_state *_Nonnull state
         markdown_rtf_destroy(edit);
         return FOLIO_STATE_OUT_OF_MEMORY;
     }
+    discard_history_diff(state);
     note_text_destroy(state->body);
     discard_view(state);
     markdown_rtf_destroy(state->edit);
@@ -3448,6 +3459,7 @@ static enum folio_state_outcome store_edited(struct folio_state *_Nonnull state,
     discard_view(state);
     folio_state_refresh_note_times(state);
     state->pane = rendered;
+    discard_history_diff(state);
     note_text_destroy(state->body);
     state->body = edited;
     /* 保存で 1.md が積まれ、持っている版の番号がずれた（ADR 0038 の決定 10）。 */
@@ -3611,6 +3623,7 @@ static enum folio_state_outcome create_edited(struct folio_state *_Nonnull state
     }
     discard_view(state);
     state->pane = rendered;
+    discard_history_diff(state);
     note_text_destroy(state->body);
     state->body = edited;
     document_changed(state, FOLIO_DOCUMENT_NAMED);
@@ -4238,6 +4251,7 @@ static enum folio_state_outcome finish_trash(struct folio_state *_Nonnull state,
     enum folio_state_outcome outcome = publish_trash(state, target, ledger, filter);
     if (current && (outcome == FOLIO_STATE_READY || outcome == FOLIO_STATE_LEDGER_STALE))
     {
+        discard_history_diff(state);
         note_text_destroy(state->body);
         discard_view(state);
         state->body = body;
@@ -5567,8 +5581,66 @@ size_t folio_state_edit_rtf_length(const struct folio_state *_Nonnull state)
     return state->edit == nullptr ? 0 : markdown_rtf_length(state->edit);
 }
 
+/* 見比べを捨てる。版の本文や body を手放す前に呼ぶ（行は本文の中を指している）。 */
+static void discard_history_diff(struct folio_state *_Nonnull state)
+{
+    line_diff_destroy(state->history_diff);
+    state->history_diff = nullptr;
+    state->history_diff_state = HISTORY_DIFF_NONE;
+}
+
+enum folio_state_outcome folio_state_compare_history(struct folio_state *_Nonnull state,
+                                                     size_t index)
+{
+    discard_history_diff(state);
+    const struct note_text *_Nullable version = folio_state_history_body(state, index);
+    if (version == nullptr || state->body == nullptr)
+        return FOLIO_STATE_HISTORY_UNREADABLE;
+    struct line_diff_text older = {note_text_bytes(version), note_text_length(version)};
+    struct line_diff_text newer = {note_text_bytes(state->body), note_text_length(state->body)};
+    enum line_diff_outcome compared = line_diff_create(&older, &newer, &state->history_diff);
+    if (compared == LINE_DIFF_OUT_OF_MEMORY)
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    state->history_diff_row = index;
+    state->history_diff_state =
+        compared == LINE_DIFF_READY ? HISTORY_DIFF_LINES : HISTORY_DIFF_TOO_DIFFERENT;
+    return FOLIO_STATE_READY;
+}
+
+enum history_diff_state folio_state_history_diff_state(const struct folio_state *_Nonnull state)
+{
+    return state->history_diff_state;
+}
+
+size_t folio_state_history_diff_count(const struct folio_state *_Nonnull state)
+{
+    return state->history_diff == nullptr ? 0 : line_diff_count(state->history_diff);
+}
+
+size_t folio_state_history_diff_changes(const struct folio_state *_Nonnull state)
+{
+    return state->history_diff == nullptr ? 0 : line_diff_changes(state->history_diff);
+}
+
+bool folio_state_history_diff_line(const struct folio_state *_Nonnull state, size_t at,
+                                   struct history_diff_line *_Nonnull out)
+{
+    struct line_diff_row row = {0};
+    const struct note_text *_Nullable version =
+        folio_state_history_body(state, state->history_diff_row);
+    if (state->history_diff == nullptr || version == nullptr || state->body == nullptr ||
+        !line_diff_at(state->history_diff, at, &row))
+        return false;
+    const struct note_text *source = row.kind == LINE_DIFF_ONLY_NEW ? state->body : version;
+    out->kind = row.kind;
+    out->text = note_text_bytes(source) + row.offset;
+    out->length = row.length;
+    return true;
+}
+
 void folio_state_close_history(struct folio_state *_Nonnull state)
 {
+    discard_history_diff(state);
     for (size_t index = 0; index < state->history_count; ++index)
     {
         note_text_destroy(state->history[index]);
@@ -5860,6 +5932,7 @@ void folio_state_destroy(struct folio_state *_Nullable state)
     category_ledger_destroy(state->categories);
     discard_view(state);
     markdown_rtf_destroy(state->edit);
+    discard_history_diff(state);
     note_text_destroy(state->body);
     utf8_text_destroy(state->search_term);
     utf8_text_destroy(state->index_term);
@@ -6945,6 +7018,7 @@ static enum folio_state_outcome stage_tag_current(struct folio_state *_Nonnull s
 static void adopt_tag_current(struct folio_state *_Nonnull state)
 {
     discard_view(state);
+    discard_history_diff(state);
     note_text_destroy(state->body);
     markdown_rtf_destroy(state->edit);
     state->body = state->tag_current_body;

@@ -834,6 +834,16 @@ static bool history_scenario(void)
                 "a failed open keeps no version");
         completed = outcome == FOLIO_STATE_READY && folio_state_history_count(state) == 2;
     }
+    if (completed)
+    {
+        /* 見比べの確保も 1 回ずつ失敗させる（#1413）。失敗したら見比べを持たない。 */
+        outcome = folio_state_compare_history(state, 0);
+        require(outcome == FOLIO_STATE_READY ||
+                    folio_state_history_diff_state(state) == HISTORY_DIFF_NONE,
+                "a failed comparison keeps nothing");
+        completed = outcome == FOLIO_STATE_READY &&
+                    folio_state_history_diff_state(state) == HISTORY_DIFF_LINES;
+    }
     require(outcome == FOLIO_STATE_READY || outcome == FOLIO_STATE_OUT_OF_MEMORY,
             "history allocation failure remains typed");
     folio_state_destroy(state);
