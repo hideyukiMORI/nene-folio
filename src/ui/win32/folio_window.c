@@ -399,9 +399,11 @@ static const struct
     {UI_TEXT_SETTINGS_FAVORITES_FIRST, SETTINGS_ROW_FAVORITES_FIRST, 1, 4, 0,
      ACCESSIBLE_SURFACE_CLOSE},
     {UI_TEXT_SETTINGS_MOTION, SETTINGS_ROW_MOTION, 1, 5, 0, ACCESSIBLE_SURFACE_CLOSE},
-    {UI_TEXT_SETTINGS_WINDOW, SETTINGS_ROW_WINDOW, 1, 6, 0, ACCESSIBLE_SURFACE_CLOSE},
-    {UI_TEXT_STORAGE_ENTRY, SETTINGS_ROW_STORAGE, 0, 7, 0, ACCESSIBLE_SURFACE_STORAGE},
-    {UI_TEXT_ABOUT_ENTRY, SETTINGS_ROW_ABOUT, 0, 8, 0, ACCESSIBLE_SURFACE_ABOUT},
+    {UI_TEXT_SETTINGS_CARET_MOTION, SETTINGS_ROW_CARET_MOTION, 1, 6, 0, ACCESSIBLE_SURFACE_CLOSE},
+    {UI_TEXT_SETTINGS_CARET_SPARKS, SETTINGS_ROW_CARET_SPARKS, 1, 7, 0, ACCESSIBLE_SURFACE_CLOSE},
+    {UI_TEXT_SETTINGS_WINDOW, SETTINGS_ROW_WINDOW, 1, 8, 0, ACCESSIBLE_SURFACE_CLOSE},
+    {UI_TEXT_STORAGE_ENTRY, SETTINGS_ROW_STORAGE, 0, 9, 0, ACCESSIBLE_SURFACE_STORAGE},
+    {UI_TEXT_ABOUT_ENTRY, SETTINGS_ROW_ABOUT, 0, 10, 0, ACCESSIBLE_SURFACE_ABOUT},
 };
 static const struct
 {
@@ -1838,6 +1840,8 @@ static RECT settings_item_rect(const struct folio_window *_Nonnull self, size_t 
         settings_rows[index].kind == SETTINGS_ROW_FAVORITES_FIRST ||
         settings_rows[index].kind == SETTINGS_ROW_MOTION ||
         settings_rows[index].kind == SETTINGS_ROW_WINDOW ||
+        settings_rows[index].kind == SETTINGS_ROW_CARET_MOTION ||
+        settings_rows[index].kind == SETTINGS_ROW_CARET_SPARKS ||
         settings_rows[index].kind == SETTINGS_ROW_STORAGE ||
         settings_rows[index].kind == SETTINGS_ROW_ABOUT)
     {
@@ -3327,6 +3331,7 @@ static enum folio_state_outcome render_pane(struct folio_window *_Nonnull self)
     clear_images(self);
     request_minimap(self, MINIMAP_UPDATE_CLEAR);
     note_pane_code_palette(self->pane, folio_state_palette(self->state));
+    note_pane_caret_shown(self->pane, folio_state_caret_shown(self->state));
     enum note_pane_load_outcome outcome =
         note_pane_load(self->pane, folio_state_pane_rtf(self->state),
                        folio_state_pane_rtf_length(self->state), PANE_MODE_VIEW);
@@ -5329,6 +5334,10 @@ static bool settings_row_current(const struct folio_window *_Nonnull self, size_
         return folio_state_minimap(self->state);
     case SETTINGS_ROW_MOTION:
         return folio_state_motion(self->state);
+    case SETTINGS_ROW_CARET_MOTION:
+        return folio_state_caret(self->state).motion;
+    case SETTINGS_ROW_CARET_SPARKS:
+        return folio_state_caret(self->state).sparks;
     case SETTINGS_ROW_WINDOW:
         return storage_state_window(self->storage).restore;
     case SETTINGS_ROW_NUMBER:
@@ -5355,6 +5364,8 @@ static bool settings_row_toggle(size_t index)
            settings_rows[index].kind == SETTINGS_ROW_MINIMAP ||
            settings_rows[index].kind == SETTINGS_ROW_MOTION ||
            settings_rows[index].kind == SETTINGS_ROW_WINDOW ||
+           settings_rows[index].kind == SETTINGS_ROW_CARET_MOTION ||
+           settings_rows[index].kind == SETTINGS_ROW_CARET_SPARKS ||
            settings_rows[index].kind == SETTINGS_ROW_FAVORITES_FIRST;
 }
 
@@ -10484,6 +10495,33 @@ static void apply_motion(struct folio_window *_Nonnull self)
     accessibility_host_schedule(self->accessibility);
 }
 
+/* #1414: キャレットの見せ方（設定と OS の「アニメーション効果」の積）を本文の窓へ渡す。 */
+static void sync_caret(struct folio_window *_Nonnull self)
+{
+    if (self->pane != nullptr)
+        note_pane_caret_shown(self->pane, folio_state_caret_shown(self->state));
+}
+
+/* 設定の面の 2 行（動き・粒）。motion が真なら動きを、偽なら粒を入れ替える。 */
+static void apply_caret(struct folio_window *_Nonnull self, bool motion)
+{
+    struct caret_effects caret = folio_state_caret(self->state);
+    if (motion)
+        caret.motion = !caret.motion;
+    else
+        caret.sparks = !caret.sparks;
+    enum folio_state_outcome outcome = folio_state_set_caret(self->state, caret);
+    if (outcome != FOLIO_STATE_READY)
+    {
+        report_outcome(self, outcome);
+        return;
+    }
+    clear_command_status(self);
+    sync_caret(self);
+    redraw_command_layer(self);
+    accessibility_host_schedule(self->accessibility);
+}
+
 static void apply_minimap(struct folio_window *_Nonnull self)
 {
     enum folio_state_outcome outcome =
@@ -12863,6 +12901,12 @@ static void adopt_settings_row(struct folio_window *_Nonnull self)
     case SETTINGS_ROW_MOTION:
         apply_motion(self);
         return;
+    case SETTINGS_ROW_CARET_MOTION:
+        apply_caret(self, true);
+        return;
+    case SETTINGS_ROW_CARET_SPARKS:
+        apply_caret(self, false);
+        return;
     case SETTINGS_ROW_WINDOW:
         apply_window_restore(self);
         return;
@@ -14953,6 +14997,8 @@ static size_t settings_vertical_choice(const struct folio_window *_Nonnull self,
             settings_rows[index].kind == SETTINGS_ROW_FAVORITES_FIRST ||
             settings_rows[index].kind == SETTINGS_ROW_MOTION ||
             settings_rows[index].kind == SETTINGS_ROW_WINDOW ||
+            settings_rows[index].kind == SETTINGS_ROW_CARET_MOTION ||
+            settings_rows[index].kind == SETTINGS_ROW_CARET_SPARKS ||
             settings_rows[index].kind == SETTINGS_ROW_THEME ||
             settings_rows[index].kind == SETTINGS_ROW_STORAGE ||
             settings_rows[index].kind == SETTINGS_ROW_ABOUT)
@@ -17246,6 +17292,7 @@ static void system_colors_changed(struct folio_window *_Nonnull self)
     self->appearance_pending = false;
     uint64_t before = folio_state_palette_revision(self->state);
     enum folio_state_outcome outcome = folio_state_refresh_theme(self->state);
+    sync_caret(self);
     if (outcome == FOLIO_STATE_READY &&
         (folio_state_palette_revision(self->state) != before || self->appearance_recolor_pending))
     {
@@ -18965,6 +19012,8 @@ static enum accessible_kind surface_row_kind(const struct folio_window *_Nonnull
     case SETTINGS_ROW_FAVORITES_FIRST:
     case SETTINGS_ROW_MINIMAP:
     case SETTINGS_ROW_MOTION:
+    case SETTINGS_ROW_CARET_MOTION:
+    case SETTINGS_ROW_CARET_SPARKS:
     case SETTINGS_ROW_WINDOW:
     case SETTINGS_ROW_NUMBER:
         return ACCESSIBLE_SURFACE_TOGGLE;

@@ -94,6 +94,7 @@
 | FR-062 | ノートの上部（パンくず・閲覧／編集・操作の釦の行・タグの行）を、細い1行に畳める | 頭の帯の右端の山形の釦、`Ctrl+Shift+H`、操作メニューとコマンドパレットの「ノートの上部の表示を切り替える」で切り替える。畳むと、ノートの題・保存していない印・山形の釦だけの1行（高さ28）が残り、本文がその分だけ広がる。隠れた釦は、押せず、Tabで止まらず、読み上げにも出ない。保存（`Ctrl+S`）・閲覧／編集（`Ctrl+E`）・このノート内を検索（`Ctrl+F`）は、畳んでいても効く。`Ctrl+M`（操作メニュー）は、畳んでいるあいだは何もしない。状態は`data/settings.json`（版8の`note_header`）に覚え、次に開いたときも同じ。ノートを開いていないときは、畳んでいる扱いにしない（[ADR0123](docs/adr/0123-collapse-note-header.md)）。 |
 | FR-064 | 閲覧表示の本文を、Vim 風の文字のキーで動ける | `h`/`j`/`k`/`l`（左・下・上・右）、`w`/`b`（語）、`0`/`^`/`$`（行の頭・終わり）、`gg`/`G`（先頭・末尾）、`d`/`u` と `Ctrl+d`/`Ctrl+u`（半画面）、`H`/`M`/`L`（見えている上・中・下の行）、`zt`/`zz`/`zb`（いまの行を上・中・下へ送る）、`{`/`}`（段落）。数を前に付けると回数になる。編集表示では文字の入力のまま。本文・Undo・変更の印は変えない（ADR 0126） |
 | FR-065 | 行番号で移動できる | Ex の `:12`（`:0` は 1 行目、`:$` は最後の行）と、閲覧の本文の `12G`・`12gg`。行は原文（.md）の行で、行番号の欄と同じ数え方。閲覧では、その行から組まれた段落の頭へキャレットを置く。最後の行を越える数は最後の行（ADR 0127） |
+| FR-067 | キャレットの動きを尾を引く四角形で見せ、打ったときに粒を出せる | 設定の「キャレットを滑らかに動かす」「打ったときに粒を出す」（どちらも既定は切）。動きは 120 ms（設定ファイルの `caret_motion_time`、40〜300）。OS の「アニメーション効果」が切・高コントラスト・IME の変換中は動かさない。粒は編集で文字を打ったときだけ。ADR 0129 |
 
 OS終了通知（WM_QUERYENDSESSION / WM_ENDSESSION）は[ADR0053](docs/adr/0053-session-end-and-exit-contract.md)に従う。
 名前付き文書は既存保存の完了後に同意し、承認待ちの追加入力を止める。無題・改名保留・未確定IME・
@@ -135,11 +136,11 @@ OS終了通知（WM_QUERYENDSESSION / WM_ENDSESSION）は[ADR0053](docs/adr/0053
 
 - `number`（FR-021 / 版 1 から）・`theme`（FR-016 / 版 2 で追加。`"system"` / `"light"` / `"dark"`と、版4からの125テーマID。出典は[theme-sources.json](docs/theme-sources.json)）・
   `language`（FR-024 / 版 3 で追加。`"ja"` / `"en"` / `"zh-Hans"`。綴りは BCP 47 のまま）・
-  `minimap`（FR-042 / 版5で追加、bool、既定true）・`note_order`（FR-044 / 版6で追加、`"manual"` / `"favorites_first"`、既定は後者）・`motion`（FR-049 / 版7で追加、bool、既定true）・`note_header`（#1264 / 版8で追加、bool、既定true＝ノートの上部を表示）。
+  `minimap`（FR-042 / 版5で追加、bool、既定true）・`note_order`（FR-044 / 版6で追加、`"manual"` / `"favorites_first"`、既定は後者）・`motion`（FR-049 / 版7で追加、bool、既定true）・`note_header`（#1264 / 版8で追加、bool、既定true＝ノートの上部を表示）・`caret_motion`・`caret_motion_time`・`caret_sparks`（FR-067 / 版9で追加。bool 既定false・40〜300の整数 既定120・bool 既定false）。
 - **版 1 の形 `{"version": 1, "number": <bool>}` と版 2 の形
   `{"version": 2, "number": <bool>, "theme": "…"}` も読めて**、足りないキーに既定値
   （`theme` は `"system"`・`language` は `"ja"`）を埋める（移行）。
-  版3も旧3語のthemeと言語をそのまま読み、版4の全themeも保持する。版1〜4にはminimap=true、版1〜5にはnote_order=favorites_first、版1〜6にはmotion=true、版1〜7にはnote_header=trueを補う。書くのは常に版8なので、旧版は次の明示的な設定変更で版8になる。起動だけでは書き換えない。未知のテーマ名・順序は不正として上書きしない。
+  版3も旧3語のthemeと言語をそのまま読み、版4の全themeも保持する。版1〜4にはminimap=true、版1〜5にはnote_order=favorites_first、版1〜6にはmotion=true、版1〜7にはnote_header=true、版1〜8にはキャレットの3つの既定値を補う。書くのは常に版9なので、旧版は次の明示的な設定変更で版9になる。起動だけでは書き換えない。未知のテーマ名・順序は不正として上書きしない。
 - ファイルが無ければ既定値で始め、**起動時には作らない**。未知の版・壊れた値は既定値で起動して理由を 1 回見せ、
   そのセッションは設定を変えず**上書きもしない**（ADR 0025 の決定 6）。
 - 変更は**先に書いてから採用する**ので、表示と保存が食い違わない。

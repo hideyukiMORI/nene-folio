@@ -6,6 +6,7 @@
 #include "footnote_target.h"
 #include "line_index.h"
 #include "menu_request.h"
+#include "note_pane_caret.h"
 #include "note_pane_code_button.h"
 #include "note_pane_headings.h"
 #include "note_pane_images.h"
@@ -45,6 +46,7 @@ struct note_pane
     bool headings_tried;
     /* コピー操作の札へ描画時に重ねるボタン（ADR0098 第3版）。links を借りる。 */
     struct note_pane_code_button *_Nullable code_button;
+    struct note_pane_caret *_Nullable caret;
     struct note_pane_images *_Nullable images;
     int zoom_percent; /* 表示倍率の唯一の所有値。RTF投入がnative倍率を戻すので再適用する。 */
     int zoom_wheel_delta;
@@ -1314,6 +1316,8 @@ static LRESULT CALLBACK pane_procedure(HWND window, UINT message, WPARAM wparam,
     LRESULT result = pane_forward(pane, message, wparam, lparam);
     note_pane_links_finish_input(pane->links, message);
     decorate_after(pane, message, wparam, lparam);
+    if (pane->caret != nullptr)
+        note_pane_caret_after(pane->caret, message, wparam, pane->composing);
     ui_pointer_after(window, message);
     return result;
 }
@@ -1487,7 +1491,8 @@ enum note_pane_outcome note_pane_create(HWND _Nonnull parent, COLORREF backgroun
         note_pane_destroy(pane);
         return NOTE_PANE_NOT_CREATED;
     }
-    if (note_pane_code_button_create(pane->handle, &pane->code_button) != NOTE_PANE_CREATED)
+    if (note_pane_code_button_create(pane->handle, &pane->code_button) != NOTE_PANE_CREATED ||
+        note_pane_caret_create(pane->handle, &pane->caret) != NOTE_PANE_CREATED)
     {
         note_pane_destroy(pane);
         return NOTE_PANE_OUT_OF_MEMORY;
@@ -1597,6 +1602,8 @@ static void discard_derived(struct note_pane *_Nonnull pane)
     pane->images = nullptr;
     if (pane->code_button != nullptr)
         note_pane_code_button_attach(pane->code_button, nullptr, nullptr);
+    if (pane->caret != nullptr)
+        note_pane_caret_reset(pane->caret);
     note_pane_links_destroy(pane->links);
     pane->links = nullptr;
     note_pane_headings_destroy(pane->headings);
@@ -2671,6 +2678,14 @@ void note_pane_code_palette(struct note_pane *_Nonnull pane,
 {
     if (pane->code_button != nullptr)
         note_pane_code_button_palette(pane->code_button, theme);
+    if (pane->caret != nullptr)
+        note_pane_caret_palette(pane->caret, theme);
+}
+
+void note_pane_caret_shown(struct note_pane *_Nonnull pane, struct caret_effects effects)
+{
+    if (pane->caret != nullptr)
+        note_pane_caret_effects(pane->caret, effects);
 }
 
 void note_pane_code_copied(struct note_pane *_Nonnull pane, size_t slot,
@@ -2777,6 +2792,8 @@ void note_pane_destroy(struct note_pane *_Nullable pane)
     cancel_scroll(pane);
     note_pane_code_button_destroy(pane->code_button);
     pane->code_button = nullptr;
+    note_pane_caret_destroy(pane->caret);
+    pane->caret = nullptr;
     if (pane->scroll_timer != nullptr)
     {
         SetWindowLongPtrW(pane->scroll_timer, GWLP_USERDATA, 0);

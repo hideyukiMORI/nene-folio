@@ -190,9 +190,9 @@ static void expect_migration(const char *_Nonnull text, const char *_Nonnull des
     folio_settings_write(settings, writer);
     folio_settings_destroy(settings);
     require(json_writer_finish(writer) == JSON_WRITER_ACCEPTED, "the document is complete");
-    require(strstr(json_writer_text(writer), "\"version\": 8") != nullptr &&
+    require(strstr(json_writer_text(writer), "\"version\": 9") != nullptr &&
                 strstr(json_writer_text(writer), "\"language\": \"ja\"") != nullptr,
-            "writing always produces version 8");
+            "writing always produces version 9");
     json_writer_destroy(writer);
 }
 
@@ -260,7 +260,7 @@ static void verify_parse(void)
 /* 黙って既定値へ落とさない形（決定 1）。無い・壊れているは呼び出し側が区別する。 */
 static void verify_refusals(void)
 {
-    expect_refusal("{\"version\": 9, \"number\": true, \"theme\": \"dark\", "
+    expect_refusal("{\"version\": 10, \"number\": true, \"theme\": \"dark\", "
                    "\"language\": \"ja\"}",
                    FOLIO_SETTINGS_UNSUPPORTED_VERSION,
                    "a newer version is refused, not downgraded");
@@ -353,9 +353,9 @@ static void verify_catalog_schema(void)
     folio_settings_write(settings, writer);
     folio_settings_destroy(settings);
     require(json_writer_finish(writer) == JSON_WRITER_ACCEPTED &&
-                strstr(json_writer_text(writer), "\"version\": 8") != nullptr &&
+                strstr(json_writer_text(writer), "\"version\": 9") != nullptr &&
                 strstr(json_writer_text(writer), "\"language\": \"en\"") != nullptr,
-            "writing migrated version 3 preserves its language in version 8");
+            "writing migrated version 3 preserves its language in version 9");
     json_writer_destroy(writer);
 }
 
@@ -525,7 +525,7 @@ static void verify_motion_refusals(void)
     expect_refusal("{\"version\":7,\"number\":false,\"theme\":\"system\",\"language\":\"ja\","
                    "\"minimap\":true,\"motion\":true,\"note_order\":\"manual\"}",
                    FOLIO_SETTINGS_MALFORMED, "motion cannot precede note order");
-    expect_refusal("{\"version\":9,\"number\":false}", FOLIO_SETTINGS_UNSUPPORTED_VERSION,
+    expect_refusal("{\"version\":10,\"number\":false}", FOLIO_SETTINGS_UNSUPPORTED_VERSION,
                    "a later schema is not interpreted as version seven");
 }
 
@@ -651,7 +651,7 @@ static void verify_header_refusals(void)
     expect_refusal("{\"version\":8,\"number\":false,\"theme\":\"system\",\"language\":\"ja\","
                    "\"minimap\":true,\"note_order\":\"manual\",\"note_header\":true}",
                    FOLIO_SETTINGS_MALFORMED, "version eight still requires motion");
-    expect_refusal("{\"version\":9,\"number\":false}", FOLIO_SETTINGS_UNSUPPORTED_VERSION,
+    expect_refusal("{\"version\":10,\"number\":false}", FOLIO_SETTINGS_UNSUPPORTED_VERSION,
                    "a later schema is not interpreted as version eight");
 }
 
@@ -698,10 +698,10 @@ static void verify_header_roundtrip(void)
     require(json_writer_finish(writer) == JSON_WRITER_ACCEPTED, "note header document is complete");
     const char *motion = strstr(json_writer_text(writer), "\"motion\": false");
     const char *header = strstr(json_writer_text(writer), "\"note_header\": false");
-    require(motion != nullptr && header != nullptr && motion < header &&
-                strchr(header, ',') == nullptr &&
-                strstr(json_writer_text(writer), "\"version\": 8") != nullptr,
-            "version eight writes the note header last, after motion");
+    const char *caret = strstr(json_writer_text(writer), "\"caret_motion\": false");
+    require(motion != nullptr && header != nullptr && motion < header && caret != nullptr &&
+                header < caret && strstr(json_writer_text(writer), "\"version\": 9") != nullptr,
+            "a version eight file is written as version nine, with the caret defaults last");
     struct folio_settings *reread = nullptr;
     require(folio_settings_parse(json_writer_text(writer), json_writer_length(writer), &reread) ==
                     FOLIO_SETTINGS_READY &&
@@ -740,8 +740,116 @@ static void verify_header_allocation(void)
     folio_settings_destroy(original);
 }
 
+/* #1414: 版1〜8はキャレットの 3 つを持たず、読むと 動き false・時間 120・粒 false になる。 */
+static void verify_caret_legacy(void)
+{
+    const char *legacy[] = {
+        version_one, version_three,
+        "{\"version\":8,\"number\":true,\"theme\":\"dark\",\"language\":\"en\",\"minimap\":false,"
+        "\"note_order\":\"manual\",\"motion\":false,\"note_header\":false}"};
+    for (size_t at = 0; at < sizeof legacy / sizeof legacy[0]; ++at)
+    {
+        struct folio_settings *settings = nullptr;
+        require(folio_settings_parse(legacy[at], strlen(legacy[at]), &settings) ==
+                    FOLIO_SETTINGS_READY,
+                "legacy schemas still load");
+        struct caret_effects caret = folio_settings_caret(settings);
+        require(!caret.motion && caret.duration == 120 && !caret.sparks,
+                "legacy schemas gain the caret defaults: still, 120 ms, no sparks");
+        folio_settings_destroy(settings);
+    }
+    expect_refusal(
+        "{\"version\":8,\"number\":true,\"theme\":\"dark\",\"language\":\"en\",\"minimap\":false,"
+        "\"note_order\":\"manual\",\"motion\":false,\"note_header\":true,"
+        "\"caret_motion\":true,\"caret_motion_time\":120,\"caret_sparks\":true}",
+        FOLIO_SETTINGS_MALFORMED, "version eight does not carry the caret keys");
+}
+
+static void verify_caret_refusals(void)
+{
+    const char *suffixes[] = {
+        "",
+        ",\"caret_motion\":true",
+        ",\"caret_motion\":true,\"caret_motion_time\":120",
+        ",\"caret_motion\":1,\"caret_motion_time\":120,\"caret_sparks\":true",
+        ",\"caret_motion\":true,\"caret_motion_time\":\"120\",\"caret_sparks\":true",
+        ",\"caret_motion\":true,\"caret_motion_time\":39,\"caret_sparks\":true",
+        ",\"caret_motion\":true,\"caret_motion_time\":301,\"caret_sparks\":true",
+        ",\"caret_motion\":true,\"caret_motion_time\":120.5,\"caret_sparks\":true",
+        ",\"caret_motion\":true,\"caret_motion_time\":-120,\"caret_sparks\":true",
+        ",\"caret_motion\":true,\"caret_motion_time\":120,\"caret_sparks\":null",
+        ",\"caret_sparks\":true,\"caret_motion_time\":120,\"caret_motion\":true",
+        ",\"caret_motion\":true,\"caret_motion_time\":120,\"caret_sparks\":true,\"extra\":1"};
+    const char *prefix = "{\"version\":9,\"number\":false,\"theme\":\"system\",\"language\":\"ja\","
+                         "\"minimap\":true,\"note_order\":\"manual\",\"motion\":true,"
+                         "\"note_header\":true";
+    for (size_t at = 0; at < sizeof suffixes / sizeof suffixes[0]; ++at)
+    {
+        char text[320];
+        size_t count = strlen(prefix);
+        memcpy(text, prefix, count);
+        memcpy(text + count, suffixes[at], strlen(suffixes[at]));
+        count += strlen(suffixes[at]);
+        text[count++] = '}';
+        text[count] = '\0';
+        expect_refusal(text, FOLIO_SETTINGS_MALFORMED,
+                       "version nine caret keys have one exact shape and range");
+    }
+}
+
+static void verify_caret_roundtrip(void)
+{
+    const char *raw = "{\"version\":9,\"number\":true,\"theme\":\"dark\",\"language\":\"en\","
+                      "\"minimap\":false,\"note_order\":\"manual\",\"motion\":false,"
+                      "\"note_header\":false,\"caret_motion\":true,\"caret_motion_time\":40,"
+                      "\"caret_sparks\":true}";
+    struct folio_settings *settings = nullptr;
+    require(folio_settings_parse(raw, strlen(raw), &settings) == FOLIO_SETTINGS_READY,
+            "a version nine file loads");
+    struct caret_effects caret = folio_settings_caret(settings);
+    require(caret.motion && caret.duration == 40 && caret.sparks,
+            "the saved caret choices are restored");
+    struct folio_settings *changed = nullptr;
+    require(folio_settings_with_caret(settings,
+                                      (struct caret_effects){.motion = false, .duration = 9999},
+                                      &changed) == FOLIO_SETTINGS_READY &&
+                !folio_settings_caret(changed).motion &&
+                folio_settings_caret(changed).duration == 300 &&
+                !folio_settings_caret(changed).sparks &&
+                folio_settings_caret(settings).duration == 40 && folio_settings_number(changed) &&
+                !folio_settings_note_header(changed) &&
+                folio_settings_theme(changed) == FOLIO_THEME_CHOICE_DARK,
+            "a caret change clamps the time and copies every other preference");
+    struct json_writer *writer = nullptr;
+    require(json_writer_create(&writer) == JSON_WRITER_ACCEPTED, "caret writer");
+    folio_settings_write(changed, writer);
+    folio_settings_destroy(changed);
+    require(json_writer_finish(writer) == JSON_WRITER_ACCEPTED, "caret document is complete");
+    const char *header = strstr(json_writer_text(writer), "\"note_header\": false");
+    const char *glide = strstr(json_writer_text(writer), "\"caret_motion\": false");
+    const char *length = strstr(json_writer_text(writer), "\"caret_motion_time\": 300");
+    const char *sparks = strstr(json_writer_text(writer), "\"caret_sparks\": false");
+    require(header != nullptr && glide != nullptr && length != nullptr && sparks != nullptr &&
+                header < glide && glide < length && length < sparks &&
+                strchr(sparks, ',') == nullptr,
+            "version nine writes the three caret keys last, in order");
+    struct folio_settings *reread = nullptr;
+    require(folio_settings_parse(json_writer_text(writer), json_writer_length(writer), &reread) ==
+                    FOLIO_SETTINGS_READY &&
+                folio_settings_caret(reread).duration == 300,
+            "the written document reads back");
+    folio_settings_destroy(reread);
+    json_writer_destroy(writer);
+    folio_settings_destroy(settings);
+}
+
 void run_settings_tests(void)
 {
+    /* キャレットの設定が使う純関数（動きと粒）も、設定の試験と同じ組で走らせる。 */
+    run_caret_tests();
+    verify_caret_legacy();
+    verify_caret_refusals();
+    verify_caret_roundtrip();
     verify_header_legacy();
     verify_header_refusals();
     verify_header_roundtrip();

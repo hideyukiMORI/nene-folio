@@ -4,6 +4,7 @@
 #ifndef NENEFOLIO_NOTE_PANE_H
 #define NENEFOLIO_NOTE_PANE_H
 
+#include "caret_effects.h"
 #include "folio_text_edit.h"
 #include "gutter_row.h"
 #include "image_bitmap.h"
@@ -56,6 +57,8 @@ note_pane_link_click(struct note_pane *_Nonnull pane, const ENLINK *_Nonnull not
 /* コードブロックのコピー操作へ重ねるボタンの配色（既存の役割だけ。高コントラストでは飾らない）と、
  * コピーに成功した札を短い間だけ済みの表示にする知らせ（ADR0098 第3版）。text は終端付き。 */
 struct theme_palette;
+/* #1414: キャレットの動きと粒の、実際に見せる形を渡す（設定と OS の設定の積）。 */
+void note_pane_caret_shown(struct note_pane *_Nonnull pane, struct caret_effects effects);
 void note_pane_code_palette(struct note_pane *_Nonnull pane,
                             const struct theme_palette *_Nonnull theme);
 void note_pane_code_copied(struct note_pane *_Nonnull pane, size_t slot,

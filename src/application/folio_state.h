@@ -321,6 +321,13 @@ folio_state_select_notice(const struct folio_state *_Nonnull state);
 [[nodiscard]] enum folio_state_outcome folio_state_set_minimap(struct folio_state *_Nonnull state,
                                                                bool minimap);
 /* ノートの上部を表示するか（#1264）。アプリ全体で1つ。minimapと同じく書込成功後だけ採用する。 */
+/* キャレットの見せ方（#1414 / ADR 0129）。caret は保存した選択そのもの。caret_shown は、OS の
+ * 「アニメーション効果」が切られているとき動きも粒も false にした、実際に見せる形。 */
+[[nodiscard]] struct caret_effects folio_state_caret(const struct folio_state *_Nonnull state);
+[[nodiscard]] struct caret_effects
+folio_state_caret_shown(const struct folio_state *_Nonnull state);
+[[nodiscard]] enum folio_state_outcome folio_state_set_caret(struct folio_state *_Nonnull state,
+                                                             struct caret_effects caret);
 [[nodiscard]] bool folio_state_note_header(const struct folio_state *_Nonnull state);
 [[nodiscard]] enum folio_state_outcome
 folio_state_set_note_header(struct folio_state *_Nonnull state, bool note_header);

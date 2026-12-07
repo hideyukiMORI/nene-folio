@@ -1,4 +1,5 @@
 #include "folio_state.h"
+#include "caret_glide.h"
 #include "line_place.h"
 #include "open_place.h"
 #include "open_request.h"
@@ -1973,6 +1974,35 @@ enum folio_state_outcome folio_state_set_minimap(struct folio_state *_Nonnull st
         return FOLIO_STATE_READY;
     struct folio_settings *_Nullable changed = nullptr;
     if (folio_settings_with_minimap(state->settings, minimap, &changed) != FOLIO_SETTINGS_READY)
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    return store_settings_change(state, changed);
+}
+
+struct caret_effects folio_state_caret(const struct folio_state *_Nonnull state)
+{
+    return folio_settings_caret(state->settings);
+}
+
+struct caret_effects folio_state_caret_shown(const struct folio_state *_Nonnull state)
+{
+    struct caret_effects caret = folio_settings_caret(state->settings);
+    if (!folio_state_motion_available(state))
+        caret.motion = caret.sparks = false;
+    return caret;
+}
+
+enum folio_state_outcome folio_state_set_caret(struct folio_state *_Nonnull state,
+                                               struct caret_effects caret)
+{
+    if (state->settings_notice != FOLIO_STATE_READY)
+        return state->settings_notice;
+    struct caret_effects current = folio_settings_caret(state->settings);
+    caret.duration = caret_glide_time_clamped(caret.duration);
+    if (current.motion == caret.motion && current.duration == caret.duration &&
+        current.sparks == caret.sparks)
+        return FOLIO_STATE_READY;
+    struct folio_settings *_Nullable changed = nullptr;
+    if (folio_settings_with_caret(state->settings, caret, &changed) != FOLIO_SETTINGS_READY)
         return FOLIO_STATE_OUT_OF_MEMORY;
     return store_settings_change(state, changed);
 }

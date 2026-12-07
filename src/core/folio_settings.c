@@ -1,5 +1,6 @@
 #include "folio_settings.h"
 
+#include "caret_glide.h"
 #include "json_reader.h"
 #include "json_writer.h"
 
@@ -12,12 +13,14 @@ struct folio_settings
     bool minimap;
     bool motion;
     bool note_header;
+    struct caret_effects caret;
     enum note_order order;
     enum folio_theme_choice theme;
     enum folio_language language;
 };
 
-constexpr uint32_t settings_version = 8;
+constexpr uint32_t settings_version = 9;
+constexpr uint32_t settings_version_8 = 8;
 constexpr uint32_t settings_version_7 = 7;
 constexpr uint32_t settings_version_6 = 6;
 constexpr uint32_t settings_version_5 = 5;
@@ -57,13 +60,15 @@ static enum folio_settings_outcome create(const struct folio_settings *_Nonnull 
 /* ファイルが無いときと、解析を始めるときの初期値。既定値を書く場所はここだけである。 */
 static struct folio_settings defaults(void)
 {
-    struct folio_settings values = {.number = false,
-                                    .minimap = true,
-                                    .motion = true,
-                                    .note_header = true,
-                                    .order = NOTE_ORDER_FAVORITES_FIRST,
-                                    .theme = FOLIO_THEME_CHOICE_SYSTEM,
-                                    .language = FOLIO_LANGUAGE_JA};
+    struct folio_settings values = {
+        .number = false,
+        .minimap = true,
+        .motion = true,
+        .note_header = true,
+        .caret = {.motion = false, .duration = caret_glide_time_default, .sparks = false},
+        .order = NOTE_ORDER_FAVORITES_FIRST,
+        .theme = FOLIO_THEME_CHOICE_SYSTEM,
+        .language = FOLIO_LANGUAGE_JA};
     return values;
 }
 
@@ -108,6 +113,22 @@ folio_settings_with_note_header(const struct folio_settings *_Nonnull settings, 
     struct folio_settings values = *settings;
     values.note_header = note_header;
     return create(&values, out);
+}
+
+enum folio_settings_outcome
+folio_settings_with_caret(const struct folio_settings *_Nonnull settings,
+                          struct caret_effects caret,
+                          struct folio_settings *_Nullable *_Nonnull out)
+{
+    struct folio_settings values = *settings;
+    values.caret = caret;
+    values.caret.duration = caret_glide_time_clamped(caret.duration);
+    return create(&values, out);
+}
+
+struct caret_effects folio_settings_caret(const struct folio_settings *_Nonnull settings)
+{
+    return settings->caret;
 }
 
 enum folio_settings_outcome
@@ -207,6 +228,19 @@ static bool read_flag(struct json_reader *_Nonnull reader, const char *_Nonnull 
     return expect_key(reader, key) && read_boolean(reader, value);
 }
 
+/* 版 9 のキャレットの 3 つ。時間は範囲の中の整数だけを受ける。 */
+static bool read_caret(struct json_reader *_Nonnull reader, struct caret_effects *_Nonnull caret)
+{
+    if (!read_flag(reader, "caret_motion", &caret->motion) ||
+        !expect_key(reader, "caret_motion_time") || json_reader_next(reader) != JSON_TOKEN_UNSIGNED)
+        return false;
+    uint32_t duration = json_reader_unsigned(reader);
+    if (duration < caret_glide_time_minimum || duration > caret_glide_time_maximum)
+        return false;
+    caret->duration = duration;
+    return read_flag(reader, "caret_sparks", &caret->sparks);
+}
+
 /* 版 5 から足してきたキー。足した順が文書の中の順である。 */
 static bool read_options(struct json_reader *_Nonnull reader,
                          struct folio_settings *_Nonnull values, uint32_t version)
@@ -218,7 +252,9 @@ static bool read_options(struct json_reader *_Nonnull reader,
         return false;
     if (version >= settings_version_7 && !read_flag(reader, "motion", &values->motion))
         return false;
-    return version < settings_version || read_flag(reader, "note_header", &values->note_header);
+    if (version >= settings_version_8 && !read_flag(reader, "note_header", &values->note_header))
+        return false;
+    return version < settings_version || read_caret(reader, &values->caret);
 }
 
 static bool document_end(struct json_reader *_Nonnull reader)
@@ -286,9 +322,7 @@ static enum folio_settings_outcome parse_document(struct json_reader *_Nonnull r
     {
         return parse_version_2(reader, values);
     }
-    if (version == settings_version_3 || version == settings_version_4 ||
-        version == settings_version_5 || version == settings_version_6 ||
-        version == settings_version_7 || version == settings_version)
+    if (version >= settings_version_3 && version <= settings_version)
     {
         return parse_localized(reader, values, version);
     }
@@ -333,6 +367,12 @@ void folio_settings_write(const struct folio_settings *_Nonnull settings,
     json_writer_boolean(writer, settings->motion);
     json_writer_key(writer, "note_header");
     json_writer_boolean(writer, settings->note_header);
+    json_writer_key(writer, "caret_motion");
+    json_writer_boolean(writer, settings->caret.motion);
+    json_writer_key(writer, "caret_motion_time");
+    json_writer_unsigned(writer, settings->caret.duration);
+    json_writer_key(writer, "caret_sparks");
+    json_writer_boolean(writer, settings->caret.sparks);
     json_writer_object_end(writer);
 }
 
