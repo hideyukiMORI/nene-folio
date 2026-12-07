@@ -423,6 +423,109 @@ static void verify_cross_source(const struct drawer_layout *_Nonnull layout)
             "the end of another category is its note count");
 }
 
+/* ★を先に並べた 2 つの塊（#1382）。work の手動の順は a, b★, c, d★, e で、見える順は
+ * b, d, a, c, e。spare は p★, q, r★ で、見える順は p, r, q。行は work 14..48 / b 48..76 /
+ * d 76..104 / a 104..132 / c 132..160 / e 160..188 / spare 194..228 / p 228..256 / r 256..284 /
+ * q 284..312。 */
+static struct drawer_layout *_Nonnull build_starred_layout(void)
+{
+    struct category_ledger *categories =
+        categories_from("{\"version\": 1, \"categories\": ["
+                        "{\"name\": \"work\", \"color\": \"#3D7EFF\", \"expanded\": true},"
+                        "{\"name\": \"spare\", \"color\": \"#00FF00\", \"expanded\": true}]}");
+    struct note_ledger *first =
+        notes_from("{\"version\": 2, \"notes\": [\"a\", \"b\", \"c\", \"d\", \"e\"], "
+                   "\"favorites\": [\"b\", \"d\"]}");
+    struct note_ledger *second = notes_from("{\"version\": 2, \"notes\": [\"p\", \"q\", \"r\"], "
+                                            "\"favorites\": [\"p\", \"r\"]}");
+    const struct note_ledger *const notes[] = {first, second};
+    struct drawer_layout *layout = nullptr;
+    struct drawer_source source = plain_source(categories, notes);
+    source.order = NOTE_ORDER_FAVORITES_FIRST;
+    require(drawer_layout_create(&source, metrics, &layout) == DRAWER_LAYOUT_CREATED,
+            "starred layout create");
+    note_ledger_destroy(second);
+    note_ledger_destroy(first);
+    category_ledger_destroy(categories);
+    return layout;
+}
+
+/* 同じカテゴリの中: 線は掴んだノートと同じ段に収まり、番号は手動の順の番号になる。 */
+static void verify_starred_reorder(const struct drawer_layout *_Nonnull layout)
+{
+    struct drop_target target = drawer_layout_drop(layout, 3, 0);
+    require(target.category == 0 && target.index == 0 && target.line_y == 104,
+            "a note without a star stops under the starred rows; a stays where it is");
+    target = drawer_layout_drop(layout, 5, 0);
+    require(target.index == 0 && target.line_y == 104,
+            "e pulled over the stars lands before a, the first of its own kind");
+    target = drawer_layout_drop(layout, 5, 140);
+    require(target.index == 2 && target.line_y == 132, "e before c is the place before c");
+    target = drawer_layout_drop(layout, 3, 180);
+    require(target.index == 4 && target.line_y == 188, "a past e is the end of the ledger");
+    target = drawer_layout_drop(layout, 1, 180);
+    require(target.index == 3 && target.line_y == 104,
+            "a star pulled below stops at the end of the stars: b goes right after d");
+    target = drawer_layout_drop(layout, 2, 50);
+    require(target.index == 1 && target.line_y == 48, "d before b takes b's place");
+    target = drawer_layout_drop(layout, 2, 180);
+    require(target.index == 3 && target.line_y == 104,
+            "the last star pulled below stays: the line under it changes nothing");
+}
+
+/* 別のカテゴリへ: 落とした先でも同じ段の中に入る。 */
+static void verify_starred_transfer(const struct drawer_layout *_Nonnull layout)
+{
+    struct drop_target target = drawer_layout_drop(layout, 3, 230);
+    require(target.category == 1 && target.index == 1 && target.line_y == 284,
+            "a dropped on the stars of spare lands before q, the first without a star");
+    target = drawer_layout_drop(layout, 3, 1000);
+    require(target.category == 1 && target.index == 2 && target.line_y == 312,
+            "a below everything lands right after q");
+    target = drawer_layout_drop(layout, 1, 1000);
+    require(target.category == 1 && target.index == 3 && target.line_y == 284,
+            "b dropped below the stars of spare lands right after r, the last star");
+    target = drawer_layout_drop(layout, 1, 230);
+    require(target.category == 1 && target.index == 0 && target.line_y == 228,
+            "b on the first star lands before p");
+    target = drawer_layout_drop(layout, 9, 0);
+    require(target.category == 0 && target.index == 0 && target.line_y == 104,
+            "q pulled to the top of work lands before a");
+    target = drawer_layout_drop(layout, 8, 130);
+    require(target.category == 0 && target.index == 4 && target.line_y == 104,
+            "r pulled among the plain notes of work lands right after d");
+}
+
+/* 段にノートが無いとき: ★は先頭、★の無いノートは末尾（見える並びはどこでも同じ）。 */
+static void verify_starred_empty_tier(void)
+{
+    struct category_ledger *categories =
+        categories_from("{\"version\": 1, \"categories\": ["
+                        "{\"name\": \"stars\", \"color\": \"#3D7EFF\", \"expanded\": true},"
+                        "{\"name\": \"plain\", \"color\": \"#00FF00\", \"expanded\": true}]}");
+    struct note_ledger *first = notes_from("{\"version\": 2, \"notes\": [\"a\", \"b\"], "
+                                           "\"favorites\": [\"a\", \"b\"]}");
+    struct note_ledger *second = notes_from("{\"version\": 2, \"notes\": [\"p\", \"q\"], "
+                                            "\"favorites\": []}");
+    const struct note_ledger *const notes[] = {first, second};
+    struct drawer_layout *layout = nullptr;
+    struct drawer_source source = plain_source(categories, notes);
+    source.order = NOTE_ORDER_FAVORITES_FIRST;
+    require(drawer_layout_create(&source, metrics, &layout) == DRAWER_LAYOUT_CREATED,
+            "one-kind layout create");
+    /* stars 14..48 / a 48..76 / b 76..104 / plain 110..144 / p 144..172 / q 172..200 */
+    struct drop_target target = drawer_layout_drop(layout, 4, 50);
+    require(target.category == 0 && target.index == 2 && target.line_y == 104,
+            "a plain note among stars only goes to the end");
+    target = drawer_layout_drop(layout, 1, 190);
+    require(target.category == 1 && target.index == 0 && target.line_y == 144,
+            "a star among plain notes only goes to the front");
+    drawer_layout_destroy(layout);
+    note_ledger_destroy(second);
+    note_ledger_destroy(first);
+    category_ledger_destroy(categories);
+}
+
 static void verify_drops(void)
 {
     struct drawer_layout *layout = build_layout();
@@ -433,6 +536,11 @@ static void verify_drops(void)
     verify_cross_drops(layout);
     verify_cross_source(layout);
     drawer_layout_destroy(layout);
+    layout = build_starred_layout();
+    verify_starred_reorder(layout);
+    verify_starred_transfer(layout);
+    drawer_layout_destroy(layout);
+    verify_starred_empty_tier();
 }
 
 static void require_hit(const struct drawer_layout *_Nonnull layout, int y, size_t expected)

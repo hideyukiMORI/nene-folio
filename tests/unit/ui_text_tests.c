@@ -790,8 +790,6 @@ static const char *_Nonnull const expected[] = {
     [UI_TEXT_COMMAND_TOGGLE_FAVORITE] = "お気に入りの星を付け外しする",
     [UI_TEXT_COMMAND_TOGGLE_FAVORITES_ONLY] = "お気に入りだけの表示を切り替える",
     [UI_TEXT_COMMAND_TOGGLE_FAVORITES_FIRST] = "お気に入りの優先表示を切り替える",
-    [UI_TEXT_FAILURE_ORDERED] =
-        "ノートを並べ替えるには、お気に入り優先を解除して手動順へ戻してください。",
     [UI_TEXT_FAILURE_MOVE_ROLLBACK_PENDING] =
         "ノートを移動できず、移動先の台帳も戻せませんでした。次の操作で台帳の同期を再試行します。",
     [UI_TEXT_SETTINGS_FAVORITES_FIRST] = "お気に入りを先に表示",

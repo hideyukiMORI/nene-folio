@@ -366,6 +366,8 @@ static const wchar_t *const class_name = folio_open_link_class;
 static const wchar_t command_layer_class[] = L"NeNeFolioCommandLayer";
 static const wchar_t settings_backdrop_class[] = L"NeNeFolioSettingsBackdrop";
 static const wchar_t edit_class[] = L"EDIT";
+/* シェルが読む窓の印の名前。付いた窓は全画面の窓として扱われない（#1400）。 */
+static const wchar_t not_fullscreen_property[] = L"NonRudeHWND";
 
 /* 設定画面の行（ADR 0031 の決定 7・ADR 0032 の決定 7）。見出しと選択肢を**種別で**持ち、
  * value はその種別の列挙の値（THEME なら folio_theme_choice・LANGUAGE なら folio_language・
@@ -8257,7 +8259,6 @@ static const bool inline_outcomes[] = {
     [FOLIO_STATE_DISCOVERY_QUERY_LIMIT] = true,
     [FOLIO_STATE_DISCOVERY_QUERY_INVALID] = true,
     [FOLIO_STATE_FILTERED] = true,
-    [FOLIO_STATE_ORDERED] = true,
     [FOLIO_STATE_MOVE_ROLLBACK_PENDING] = true,
     [FOLIO_STATE_PANE_UNAVAILABLE] = false,
     [FOLIO_STATE_PANE_LOAD_FAILED] = false,
@@ -16474,10 +16475,31 @@ static LRESULT calculate_client(HWND window, WPARAM wparam, LPARAM lparam)
     return 0;
 }
 
-/* 窓の最小の大きさ（ADR 0011 の決定 3）。これも窓の構造体を要らないので作成中にも答える。 */
+/* 最大化の位置と大きさを、作業領域に枠のはみ出しを足した矩形にする（#1400。キャプションのある
+ * 窓が OS から受け取るのと同じ形）。キャプションの無い窓の既定はモニター全体に枠を足した矩形で、
+ * 窓がタスクバーの場所まで覆い、タスクバーが隠れる。枠のはみ出しは、OS が入れてくる
+ * ptMaxPosition（最大化したときの左上。モニターの左上から枠ぶん外）の符号を返した値。 */
+static void limit_maximized(HWND window, MINMAXINFO *_Nonnull limits)
+{
+    MONITORINFO monitor = {.cbSize = sizeof monitor};
+    if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor))
+    {
+        return;
+    }
+    LONG frame_x = limits->ptMaxPosition.x < 0 ? -limits->ptMaxPosition.x : 0;
+    LONG frame_y = limits->ptMaxPosition.y < 0 ? -limits->ptMaxPosition.y : 0;
+    limits->ptMaxPosition.x = monitor.rcWork.left - monitor.rcMonitor.left - frame_x;
+    limits->ptMaxPosition.y = monitor.rcWork.top - monitor.rcMonitor.top - frame_y;
+    limits->ptMaxSize.x = monitor.rcWork.right - monitor.rcWork.left + 2 * frame_x;
+    limits->ptMaxSize.y = monitor.rcWork.bottom - monitor.rcWork.top + 2 * frame_y;
+}
+
+/* 窓の最小の大きさ（ADR 0011 の決定 3）と、最大化の矩形（#1400）。これも窓の構造体を
+ * 要らないので作成中にも答える。 */
 static LRESULT limit_size(HWND window, LPARAM lparam)
 {
     MINMAXINFO *_Nonnull limits = (MINMAXINFO *)lparam;
+    limit_maximized(window, limits);
     UINT dpi = GetDpiForWindow(window);
     const struct folio_window *_Nullable self = self_of(window);
     int width = self != nullptr && folio_state_layout_mode(self->state) == FOLIO_LAYOUT_DRAWER
@@ -16917,6 +16939,7 @@ static void window_destroyed(struct folio_window *_Nonnull self)
  * ここが self->handle を消す唯一の場所である（ADR 0014 の補正 1）。 */
 static LRESULT window_finalized(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
+    RemovePropW(window, not_fullscreen_property);
     LRESULT result = DefWindowProcW(window, message, wparam, lparam);
     struct folio_window *_Nullable self = self_of(window);
     if (self != nullptr)
@@ -17079,6 +17102,7 @@ static bool pane_notification(struct folio_window *_Nonnull self, WPARAM wparam,
             note_minimap_clear(self->minimap);
             return true; /* loaded_pane publishes the completed document once. */
         }
+        note_pane_settle_tail(self->pane);
         request_minimap(self, MINIMAP_UPDATE_SETTLE);
         refresh_gutter(self, false);
         return true;
@@ -18454,6 +18478,10 @@ static bool create_main_window(struct folio_window *_Nonnull self, HINSTANCE ins
     if (restored)
         window_restore_settle(handle, &saved);
     decorate(handle, self->palette);
+    /* この窓は全画面にならない。タスクバーを自動で隠す設定では作業領域がモニター全体になり、
+     * 最大化の client が画面を覆う。シェルに全画面と見なされてタスクバーが出て来なくならない
+     * よう、見せる前に印を付ける（#1400。印は窓と一緒に window_finalized で外す）。 */
+    SetPropW(handle, not_fullscreen_property, (HANDLE)(INT_PTR)1);
     ShowWindow(handle,
                saved.restore && saved.placed && saved.maximized ? SW_SHOWMAXIMIZED : SW_SHOW);
     return true;
@@ -23584,9 +23612,8 @@ static bool move_navigate(struct folio_window *_Nonnull self, WPARAM key)
  * has moved (a ledger that could not be written back), and the source would be stale. */
 static bool move_refused(enum folio_state_outcome outcome)
 {
-    return outcome == FOLIO_STATE_FILTERED || outcome == FOLIO_STATE_ORDERED ||
-           outcome == FOLIO_STATE_NAME_TAKEN || outcome == FOLIO_STATE_NO_SUCH_CATEGORY ||
-           outcome == FOLIO_STATE_NO_SUCH_NOTE;
+    return outcome == FOLIO_STATE_FILTERED || outcome == FOLIO_STATE_NAME_TAKEN ||
+           outcome == FOLIO_STATE_NO_SUCH_CATEGORY || outcome == FOLIO_STATE_NO_SUCH_NOTE;
 }
 
 /* The move itself is the application's one path (the drag uses it too). A refusal stays on the

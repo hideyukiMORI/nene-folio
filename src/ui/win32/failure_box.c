@@ -81,7 +81,6 @@ static constexpr bool io_sounds[] = {
     [FOLIO_STATE_DISCOVERY_QUERY_LIMIT] = false,
     [FOLIO_STATE_DISCOVERY_QUERY_INVALID] = false,
     [FOLIO_STATE_FILTERED] = false,
-    [FOLIO_STATE_ORDERED] = false,
     [FOLIO_STATE_MOVE_ROLLBACK_PENDING] = false,
     [FOLIO_STATE_SETTINGS_UNREADABLE] = true,
     [FOLIO_STATE_SETTINGS_STORE_FAILED] = true,

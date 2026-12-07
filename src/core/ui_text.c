@@ -1063,9 +1063,6 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
                                                "Toggle favorites only", "切换仅显示收藏"},
     [UI_TEXT_COMMAND_TOGGLE_FAVORITES_FIRST] = {"お気に入りの優先表示を切り替える",
                                                 "Toggle favorites first", "切换收藏优先"},
-    [UI_TEXT_FAILURE_ORDERED] =
-        {"ノートを並べ替えるには、お気に入り優先を解除して手動順へ戻してください。",
-         "Turn off favorites first to reorder notes manually.", "请关闭收藏优先后手动排序。"},
     [UI_TEXT_FAILURE_MOVE_ROLLBACK_PENDING] =
         {"ノートを移動できず、移動先の台帳も戻せませんでした。次の操作で台帳の同期を再試行します。",
          "The note was not moved, and the destination index was not restored. The next action "
