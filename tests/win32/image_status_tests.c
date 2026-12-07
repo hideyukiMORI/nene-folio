@@ -1458,8 +1458,8 @@ static void adopt_history(struct folio_window *_Nonnull window, struct folio_sta
             "row resolves to the expected archived version");
     /* #1419: 実ファイルの履歴は、どの版も「いつ」が分かる（保存された時刻か、この時刻より前）。 */
     struct history_row_view shown = {0};
-    require(folio_state_history_row(state, index, &shown) &&
-                shown.when != HISTORY_WHEN_UNKNOWN && strlen(shown.moment) == 16,
+    require(folio_state_history_row(state, index, &shown) && shown.when != HISTORY_WHEN_UNKNOWN &&
+                strlen(shown.moment) == 16,
             "real history files tell when each version is from");
     struct accessible_item list = {.kind = ACCESSIBLE_SURFACE_LIST,
                                    .revision = folio_window_accessible_surface_revision(window)};
