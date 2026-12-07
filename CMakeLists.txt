@@ -79,6 +79,7 @@ nenefolio_target(nenefolio_core core STATIC
     src/core/markdown_line.c src/core/markdown_view.c src/core/markdown_table.c src/core/markdown_containers.c
     src/core/folio_command.c src/core/folio_menu_action.c src/core/folio_shortcut.c src/core/line_place.c
   src/core/caret_glide.c
+  src/core/line_diff.c
   src/core/caret_sparks.c
   src/core/jump_label.c
   src/core/view_motion.c src/core/key_guide.c src/core/note_name.c src/core/rename_plan.c src/core/rename_journal.c
@@ -109,7 +110,7 @@ nenefolio_target(folio_tests unit_tests EXECUTABLE
     tests/unit/command_tests.c tests/unit/note_name_tests.c tests/unit/rename_tests.c
     tests/unit/category_name_tests.c
     tests/unit/search_tests.c tests/unit/filter_tests.c tests/unit/settings_tests.c
-    tests/unit/theme_tests.c tests/unit/line_index_tests.c tests/unit/caret_tests.c tests/unit/replace_tests.c
+    tests/unit/theme_tests.c tests/unit/line_index_tests.c tests/unit/caret_tests.c tests/unit/line_diff_tests.c tests/unit/replace_tests.c
     tests/unit/replace_state_tests.c tests/unit/replace_preview_tests.c tests/unit/ui_text_tests.c
     tests/unit/font_bundle_tests.c tests/unit/size_overflow_tests.c)
 nenefolio_link(folio_tests nenefolio_core)
