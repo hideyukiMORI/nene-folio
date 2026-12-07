@@ -3,6 +3,7 @@
 #include "folio_language.h"
 #include "folio_menu_action.h"
 #include "folio_shortcut.h"
+#include "jump_label.h"
 #include "key_guide.h"
 #include "line_place.h"
 #include "unit_tests.h"
@@ -748,8 +749,57 @@ static void verify_line_place_span(void)
             "an empty source has one empty line");
 }
 
+/* #1411 / ADR 0128: 札の字の割り当て。 */
+static void verify_jump_labels_short(void)
+{
+    char text[jump_label_longest + 1] = {0};
+    size_t index = 99;
+    require(jump_label_width(0) == 0 && jump_label_width(1) == 1 && jump_label_width(26) == 1 &&
+                jump_label_width(27) == 2,
+            "one letter up to 26 places, two beyond");
+    jump_label_text(5, 0, text);
+    require(strcmp(text, "a") == 0, "the first label is on the home row");
+    jump_label_text(26, 25, text);
+    require(strcmp(text, "m") == 0, "the 26th label is the last letter");
+    require(jump_label_find(5, "d", 1, &index) == JUMP_LABEL_EXACT && index == 2,
+            "a typed letter finds its place");
+    index = 99;
+    require(jump_label_find(5, "h", 1, &index) == JUMP_LABEL_NONE &&
+                jump_label_find(5, "1", 1, &index) == JUMP_LABEL_NONE &&
+                jump_label_find(5, "", 0, &index) == JUMP_LABEL_NONE &&
+                jump_label_find(5, "aa", 2, &index) == JUMP_LABEL_NONE &&
+                jump_label_find(0, "a", 1, &index) == JUMP_LABEL_NONE && index == 99,
+            "a letter past the count, a non-letter, nothing and too much find nothing");
+}
+
+static void verify_jump_labels_long(void)
+{
+    char text[jump_label_longest + 1] = {0};
+    size_t index = 99;
+    jump_label_text(30, 0, text);
+    require(strcmp(text, "aa") == 0, "with more than 26 places every label has two letters");
+    jump_label_text(30, 27, text);
+    require(strcmp(text, "ss") == 0, "the 28th label");
+    require(jump_label_find(30, "a", 1, &index) == JUMP_LABEL_PARTIAL &&
+                jump_label_find(30, "s", 1, &index) == JUMP_LABEL_PARTIAL && index == 99,
+            "the first letter of a two-letter label is not a place yet");
+    require(jump_label_find(30, "ss", 2, &index) == JUMP_LABEL_EXACT && index == 27 &&
+                jump_label_find(30, "sf", 2, &index) == JUMP_LABEL_EXACT && index == 29,
+            "two letters find the place");
+    index = 99;
+    require(jump_label_find(30, "sg", 2, &index) == JUMP_LABEL_NONE &&
+                jump_label_find(30, "d", 1, &index) == JUMP_LABEL_NONE &&
+                jump_label_find(30, "a1", 2, &index) == JUMP_LABEL_NONE && index == 99,
+            "labels past the count do not exist");
+    require(jump_label_find(jump_label_capacity + 50, "mm", 2, &index) == JUMP_LABEL_EXACT &&
+                index == jump_label_capacity - 1,
+            "places past the capacity have no label; the last label is mm");
+}
+
 void run_command_tests(void)
 {
+    verify_jump_labels_short();
+    verify_jump_labels_long();
     verify_line_place_parse();
     verify_line_place_span();
     verify_view_motion_singles();

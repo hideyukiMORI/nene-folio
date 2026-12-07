@@ -83,6 +83,14 @@ constexpr int note_pane_control_id = 3;
 /* #1410 / ADR 0127: キャレットを ordinal 番目（0 から）の段落の頭へ置いて、見える所へ送る。段落が
  * 足りなければ最後の段落。準備ができていない・本文を読めないときは false。 */
 [[nodiscard]] bool note_pane_caret_paragraph(struct note_pane *_Nonnull pane, size_t ordinal);
+/* #1411 / ADR 0128: 札で跳ぶ。start は見えている行の頭に札を出す（閲覧で、準備ができていて、変換の
+ * 途中でないときだけ。出せなければ false）。letter は札の字を 1 つ受ける:
+ * 行が決まれば語の札へ進み、
+ * 行き先が決まればキャレットを置いて終わる。札に無い字ならやめる。本文・Undo は変えない。 */
+[[nodiscard]] bool note_pane_jump_start(struct note_pane *_Nonnull pane);
+[[nodiscard]] bool note_pane_jumping(const struct note_pane *_Nonnull pane);
+void note_pane_jump_letter(struct note_pane *_Nonnull pane, unsigned character);
+void note_pane_jump_stop(struct note_pane *_Nonnull pane);
 [[nodiscard]] struct view_motion_keys *_Nonnull note_pane_view_keys(
     struct note_pane *_Nonnull pane);
 void note_pane_view_motion(struct note_pane *_Nonnull pane, enum view_motion_kind kind,

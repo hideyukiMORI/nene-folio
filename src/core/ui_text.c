@@ -560,6 +560,11 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
     [UI_TEXT_KEYS_DESC_MOVE_NUMBER] = {"原文のその行へ（:$ は最後の行）",
                                        "To that line of the source (:$ is the last line)",
                                        "跳到原文的该行（:$ 为最后一行）"},
+    [UI_TEXT_KEYS_KEY_MOVE_JUMP] = {"s", "s", "s"},
+    [UI_TEXT_KEYS_DESC_MOVE_JUMP] =
+        {"見えている所へ札で跳ぶ（行の札、次に語の札。Esc でやめる）",
+         "Jump by labels to a visible place (line label, then word label; Esc cancels)",
+         "用标签跳到可见位置（先选行，再选词；Esc 取消）"},
     [UI_TEXT_KEYS_KEY_MOVE_HALF] = {"d / u", "d / u", "d / u"},
     [UI_TEXT_KEYS_DESC_MOVE_HALF] = {"半画面ぶん下・上へ（Ctrl+d / Ctrl+u も同じ）",
                                      "Half a screen down, up (also Ctrl+d / Ctrl+u)",

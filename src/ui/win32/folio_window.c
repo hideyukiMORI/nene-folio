@@ -13934,6 +13934,13 @@ static bool view_character(struct folio_window *_Nonnull self, WPARAM character)
             note_pane_view_motion(self->pane, motion, count);
         return true;
     }
+    if (character == 's')
+    {
+        /* #1411 / ADR 0128: 見えている行へ札で跳ぶ。 */
+        if (!note_pane_jump_start(self->pane))
+            MessageBeep(MB_ICONWARNING);
+        return true;
+    }
     if (character == ':')
     {
         open_command_surface(self, COMMAND_SURFACE_EX);
@@ -13949,6 +13956,12 @@ static bool view_character(struct folio_window *_Nonnull self, WPARAM character)
 
 static LRESULT pane_character(struct folio_window *_Nonnull self, WPARAM character)
 {
+    /* #1411 / ADR 0128: 札が出ているあいだの字は、札の字。ほかの鍵の意味を持たない。 */
+    if (note_pane_jumping(self->pane))
+    {
+        note_pane_jump_letter(self->pane, (unsigned)character);
+        return 1;
+    }
     /* Ctrl+N・Ctrl+S・Ctrl+P は移動の鍵の入口を通らないので、打ちかけの並びをここで忘れる。 */
     if (character == shortcut_character_for(FOLIO_COMMAND_NEW) ||
         character == shortcut_character_for(FOLIO_COMMAND_SAVE) ||
@@ -14070,8 +14083,23 @@ static LRESULT web_link_notice(struct folio_window *_Nonnull self, const ENLINK 
     return notice->msg == WM_LBUTTONUP ? 1 : 0;
 }
 
+/* 札が出ているあいだのキー。札をやめるキーならやめる。Esc はそれで済んだので true。 */
+static bool jump_key_stops(struct folio_window *_Nonnull self, WPARAM key)
+{
+    if (self->pane == nullptr || !note_pane_jumping(self->pane))
+        return false;
+    bool letter = key == VK_SHIFT || MapVirtualKeyW((UINT)key, MAPVK_VK_TO_CHAR) != 0;
+    if (!letter || key == VK_ESCAPE)
+        note_pane_jump_stop(self->pane);
+    return key == VK_ESCAPE;
+}
+
 static LRESULT pane_key(struct folio_window *_Nonnull self, WPARAM key)
 {
+    /* #1411 / ADR 0128: 札が出ているあいだ。Esc はやめるだけ（本文を離れない）。文字にならない
+     * キーはやめてから、そのキーの今までの動きへ。 */
+    if (jump_key_stops(self, key))
+        return 1;
     if (shortcut_keydown(self, key))
     {
         return 1;
