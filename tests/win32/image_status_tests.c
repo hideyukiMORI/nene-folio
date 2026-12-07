@@ -4,6 +4,7 @@
 #include "accessible_surface_button.h"
 #include "accessible_view.h"
 #include "appearance_adapter.h"
+#include "bookmark_list.h"
 #include "clipboard_adapter.h"
 #include "discovery_scale_command.h"
 #include "discovery_text.h"
@@ -1588,6 +1589,29 @@ static void save_restored_history(struct folio_window *_Nonnull window,
         expect_history_file(disk, version, snapshot->files[version - 1]);
 }
 
+/* #1417 / ADR 0132: 操作の「いまの行のブックマークを付け外しする」は、印を 1 つ変えて
+ * data/bookmarks.json に書き、もう一度で元に戻す。前の実行が残した印があっても通る形にする。 */
+static void toggle_bookmark_roundtrip(struct folio_window *_Nonnull window,
+                                      struct native_fixture *_Nonnull fixture)
+{
+    size_t before = folio_state_bookmark_count(fixture->state);
+    invoke_operation(window, FOLIO_COMMAND_TOGGLE_BOOKMARK);
+    pump(window);
+    size_t after = folio_state_bookmark_count(fixture->state);
+    require(after == before + 1 || after + 1 == before, "the command toggles one bookmark");
+    struct persistence_port disk = persistence_adapter_port(fixture->files);
+    struct bookmark_list *_Nullable stored = nullptr;
+    require(disk.read_bookmarks(disk.adapter, &stored) == PERSISTENCE_LOADED && stored != nullptr &&
+                bookmark_list_count(stored) == after,
+            "the change is in data/bookmarks.json");
+    bookmark_list_destroy(stored);
+    invoke_operation(window, FOLIO_COMMAND_TOGGLE_BOOKMARK);
+    pump(window);
+    require(folio_state_bookmark_count(fixture->state) == before &&
+                folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW,
+            "the same command undoes it and leaves the note as it was");
+}
+
 /* #649: 通常の履歴採用は未保存の編集で、VIEW/EDITのどちらからもUndo一回で戻せる。 */
 static void run_history_case(struct native_fixture *_Nonnull fixture)
 {
@@ -1603,6 +1627,8 @@ static void run_history_case(struct native_fixture *_Nonnull fixture)
     pump(window);
     require(folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW, "start from saved view");
     preview_history(window, fixture->state);
+    verify_history_unchanged(fixture, &snapshot);
+    toggle_bookmark_roundtrip(window, fixture);
     verify_history_unchanged(fixture, &snapshot);
     adopt_history(window, fixture->state, 1, history_oldest);
     expect_editor(window, fixture->state, L"- Oldest 履歴 🌸", FOLIO_NOTE_CHANGED);
