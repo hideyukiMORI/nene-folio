@@ -2754,14 +2754,14 @@ void note_pane_code_palette(struct note_pane *_Nonnull pane,
         note_pane_code_button_palette(pane->code_button, theme);
     if (pane->caret != nullptr)
         note_pane_caret_palette(pane->caret, theme);
+    if (pane->jump != nullptr)
+        note_pane_jump_palette(pane->jump, theme);
 }
 
 void note_pane_caret_shown(struct note_pane *_Nonnull pane, struct caret_effects effects)
 {
     if (pane->caret != nullptr)
         note_pane_caret_effects(pane->caret, effects);
-    if (pane->jump != nullptr)
-        note_pane_jump_palette(pane->jump, theme);
 }
 
 void note_pane_code_copied(struct note_pane *_Nonnull pane, size_t slot,
