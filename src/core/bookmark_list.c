@@ -109,8 +109,7 @@ static enum bookmark_list_outcome complete(struct bookmark_list *_Nullable list,
 
 static bool expect_key(struct json_reader *_Nonnull reader, const char *_Nonnull key)
 {
-    return json_reader_next(reader) == JSON_TOKEN_KEY &&
-           strcmp(json_reader_text(reader), key) == 0;
+    return json_reader_next(reader) == JSON_TOKEN_KEY && strcmp(json_reader_text(reader), key) == 0;
 }
 
 /* "key": "文字列" を読んで out へ写す。中に NUL のある文字列と、長すぎる文字列は形の誤り。 */
@@ -147,24 +146,29 @@ static enum bookmark_list_outcome read_entry(struct json_reader *_Nonnull reader
                : BOOKMARK_LIST_MALFORMED;
 }
 
+/* 配列の次の要素を読んで足す。配列が終われば *done を立てる。 */
+static enum bookmark_list_outcome read_element(struct json_reader *_Nonnull reader,
+                                               struct bookmark_list *_Nonnull list,
+                                               bool *_Nonnull done)
+{
+    enum json_token token = json_reader_next(reader);
+    *done = token == JSON_TOKEN_ARRAY_END;
+    if (*done)
+        return BOOKMARK_LIST_ACCEPTED;
+    if (token == JSON_TOKEN_OUT_OF_MEMORY)
+        return BOOKMARK_LIST_OUT_OF_MEMORY;
+    return token == JSON_TOKEN_OBJECT_BEGIN ? read_entry(reader, list) : BOOKMARK_LIST_MALFORMED;
+}
+
 static enum bookmark_list_outcome read_entries(struct json_reader *_Nonnull reader,
                                                struct bookmark_list *_Nonnull list)
 {
     if (!expect_key(reader, "bookmarks") || json_reader_next(reader) != JSON_TOKEN_ARRAY_BEGIN)
         return BOOKMARK_LIST_MALFORMED;
-    for (;;)
-    {
-        enum json_token token = json_reader_next(reader);
-        if (token == JSON_TOKEN_ARRAY_END)
-            return BOOKMARK_LIST_ACCEPTED;
-        if (token == JSON_TOKEN_OUT_OF_MEMORY)
-            return BOOKMARK_LIST_OUT_OF_MEMORY;
-        if (token != JSON_TOKEN_OBJECT_BEGIN)
-            return BOOKMARK_LIST_MALFORMED;
-        enum bookmark_list_outcome outcome = read_entry(reader, list);
-        if (outcome != BOOKMARK_LIST_ACCEPTED)
-            return outcome;
-    }
+    enum bookmark_list_outcome outcome = BOOKMARK_LIST_ACCEPTED;
+    for (bool done = false; outcome == BOOKMARK_LIST_ACCEPTED && !done;)
+        outcome = read_element(reader, list, &done);
+    return outcome;
 }
 
 static enum bookmark_list_outcome read_document(struct json_reader *_Nonnull reader,
@@ -290,10 +294,9 @@ enum bookmark_list_outcome bookmark_list_retargeted(const struct bookmark_list *
     return complete(copy, outcome, out);
 }
 
-enum bookmark_list_outcome bookmark_list_recategorized(const struct bookmark_list *_Nonnull list,
-                                                       const char *_Nonnull from,
-                                                       const char *_Nonnull to,
-                                                       struct bookmark_list *_Nullable *_Nonnull out)
+enum bookmark_list_outcome
+bookmark_list_recategorized(const struct bookmark_list *_Nonnull list, const char *_Nonnull from,
+                            const char *_Nonnull to, struct bookmark_list *_Nullable *_Nonnull out)
 {
     struct bookmark_list *_Nullable copy = nullptr;
     enum bookmark_list_outcome outcome = bookmark_list_empty(&copy);

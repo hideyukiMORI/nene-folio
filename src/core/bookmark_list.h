@@ -44,16 +44,13 @@ bookmark_list_removed(const struct bookmark_list *_Nonnull list, size_t index,
                       struct bookmark_list *_Nullable *_Nonnull out);
 /* from のノート（category と note。line と text は見ない）を指す件を、to のノートへ向け直した一覧。
  * ノートの名前変更と、別のカテゴリへの移動で使う。 */
-[[nodiscard]] enum bookmark_list_outcome
-bookmark_list_retargeted(const struct bookmark_list *_Nonnull list,
-                         const struct bookmark_entry *_Nonnull from,
-                         const struct bookmark_entry *_Nonnull to,
-                         struct bookmark_list *_Nullable *_Nonnull out);
+[[nodiscard]] enum bookmark_list_outcome bookmark_list_retargeted(
+    const struct bookmark_list *_Nonnull list, const struct bookmark_entry *_Nonnull from,
+    const struct bookmark_entry *_Nonnull to, struct bookmark_list *_Nullable *_Nonnull out);
 /* from の名前のカテゴリを指す件を、to の名前へ向け直した一覧。 */
 [[nodiscard]] enum bookmark_list_outcome
 bookmark_list_recategorized(const struct bookmark_list *_Nonnull list, const char *_Nonnull from,
-                            const char *_Nonnull to,
-                            struct bookmark_list *_Nullable *_Nonnull out);
+                            const char *_Nonnull to, struct bookmark_list *_Nullable *_Nonnull out);
 /* note のノート（category と note）を指す件を除いた一覧。ノートをごみ箱へ移したときに使う。 */
 [[nodiscard]] enum bookmark_list_outcome
 bookmark_list_without(const struct bookmark_list *_Nonnull list,

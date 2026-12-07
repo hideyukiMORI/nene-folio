@@ -118,9 +118,10 @@ static void verify_rejected(void)
     expect_rejected("{\"version\": 1, \"bookmarks\": ["
                     "{\"category\": \"c\", \"note\": \"n\", \"line\": 1}]}",
                     BOOKMARK_LIST_MALFORMED, "text is required");
-    expect_rejected("{\"version\": 1, \"bookmarks\": ["
-                    "{\"category\": \"c\", \"note\": \"n\", \"line\": 1, \"text\": \"\", \"x\": 1}]}",
-                    BOOKMARK_LIST_MALFORMED, "no extra key in a bookmark");
+    expect_rejected(
+        "{\"version\": 1, \"bookmarks\": ["
+        "{\"category\": \"c\", \"note\": \"n\", \"line\": 1, \"text\": \"\", \"x\": 1}]}",
+        BOOKMARK_LIST_MALFORMED, "no extra key in a bookmark");
     expect_rejected("{\"version\": 1, \"bookmarks\": ["
                     "{\"category\": \"\", \"note\": \"n\", \"line\": 1, \"text\": \"\"}]}",
                     BOOKMARK_LIST_MALFORMED, "an empty category is not a bookmark");
@@ -269,8 +270,7 @@ static void verify_follow(void)
     bookmark_list_destroy(list);
 }
 
-static void expect_place_text(const char *_Nonnull body, size_t line,
-                              const char *_Nonnull expected)
+static void expect_place_text(const char *_Nonnull body, size_t line, const char *_Nonnull expected)
 {
     char text[bookmark_list_text_limit + 1];
     memset(text, 'x', sizeof text);
@@ -280,10 +280,7 @@ static void expect_place_text(const char *_Nonnull body, size_t line,
 
 static void verify_place_text(void)
 {
-    const char *body = "# 見出し
-
-  	字下げ の行  
-last";
+    const char *body = "# 見出し\r\n\n  \t字下げ の行  \nlast";
     expect_place_text(body, 1, "# 見出し");
     expect_place_text(body, 2, "");
     expect_place_text(body, 3, "字下げ の行");
@@ -291,8 +288,7 @@ last";
     expect_place_text(body, 5, "");
     expect_place_text(body, 0, "");
     expect_place_text("", 1, "");
-    expect_place_text("a
-", 2, "");
+    expect_place_text("a\n", 2, "");
     /* 長い行は上限で切り、文字の途中では切らない（「あ」は 3 バイト。200 = 66 字と 2 バイト）。 */
     char longer[3 * 80 + 1] = {0};
     for (size_t at = 0; at < 80; ++at)
@@ -304,30 +300,21 @@ last";
 
 static void verify_place_resolve(void)
 {
-    const char *body = "a
-b
-c
-b
-e
-b
-";
+    const char *body = "a\nb\nc\nb\ne\nb\n";
     size_t length = strlen(body);
     require(bookmark_place_resolve(body, length, 2, "b") == 2, "the line still holds its text");
-    require(bookmark_place_resolve(body, length, 3, "b") == 2,
-            "an equally near line before wins");
+    require(bookmark_place_resolve(body, length, 3, "b") == 2, "an equally near line before wins");
     require(bookmark_place_resolve(body, length, 5, "b") == 4,
             "the nearest line with the same text");
     require(bookmark_place_resolve(body, length, 6, "c") == 3, "a line that moved up is found");
     require(bookmark_place_resolve(body, length, 1, "e") == 5, "a line that moved down is found");
     require(bookmark_place_resolve(body, length, 3, "zzz") == 3,
             "text that is gone keeps the remembered line");
-    require(bookmark_place_resolve(body, length, 3, "") == 3,
-            "an empty line is not searched for");
+    require(bookmark_place_resolve(body, length, 3, "") == 3, "an empty line is not searched for");
     require(bookmark_place_resolve(body, length, 40, "zzz") == 6,
             "a line past the end goes to the last line");
     require(bookmark_place_resolve("", 0, 7, "x") == 1, "an empty body has one line");
-    require(bookmark_place_resolve("  b  
-", 7, 9, "b") == 1,
+    require(bookmark_place_resolve("  b  \r\n", 7, 9, "b") == 1,
             "the comparison ignores surrounding blanks");
 }
 
