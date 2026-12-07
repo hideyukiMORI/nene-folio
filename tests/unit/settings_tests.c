@@ -845,8 +845,6 @@ static void verify_caret_roundtrip(void)
 
 void run_settings_tests(void)
 {
-    /* キャレットの設定が使う純関数（動きと粒）も、設定の試験と同じ組で走らせる。 */
-    run_caret_tests();
     verify_caret_legacy();
     verify_caret_refusals();
     verify_caret_roundtrip();

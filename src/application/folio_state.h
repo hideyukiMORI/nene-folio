@@ -55,6 +55,8 @@ folio_state_tag_management_phase(const struct folio_state *_Nonnull state);
 #include "folio_theme.h"
 #include "folio_theme_choice.h"
 #include "folio_untitled_policy.h"
+#include "history_diff_line.h"
+#include "history_diff_state.h"
 #include "history_row_view.h"
 #include "image_adoption_start.h"
 #include "image_adoption_step.h"
@@ -836,6 +838,33 @@ folio_state_pane_edit_rtf(struct folio_state *_Nonnull state);
 /* 一覧の index 行の本文。読めない版と範囲の外は nullptr。次の意図まで有効。 */
 [[nodiscard]] const struct note_text *_Nullable folio_state_history_body(
     const struct folio_state *_Nonnull state, size_t index);
+/* index 行の版と、保存してある本文（最後に読んだ・書いた本文）を行ごとに見比べる（#1413 /
+ * ADR 0131）。前の見比べは先に捨てる。読めない行と範囲の外は HISTORY_UNREADABLE、確保の失敗は
+ * OUT_OF_MEMORY で、どちらも見比べを持たない。違いが大きすぎるときも READY で、状態が
+ * TOO_DIFFERENT になる（行は持たない）。ファイルは読まず、何も書かない。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_compare_history(struct folio_state *_Nonnull state, size_t index);
+[[nodiscard]] enum history_diff_state
+folio_state_history_diff_state(const struct folio_state *_Nonnull state);
+/* 見比べの行の数（同じ行も含む）と、違う行の数。見比べが無ければ 0。 */
+[[nodiscard]] size_t folio_state_history_diff_count(const struct folio_state *_Nonnull state);
+[[nodiscard]] size_t folio_state_history_diff_changes(const struct folio_state *_Nonnull state);
+/* 見比べの中の kind の行の数。見比べが無ければ 0。 */
+[[nodiscard]] size_t folio_state_history_diff_kind_count(const struct folio_state *_Nonnull state,
+                                                         enum line_diff_kind kind);
+/* 要約（違う行と、その前後の行。省いた並びは GAP 1 行）の行の数と、その at 行目。 */
+[[nodiscard]] size_t folio_state_history_digest_count(const struct folio_state *_Nonnull state);
+[[nodiscard]] bool folio_state_history_digest_line(const struct folio_state *_Nonnull state,
+                                                   size_t at,
+                                                   struct history_diff_line *_Nonnull out);
+/* 見比べた版の全文の行の数と、その at 行目。この版にだけある行は ONLY_OLD、ほかは SAME。違いが
+ * 大きすぎる（TOO_DIFFERENT）ときは、どの行も SAME。見比べが無ければ 0 行。 */
+[[nodiscard]] size_t folio_state_history_full_count(const struct folio_state *_Nonnull state);
+[[nodiscard]] bool folio_state_history_full_line(const struct folio_state *_Nonnull state,
+                                                 size_t at, struct history_diff_line *_Nonnull out);
+/* 見比べの at 行目。範囲の外・見比べが無ければ false で out に触れない。 */
+[[nodiscard]] bool folio_state_history_diff_line(const struct folio_state *_Nonnull state,
+                                                 size_t at, struct history_diff_line *_Nonnull out);
 /* index 行の版へ戻す意図（決定 1 / 9）。読めない行と範囲の外は HISTORY_UNREADABLE で何も変えない。
  * 閲覧中なら folio_state_begin_edit と同じ遷移で編集モードへ入り、READY を返す。
  * 本文は folio_state_history_body で取り、UI が note_pane_replace で流し込む（未保存の変更）。
