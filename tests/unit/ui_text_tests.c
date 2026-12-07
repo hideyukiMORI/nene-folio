@@ -858,6 +858,7 @@ static const char *_Nonnull const expected[] = {
     [UI_TEXT_BOOKMARK_ADDED] = "{n} 行目にブックマークを付けました。",
     [UI_TEXT_COMMAND_BOOKMARKS] = "ブックマークの一覧を開く",
     [UI_TEXT_KEY_BOOKMARKS] = "Ctrl+B",
+    [UI_TEXT_BOOKMARKS_TITLE] = "ブックマーク",
     [UI_TEXT_BOOKMARK_ROW] = "{name}:{n}  {to}",
     [UI_TEXT_BOOKMARK_GUIDANCE] = "↑↓ 選択 / Enter 開く / Delete 外す / Esc 閉じる",
     [UI_TEXT_BOOKMARK_GUIDANCE_PREVIEW] =

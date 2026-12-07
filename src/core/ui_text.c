@@ -1164,6 +1164,7 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
     [UI_TEXT_COMMAND_BOOKMARKS] = {"ブックマークの一覧を開く", "Open the bookmarks",
                                    "打开书签列表"},
     [UI_TEXT_KEY_BOOKMARKS] = {"Ctrl+B", "Ctrl+B", "Ctrl+B"},
+    [UI_TEXT_BOOKMARKS_TITLE] = {"ブックマーク", "Bookmarks", "书签"},
     [UI_TEXT_BOOKMARK_ROW] = {"{name}:{n}  {to}", "{name}:{n}  {to}", "{name}:{n}  {to}"},
     [UI_TEXT_BOOKMARK_GUIDANCE] = {"↑↓ 選択 / Enter 開く / Delete 外す / Esc 閉じる",
                                    "↑↓ Select / Enter Open / Delete Remove / Esc Close",

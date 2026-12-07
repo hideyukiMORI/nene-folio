@@ -7102,7 +7102,7 @@ static void draw_history_surface(const struct folio_window *_Nonnull self, HDC d
     ui_part_draw_surface(device, &self->palette, bounds);
     HGDIOBJ previous = SelectObject(device, word_font(self));
     draw_floating_header(
-        self, device, bookmark_surface(self) ? UI_TEXT_COMMAND_BOOKMARKS : UI_TEXT_COMMAND_HISTORY);
+        self, device, bookmark_surface(self) ? UI_TEXT_BOOKMARKS_TITLE : UI_TEXT_COMMAND_HISTORY);
     draw_history_rows(self, device, bounds);
     SelectObject(device, previous);
 }
@@ -19625,7 +19625,7 @@ static enum ui_text surface_title(const struct folio_window *_Nonnull self)
     case COMMAND_SURFACE_MENU:
     case COMMAND_SURFACE_BOOKMARKS:
     case COMMAND_SURFACE_HISTORY:
-        return bookmark_surface(self) ? UI_TEXT_COMMAND_BOOKMARKS : UI_TEXT_COMMAND_HISTORY;
+        return bookmark_surface(self) ? UI_TEXT_BOOKMARKS_TITLE : UI_TEXT_COMMAND_HISTORY;
     }
     return UI_TEXT_EMPTY;
 }

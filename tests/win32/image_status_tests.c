@@ -1612,6 +1612,48 @@ static void toggle_bookmark_roundtrip(struct folio_window *_Nonnull window,
             "the same command undoes it and leaves the note as it was");
 }
 
+/* #1425 / ADR 0132: ブックマークの一覧の面。開くと選んでいる印のプレビューを持ち、Tab と
+ * PgUp / PgDn は何も変えず、Enter は指す先を開いて面を閉じ、Delete は選んでいる印を外す。
+ * 件数は、前の実行が残した印があっても通るよう、前後の差で確かめる。 */
+static void browse_bookmarks(struct folio_window *_Nonnull window,
+                             struct native_fixture *_Nonnull fixture)
+{
+    struct folio_state *state = fixture->state;
+    size_t before = folio_state_bookmark_count(state);
+    invoke_operation(window, FOLIO_COMMAND_TOGGLE_BOOKMARK);
+    pump(window);
+    if (folio_state_bookmark_count(state) < before)
+    {
+        invoke_operation(window, FOLIO_COMMAND_TOGGLE_BOOKMARK); /* 残っていた印だった。付け直す */
+        pump(window);
+    }
+    size_t count = folio_state_bookmark_count(state);
+    require(count >= 1, "a bookmark to list");
+    invoke_operation(window, FOLIO_COMMAND_BOOKMARKS);
+    pump(window);
+    history_key(window, VK_TAB);
+    history_key(window, VK_NEXT);
+    history_key(window, VK_PRIOR);
+    history_key(window, VK_DOWN);
+    history_key(window, VK_UP);
+    require(folio_state_bookmark_count(state) == count,
+            "moving in the list and the preview changes no bookmark");
+    history_key(window, VK_END); /* 面に無い鍵は何もしない */
+    history_key(window, VK_RETURN);
+    require(folio_state_bookmark_preview_count(state) == 0 &&
+                folio_state_document_kind(state) == FOLIO_DOCUMENT_NAMED &&
+                folio_state_bookmark_count(state) == count,
+            "Enter opens the place and closes the list");
+    invoke_operation(window, FOLIO_COMMAND_BOOKMARKS);
+    pump(window);
+    history_key(window, VK_DELETE);
+    require(folio_state_bookmark_count(state) + 1 == count, "Delete removes the selected one");
+    history_key(window, VK_ESCAPE);
+    require(folio_state_bookmark_preview_count(state) == 0 &&
+                folio_state_pane_mode(state) == PANE_MODE_VIEW,
+            "the list is closed and the note is as it was");
+}
+
 /* #649: 通常の履歴採用は未保存の編集で、VIEW/EDITのどちらからもUndo一回で戻せる。 */
 static void run_history_case(struct native_fixture *_Nonnull fixture)
 {
@@ -1629,6 +1671,8 @@ static void run_history_case(struct native_fixture *_Nonnull fixture)
     preview_history(window, fixture->state);
     verify_history_unchanged(fixture, &snapshot);
     toggle_bookmark_roundtrip(window, fixture);
+    verify_history_unchanged(fixture, &snapshot);
+    browse_bookmarks(window, fixture);
     verify_history_unchanged(fixture, &snapshot);
     adopt_history(window, fixture->state, 1, history_oldest);
     expect_editor(window, fixture->state, L"- Oldest 履歴 🌸", FOLIO_NOTE_CHANGED);
