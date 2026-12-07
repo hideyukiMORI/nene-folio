@@ -202,13 +202,10 @@ struct folio_state
     /* 開いている履歴の一覧（ADR 0038 の決定 7）。版番号の昇順に history_count 行。
      * 本文が null の行は読めない版。閉じる・別の文書へ移る・保存するときに捨てる（決定 10） */
     struct note_text *_Nullable history[note_history_depth];
-<<<<<<< HEAD
     /* 見比べ（#1413）。history_diff は history_diff_row 行目の版と body の行ごとの違い */
     struct line_diff *_Nullable history_diff;
     size_t history_diff_row;
     enum history_diff_state history_diff_state;
-=======
->>>>>>> origin/main
     /* 各行の版のファイルの時刻（#1419）。読めなかった行は nullptr */
     struct note_file_times *_Nullable history_times[note_history_depth];
     size_t history_versions[note_history_depth];

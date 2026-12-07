@@ -668,7 +668,6 @@ static const char *_Nonnull const expected[] = {
     [UI_TEXT_HISTORY_ROW_BEFORE] = "{n}  {from} より前  {name}",
     [UI_TEXT_HISTORY_ROW_UNREADABLE_SAVED] = "{n}  {from}  （読めません）",
     [UI_TEXT_HISTORY_ROW_UNREADABLE_BEFORE] = "{n}  {from} より前  （読めません）",
-<<<<<<< HEAD
     [UI_TEXT_HISTORY_GUIDANCE_PREVIEW] =
         "1 が最新 / ↑↓ 選択 / Tab 違い ⇄ 全文 / PgUp PgDn 送り / Enter 戻す / Esc 閉じる",
     [UI_TEXT_HISTORY_PREVIEW_DIFF] = "いまとの違い（＋ 戻る {n} 行 / − 消える {k} 行）",
@@ -676,8 +675,6 @@ static const char *_Nonnull const expected[] = {
     [UI_TEXT_HISTORY_PREVIEW_SAME] = "いまの本文と同じです",
     [UI_TEXT_HISTORY_PREVIEW_LARGE] = "違いが大きいため、全文だけを表示しています",
     [UI_TEXT_HISTORY_PREVIEW_UNREADABLE] = "この版は読めません",
-=======
->>>>>>> origin/main
     [UI_TEXT_APP_LOGO] = "NENE FOLIO",
     [UI_TEXT_TITLE_CATEGORIES] = "カテゴリ",
     [UI_TEXT_INDEX_COUNTS] = "カテゴリ {k} ・ ノート {n}",
