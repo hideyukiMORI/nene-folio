@@ -36,6 +36,29 @@ static size_t count_lines(const struct line_diff_text *_Nonnull text)
     return count + (tail ? 1U : 0U);
 }
 
+size_t line_diff_text_lines(const struct line_diff_text *_Nonnull text)
+{
+    return count_lines(text);
+}
+
+bool line_diff_text_line(const struct line_diff_text *_Nonnull text, size_t number,
+                         struct line_diff_row *_Nonnull out)
+{
+    size_t start = 0;
+    for (size_t skipped = 0; skipped < number && start < text->length; ++start)
+        skipped += text->bytes[start] == '\n' ? 1U : 0U;
+    if (start >= text->length)
+        return false;
+    size_t end = start;
+    while (end < text->length && text->bytes[end] != '\n')
+        end += 1;
+    if (end > start && text->bytes[end - 1] == '\r')
+        end -= 1;
+    *out = (struct line_diff_row){
+        .kind = LINE_DIFF_SAME, .offset = start, .length = end - start, .line = number + 1};
+    return true;
+}
+
 /* 1 行を控える。行末の CR は行に含めない。 */
 static void note_line(struct line_diff *_Nonnull diff, size_t side, size_t start, size_t end)
 {

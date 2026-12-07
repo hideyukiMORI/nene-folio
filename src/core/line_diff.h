@@ -31,6 +31,11 @@ constexpr size_t line_diff_cell_limit = 1000000;
 [[nodiscard]] size_t line_diff_digest_count(const struct line_diff *_Nonnull diff);
 [[nodiscard]] bool line_diff_digest_at(const struct line_diff *_Nonnull diff, size_t index,
                                        struct line_diff_row *_Nonnull out);
+/* 見比べずに、本文 1 つの行を読む。行の区切り方は見比べと同じ。number は 0 始まり。行は SAME として
+ * 返す。範囲の外は false で out に触れない。前から数えるので、行数に比例した時間が掛かる。 */
+[[nodiscard]] size_t line_diff_text_lines(const struct line_diff_text *_Nonnull text);
+[[nodiscard]] bool line_diff_text_line(const struct line_diff_text *_Nonnull text, size_t number,
+                                       struct line_diff_row *_Nonnull out);
 /* index 番目の行。範囲の外は false で out に触れない。 */
 [[nodiscard]] bool line_diff_at(const struct line_diff *_Nonnull diff, size_t index,
                                 struct line_diff_row *_Nonnull out);

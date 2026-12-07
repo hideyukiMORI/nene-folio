@@ -143,8 +143,31 @@ static void verify_digest(void)
     line_diff_destroy(diff);
 }
 
+static void verify_text_lines(void)
+{
+    const char *body = "one\r\n\nthree";
+    struct line_diff_text text = {body, strlen(body)};
+    struct line_diff_row row = {0};
+    require(line_diff_text_lines(&text) == 3, "three lines without a final newline");
+    require(line_diff_text_line(&text, 0, &row) && row.offset == 0 && row.length == 3 &&
+                row.line == 1 && row.kind == LINE_DIFF_SAME,
+            "the first line drops its carriage return");
+    require(line_diff_text_line(&text, 1, &row) && row.length == 0 && row.line == 2,
+            "an empty line is a line");
+    require(line_diff_text_line(&text, 2, &row) && row.offset == 6 && row.length == 5,
+            "the last line needs no newline");
+    require(!line_diff_text_line(&text, 3, &row) && row.offset == 6,
+            "past the end nothing is read and the output is untouched");
+    struct line_diff_text ended = {"a\n", 2};
+    struct line_diff_text empty = {"", 0};
+    require(line_diff_text_lines(&ended) == 1 && !line_diff_text_line(&ended, 1, &row) &&
+                line_diff_text_lines(&empty) == 0 && !line_diff_text_line(&empty, 0, &row),
+            "a final newline starts no line and an empty text has none");
+}
+
 void run_line_diff_tests(void)
 {
+    verify_text_lines();
     verify_digest();
     verify_same_and_empty();
     verify_changes();

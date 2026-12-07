@@ -4245,6 +4245,12 @@ void test_adapter_history(struct persistence_adapter *_Nonnull adapter, size_t v
     adapter->history_moments[version] = body == nullptr ? nullptr : "2026-01-02 03:04";
 }
 
+void test_adapter_history_unreadable(struct persistence_adapter *_Nonnull adapter, size_t version)
+{
+    adapter->history[version] = "";
+    adapter->history_outcomes[version] = PERSISTENCE_UNREADABLE;
+}
+
 struct persistence_port test_adapter_port(struct persistence_adapter *_Nonnull adapter)
 {
     return port_for(adapter);
@@ -7677,80 +7683,10 @@ void run_save_state_tests(void)
     (void)run_save_preparation_allocation_tests();
 }
 
-static void expect_diff_line(const struct folio_state *_Nonnull state, size_t at,
-                             enum line_diff_kind kind, const char *_Nonnull text)
-{
-    struct history_diff_line line = {};
-    require(folio_state_history_diff_line(state, at, &line), "the compared line is readable");
-    require(line.kind == kind && line.length == strlen(text) &&
-                memcmp(line.text, text, line.length) == 0,
-            text);
-}
-
-static void expect_no_diff(const struct folio_state *_Nonnull state)
-{
-    struct history_diff_line line = {};
-    require(folio_state_history_diff_state(state) == HISTORY_DIFF_NONE &&
-                folio_state_history_diff_count(state) == 0 &&
-                folio_state_history_diff_changes(state) == 0 &&
-                folio_state_history_digest_count(state) == 0 &&
-                folio_state_history_diff_kind_count(state, LINE_DIFF_SAME) == 0 &&
-                !folio_state_history_digest_line(state, 0, &line) &&
-                !folio_state_history_diff_line(state, 0, &line),
-            "no comparison is held");
-}
-
-/* 版と保存してある本文（"# Hello\n\nbody"）の見比べ（#1413 / ADR 0131）。 */
-static void verify_history_compare(void)
-{
-    struct persistence_adapter adapter = healthy_adapter();
-    adapter.history[1] = "# Hello\n\nold body\nmore";
-    adapter.history[2] = "# Hello\n\nbody";
-    adapter.history[3] = "x";
-    adapter.history_outcomes[3] = PERSISTENCE_UNREADABLE;
-    struct folio_state *state = history_state(&adapter);
-    expect_no_diff(state);
-    require(folio_state_compare_history(state, 0) == FOLIO_STATE_HISTORY_UNREADABLE,
-            "nothing to compare before the list is open");
-    require(folio_state_open_history(state) == FOLIO_STATE_READY, "open three versions");
-    require(folio_state_compare_history(state, 0) == FOLIO_STATE_READY &&
-                folio_state_history_diff_state(state) == HISTORY_DIFF_LINES &&
-                folio_state_history_diff_count(state) == 5 &&
-                folio_state_history_diff_changes(state) == 3,
-            "version 1 differs from the stored body in three lines");
-    expect_diff_line(state, 0, LINE_DIFF_SAME, "# Hello");
-    expect_diff_line(state, 1, LINE_DIFF_SAME, "");
-    expect_diff_line(state, 2, LINE_DIFF_ONLY_OLD, "old body");
-    expect_diff_line(state, 3, LINE_DIFF_ONLY_OLD, "more");
-    expect_diff_line(state, 4, LINE_DIFF_ONLY_NEW, "body");
-    struct history_diff_line digest = {};
-    require(folio_state_history_diff_kind_count(state, LINE_DIFF_ONLY_OLD) == 2 &&
-                folio_state_history_diff_kind_count(state, LINE_DIFF_ONLY_NEW) == 1 &&
-                folio_state_history_digest_count(state) == 5 &&
-                folio_state_history_digest_line(state, 2, &digest) &&
-                digest.kind == LINE_DIFF_ONLY_OLD && digest.line == 3 && digest.length == 8 &&
-                !folio_state_history_digest_line(state, 5, &digest),
-            "the digest keeps the changed lines with their line numbers");
-    require(folio_state_compare_history(state, 1) == FOLIO_STATE_READY &&
-                folio_state_history_diff_count(state) == 3 &&
-                folio_state_history_diff_changes(state) == 0,
-            "version 2 equals the stored body");
-    require(folio_state_compare_history(state, 2) == FOLIO_STATE_HISTORY_UNREADABLE,
-            "an unreadable version is not compared");
-    expect_no_diff(state);
-    require(folio_state_compare_history(state, 9) == FOLIO_STATE_HISTORY_UNREADABLE,
-            "a row out of range is not compared");
-    require(folio_state_compare_history(state, 0) == FOLIO_STATE_READY, "compare again");
-    folio_state_close_history(state);
-    expect_no_diff(state);
-    folio_state_destroy(state);
-}
-
 static void verify_history_lists(void)
 {
     verify_history_all();
     verify_history_moments();
-    verify_history_compare();
 }
 
 void run_state_tests(void)

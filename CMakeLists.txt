@@ -110,7 +110,7 @@ nenefolio_target(folio_tests unit_tests EXECUTABLE
     tests/unit/command_tests.c tests/unit/note_name_tests.c tests/unit/rename_tests.c
     tests/unit/category_name_tests.c
     tests/unit/search_tests.c tests/unit/filter_tests.c tests/unit/settings_tests.c
-    tests/unit/theme_tests.c tests/unit/line_index_tests.c tests/unit/caret_tests.c tests/unit/line_diff_tests.c tests/unit/replace_tests.c
+    tests/unit/theme_tests.c tests/unit/line_index_tests.c tests/unit/caret_tests.c tests/unit/line_diff_tests.c tests/unit/history_compare_tests.c tests/unit/replace_tests.c
     tests/unit/replace_state_tests.c tests/unit/replace_preview_tests.c tests/unit/ui_text_tests.c
     tests/unit/font_bundle_tests.c tests/unit/size_overflow_tests.c)
 nenefolio_link(folio_tests nenefolio_core)

@@ -5650,6 +5650,55 @@ static bool diff_line_view(const struct folio_state *_Nonnull state,
     return true;
 }
 
+/* 見比べた版の本文。見比べが無ければ nullptr。 */
+static const struct note_text *_Nullable compared_version(const struct folio_state *_Nonnull state)
+{
+    return state->history_diff_state == HISTORY_DIFF_NONE
+               ? nullptr
+               : folio_state_history_body(state, state->history_diff_row);
+}
+
+size_t folio_state_history_full_count(const struct folio_state *_Nonnull state)
+{
+    const struct note_text *_Nullable version = compared_version(state);
+    if (version == nullptr)
+        return 0;
+    if (state->history_diff != nullptr)
+        return line_diff_kind_count(state->history_diff, LINE_DIFF_SAME) +
+               line_diff_kind_count(state->history_diff, LINE_DIFF_ONLY_OLD);
+    struct line_diff_text text = {note_text_bytes(version), note_text_length(version)};
+    return line_diff_text_lines(&text);
+}
+
+/* 見比べの行のうち、版の側にある行（SAME と ONLY_OLD）の at 番目。 */
+static bool version_row(const struct line_diff *_Nonnull diff, size_t at,
+                        struct line_diff_row *_Nonnull out)
+{
+    size_t seen = 0;
+    for (size_t index = 0; line_diff_at(diff, index, out); ++index)
+    {
+        if (out->kind == LINE_DIFF_ONLY_NEW)
+            continue;
+        if (seen == at)
+            return true;
+        seen += 1;
+    }
+    return false;
+}
+
+bool folio_state_history_full_line(const struct folio_state *_Nonnull state, size_t at,
+                                   struct history_diff_line *_Nonnull out)
+{
+    const struct note_text *_Nullable version = compared_version(state);
+    if (version == nullptr)
+        return false;
+    struct line_diff_row row = {0};
+    struct line_diff_text text = {note_text_bytes(version), note_text_length(version)};
+    bool found = state->history_diff != nullptr ? version_row(state->history_diff, at, &row)
+                                                : line_diff_text_line(&text, at, &row);
+    return found && diff_line_view(state, &row, out);
+}
+
 bool folio_state_history_digest_line(const struct folio_state *_Nonnull state, size_t at,
                                      struct history_diff_line *_Nonnull out)
 {

@@ -673,11 +673,12 @@ static bool run_selected_tests(const char *_Nonnull argument)
             run_status_target_tests(argument) || run_save_target_tests(argument));
 }
 
-/* OS にも状態にも触れない、中核の小さな部品の試験。 */
+/* 中核の小さな部品と、それを使う状態の小さな試験。 */
 static void run_part_tests(void)
 {
     run_caret_tests();
     run_line_diff_tests();
+    run_history_compare_tests();
     run_line_index_tests();
 }
 

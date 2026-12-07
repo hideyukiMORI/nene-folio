@@ -857,6 +857,11 @@ folio_state_history_diff_state(const struct folio_state *_Nonnull state);
 [[nodiscard]] bool folio_state_history_digest_line(const struct folio_state *_Nonnull state,
                                                    size_t at,
                                                    struct history_diff_line *_Nonnull out);
+/* 見比べた版の全文の行の数と、その at 行目。この版にだけある行は ONLY_OLD、ほかは SAME。違いが
+ * 大きすぎる（TOO_DIFFERENT）ときは、どの行も SAME。見比べが無ければ 0 行。 */
+[[nodiscard]] size_t folio_state_history_full_count(const struct folio_state *_Nonnull state);
+[[nodiscard]] bool folio_state_history_full_line(const struct folio_state *_Nonnull state,
+                                                 size_t at, struct history_diff_line *_Nonnull out);
 /* 見比べの at 行目。範囲の外・見比べが無ければ false で out に触れない。 */
 [[nodiscard]] bool folio_state_history_diff_line(const struct folio_state *_Nonnull state,
                                                  size_t at, struct history_diff_line *_Nonnull out);
