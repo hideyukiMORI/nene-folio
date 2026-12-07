@@ -4243,12 +4243,15 @@ void test_adapter_history(struct persistence_adapter *_Nonnull adapter, size_t v
     adapter->history[version] = body;
     /* 確保の失敗を数える試験が、時刻の確保も通るようにする（#1419）。 */
     adapter->history_moments[version] = body == nullptr ? nullptr : "2026-01-02 03:04";
+<<<<<<< HEAD
 }
 
 void test_adapter_history_unreadable(struct persistence_adapter *_Nonnull adapter, size_t version)
 {
     adapter->history[version] = "";
     adapter->history_outcomes[version] = PERSISTENCE_UNREADABLE;
+=======
+>>>>>>> origin/main
 }
 
 struct persistence_port test_adapter_port(struct persistence_adapter *_Nonnull adapter)

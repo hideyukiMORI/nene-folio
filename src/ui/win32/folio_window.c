@@ -6746,6 +6746,22 @@ static enum ui_text history_row_line(const struct history_row_view *_Nonnull vie
     return view->readable ? UI_TEXT_HISTORY_ROW : UI_TEXT_HISTORY_ROW_UNREADABLE;
 }
 
+/* 版の行の句。「いつ」の分かり方（保存された時刻・この時刻より前・不明）と、読めるかで選ぶ
+ * （#1419 / ADR 0130）。 */
+static enum ui_text history_row_line(const struct history_row_view *_Nonnull view)
+{
+    switch (view->when)
+    {
+    case HISTORY_WHEN_SAVED:
+        return view->readable ? UI_TEXT_HISTORY_ROW_SAVED : UI_TEXT_HISTORY_ROW_UNREADABLE_SAVED;
+    case HISTORY_WHEN_BEFORE:
+        return view->readable ? UI_TEXT_HISTORY_ROW_BEFORE : UI_TEXT_HISTORY_ROW_UNREADABLE_BEFORE;
+    case HISTORY_WHEN_UNKNOWN:
+        break;
+    }
+    return view->readable ? UI_TEXT_HISTORY_ROW : UI_TEXT_HISTORY_ROW_UNREADABLE;
+}
+
 /* 版の行の字面（「{n}  {name}」・読めない版は「{n}  （読めません）」）。最初の行は写しの大きさで
  * UTF-8 の文字の境目に切り、残りは描画の省略記号に任せる。句は表の置換子で組む（ADR 0030）。 */
 static void history_row_text(const struct folio_window *_Nonnull self,

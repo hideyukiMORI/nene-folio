@@ -1371,6 +1371,7 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
     [UI_TEXT_HISTORY_ROW_UNREADABLE_BEFORE] = {"{n}  {from} より前  （読めません）",
                                                "{n}  before {from}  (cannot be read)",
                                                "{n}  {from} 之前  （无法读取）"},
+<<<<<<< HEAD
     /* 履歴の面のプレビュー（#1413 / ADR 0131）。{n} はこの版にだけある行（戻すと戻る行）、
      * {k} はいまの本文にだけある行（戻すと消える行）の数。 */
     [UI_TEXT_HISTORY_GUIDANCE_PREVIEW] =
@@ -1392,6 +1393,8 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
                                        "差异过大，仅显示全文"},
     [UI_TEXT_HISTORY_PREVIEW_UNREADABLE] = {"この版は読めません", "This version cannot be read",
                                             "无法读取此版本"},
+=======
+>>>>>>> origin/main
     [UI_TEXT_APP_LOGO] = {"NENE FOLIO", "NENE FOLIO", "NENE FOLIO"},
     [UI_TEXT_TITLE_CATEGORIES] = {"カテゴリ", "Categories", "分类"},
     /* 見出しの行の説明と、読み上げの数の要素の名前（#1199・ADR0122）。絞り込み中も全体の数。 */
