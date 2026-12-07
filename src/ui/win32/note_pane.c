@@ -10,6 +10,7 @@
 #include "note_pane_code_button.h"
 #include "note_pane_headings.h"
 #include "note_pane_images.h"
+#include "note_pane_jump.h"
 #include "note_pane_links.h"
 #include "note_pane_ole.h"
 #include "note_pane_table.h"
@@ -47,6 +48,7 @@ struct note_pane
     /* コピー操作の札へ描画時に重ねるボタン（ADR0098 第3版）。links を借りる。 */
     struct note_pane_code_button *_Nullable code_button;
     struct note_pane_caret *_Nullable caret;
+    struct note_pane_jump *_Nullable jump; /* 札で跳ぶ（#1411 / ADR 0128） */
     struct note_pane_images *_Nullable images;
     int zoom_percent; /* 表示倍率の唯一の所有値。RTF投入がnative倍率を戻すので再適用する。 */
     int zoom_wheel_delta;
@@ -461,6 +463,41 @@ static bool screen_motion(struct note_pane *_Nonnull pane, enum view_motion_kind
     return false;
 }
 
+/* #1411 / ADR 0128: 札で跳ぶ。閲覧（読み取り専用）で、準備ができていて、変換の途中でないときだけ
+ * 始まる。 */
+bool note_pane_jump_start(struct note_pane *_Nonnull pane)
+{
+    if (pane->jump == nullptr || pane->composing || pane->readiness != NOTE_PANE_READINESS_READY ||
+        (GetWindowLongPtrW(pane->handle, GWL_STYLE) & ES_READONLY) == 0)
+        return false;
+    cancel_scroll(pane);
+    return note_pane_jump_begin(pane->jump);
+}
+
+bool note_pane_jumping(const struct note_pane *_Nonnull pane)
+{
+    return pane->jump != nullptr && note_pane_jump_active(pane->jump);
+}
+
+void note_pane_jump_stop(struct note_pane *_Nonnull pane)
+{
+    if (pane->jump != nullptr)
+        note_pane_jump_cancel(pane->jump);
+}
+
+/* 札の字を 1 つ。札の字でなければやめる。行き先が決まったら、そこへキャレットを置く。 */
+void note_pane_jump_letter(struct note_pane *_Nonnull pane, unsigned character)
+{
+    if (pane->jump == nullptr)
+        return;
+    bool upper = character >= 'A' && character <= 'Z';
+    /* 札の字は英小文字だけ。それ以外（制御文字・記号・日本語）は、どの札にも合わずにやめる。 */
+    char letter = character > 'z' ? '\0' : (char)(upper ? character - 'A' + 'a' : character);
+    LONG place = 0;
+    if (note_pane_jump_key(pane->jump, letter, &place) == NOTE_PANE_JUMP_ARRIVED)
+        SendMessageW(pane->handle, EM_SETSEL, (WPARAM)place, place);
+}
+
 struct view_motion_keys *_Nonnull note_pane_view_keys(struct note_pane *_Nonnull pane)
 {
     return &pane->view_keys;
@@ -501,6 +538,8 @@ static bool apply_zoom(struct note_pane *_Nonnull pane, int percent)
     pane->zoom_percent = percent;
     if (pane->code_button != nullptr)
         note_pane_code_button_zoom(pane->code_button, percent);
+    if (pane->jump != nullptr)
+        note_pane_jump_zoom(pane->jump, percent);
     return true;
 }
 
@@ -1255,6 +1294,35 @@ static bool decorate_before(struct note_pane *_Nonnull pane, UINT message, WPARA
     return message == WM_TIMER && note_pane_code_button_timer(pane->code_button, wparam);
 }
 
+/* #1411 / ADR 0128: 札は、鍵が本文を離れる・押される・送られる・大きさが変わる・中身が入れ替わる
+ * ときにやめる。 */
+static void jump_before(struct note_pane *_Nonnull pane, UINT message)
+{
+    if (pane->jump == nullptr || !note_pane_jump_active(pane->jump))
+        return;
+    switch (message)
+    {
+    case WM_KILLFOCUS:
+    case WM_LBUTTONDOWN:
+    case WM_RBUTTONDOWN:
+    case WM_MBUTTONDOWN:
+    case WM_MOUSEWHEEL:
+    case WM_VSCROLL:
+    case WM_HSCROLL:
+    case WM_SIZE:
+    case EM_SETSCROLLPOS:
+    case EM_STREAMIN:
+    case EM_SETTEXTEX:
+    case WM_SETTEXT:
+    case EM_SETREADONLY:
+    case EM_SETZOOM:
+        note_pane_jump_cancel(pane->jump);
+        return;
+    default:
+        return; /* Win32 messages are an open set. */
+    }
+}
+
 static void decorate_after(struct note_pane *_Nonnull pane, UINT message, WPARAM wparam,
                            LPARAM lparam)
 {
@@ -1289,6 +1357,7 @@ static LRESULT CALLBACK pane_procedure(HWND window, UINT message, WPARAM wparam,
     }
     interrupt_scroll(pane, message);
     forget_view_keys(pane, message);
+    jump_before(pane, message);
     note_pane_links_input(pane->links, message, lparam);
     if (message == WM_ENABLE)
     {
@@ -1492,7 +1561,8 @@ enum note_pane_outcome note_pane_create(HWND _Nonnull parent, COLORREF backgroun
         return NOTE_PANE_NOT_CREATED;
     }
     if (note_pane_code_button_create(pane->handle, &pane->code_button) != NOTE_PANE_CREATED ||
-        note_pane_caret_create(pane->handle, &pane->caret) != NOTE_PANE_CREATED)
+        note_pane_caret_create(pane->handle, &pane->caret) != NOTE_PANE_CREATED ||
+        note_pane_jump_create(pane->handle, &pane->jump) != NOTE_PANE_CREATED)
     {
         note_pane_destroy(pane);
         return NOTE_PANE_OUT_OF_MEMORY;
@@ -1579,6 +1649,8 @@ static bool prepare_links(struct note_pane *_Nonnull pane, enum pane_mode mode)
     enum note_pane_link_outcome outcome = note_pane_links_create(document, &pane->links);
     if (outcome == NOTE_PANE_LINK_READY && pane->code_button != nullptr)
         note_pane_code_button_attach(pane->code_button, pane->links, document);
+    if (outcome == NOTE_PANE_LINK_READY && pane->jump != nullptr)
+        note_pane_jump_attach(pane->jump, document);
     document->lpVtbl->Release(document);
     return outcome == NOTE_PANE_LINK_READY;
 }
@@ -1604,6 +1676,8 @@ static void discard_derived(struct note_pane *_Nonnull pane)
         note_pane_code_button_attach(pane->code_button, nullptr, nullptr);
     if (pane->caret != nullptr)
         note_pane_caret_reset(pane->caret);
+    if (pane->jump != nullptr)
+        note_pane_jump_attach(pane->jump, nullptr);
     note_pane_links_destroy(pane->links);
     pane->links = nullptr;
     note_pane_headings_destroy(pane->headings);
@@ -2686,6 +2760,8 @@ void note_pane_caret_shown(struct note_pane *_Nonnull pane, struct caret_effects
 {
     if (pane->caret != nullptr)
         note_pane_caret_effects(pane->caret, effects);
+    if (pane->jump != nullptr)
+        note_pane_jump_palette(pane->jump, theme);
 }
 
 void note_pane_code_copied(struct note_pane *_Nonnull pane, size_t slot,
@@ -2794,6 +2870,8 @@ void note_pane_destroy(struct note_pane *_Nullable pane)
     pane->code_button = nullptr;
     note_pane_caret_destroy(pane->caret);
     pane->caret = nullptr;
+    note_pane_jump_destroy(pane->jump);
+    pane->jump = nullptr;
     if (pane->scroll_timer != nullptr)
     {
         SetWindowLongPtrW(pane->scroll_timer, GWLP_USERDATA, 0);

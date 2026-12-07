@@ -22,6 +22,7 @@
 #include "icon_paint.h"
 #include "image_bitmap.h"
 #include "image_port.h"
+#include "jump_label.h"
 #include "menu_request.h"
 #include "name_list.h"
 #include "note_file_times.h"
@@ -2160,6 +2161,53 @@ static void view_motion_line_numbers(struct folio_window *_Nonnull window, HWND 
     motion_type(window, body, "gg");
 }
 
+/* #1411 / ADR 0128: s shows labels on the visible lines; a label goes to its line, then a label
+ * goes to a word of it. The count mirrors the pane: lines whose top is inside the body. */
+static size_t jump_visible_lines(HWND body)
+{
+    RECT client = {0};
+    GetClientRect(body, &client);
+    LRESULT lines = SendMessageW(body, EM_GETLINECOUNT, 0, 0);
+    size_t count = 0;
+    for (LRESULT line = SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0); line < lines; ++line)
+    {
+        POINTL point = {0};
+        SendMessageW(body, EM_POSFROMCHAR, (WPARAM)&point,
+                     SendMessageW(body, EM_LINEINDEX, (WPARAM)line, 0));
+        if (point.y >= client.bottom)
+            break;
+        count += point.y >= 0 ? 1 : 0; /* the fixture has no line lower than a label */
+    }
+    return count;
+}
+
+static void view_jump_labels(struct folio_window *_Nonnull window, HWND body)
+{
+    motion_type(window, body, "gg");
+    size_t count = jump_visible_lines(body);
+    require(count > 3, "several lines are visible");
+    char label[jump_label_longest + 1] = {0};
+    jump_label_text(count, 2, label);
+    motion_type(window, body, "s");
+    motion_type(window, body, label);
+    /* The line has words: the first word's label is the line's start. A line without a second
+     * stage has already arrived, and `a` then means nothing. */
+    motion_type(window, body, "a");
+    require(motion_caret(body) == (LONG)SendMessageW(body, EM_LINEINDEX, 2, 0),
+            "a line label, then the first word label, arrives at the start of the third line");
+    motion_type(window, body, "s");
+    motion_type(window, body, "1");
+    require(motion_line(body) == 2, "a key that is no label cancels and leaves the caret");
+    motion_type(window, body, "j");
+    require(motion_line(body) == 3, "after cancelling, the keys mean what they meant");
+    motion_type(window, body, "s");
+    SendMessageW(body, WM_KEYDOWN, VK_ESCAPE, 0);
+    pump(window);
+    motion_type(window, body, "k");
+    require(motion_line(body) == 2, "Esc stops the labels, and k is a motion again");
+    motion_type(window, body, "gg");
+}
+
 static void view_motion_keys(struct folio_window *_Nonnull window)
 {
     HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
@@ -2198,6 +2246,7 @@ static void view_motion_keys(struct folio_window *_Nonnull window)
             "zt scrolls the caret line to the top without moving the caret");
     motion_type(window, body, "gg");
     view_motion_line_numbers(window, body);
+    view_jump_labels(window, body);
     /* A number typed before the keyboard leaves the body is forgotten. */
     motion_type(window, body, "7");
     SendMessageW(body, WM_KILLFOCUS, 0, 0);

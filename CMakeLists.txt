@@ -80,6 +80,7 @@ nenefolio_target(nenefolio_core core STATIC
     src/core/folio_command.c src/core/folio_menu_action.c src/core/folio_shortcut.c src/core/line_place.c
   src/core/caret_glide.c
   src/core/caret_sparks.c
+  src/core/jump_label.c
   src/core/view_motion.c src/core/key_guide.c src/core/note_name.c src/core/rename_plan.c src/core/rename_journal.c
     src/core/note_search.c src/core/note_corpus.c src/core/index_filter.c src/core/index_filter_build.c
     src/core/storage_path.c src/core/startup_settings.c
@@ -145,7 +146,7 @@ nenefolio_system_link(nenefolio_adapters gdi32)
 
 nenefolio_target(nenefolio_window ui_win32 STATIC
     src/ui/win32/storage_prompt.c src/ui/win32/folder_picker.c src/ui/win32/file_picker.c src/ui/win32/dropped_files.c
-    src/ui/win32/note_pane_links.c src/ui/win32/note_pane_headings.c src/ui/win32/note_pane_code_button.c src/ui/win32/note_pane_caret.c src/ui/win32/note_pane_images.c src/ui/win32/note_minimap.c src/ui/win32/note_outline.c src/ui/win32/note_pane_sample.c
+    src/ui/win32/note_pane_links.c src/ui/win32/note_pane_headings.c src/ui/win32/note_pane_code_button.c src/ui/win32/note_pane_caret.c src/ui/win32/note_pane_jump.c src/ui/win32/note_pane_images.c src/ui/win32/note_minimap.c src/ui/win32/note_outline.c src/ui/win32/note_pane_sample.c
     src/ui/win32/note_pane_geometry.c
     src/ui/win32/accessible_item.c src/ui/win32/accessibility_host.c src/ui/win32/accessibility_node.c
     src/ui/win32/accessibility_native.c
