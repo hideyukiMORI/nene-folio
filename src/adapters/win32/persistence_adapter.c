@@ -584,6 +584,25 @@ static enum persistence_outcome read_history(struct persistence_adapter *_Nonnul
     return read_text(path, out);
 }
 
+/* 履歴の 1 版のファイルの時刻（#1419）。read_history と同じパス組みで、本文は読まない。 */
+static enum persistence_outcome read_history_times(struct persistence_adapter *_Nonnull adapter,
+                                                   const struct history_version *_Nonnull which,
+                                                   struct note_file_times *_Nullable *_Nonnull out)
+{
+    if (which->version < 1 || which->version > note_history_depth)
+    {
+        return PERSISTENCE_MALFORMED;
+    }
+    wchar_t directory[path_capacity];
+    wchar_t path[path_capacity];
+    if (!history_directory(adapter, which, false, directory) ||
+        !compose_version(directory, wide_length(directory), which->version, path))
+    {
+        return PERSISTENCE_UNREADABLE;
+    }
+    return file_times_read(path, out);
+}
+
 static enum note_store_validation
 check_store_source(const struct note_store_request *_Nonnull request,
                    const struct file_bytes *_Nonnull bytes)
@@ -1831,6 +1850,7 @@ struct persistence_port persistence_adapter_port(struct persistence_adapter *_No
         .read_note_times = read_note_times,
         .store_note = store_note,
         .read_history = read_history,
+        .read_history_times = read_history_times,
         .create_note = create_note,
         .create_category = create_category,
         .remove_category = remove_category,

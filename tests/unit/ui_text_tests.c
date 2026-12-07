@@ -664,6 +664,10 @@ static const char *_Nonnull const expected[] = {
     [UI_TEXT_HISTORY_GUIDANCE] = "1 が最新 / ↑↓ 選択 / Enter 戻す / Esc 閉じる",
     [UI_TEXT_HISTORY_ROW] = "{n}  {name}",
     [UI_TEXT_HISTORY_ROW_UNREADABLE] = "{n}  （読めません）",
+    [UI_TEXT_HISTORY_ROW_SAVED] = "{n}  {from}  {name}",
+    [UI_TEXT_HISTORY_ROW_BEFORE] = "{n}  {from} より前  {name}",
+    [UI_TEXT_HISTORY_ROW_UNREADABLE_SAVED] = "{n}  {from}  （読めません）",
+    [UI_TEXT_HISTORY_ROW_UNREADABLE_BEFORE] = "{n}  {from} より前  （読めません）",
     [UI_TEXT_APP_LOGO] = "NENE FOLIO",
     [UI_TEXT_TITLE_CATEGORIES] = "カテゴリ",
     [UI_TEXT_INDEX_COUNTS] = "カテゴリ {k} ・ ノート {n}",
@@ -1251,7 +1255,12 @@ static void verify_trash_notice(void)
  * 数字と空白を等幅で描くので、訳が形を変えたら、ここで気づく（#1262）。 */
 static void verify_history_row_shape(void)
 {
-    const enum ui_text rows[] = {UI_TEXT_HISTORY_ROW, UI_TEXT_HISTORY_ROW_UNREADABLE};
+    const enum ui_text rows[] = {UI_TEXT_HISTORY_ROW,
+                                 UI_TEXT_HISTORY_ROW_UNREADABLE,
+                                 UI_TEXT_HISTORY_ROW_SAVED,
+                                 UI_TEXT_HISTORY_ROW_BEFORE,
+                                 UI_TEXT_HISTORY_ROW_UNREADABLE_SAVED,
+                                 UI_TEXT_HISTORY_ROW_UNREADABLE_BEFORE};
     for (size_t row = 0; row < sizeof rows / sizeof rows[0]; ++row)
     {
         for (size_t column = 0; column < folio_language_count; ++column)

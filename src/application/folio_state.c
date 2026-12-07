@@ -200,6 +200,8 @@ struct folio_state
     /* 開いている履歴の一覧（ADR 0038 の決定 7）。版番号の昇順に history_count 行。
      * 本文が null の行は読めない版。閉じる・別の文書へ移る・保存するときに捨てる（決定 10） */
     struct note_text *_Nullable history[note_history_depth];
+    /* 各行の版のファイルの時刻（#1419）。読めなかった行は nullptr */
+    struct note_file_times *_Nullable history_times[note_history_depth];
     size_t history_versions[note_history_depth];
     size_t history_count;
 };
@@ -5571,6 +5573,8 @@ void folio_state_close_history(struct folio_state *_Nonnull state)
     {
         note_text_destroy(state->history[index]);
         state->history[index] = nullptr;
+        note_file_times_destroy(state->history_times[index]);
+        state->history_times[index] = nullptr;
     }
     state->history_count = 0;
 }
@@ -5602,10 +5606,48 @@ static bool read_version(struct folio_state *_Nonnull state,
         note_text_destroy(body);
         body = nullptr;
     }
+    /* 時刻は取れなくても行は出す。確保の失敗だけは、一覧ごとやめる。 */
+    struct note_file_times *_Nullable times = nullptr;
+    enum persistence_outcome timed =
+        state->port.read_history_times(state->port.adapter, which, &times);
+    if (timed != PERSISTENCE_LOADED)
+    {
+        note_file_times_destroy(times);
+        times = nullptr;
+    }
+    if (timed == PERSISTENCE_OUT_OF_MEMORY)
+    {
+        note_text_destroy(body);
+        return false;
+    }
     state->history[state->history_count] = body;
+    state->history_times[state->history_count] = times;
     state->history_versions[state->history_count] = which->version;
     state->history_count += 1;
     return true;
+}
+
+/* index 行の版が「いつ」のものか（#1419 / ADR 0130）。履歴のファイルの時刻は、その版が次の保存で
+ * 置き換えられた時刻なので、保存された時刻は 1 つ古い版（番号が 1 つ大きい行）の時刻で分かる。
+ * 1 つ古い版が無い・時刻が読めないときは、自分の時刻「より前」までしか分からない。 */
+static void history_moment(const struct folio_state *_Nonnull state, size_t index,
+                           struct history_row_view *_Nonnull out)
+{
+    out->when = HISTORY_WHEN_UNKNOWN;
+    out->moment = "";
+    size_t older = index + 1;
+    if (older < state->history_count && state->history_times[older] != nullptr &&
+        state->history_versions[older] == state->history_versions[index] + 1)
+    {
+        out->when = HISTORY_WHEN_SAVED;
+        out->moment = note_file_times_updated(state->history_times[older]);
+        return;
+    }
+    if (state->history_times[index] != nullptr)
+    {
+        out->when = HISTORY_WHEN_BEFORE;
+        out->moment = note_file_times_updated(state->history_times[index]);
+    }
 }
 
 enum folio_state_outcome folio_state_open_history(struct folio_state *_Nonnull state)
@@ -5659,6 +5701,7 @@ bool folio_state_history_row(const struct folio_state *_Nonnull state, size_t in
     }
     const struct note_text *_Nullable body = state->history[index];
     out->version = state->history_versions[index];
+    history_moment(state, index, out);
     out->readable = body != nullptr;
     out->first_line = "";
     out->first_line_length = 0;

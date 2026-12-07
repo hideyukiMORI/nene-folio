@@ -174,7 +174,9 @@ struct persistence_adapter
      * history_outcomes が LOADED 以外の版は本文を見ずにその結果を返す */
     const char *_Nullable history[8];
     enum persistence_outcome history_outcomes[8];
-    size_t history_reads;                   /* read_history が呼ばれた回数 */
+    size_t history_reads; /* read_history が呼ばれた回数 */
+    /* 版の番号で引く、履歴のファイルの時刻（#1419）。nullptr の版は時刻を読めない */
+    const char *_Nullable history_moments[8];
     const char *_Nullable history_category; /* 最後に版を求められたカテゴリ名 */
     const char *_Nullable history_note;     /* 最後に版を求められたノート名 */
 };
@@ -1106,6 +1108,20 @@ fake_read_note_times(struct persistence_adapter *_Nonnull adapter, const char *_
                : PERSISTENCE_OUT_OF_MEMORY;
 }
 
+/* #1419: 履歴の版のファイルの時刻。history_moments に置いた版だけ読める。 */
+static enum persistence_outcome
+fake_read_history_times(struct persistence_adapter *_Nonnull adapter,
+                        const struct history_version *_Nonnull which,
+                        struct note_file_times *_Nullable *_Nonnull out)
+{
+    const char *_Nullable moment = adapter->history_moments[which->version];
+    if (moment == nullptr)
+        return PERSISTENCE_UNREADABLE;
+    return note_file_times_create(moment, moment, out) == NOTE_FILE_TIMES_ACCEPTED
+               ? PERSISTENCE_LOADED
+               : PERSISTENCE_OUT_OF_MEMORY;
+}
+
 /* The request files waiting in the fake folder, oldest first. With request_endless, a file
  * that is no request is always there. */
 static enum request_outcome fake_take_open_request(struct persistence_adapter *_Nonnull adapter,
@@ -1137,6 +1153,7 @@ static struct persistence_port port_for(struct persistence_adapter *_Nonnull ada
         .read_note_times = fake_read_note_times,
         .store_note = fake_store_note,
         .read_history = fake_read_history,
+        .read_history_times = fake_read_history_times,
         .create_note = fake_create_note,
         .create_category = fake_create_category,
         .remove_category = fake_remove_category,
@@ -4224,6 +4241,8 @@ void test_adapter_history(struct persistence_adapter *_Nonnull adapter, size_t v
                           const char *_Nullable body)
 {
     adapter->history[version] = body;
+    /* 確保の失敗を数える試験が、時刻の確保も通るようにする（#1419）。 */
+    adapter->history_moments[version] = body == nullptr ? nullptr : "2026-01-02 03:04";
 }
 
 struct persistence_port test_adapter_port(struct persistence_adapter *_Nonnull adapter)
@@ -6509,6 +6528,56 @@ static void expect_history_row(const struct folio_state *_Nonnull state, size_t 
     require(folio_state_history_body(state, index) != nullptr, "a readable row has a body");
 }
 
+static void expect_history_moment(const struct folio_state *_Nonnull state, size_t index,
+                                  enum history_when when, const char *_Nonnull moment)
+{
+    struct history_row_view row = {};
+    require(folio_state_history_row(state, index, &row) && row.when == when &&
+                strcmp(row.moment, moment) == 0,
+            "the row tells when its version is from");
+}
+
+/* #1419: 履歴のファイルの時刻は「置き換えられた時刻」。保存された時刻は 1 つ古い版の時刻で、
+ * 1 つ古い版が無い・読めないときは「自分の時刻より前」、自分の時刻も無ければ不明。 */
+static void verify_history_moments(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    const char *const moments[] = {
+        nullptr, "2026-12-07 15:00", "2026-12-07 12:00", "2026-12-06 09:30",
+        nullptr, "2026-12-01 08:00"};
+    for (size_t version = 1; version <= 5; ++version)
+    {
+        adapter.history[version] = "body";
+        adapter.history_moments[version] = moments[version];
+    }
+    adapter.history_outcomes[2] = PERSISTENCE_UNREADABLE;
+    struct folio_state *state = history_state(&adapter);
+    require(folio_state_open_history(state) == FOLIO_STATE_READY &&
+                folio_state_history_count(state) == 5,
+            "five versions with their file times");
+    expect_history_moment(state, 0, HISTORY_WHEN_SAVED, "2026-12-07 12:00");
+    expect_history_moment(state, 1, HISTORY_WHEN_SAVED, "2026-12-06 09:30");
+    struct history_row_view unreadable = {};
+    require(folio_state_history_row(state, 1, &unreadable) && !unreadable.readable,
+            "an unreadable version still tells when it is from");
+    expect_history_moment(state, 2, HISTORY_WHEN_BEFORE, "2026-12-06 09:30");
+    expect_history_moment(state, 3, HISTORY_WHEN_SAVED, "2026-12-01 08:00");
+    expect_history_moment(state, 4, HISTORY_WHEN_BEFORE, "2026-12-01 08:00");
+    folio_state_close_history(state);
+    /* 版 2 が無い（歯抜け）と、版 1 の保存の時刻は版 3 からは引けない。 */
+    adapter.history[2] = nullptr;
+    adapter.history_outcomes[2] = PERSISTENCE_LOADED;
+    adapter.history_moments[5] = nullptr;
+    require(folio_state_open_history(state) == FOLIO_STATE_READY &&
+                folio_state_history_count(state) == 4,
+            "a gap leaves four versions");
+    expect_history_moment(state, 0, HISTORY_WHEN_BEFORE, "2026-12-07 15:00");
+    expect_history_moment(state, 1, HISTORY_WHEN_BEFORE, "2026-12-06 09:30");
+    expect_history_moment(state, 2, HISTORY_WHEN_UNKNOWN, "");
+    expect_history_moment(state, 3, HISTORY_WHEN_UNKNOWN, "");
+    folio_state_destroy(state);
+}
+
 /* 5 版すべて・問い合わせ・閲覧中の restore・close（ADR 0038 の検証 1）。 */
 static void verify_history_all(void)
 {
@@ -7608,6 +7677,12 @@ void run_save_state_tests(void)
     (void)run_save_preparation_allocation_tests();
 }
 
+static void verify_history_lists(void)
+{
+    verify_history_all();
+    verify_history_moments();
+}
+
 void run_state_tests(void)
 {
     run_layout_mode_state_tests();
@@ -7663,7 +7738,7 @@ void run_state_tests(void)
     verify_save_as_refusals();
     verify_save_as_view_stale();
     verify_save_as_edit_unsynced();
-    verify_history_all();
+    verify_history_lists();
     verify_history_gaps();
     run_editor_eligibility_state_tests();
     verify_later_units();

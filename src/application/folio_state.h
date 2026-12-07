@@ -829,7 +829,8 @@ folio_state_pane_edit_rtf(struct folio_state *_Nonnull state);
 /* 開いている一覧の行数。開いていなければ 0。 */
 [[nodiscard]] size_t folio_state_history_count(const struct folio_state *_Nonnull state);
 /* 一覧の index 行の表示値（決定 8）。範囲の外なら false で out は触らない。
- * 見出しは本文の最初の空でない論理行（note_text_first_line）で、時刻は持たない。 */
+ * 見出しは本文の最初の空でない論理行（note_text_first_line）。「いつ」は、履歴のファイルの時刻
+ * から引く（保存された時刻が分かればそれ、分からなければ「この時刻より前」・#1419）。 */
 [[nodiscard]] bool folio_state_history_row(const struct folio_state *_Nonnull state, size_t index,
                                            struct history_row_view *_Nonnull out);
 /* 一覧の index 行の本文。読めない版と範囲の外は nullptr。次の意図まで有効。 */

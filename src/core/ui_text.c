@@ -1359,6 +1359,18 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
     [UI_TEXT_HISTORY_ROW] = {"{n}  {name}", "{n}  {name}", "{n}  {name}"},
     [UI_TEXT_HISTORY_ROW_UNREADABLE] = {"{n}  （読めません）", "{n}  (cannot be read)",
                                         "{n}  （无法读取）"},
+    /* 時刻の付いた行（#1419）。{from} は「YYYY-MM-DD HH:mm」。SAVED はその版が保存された時刻、
+     * BEFORE は保存の時刻が分からない版（いちばん古い版）の「この時刻より前」。 */
+    [UI_TEXT_HISTORY_ROW_SAVED] = {"{n}  {from}  {name}", "{n}  {from}  {name}",
+                                   "{n}  {from}  {name}"},
+    [UI_TEXT_HISTORY_ROW_BEFORE] = {"{n}  {from} より前  {name}", "{n}  before {from}  {name}",
+                                    "{n}  {from} 之前  {name}"},
+    [UI_TEXT_HISTORY_ROW_UNREADABLE_SAVED] = {"{n}  {from}  （読めません）",
+                                              "{n}  {from}  (cannot be read)",
+                                              "{n}  {from}  （无法读取）"},
+    [UI_TEXT_HISTORY_ROW_UNREADABLE_BEFORE] = {"{n}  {from} より前  （読めません）",
+                                               "{n}  before {from}  (cannot be read)",
+                                               "{n}  {from} 之前  （无法读取）"},
     [UI_TEXT_APP_LOGO] = {"NENE FOLIO", "NENE FOLIO", "NENE FOLIO"},
     [UI_TEXT_TITLE_CATEGORIES] = {"カテゴリ", "Categories", "分类"},
     /* 見出しの行の説明と、読み上げの数の要素の名前（#1199・ADR0122）。絞り込み中も全体の数。 */
