@@ -272,6 +272,198 @@ static bool navigation_command(struct note_pane *_Nonnull pane, WPARAM command)
     return false;
 }
 
+/* #1409 / ADR 0126: 閲覧の本文の Vim 風の移動。どの鍵がどの移動かは core の view_motion が決め、
+ * ここは RichEdit の選択（キャレット）と送り位置を動かすだけ。本文・Undo・保存の状態は変えない。 */
+static LONG client_height(const struct note_pane *_Nonnull pane);
+
+/* 文字の位置の、欄の中での y（画素）。 */
+static LONG place_y(const struct note_pane *_Nonnull pane, LONG place)
+{
+    POINTL point = {0};
+    SendMessageW(pane->handle, EM_POSFROMCHAR, (WPARAM)&point, place);
+    return point.y;
+}
+
+/* 文字の位置のある表示行の高さ。次の行の頭との差で、最後の行は前の行との差。分からなければ 0。 */
+static LONG line_height_at(const struct note_pane *_Nonnull pane, LONG place)
+{
+    LRESULT line = SendMessageW(pane->handle, EM_EXLINEFROMCHAR, 0, place);
+    LRESULT count = SendMessageW(pane->handle, EM_GETLINECOUNT, 0, 0);
+    LRESULT other = line + 1 < count ? line + 1 : line - 1;
+    if (other < 0)
+        return 0;
+    LONG here = place_y(pane, (LONG)SendMessageW(pane->handle, EM_LINEINDEX, (WPARAM)line, 0));
+    LONG there = place_y(pane, (LONG)SendMessageW(pane->handle, EM_LINEINDEX, (WPARAM)other, 0));
+    return there > here ? there - here : here - there;
+}
+
+static LONG caret_place(const struct note_pane *_Nonnull pane)
+{
+    CHARRANGE selected = {0};
+    SendMessageW(pane->handle, EM_EXGETSEL, 0, (LPARAM)&selected);
+    return selected.cpMin;
+}
+
+/* 送り位置を dy 画素だけ下へ（負なら上へ）。端では RichEdit が止める。 */
+static void scroll_by(struct note_pane *_Nonnull pane, LONG dy)
+{
+    POINT position = {0};
+    SendMessageW(pane->handle, EM_GETSCROLLPOS, 0, (LPARAM)&position);
+    position.y += dy;
+    position.y = position.y < 0 ? 0 : position.y;
+    SendMessageW(pane->handle, EM_SETSCROLLPOS, 0, (LPARAM)&position);
+}
+
+/* キャレットの行を、欄の上（0）・中（1）・下（2）へ送る。キャレットは動かさない。 */
+static void caret_line_to(struct note_pane *_Nonnull pane, int where)
+{
+    LONG place = caret_place(pane);
+    LONG room = client_height(pane) - line_height_at(pane, place);
+    LONG target = room < 0 ? 0 : room * where / 2;
+    scroll_by(pane, place_y(pane, place) - target);
+}
+
+/* キャレットを、見えている上（0）・中（1）・下（2）の行の頭へ置く。下は、全体が見えている行。 */
+static void caret_to_screen(struct note_pane *_Nonnull pane, int where)
+{
+    LONG height = client_height(pane);
+    POINTL point = {.x = 0, .y = (height - 1) * where / 2};
+    LONG place = (LONG)SendMessageW(pane->handle, EM_CHARFROMPOS, 0, (LPARAM)&point);
+    LRESULT line = SendMessageW(pane->handle, EM_EXLINEFROMCHAR, 0, place);
+    LONG start = (LONG)SendMessageW(pane->handle, EM_LINEINDEX, (WPARAM)line, 0);
+    if (where == 2 && line > 0 && place_y(pane, start) + line_height_at(pane, start) > height)
+        start = (LONG)SendMessageW(pane->handle, EM_LINEINDEX, (WPARAM)(line - 1), 0);
+    SendMessageW(pane->handle, EM_SETSEL, (WPARAM)start, start);
+}
+
+/* 半画面ぶんの表示行だけキャレットを動かし、画面の上での高さが変わらないように送る。 */
+static HRESULT half_page(struct note_pane *_Nonnull pane, bool down, long count)
+{
+    LONG place = caret_place(pane);
+    LONG height = line_height_at(pane, place);
+    long lines = (height > 0 ? client_height(pane) / height / 2 : 1) * count;
+    lines = lines < 1 ? 1 : lines;
+    LONG before = place_y(pane, place);
+    ITextSelection *_Nonnull selection = pane->selection;
+    HRESULT moved = down ? selection->lpVtbl->MoveDown(selection, tomLine, lines, tomMove, nullptr)
+                         : selection->lpVtbl->MoveUp(selection, tomLine, lines, tomMove, nullptr);
+    scroll_by(pane, place_y(pane, caret_place(pane)) - before);
+    return moved;
+}
+
+/* RichEdit の単位の移動 1 つで済むものの、向きと単位。表に無い種類は 0（動かさない）。 */
+constexpr unsigned char way_left = 1;
+constexpr unsigned char way_right = 2;
+constexpr unsigned char way_up = 3;
+constexpr unsigned char way_down = 4;
+constexpr unsigned char way_home = 5;
+constexpr unsigned char way_end = 6;
+static const unsigned char motion_way[VIEW_MOTION_PARAGRAPH_NEXT + 1] = {
+    [VIEW_MOTION_LEFT] = way_left,
+    [VIEW_MOTION_RIGHT] = way_right,
+    [VIEW_MOTION_UP] = way_up,
+    [VIEW_MOTION_DOWN] = way_down,
+    [VIEW_MOTION_WORD_PREVIOUS] = way_left,
+    [VIEW_MOTION_WORD_NEXT] = way_right,
+    [VIEW_MOTION_LINE_START] = way_home,
+    [VIEW_MOTION_LINE_END] = way_end,
+    [VIEW_MOTION_DOCUMENT_START] = way_home,
+    [VIEW_MOTION_DOCUMENT_END] = way_end,
+    [VIEW_MOTION_PARAGRAPH_PREVIOUS] = way_up,
+    [VIEW_MOTION_PARAGRAPH_NEXT] = way_down,
+};
+static const long motion_unit[VIEW_MOTION_PARAGRAPH_NEXT + 1] = {
+    [VIEW_MOTION_LEFT] = tomCharacter,
+    [VIEW_MOTION_RIGHT] = tomCharacter,
+    [VIEW_MOTION_UP] = tomLine,
+    [VIEW_MOTION_DOWN] = tomLine,
+    [VIEW_MOTION_WORD_PREVIOUS] = tomWord,
+    [VIEW_MOTION_WORD_NEXT] = tomWord,
+    [VIEW_MOTION_LINE_START] = tomLine,
+    [VIEW_MOTION_LINE_END] = tomLine,
+    [VIEW_MOTION_DOCUMENT_START] = tomStory,
+    [VIEW_MOTION_DOCUMENT_END] = tomStory,
+    [VIEW_MOTION_PARAGRAPH_PREVIOUS] = tomParagraph,
+    [VIEW_MOTION_PARAGRAPH_NEXT] = tomParagraph,
+};
+
+static HRESULT unit_motion(struct note_pane *_Nonnull pane, enum view_motion_kind kind, long count)
+{
+    if (kind == VIEW_MOTION_HALF_PAGE_DOWN || kind == VIEW_MOTION_HALF_PAGE_UP)
+        return half_page(pane, kind == VIEW_MOTION_HALF_PAGE_DOWN, count);
+    ITextSelection *_Nonnull selection = pane->selection;
+    long unit = motion_unit[kind];
+    switch (motion_way[kind])
+    {
+    case way_left:
+        return selection->lpVtbl->MoveLeft(selection, unit, count, tomMove, nullptr);
+    case way_right:
+        return selection->lpVtbl->MoveRight(selection, unit, count, tomMove, nullptr);
+    case way_up:
+        return selection->lpVtbl->MoveUp(selection, unit, count, tomMove, nullptr);
+    case way_down:
+        return selection->lpVtbl->MoveDown(selection, unit, count, tomMove, nullptr);
+    case way_home:
+        return selection->lpVtbl->HomeKey(selection, unit, tomMove, nullptr);
+    case way_end:
+        return selection->lpVtbl->EndKey(selection, unit, tomMove, nullptr);
+    default:
+        /* 表に無い種類（数や 1 打目の途中など）は、動かさない。 */
+        return S_FALSE;
+    }
+}
+
+/* 画面の上の場所で決まるもの。扱ったら true。 */
+static bool screen_motion(struct note_pane *_Nonnull pane, enum view_motion_kind kind)
+{
+    switch (kind)
+    {
+    case VIEW_MOTION_SCREEN_TOP:
+    case VIEW_MOTION_SCREEN_MIDDLE:
+    case VIEW_MOTION_SCREEN_BOTTOM:
+        caret_to_screen(pane, kind - VIEW_MOTION_SCREEN_TOP);
+        return true;
+    case VIEW_MOTION_CARET_TO_TOP:
+    case VIEW_MOTION_CARET_TO_MIDDLE:
+    case VIEW_MOTION_CARET_TO_BOTTOM:
+        caret_line_to(pane, kind - VIEW_MOTION_CARET_TO_TOP);
+        return true;
+    case VIEW_MOTION_NONE:
+    case VIEW_MOTION_CONSUMED:
+    case VIEW_MOTION_LEFT:
+    case VIEW_MOTION_DOWN:
+    case VIEW_MOTION_UP:
+    case VIEW_MOTION_RIGHT:
+    case VIEW_MOTION_WORD_NEXT:
+    case VIEW_MOTION_WORD_PREVIOUS:
+    case VIEW_MOTION_LINE_START:
+    case VIEW_MOTION_LINE_END:
+    case VIEW_MOTION_DOCUMENT_START:
+    case VIEW_MOTION_DOCUMENT_END:
+    case VIEW_MOTION_HALF_PAGE_DOWN:
+    case VIEW_MOTION_HALF_PAGE_UP:
+    case VIEW_MOTION_PARAGRAPH_PREVIOUS:
+    case VIEW_MOTION_PARAGRAPH_NEXT:
+        return false;
+    }
+    return false;
+}
+
+void note_pane_view_motion(struct note_pane *_Nonnull pane, enum view_motion_kind kind,
+                           unsigned count)
+{
+    if (pane->selection == nullptr || pane->composing ||
+        pane->readiness != NOTE_PANE_READINESS_READY ||
+        (GetWindowLongPtrW(pane->handle, GWL_STYLE) & ES_READONLY) == 0)
+        return;
+    cancel_scroll(pane);
+    if (screen_motion(pane, kind))
+        return;
+    /* 端で動けないのは失敗ではない（S_FALSE）。本当の失敗だけ音で知らせる。 */
+    if (FAILED(unit_motion(pane, kind, (long)count)))
+        MessageBeep(MB_ICONWARNING);
+}
+
 /* nativeの投影はここだけで変更し、成功した値だけを所有する。投入中にも同じ経路を使う。 */
 static bool apply_zoom(struct note_pane *_Nonnull pane, int percent)
 {

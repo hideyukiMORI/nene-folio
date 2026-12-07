@@ -102,6 +102,7 @@
 #include "ui_text_request.h"
 #include "utf16_text.h"
 #include "utf8_text.h"
+#include "view_motion.h"
 #include "window_restore.h"
 
 #include <commctrl.h>
@@ -338,6 +339,7 @@ struct folio_window
     size_t search_total;
     size_t search_ordinal;
     bool pending_g; /* 直前の文字の鍵が g だった（gg の 2 打・ADR 0013 の決定 2） */
+    struct view_motion_keys view_keys; /* 閲覧の本文の、打ちかけの移動の鍵（#1409 / ADR 0126） */
     /* 等幅書体の数字 1 文字の幅。書体を作り直すときだけ測る（ADR 0026 の補正 7） */
     int digit_width;
     /* GDI+ の寿命の印（ADR 0033 の決定 4）。0 なら起動していない。窓を作る前に起動し、
@@ -13892,7 +13894,17 @@ static bool view_character(struct folio_window *_Nonnull self, WPARAM character)
 {
     if (folio_state_pane_mode(self->state) != PANE_MODE_VIEW)
     {
+        view_motion_reset(&self->view_keys);
         return false;
+    }
+    /* #1409 / ADR 0126: 移動の鍵が先。数だけ打って移動でない鍵が来たら、数は捨てて下へ渡す。 */
+    unsigned count = 1;
+    enum view_motion_kind motion = view_motion_feed(&self->view_keys, (unsigned)character, &count);
+    if (motion != VIEW_MOTION_NONE)
+    {
+        if (motion != VIEW_MOTION_CONSUMED)
+            note_pane_view_motion(self->pane, motion, count);
+        return true;
     }
     if (character == ':')
     {
@@ -14033,9 +14045,14 @@ static LRESULT pane_key(struct folio_window *_Nonnull self, WPARAM key)
     }
     if (key == VK_ESCAPE)
     {
+        view_motion_reset(&self->view_keys);
         leave_pane(self);
         return 1;
     }
+    /* 文字にならないキー（矢印・PgUp など）が挟まれば、打ちかけの数や 1 打目は忘れる。 */
+    if (key != VK_SHIFT && key != VK_CONTROL && key != VK_MENU &&
+        MapVirtualKeyW((UINT)key, MAPVK_VK_TO_CHAR) == 0)
+        view_motion_reset(&self->view_keys);
     return 0;
 }
 

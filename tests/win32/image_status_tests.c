@@ -2098,6 +2098,89 @@ static void switch_starts_at_top(struct folio_window *_Nonnull window,
             "the other note opens at its beginning");
 }
 
+/* #1409 / ADR 0126: the reading view moves its caret and its scroll by the Vim keys. The keys go
+ * to the body as characters, the way the keyboard sends them. */
+static void motion_type(struct folio_window *_Nonnull window, HWND body, const char *_Nonnull keys)
+{
+    for (size_t index = 0; keys[index] != '\0'; ++index)
+        SendMessageW(body, WM_CHAR, (WPARAM)(unsigned char)keys[index], 0);
+    pump(window);
+}
+
+static LONG motion_caret(HWND body)
+{
+    CHARRANGE selected = {0};
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&selected);
+    require(selected.cpMin == selected.cpMax, "a motion leaves a caret, not a selection");
+    return selected.cpMin;
+}
+
+static LRESULT motion_line(HWND body)
+{
+    return SendMessageW(body, EM_EXLINEFROMCHAR, 0, motion_caret(body));
+}
+
+static void view_motion_lines(struct folio_window *_Nonnull window, HWND body)
+{
+    motion_type(window, body, "l");
+    require(motion_caret(body) == 1, "l moves one character right");
+    motion_type(window, body, "h");
+    require(motion_caret(body) == 0, "h moves back");
+    motion_type(window, body, "j");
+    require(motion_line(body) == 1, "j moves one display line down");
+    motion_type(window, body, "3j");
+    require(motion_line(body) == 4, "a number repeats the motion");
+    motion_type(window, body, "k");
+    require(motion_line(body) == 3, "k moves one display line up");
+    motion_type(window, body, "$");
+    LONG start = (LONG)SendMessageW(body, EM_LINEINDEX, 3, 0);
+    require(motion_caret(body) > start && motion_line(body) == 3, "$ goes to the end of the line");
+    motion_type(window, body, "0");
+    require(motion_caret(body) == start, "0 goes to the start of the line");
+    motion_type(window, body, "w");
+    require(motion_caret(body) > start, "w goes forward by a word");
+    motion_type(window, body, "b");
+    require(motion_caret(body) == start, "b goes back by a word");
+}
+
+static void view_motion_keys(struct folio_window *_Nonnull window)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    wchar_t before[64] = {0};
+    GetWindowTextW(body, before, 64);
+    LRESULT modified = SendMessageW(body, EM_GETMODIFY, 0, 0);
+    SendMessageW(body, EM_SETSEL, 0, 0);
+    view_motion_lines(window, body);
+    motion_type(window, body, "G");
+    LRESULT last = SendMessageW(body, EM_GETLINECOUNT, 0, 0) - 1;
+    require(motion_line(body) == last && SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0) > 0,
+            "G goes to the end and scrolls there");
+    motion_type(window, body, "gg");
+    require(motion_caret(body) == 0 && SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0) == 0,
+            "gg goes back to the top");
+    motion_type(window, body, "d");
+    LRESULT half = motion_line(body);
+    require(half > 1 && SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0) > 0,
+            "d moves half a screen down and scrolls with the caret");
+    motion_type(window, body, "L");
+    require(motion_line(body) > half, "L goes to the lowest visible line");
+    motion_type(window, body, "H");
+    require(motion_line(body) == SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0),
+            "H goes to the first visible line");
+    motion_type(window, body, "zz");
+    require(SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0) < motion_line(body),
+            "zz scrolls the caret line away from the top edge");
+    motion_type(window, body, "u");
+    motion_type(window, body, "gg");
+    wchar_t after[64] = {0};
+    GetWindowTextW(body, after, 64);
+    POINT scroll = {0};
+    SendMessageW(body, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
+    require(wcscmp(before, after) == 0 && SendMessageW(body, EM_GETMODIFY, 0, 0) == modified &&
+                motion_caret(body) == 0 && scroll.y == 0,
+            "the keys type nothing into the reading view, and gg restores the start");
+}
+
 static void run_note_switch_case(struct native_fixture *_Nonnull fixture)
 {
     require(strcmp(folio_state_note_name(fixture->state, (struct note_ref){0, 0}), "one") == 0 &&
@@ -2122,6 +2205,7 @@ static void run_note_switch_case(struct native_fixture *_Nonnull fixture)
     switch_and_return(window, fixture, &snapshot);
     require(controlled.requests == 0, "plain note switching does not request image work");
     switch_starts_at_top(window, fixture);
+    view_motion_keys(window);
     tail_room_below(window, fixture);
     folio_window_destroy(window);
     for (size_t version = 0; version <= note_history_depth; ++version)
