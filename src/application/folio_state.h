@@ -558,6 +558,10 @@ folio_state_locate_open_request(struct folio_state *_Nonnull state,
 folio_state_open_place(const struct folio_state *_Nonnull state,
                        const struct open_request *_Nonnull request,
                        struct note_byte_span *_Nonnull out);
+/* #1410 / ADR 0127: 開いているノートの原文の line 行目（1 から。越えていれば最後の行）の範囲。
+ * 開いているノートが無ければ false。 */
+[[nodiscard]] bool folio_state_line_span(const struct folio_state *_Nonnull state, size_t line,
+                                         struct note_byte_span *_Nonnull out);
 /* 原文の範囲が、いまの閲覧表示のどの段落か（first から last の手前まで。ADR0116 の対応表を逆に
  * 引く）。view_total は閲覧欄がいま持っている段落の記号の数で、対応表と合わなければ引かない。
  * 引けなければ SOURCE_UNMAPPED で out は変えない。 */

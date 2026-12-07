@@ -88,6 +88,10 @@ static bool count_digit(struct view_motion_keys *_Nonnull keys, unsigned charact
 static enum view_motion_kind decided(struct view_motion_keys *_Nonnull keys,
                                      enum view_motion_kind kind, unsigned *_Nonnull count)
 {
+    /* 数を付けた G・gg は、先頭・末尾ではなく、その行番号へ（#1410 / ADR 0127）。 */
+    if (keys->count != 0 &&
+        (kind == VIEW_MOTION_DOCUMENT_START || kind == VIEW_MOTION_DOCUMENT_END))
+        kind = VIEW_MOTION_LINE_NUMBER;
     *count = keys->count == 0 ? 1 : keys->count;
     view_motion_reset(keys);
     return kind;

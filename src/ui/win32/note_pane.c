@@ -451,6 +451,7 @@ static bool screen_motion(struct note_pane *_Nonnull pane, enum view_motion_kind
     case VIEW_MOTION_LINE_END:
     case VIEW_MOTION_DOCUMENT_START:
     case VIEW_MOTION_DOCUMENT_END:
+    case VIEW_MOTION_LINE_NUMBER: /* 主窓が、原文の行から段落を引いて置く */
     case VIEW_MOTION_PARAGRAPH_PREVIOUS:
     case VIEW_MOTION_PARAGRAPH_NEXT:
         return false;
@@ -1020,6 +1021,34 @@ static size_t paragraph_start(const wchar_t *_Nonnull text, size_t length, size_
         index += 1;
     }
     return marks == ordinal ? index : length + 1;
+}
+
+/* #1410 / ADR 0127: キャレットを ordinal 番目（0 から）の段落の頭へ置き、見える所へ送る。
+ * 段落が足りなければ最後の段落。 */
+bool note_pane_caret_paragraph(struct note_pane *_Nonnull pane, size_t ordinal)
+{
+    if (pane->readiness != NOTE_PANE_READINESS_READY)
+        return false;
+    size_t read = 0;
+    wchar_t *_Nullable text = raw_text(pane, &read);
+    if (text == nullptr)
+        return false;
+    size_t start = 0;
+    size_t marks = 0;
+    for (size_t index = 0; index + 1 < read && marks < ordinal; ++index)
+    {
+        if (paragraph_mark(text[index]))
+        {
+            marks += 1;
+            start = index + 1;
+        }
+    }
+    free(text);
+    cancel_scroll(pane);
+    CHARRANGE caret = {(LONG)start, (LONG)start};
+    SendMessageW(pane->handle, EM_EXSETSEL, 0, (LPARAM)&caret);
+    SendMessageW(pane->handle, EM_SCROLLCARET, 0, 0);
+    return true;
 }
 
 bool note_pane_select_paragraphs(struct note_pane *_Nonnull pane,

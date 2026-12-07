@@ -1,4 +1,5 @@
 #include "folio_state.h"
+#include "line_place.h"
 #include "open_place.h"
 #include "open_request.h"
 
@@ -6343,6 +6344,15 @@ enum open_place_kind folio_state_open_place(const struct folio_state *_Nonnull s
         return OPEN_PLACE_NONE;
     return open_place_find(note_text_bytes(state->body), note_text_length(state->body), request,
                            out);
+}
+
+bool folio_state_line_span(const struct folio_state *_Nonnull state, size_t line,
+                           struct note_byte_span *_Nonnull out)
+{
+    if (state->document == FOLIO_DOCUMENT_NONE || state->body == nullptr)
+        return false;
+    (void)line_place_span(note_text_bytes(state->body), note_text_length(state->body), line, out);
+    return true;
 }
 
 enum folio_state_outcome folio_state_open_paragraphs(const struct folio_state *_Nonnull state,

@@ -80,6 +80,9 @@ constexpr int note_pane_control_id = 3;
  * 専用）で、準備ができていて、変換の途中でないときだけ。それ以外は何もしない。 */
 /* 閲覧の、打ちかけの移動の鍵。本文の窓が持ち、鍵が離れる・押される・中身が入れ替わるときに自分で
  * 忘れる。 */
+/* #1410 / ADR 0127: キャレットを ordinal 番目（0 から）の段落の頭へ置いて、見える所へ送る。段落が
+ * 足りなければ最後の段落。準備ができていない・本文を読めないときは false。 */
+[[nodiscard]] bool note_pane_caret_paragraph(struct note_pane *_Nonnull pane, size_t ordinal);
 [[nodiscard]] struct view_motion_keys *_Nonnull note_pane_view_keys(
     struct note_pane *_Nonnull pane);
 void note_pane_view_motion(struct note_pane *_Nonnull pane, enum view_motion_kind kind,
