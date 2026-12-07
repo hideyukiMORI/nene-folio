@@ -673,8 +673,18 @@ static bool run_selected_tests(const char *_Nonnull argument)
             run_status_target_tests(argument) || run_save_target_tests(argument));
 }
 
+/* 中核の小さな部品と、それを使う状態の小さな試験。 */
+static void run_part_tests(void)
+{
+    run_caret_tests();
+    run_line_diff_tests();
+    run_history_compare_tests();
+    run_line_index_tests();
+}
+
 static void run_full_suite(void)
 {
+    run_part_tests();
     run_tag_tests();
     run_tag_management_tests();
     run_discovery_tests();
@@ -716,7 +726,6 @@ static void run_full_suite(void)
     run_settings_tests();
     run_theme_tests();
     run_motion_state_tests();
-    run_line_index_tests();
     run_replace_tests();
     run_state_tests();
     run_favorite_state_tests();

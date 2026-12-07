@@ -475,3 +475,69 @@ theme_contrast_primary_hover(const struct theme_palette *_Nonnull palette)
     }
     return normal_primary_hover(palette);
 }
+
+static struct rgb_color diff_mix(struct rgb_color base, struct rgb_color toward, unsigned percent)
+{
+    return (struct rgb_color){
+        .red = (unsigned char)((base.red * (100U - percent) + toward.red * percent) / 100U),
+        .green = (unsigned char)((base.green * (100U - percent) + toward.green * percent) / 100U),
+        .blue = (unsigned char)((base.blue * (100U - percent) + toward.blue * percent) / 100U)};
+}
+
+/* 面に色を混ぜた地。明るい色を 20% → 14% → 8%、それでも本文の字が 4.5:1 を保てなければ暗い色を
+ * 40% → 28% で試し、はじめに保てたものを使う（字と面の差が小さい暗いテーマは、明るい色を混ぜると
+ * 面が明るくなって字が読みにくくなる）。 */
+static struct rgb_color diff_fill(const struct theme_palette *_Nonnull palette,
+                                  struct rgb_color bright, struct rgb_color deep)
+{
+    const unsigned strengths[] = {20, 14, 8, 40, 28};
+    constexpr size_t bright_steps = 3;
+    for (size_t index = 0; index < sizeof strengths / sizeof strengths[0]; ++index)
+    {
+        struct rgb_color fill = diff_mix(palette->dialog_surface,
+                                         index < bright_steps ? bright : deep, strengths[index]);
+        if (theme_contrast_ratio(palette->current_text, fill) >= 4.5)
+            return fill;
+    }
+    return palette->dialog_surface;
+}
+
+static struct rgb_color diff_mark(struct rgb_color fill, struct rgb_color light,
+                                  struct rgb_color dark)
+{
+    return theme_contrast_ratio(light, fill) >= theme_contrast_ratio(dark, fill) ? light : dark;
+}
+
+static struct theme_diff normal_diff(const struct theme_palette *_Nonnull palette)
+{
+    struct rgb_color added =
+        diff_fill(palette, (struct rgb_color){72, 170, 96}, (struct rgb_color){12, 72, 34});
+    struct rgb_color removed =
+        diff_fill(palette, (struct rgb_color){220, 80, 70}, (struct rgb_color){104, 24, 24});
+    return (struct theme_diff){.added_fill = added,
+                               .added_mark = diff_mark(added, (struct rgb_color){127, 212, 138},
+                                                       (struct rgb_color){24, 104, 44}),
+                               .removed_fill = removed,
+                               .removed_mark = diff_mark(removed, (struct rgb_color){255, 154, 138},
+                                                         (struct rgb_color){170, 34, 26})};
+}
+
+static struct theme_diff system_diff(const struct theme_palette *_Nonnull palette)
+{
+    return (struct theme_diff){.added_fill = palette->dialog_surface,
+                               .added_mark = palette->current_text,
+                               .removed_fill = palette->dialog_surface,
+                               .removed_mark = palette->current_text};
+}
+
+struct theme_diff theme_contrast_diff(const struct theme_palette *_Nonnull palette)
+{
+    switch (palette->contrast)
+    {
+    case FOLIO_CONTRAST_STANDARD:
+        return normal_diff(palette);
+    case FOLIO_CONTRAST_HIGH:
+        return system_diff(palette);
+    }
+    return normal_diff(palette);
+}

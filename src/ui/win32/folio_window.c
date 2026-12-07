@@ -292,6 +292,9 @@ struct folio_window
     enum pane_mode tag_origin_mode;
     size_t command_selection;
     size_t command_first;
+    /* 履歴の面のプレビュー（#1413）。full は「この版の全文」を出しているか、first は先頭の行 */
+    bool history_full;
+    size_t history_preview_first;
     int theme_wheel_remainder; /* 1候補分の刻みに満たないdelta（ADR0061・#471）。 */
     bool command_keys_visible;
     /* ヘルプが箱に入りきらないときに送り出す先頭の行（PgUp / PgDn・#69）。 */
@@ -793,6 +796,17 @@ constexpr int base_layout_button_narrow_width = 40;
 constexpr int base_settings_mark_inset = 4;
 constexpr int base_settings_mark_box = 24;
 constexpr int base_settings_width = 480;
+/* 履歴の面のプレビュー（#1413 / ADR 0131）。面の幅、一覧の幅、プレビューを出す窓の幅の下限、
+ * プレビューを出すときの面の行の数の下限、プレビューの 1 行の高さ、行番号と記号の欄の幅。 */
+constexpr int base_history_preview_width = 920;
+constexpr int base_history_list_width = 320;
+constexpr int base_history_preview_minimum = 760;
+constexpr int base_history_preview_rows = 12;
+constexpr int base_history_preview_line = 20;
+constexpr int base_history_preview_gap = 12;
+constexpr int base_history_preview_number = 40;
+constexpr int base_history_preview_sign = 18;
+constexpr size_t history_preview_capacity = 512;
 constexpr int base_settings_height = 440;
 constexpr int base_theme_height = 560;
 constexpr int base_theme_row_height = 32;
@@ -1305,6 +1319,24 @@ static bool drawer_visible(const struct folio_window *_Nonnull self)
 }
 
 /* 面が持つ操作の行数。#75 の設定画面（ADR 0029 の決定 9）はここへ自分の行数を足す。 */
+/* 履歴の面にプレビューを並べられる窓の幅か（#1413）。狭い窓では一覧だけを出す。 */
+static bool history_preview_fits(const struct folio_window *_Nonnull self)
+{
+    RECT client;
+    GetClientRect(self->handle, &client);
+    UINT dpi = GetDpiForWindow(self->handle);
+    return client.right - scale(ui_part_edge, dpi) * 2 >= scale(base_history_preview_minimum, dpi);
+}
+
+/* 履歴の面の高さを決める行の数。プレビューを並べるときは、読める高さを取る。 */
+static int history_surface_rows(const struct folio_window *_Nonnull self)
+{
+    int count = (int)folio_state_history_count(self->state);
+    return history_preview_fits(self) && count < base_history_preview_rows
+               ? base_history_preview_rows
+               : count;
+}
+
 static int command_surface_rows(const struct folio_window *_Nonnull self)
 {
     if (self->command_surface == COMMAND_SURFACE_MENU)
@@ -1327,9 +1359,10 @@ static int command_surface_rows(const struct folio_window *_Nonnull self)
         return (int)tag_matches_count(self);
     case COMMAND_SURFACE_DISCOVERY:
         return (int)folio_state_discovery_summary(self->state).shown;
-    case COMMAND_SURFACE_MENU:
     case COMMAND_SURFACE_HISTORY:
-        return (int)folio_state_history_count(self->state);
+        return history_surface_rows(self);
+    case COMMAND_SURFACE_MENU:
+        return (int)folio_menu_action_count(self->menu.context);
     case COMMAND_SURFACE_EX:
     case COMMAND_SURFACE_SEARCH:
     case COMMAND_SURFACE_REPLACE:
@@ -1642,6 +1675,8 @@ static RECT command_palette_rect(const struct folio_window *_Nonnull self)
     int surface_width = self->command_surface == COMMAND_SURFACE_HISTORY
                             ? base_settings_width
                             : base_command_palette_width;
+    if (self->command_surface == COMMAND_SURFACE_HISTORY && history_preview_fits(self))
+        surface_width = base_history_preview_width;
     if (self->command_surface == COMMAND_SURFACE_PALETTE)
         surface_width = 640;
     int width = scale(surface_width, dpi);
@@ -2413,6 +2448,9 @@ static RECT command_rows_rect(const struct folio_window *_Nonnull self)
     {
         RECT rows = surface_frame_rect(self, UI_PART_SURFACE_CONTENT);
         rows.bottom -= scale(base_command_status_height * 2, GetDpiForWindow(self->handle));
+        int list = rows.left + scale(base_history_list_width, GetDpiForWindow(self->handle));
+        if (history_preview_fits(self) && list < rows.right)
+            rows.right = list; /* 右の残りはプレビュー（#1413） */
         return rows;
     }
     RECT bounds = command_input_rect(self);
@@ -6493,9 +6531,203 @@ static void draw_history_guidance(const struct folio_window *_Nonnull self, HDC 
     RECT line = surface_frame_rect(self, UI_PART_SURFACE_CONTENT);
     line.top = line.bottom - scale(base_command_status_height, GetDpiForWindow(self->handle));
     SetTextColor(device, self->palette.dialog_secondary);
-    (void)wrapped_text(device,
-                       ui_text_line(UI_TEXT_HISTORY_GUIDANCE, folio_state_language(self->state)),
-                       line, true);
+    enum ui_text guidance =
+        history_preview_fits(self) ? UI_TEXT_HISTORY_GUIDANCE_PREVIEW : UI_TEXT_HISTORY_GUIDANCE;
+    (void)wrapped_text(device, ui_text_line(guidance, folio_state_language(self->state)), line,
+                       true);
+}
+
+/* プレビューの場所。一覧の右、案内の行の上（#1413）。 */
+static RECT history_preview_rect(const struct folio_window *_Nonnull self)
+{
+    RECT rows = command_rows_rect(self);
+    RECT content = surface_frame_rect(self, UI_PART_SURFACE_CONTENT);
+    int gap = scale(base_history_preview_gap, GetDpiForWindow(self->handle));
+    return (RECT){rows.right + gap, rows.top, content.right, rows.bottom};
+}
+
+/* 「この版の全文」を出しているか。行ごとに並べられない版は、いつも全文。 */
+static bool history_preview_full(const struct folio_window *_Nonnull self)
+{
+    return self->history_full ||
+           folio_state_history_diff_state(self->state) == HISTORY_DIFF_TOO_DIFFERENT;
+}
+
+static size_t history_preview_count(const struct folio_window *_Nonnull self)
+{
+    return history_preview_full(self) ? folio_state_history_full_count(self->state)
+                                      : folio_state_history_digest_count(self->state);
+}
+
+/* プレビューに入る本文の行の数（頭の 1 行を除く）。 */
+static size_t history_preview_page(const struct folio_window *_Nonnull self)
+{
+    RECT area = history_preview_rect(self);
+    int line = scale(base_history_preview_line, GetDpiForWindow(self->handle));
+    int lines = (area.bottom - area.top) / line - 1;
+    return lines > 0 ? (size_t)lines : 0;
+}
+
+/* プレビューの頭の 1 行の句。 */
+static enum ui_text history_preview_title(const struct folio_window *_Nonnull self)
+{
+    switch (folio_state_history_diff_state(self->state))
+    {
+    case HISTORY_DIFF_NONE:
+        return UI_TEXT_HISTORY_PREVIEW_UNREADABLE;
+    case HISTORY_DIFF_TOO_DIFFERENT:
+        return UI_TEXT_HISTORY_PREVIEW_LARGE;
+    case HISTORY_DIFF_LINES:
+        break;
+    }
+    if (folio_state_history_diff_changes(self->state) == 0)
+        return UI_TEXT_HISTORY_PREVIEW_SAME;
+    return self->history_full ? UI_TEXT_HISTORY_PREVIEW_FULL : UI_TEXT_HISTORY_PREVIEW_DIFF;
+}
+
+static void draw_history_preview_title(const struct folio_window *_Nonnull self, HDC device,
+                                       RECT line)
+{
+    char text[history_line_capacity];
+    struct ui_text_request request = {
+        .id = history_preview_title(self),
+        .language = folio_state_language(self->state),
+        .n = folio_state_history_diff_kind_count(self->state, LINE_DIFF_ONLY_OLD),
+        .k = folio_state_history_diff_kind_count(self->state, LINE_DIFF_ONLY_NEW),
+        .name = "",
+        .from = ""};
+    if (ui_text_format(&request, text, history_line_capacity) != UI_TEXT_FORMAT_READY)
+        return;
+    SetTextColor(device, self->palette.dialog_secondary);
+    draw_utf8(device, text, line);
+}
+
+/* 行の頭の記号。「＋」はこの版にだけある行（戻すと戻る）、「−」はいまの本文にだけある行（戻すと
+ * 消える）、「⋯」は省いた並び。 */
+static const char *_Nonnull history_preview_sign(enum line_diff_kind kind)
+{
+    switch (kind)
+    {
+    case LINE_DIFF_SAME:
+        return "";
+    case LINE_DIFF_ONLY_OLD:
+        return "+";
+    case LINE_DIFF_ONLY_NEW:
+        return "\xE2\x88\x92";
+    case LINE_DIFF_GAP:
+        return "\xE2\x8B\xAF";
+    }
+    return "";
+}
+
+/* 行の地と記号の色。同じ行と省いた並びは塗らない。 */
+static bool history_preview_colors(const struct folio_window *_Nonnull self,
+                                   enum line_diff_kind kind, COLORREF *_Nonnull fill,
+                                   COLORREF *_Nonnull mark)
+{
+    *mark = self->palette.dialog_secondary;
+    switch (kind)
+    {
+    case LINE_DIFF_SAME:
+    case LINE_DIFF_GAP:
+        return false;
+    case LINE_DIFF_ONLY_OLD:
+        *fill = self->palette.diff_added_fill;
+        *mark = self->palette.diff_added_mark;
+        return true;
+    case LINE_DIFF_ONLY_NEW:
+        *fill = self->palette.diff_removed_fill;
+        *mark = self->palette.diff_removed_mark;
+        return true;
+    }
+    return false;
+}
+
+/* 行の字を、描ける長さの終端つきの UTF-8 に写す。タブは空白にし、長い行は文字の境目で切る。 */
+static void history_preview_text(const struct history_diff_line *_Nonnull line, char *_Nonnull out)
+{
+    size_t length = line->length;
+    if (length >= history_preview_capacity)
+    {
+        length = history_preview_capacity - 1;
+        while (length > 0 &&
+               ((unsigned char)line->text[length] & utf8_lead_mask) == utf8_continuation)
+            length -= 1;
+    }
+    for (size_t at = 0; at < length; ++at)
+        out[at] = line->text[at] == '\t' ? ' ' : line->text[at];
+    out[length] = '\0';
+}
+
+/* プレビューの 1 行: 行番号（その版での番号）、記号、本文。 */
+static void draw_history_preview_line(const struct folio_window *_Nonnull self, HDC device,
+                                      RECT row, const struct history_diff_line *_Nonnull line)
+{
+    UINT dpi = GetDpiForWindow(self->handle);
+    COLORREF fill = self->palette.dialog_surface;
+    COLORREF mark = self->palette.dialog_secondary;
+    if (history_preview_colors(self, line->kind, &fill, &mark))
+    {
+        HBRUSH brush = CreateSolidBrush(fill);
+        FillRect(device, &row, brush);
+        DeleteObject(brush);
+    }
+    RECT number = row;
+    number.right = row.left + scale(base_history_preview_number, dpi);
+    RECT sign = {number.right, row.top, number.right + scale(base_history_preview_sign, dpi),
+                 row.bottom};
+    RECT body = {sign.right, row.top, row.right, row.bottom};
+    char text[history_preview_capacity];
+    if (line->kind == LINE_DIFF_SAME || line->kind == LINE_DIFF_ONLY_OLD)
+    {
+        (void)snprintf(text, sizeof text, "%zu", line->line);
+        SetTextColor(device, self->palette.dialog_secondary);
+        draw_units(device, text, number, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_RIGHT);
+    }
+    SetTextColor(device, mark);
+    draw_units(device, history_preview_sign(line->kind), sign,
+               DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_CENTER);
+    history_preview_text(line, text);
+    SetTextColor(device, self->palette.current_text);
+    if (body.left < body.right && text[0] != '\0')
+        draw_utf8(device, text, body);
+}
+
+static bool history_preview_line(const struct folio_window *_Nonnull self, size_t at,
+                                 struct history_diff_line *_Nonnull out)
+{
+    return history_preview_full(self) ? folio_state_history_full_line(self->state, at, out)
+                                      : folio_state_history_digest_line(self->state, at, out);
+}
+
+/* 一覧の右のプレビュー（#1413 / ADR 0131）。頭の 1 行と、等幅の本文の行。 */
+static void draw_history_preview(const struct folio_window *_Nonnull self, HDC device)
+{
+    if (!history_preview_fits(self) || folio_state_history_count(self->state) == 0)
+        return;
+    RECT area = history_preview_rect(self);
+    UINT dpi = GetDpiForWindow(self->handle);
+    int height = scale(base_history_preview_line, dpi);
+    RECT rule = {area.left - scale(base_history_preview_gap, dpi) / 2, area.top,
+                 area.left - scale(base_history_preview_gap, dpi) / 2 + 1, area.bottom};
+    HBRUSH brush = CreateSolidBrush(self->palette.dialog_border);
+    FillRect(device, &rule, brush);
+    DeleteObject(brush);
+    RECT title = {area.left, area.top, area.right, area.top + height};
+    draw_history_preview_title(self, device, title);
+    HGDIOBJ words = SelectObject(device, self->mono_font);
+    size_t page = history_preview_page(self);
+    for (size_t shown = 0; shown < page; ++shown)
+    {
+        struct history_diff_line line = {
+            .kind = LINE_DIFF_SAME, .text = "", .length = 0, .line = 0};
+        if (!history_preview_line(self, self->history_preview_first + shown, &line))
+            break;
+        RECT row = {area.left, area.top + (int)(shown + 1) * height, area.right,
+                    area.top + (int)(shown + 2) * height};
+        draw_history_preview_line(self, device, row, &line);
+    }
+    SelectObject(device, words);
 }
 
 /* 版の行の句。「いつ」の分かり方（保存された時刻・この時刻より前・不明）と、読めるかで選ぶ
@@ -6621,6 +6853,7 @@ static void draw_history_rows(const struct folio_window *_Nonnull self, HDC devi
                    bounds.right - padding, bounds.bottom};
     draw_command_status(self, device, status);
     draw_history_guidance(self, device);
+    draw_history_preview(self, device);
 }
 
 static void draw_palette_empty(const struct folio_window *_Nonnull self, HDC device)
@@ -9842,6 +10075,17 @@ static void about_activate(struct folio_window *_Nonnull self)
 
 /* 履歴の面（ADR 0038 の決定 12・14）。設定画面と同じく EDIT を持たず、レイヤーがフォーカスを取る。
  * 行を決めてから配置する（show_settings_surface と同じ順）。最初の行（1 = 最新）を選ぶ。 */
+/* 選んでいる版を、保存してある本文と見比べ直す。選択が変わるたびに呼ぶ（#1413）。読めない版は
+ * 見比べを持たず、プレビューがそう知らせる。 */
+static void sync_history_preview(struct folio_window *_Nonnull self)
+{
+    self->history_preview_first = 0;
+    enum folio_state_outcome outcome =
+        folio_state_compare_history(self->state, self->command_selection);
+    if (outcome == FOLIO_STATE_OUT_OF_MEMORY)
+        report_outcome(self, outcome);
+}
+
 static void show_history_surface(struct folio_window *_Nonnull self)
 {
     show_pane_layout(self);
@@ -9856,6 +10100,8 @@ static void show_history_surface(struct folio_window *_Nonnull self)
         clear_command_status(self);
     }
     self->command_selection = 0;
+    self->history_full = false;
+    sync_history_preview(self);
     rearrange_keeping_line(self);
     focus_command_input(self);
     redraw_command_layer(self);
@@ -13064,7 +13310,14 @@ static void click_history_surface(struct folio_window *_Nonnull self, POINT poin
     {
         return;
     }
-    self->command_selection = index;
+    /* 選んでいない行は、まず選んでプレビューを出す。選んでいる行をもう一度押すと戻す（#1413）。 */
+    if (index != self->command_selection)
+    {
+        self->command_selection = index;
+        sync_history_preview(self);
+        redraw_command_layer(self);
+        return;
+    }
     adopt_history_row(self);
 }
 
@@ -14938,6 +15191,14 @@ static bool command_tab(struct folio_window *_Nonnull self)
     }
     if (about_surface(self))
         return about_navigate(self, VK_TAB);
+    if (self->command_surface == COMMAND_SURFACE_HISTORY)
+    {
+        /* 違いだけ ⇄ この版の全文（#1413）。 */
+        self->history_full = !self->history_full;
+        self->history_preview_first = 0;
+        redraw_command_layer(self);
+        return true;
+    }
     if (command_surface_listing(self->command_surface))
     {
         return true; /* 欄が 1 つも無いので行き先が無い。鍵は飲む（パレットと同じく効く） */
@@ -15082,23 +15343,48 @@ static bool settings_navigate(struct folio_window *_Nonnull self, WPARAM key)
 }
 
 /* 履歴の面の ↑↓。巡回はせず、端では動かない（設定画面と同じ）。 */
+/* プレビューを 1 ページ送る（PgUp / PgDn）。端では動かない。 */
+static bool history_preview_scroll(struct folio_window *_Nonnull self, bool down)
+{
+    size_t page = history_preview_page(self);
+    size_t count = history_preview_count(self);
+    size_t last = count > page ? count - page : 0;
+    size_t first = self->history_preview_first;
+    if (down)
+        first = first + page < last ? first + page : last;
+    else
+        first = first > page ? first - page : 0;
+    self->history_preview_first = first;
+    redraw_command_layer(self);
+    return true;
+}
+
+/* 選択を 1 行動かす。端では動かない。動いたらプレビューも見比べ直す。 */
+static void history_step(struct folio_window *_Nonnull self, bool down)
+{
+    size_t before = self->command_selection;
+    size_t count = folio_state_history_count(self->state);
+    if (!down && before > 0)
+        self->command_selection = before - 1;
+    if (down && before + 1 < count)
+        self->command_selection = before + 1;
+    if (self->command_selection != before)
+        sync_history_preview(self);
+    reveal_command_selection(self);
+    redraw_command_layer(self);
+}
+
 static bool history_navigate(struct folio_window *_Nonnull self, WPARAM key)
 {
-    if (key != VK_UP && key != VK_DOWN)
+    if (key == VK_PRIOR || key == VK_NEXT)
+        return history_preview_scroll(self, key == VK_NEXT);
+    bool up = key == VK_UP || key == 'K';
+    bool down = key == VK_DOWN || key == 'J';
+    if (!up && !down)
     {
         return false;
     }
-    size_t count = folio_state_history_count(self->state);
-    if (key == VK_UP && self->command_selection > 0)
-    {
-        self->command_selection -= 1;
-    }
-    if (key == VK_DOWN && self->command_selection + 1 < count)
-    {
-        self->command_selection += 1;
-    }
-    reveal_command_selection(self);
-    redraw_command_layer(self);
+    history_step(self, down);
     return true;
 }
 

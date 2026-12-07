@@ -4245,6 +4245,12 @@ void test_adapter_history(struct persistence_adapter *_Nonnull adapter, size_t v
     adapter->history_moments[version] = body == nullptr ? nullptr : "2026-01-02 03:04";
 }
 
+void test_adapter_history_unreadable(struct persistence_adapter *_Nonnull adapter, size_t version)
+{
+    adapter->history[version] = "";
+    adapter->history_outcomes[version] = PERSISTENCE_UNREADABLE;
+}
+
 struct persistence_port test_adapter_port(struct persistence_adapter *_Nonnull adapter)
 {
     return port_for(adapter);

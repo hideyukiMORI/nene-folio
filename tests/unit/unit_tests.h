@@ -128,6 +128,8 @@ void run_theme_state_tests(void);
 void run_system_contrast_tests(void);
 void run_line_index_tests(void);
 void run_caret_tests(void);
+void run_line_diff_tests(void);
+void run_history_compare_tests(void);
 void run_replace_tests(void);
 void run_replace_template_tests(void);
 void run_replace_state_tests(void);
@@ -152,6 +154,8 @@ void test_adapter_second_notes(struct persistence_adapter *_Nonnull adapter,
  * 長く生きること。 */
 void test_adapter_history(struct persistence_adapter *_Nonnull adapter, size_t version,
                           const char *_Nullable body);
+/* version の版を「読めない」にする（一覧には残り、中身は無い）。 */
+void test_adapter_history_unreadable(struct persistence_adapter *_Nonnull adapter, size_t version);
 /* create_category が呼ばれた回数（ADR 0039 の決定 10。確保の失敗が port に届かない証拠）。 */
 [[nodiscard]] size_t
 test_adapter_category_creates(const struct persistence_adapter *_Nonnull adapter);
