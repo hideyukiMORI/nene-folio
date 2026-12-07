@@ -423,6 +423,23 @@ enum folio_state_outcome folio_state_source_caret(struct folio_state *_Nonnull s
     return FOLIO_STATE_READY;
 }
 
+enum folio_state_outcome folio_state_source_line(struct folio_state *_Nonnull state, size_t ordinal,
+                                                 size_t view_total, size_t *_Nonnull line)
+{
+    if (!folio_state_source_mapped(state, view_total))
+        return FOLIO_STATE_SOURCE_UNMAPPED;
+    size_t caret =
+        markdown_source_lookup_caret(markdown_rtf_source_map(state->pane), state->body, ordinal);
+    if (caret == markdown_source_none)
+        return FOLIO_STATE_SOURCE_UNMAPPED;
+    const char *_Nonnull bytes = note_text_bytes(state->body);
+    size_t number = 1;
+    for (size_t at = 0; at < caret; ++at)
+        number += bytes[at] == '\n' ? 1 : 0;
+    *line = number;
+    return FOLIO_STATE_READY;
+}
+
 enum folio_state_outcome folio_state_copy_markdown(struct folio_state *_Nonnull state,
                                                    struct markdown_source_selection selection,
                                                    size_t view_total)
@@ -6436,7 +6453,7 @@ static enum folio_state_outcome query_held_note(const struct folio_state *_Nonnu
         return FOLIO_STATE_NOTHING_SELECTED;
     bool named = command == FOLIO_COMMAND_RENAME || command == FOLIO_COMMAND_TRASH_NOTE ||
                  command == FOLIO_COMMAND_HISTORY || command == FOLIO_COMMAND_TOGGLE_FAVORITE ||
-                 command == FOLIO_COMMAND_MOVE_NOTE;
+                 command == FOLIO_COMMAND_TOGGLE_BOOKMARK || command == FOLIO_COMMAND_MOVE_NOTE;
     bool editing = command == FOLIO_COMMAND_REPLACE || command == FOLIO_COMMAND_SUBSTITUTE ||
                    command == FOLIO_COMMAND_DISCARD_EDITS;
     if (named && state->document == FOLIO_DOCUMENT_UNTITLED)

@@ -237,6 +237,12 @@ folio_state_export_notes(struct folio_state *_Nonnull state,
 [[nodiscard]] enum folio_state_outcome folio_state_source_caret(struct folio_state *_Nonnull state,
                                                                 size_t ordinal, size_t view_total,
                                                                 size_t *_Nonnull native);
+/* #1417: the line of the stored source (1-based) the reading view's paragraph `ordinal` begins
+ * on. SOURCE_UNMAPPED when the view and the map disagree or the place has no source. Changes
+ * nothing. */
+[[nodiscard]] enum folio_state_outcome folio_state_source_line(struct folio_state *_Nonnull state,
+                                                               size_t ordinal, size_t view_total,
+                                                               size_t *_Nonnull line);
 /* The Markdown of the blocks a reading-view selection touches, to the clipboard port once.
  * Document, selection and Undo do not change. */
 [[nodiscard]] enum folio_state_outcome

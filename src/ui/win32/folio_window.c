@@ -882,6 +882,11 @@ static bool view_toggle_command(enum folio_command command)
     return command == FOLIO_COMMAND_TOGGLE_MINIMAP || command == FOLIO_COMMAND_TOGGLE_OUTLINE ||
            command == FOLIO_COMMAND_TOGGLE_NOTE_HEADER;
 }
+/* The commands a held key must not repeat: a second run would undo the first. */
+static bool single_press_command(enum folio_command command)
+{
+    return view_toggle_command(command) || command == FOLIO_COMMAND_TOGGLE_BOOKMARK;
+}
 static void apply_drawer_width(struct folio_window *_Nonnull self, int width);
 static bool keyboard_accelerator(struct folio_window *_Nonnull self, WORD id);
 static bool create_keyboard_accelerators(struct folio_window *_Nonnull self);
@@ -12035,6 +12040,44 @@ static void execute_toggle_favorite(struct folio_window *_Nonnull self,
     favorite_at(self, target);
 }
 
+/* #1417 / ADR 0132: キャレットのある行（原文の行、1 始まり）。編集では本文の段落がそのまま原文の
+ * 行。閲覧では、キャレットのある段落が始まる原文の行。引けないとき（本文が無い・原文と対応が
+ * 取れない）は 1 行目。 */
+static size_t bookmark_line(struct folio_window *_Nonnull self)
+{
+    struct markdown_source_selection at = {0};
+    size_t total = 0;
+    size_t line = 1;
+    if (!note_pane_paragraph_selection(self->pane, &at, &total))
+        return 1;
+    if (folio_state_pane_mode(self->state) == PANE_MODE_EDIT)
+        return at.first + 1;
+    return folio_state_source_line(self->state, at.first, total, &line) == FOLIO_STATE_READY ? line
+                                                                                             : 1;
+}
+
+/* いまの行のブックマークを付け外しし、どうなったかを 1 行で言う。 */
+static void execute_toggle_bookmark(struct folio_window *_Nonnull self,
+                                    const char *_Nonnull argument)
+{
+    (void)argument;
+    if (!hide_command_surface(self))
+        return;
+    size_t line = bookmark_line(self);
+    bool now = false;
+    enum folio_state_outcome outcome = folio_state_toggle_bookmark(self->state, line, &now);
+    if (outcome != FOLIO_STATE_READY)
+    {
+        report_outcome(self, outcome);
+        return;
+    }
+    struct ui_text_request said = {.id = now ? UI_TEXT_BOOKMARK_ADDED : UI_TEXT_BOOKMARK_REMOVED,
+                                   .language = folio_state_language(self->state),
+                                   .n = line};
+    if (ui_text_format(&said, self->result_line, sizeof self->result_line) == UI_TEXT_FORMAT_READY)
+        show_result_line(self);
+}
+
 /* #1388: 左の欄の開閉だけを変える。開いているノートと保存はそのまま。 */
 static void fold_all(struct folio_window *_Nonnull self, bool expanded)
 {
@@ -12818,6 +12861,7 @@ static void (*_Nonnull const command_runs[])(struct folio_window *_Nonnull self,
     [FOLIO_COMMAND_MOVE_NOTE] = execute_move_note,
     [FOLIO_COMMAND_COLLAPSE_ALL] = execute_collapse_all,
     [FOLIO_COMMAND_EXPAND_ALL] = execute_expand_all,
+    [FOLIO_COMMAND_TOGGLE_BOOKMARK] = execute_toggle_bookmark,
 };
 
 /* GUI・キー・Exで同じ操作と引数を実行する（ADR0020）。 */
@@ -18792,6 +18836,8 @@ static WORD shortcut_virtual_key(enum folio_shortcut_key key)
         return VK_APPS;
     case FOLIO_SHORTCUT_KEY_ENTER:
         return VK_RETURN;
+    case FOLIO_SHORTCUT_KEY_B:
+        return 'B';
     }
     return 0;
 }
@@ -19038,7 +19084,7 @@ static bool repeated_note_shortcut(const MSG *_Nonnull message)
         if ((action == FOLIO_SHORTCUT_ACTION_TOGGLE_MODE ||
              action == FOLIO_SHORTCUT_ACTION_OPERATIONS ||
              action == FOLIO_SHORTCUT_ACTION_CONTEXT_MENU ||
-             view_toggle_command(folio_shortcut_command(binding))) &&
+             single_press_command(folio_shortcut_command(binding))) &&
             message->wParam == shortcut_virtual_key(folio_shortcut_key(binding)) &&
             modifiers == shortcut_virtual_modifiers(folio_shortcut_modifiers(binding)))
             return true;

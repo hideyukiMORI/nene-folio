@@ -147,6 +147,10 @@ static const struct
                                    UI_TEXT_COMMAND_LAYOUT_NOTE,
                                    1,
                                    {"noteonly", ""}},
+    [FOLIO_COMMAND_TOGGLE_BOOKMARK] = {FOLIO_COMMAND_TOGGLE_BOOKMARK,
+                                       UI_TEXT_COMMAND_TOGGLE_BOOKMARK,
+                                       1,
+                                       {"bookmark", ""}},
 
 };
 
@@ -204,6 +208,7 @@ static enum folio_argument_kind argument_kind(enum folio_command command)
     case FOLIO_COMMAND_NEW:
     case FOLIO_COMMAND_FIND:
     case FOLIO_COMMAND_TOGGLE_FAVORITE:
+    case FOLIO_COMMAND_TOGGLE_BOOKMARK:
     case FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY:
     case FOLIO_COMMAND_TOGGLE_FAVORITES_FIRST:
     case FOLIO_COMMAND_TOGGLE_MINIMAP:
@@ -254,6 +259,7 @@ bool folio_command_listed(enum folio_command command)
     case FOLIO_COMMAND_RENAME:
     case FOLIO_COMMAND_FIND:
     case FOLIO_COMMAND_TOGGLE_FAVORITE:
+    case FOLIO_COMMAND_TOGGLE_BOOKMARK:
     case FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY:
     case FOLIO_COMMAND_TOGGLE_FAVORITES_FIRST:
     case FOLIO_COMMAND_TOGGLE_MINIMAP:
@@ -630,6 +636,7 @@ enum folio_command_scope folio_command_scope(enum folio_command command)
     case FOLIO_COMMAND_LAYOUT_NOTE:
         return FOLIO_COMMAND_SCOPE_LAYOUT;
     case FOLIO_COMMAND_TOGGLE_FAVORITE:
+    case FOLIO_COMMAND_TOGGLE_BOOKMARK:
     case FOLIO_COMMAND_EDIT_TAGS:
     case FOLIO_COMMAND_EXPORT_NOTE:
     case FOLIO_COMMAND_SAVE:

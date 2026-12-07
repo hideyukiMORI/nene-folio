@@ -63,6 +63,8 @@ enum folio_command : unsigned char
     /* #1388: 左の欄のカテゴリを、すべて畳む・すべて開く。開いているノートは変えない。 */
     FOLIO_COMMAND_COLLAPSE_ALL,
     FOLIO_COMMAND_EXPAND_ALL,
+    /* #1417: いまの行のブックマークを付け外しする（ADR 0132）。 */
+    FOLIO_COMMAND_TOGGLE_BOOKMARK,
 
 };
 
