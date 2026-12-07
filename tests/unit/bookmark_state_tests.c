@@ -298,6 +298,8 @@ static bool state_scenario(void)
     if (outcome == FOLIO_STATE_READY)
         outcome = folio_state_toggle_bookmark(state, 1, &now);
     if (outcome == FOLIO_STATE_READY)
+        outcome = folio_state_preview_bookmark(state, 1);
+    if (outcome == FOLIO_STATE_READY)
         outcome =
             folio_state_trash_note(state, (struct note_ref){.category = 0, .note = 0}, u"", 0);
     require(outcome == FOLIO_STATE_READY || outcome == FOLIO_STATE_OUT_OF_MEMORY ||
@@ -335,8 +337,78 @@ static void verify_allocations(void)
     exhaust(state_scenario, "bookmark state scenario never completed");
 }
 
+/* #1425: 一覧の件が指す先・プレビュー・外す。保存してある本文は "# Hello\n\nbody"。 */
+static void verify_list_surface(void)
+{
+    struct marked made = marked_state();
+    struct folio_state *state = made.state;
+    struct note_ref ref = {.category = 9, .note = 9};
+    require(folio_state_bookmark_target(state, 0, &ref) == FOLIO_STATE_READY && ref.category == 0 &&
+                ref.note == 0,
+            "a bookmark resolves to its note");
+    require(folio_state_bookmark_target(state, 7, &ref) == FOLIO_STATE_NO_SUCH_NOTE &&
+                ref.category == 0,
+            "an index past the end names no note");
+    require(folio_state_bookmark_preview_count(state) == 0 &&
+                folio_state_bookmark_preview_target(state) == 0,
+            "no preview before one is asked for");
+    require(folio_state_preview_bookmark(state, 1) == FOLIO_STATE_READY &&
+                folio_state_bookmark_preview_count(state) == 3 &&
+                folio_state_bookmark_preview_target(state) == 3,
+            "the preview holds the note and the line of the bookmark");
+    struct history_diff_line line = {.kind = LINE_DIFF_GAP, .text = "", .length = 0, .line = 0};
+    require(folio_state_bookmark_preview_line(state, 2, &line) && line.kind == LINE_DIFF_SAME &&
+                line.line == 3 && line.length == 4 && memcmp(line.text, "body", 4) == 0,
+            "a preview line is the stored line");
+    require(folio_state_bookmark_preview_line(state, 1, &line) && line.length == 0 &&
+                !folio_state_bookmark_preview_line(state, 3, &line),
+            "an empty line is a line, and the end is closed");
+    require(folio_state_bookmark_line(state, 1) == 3 && folio_state_bookmark_line(state, 9) == 1,
+            "the line in the open note");
+    require(folio_state_remove_bookmark(state, 9) == FOLIO_STATE_NO_SUCH_NOTE &&
+                folio_state_remove_bookmark(state, 0) == FOLIO_STATE_READY &&
+                folio_state_bookmark_count(state) == 1 &&
+                folio_state_bookmark_preview_count(state) == 0,
+            "removing one drops it and the preview");
+    require(folio_state_preview_bookmark(state, 0) == FOLIO_STATE_READY,
+            "the remaining one is previewed");
+    folio_state_close_bookmarks(state);
+    require(folio_state_bookmark_preview_count(state) == 0, "closing drops the preview");
+    drop(made);
+}
+
+/* 指す先が無い印は、一覧には残り、プレビューを持たない。 */
+static void verify_list_missing(void)
+{
+    struct persistence_adapter *adapter = test_adapter_create(categories_text, notes_text);
+    test_adapter_bookmarks(adapter,
+                           "{\"version\": 1, \"bookmarks\": ["
+                           "{\"category\": \"gone\", \"note\": \"none\", \"line\": 9, "
+                           "\"text\": \"x\"},"
+                           "{\"category\": \"B\", \"note\": \"none\", \"line\": 2, "
+                           "\"text\": \"y\"}]}",
+                           false);
+    struct folio_state *state = bookmark_state(adapter);
+    struct note_ref ref = {.category = 5, .note = 5};
+    require(folio_state_bookmark_target(state, 0, &ref) == FOLIO_STATE_NO_SUCH_CATEGORY &&
+                folio_state_bookmark_target(state, 1, &ref) == FOLIO_STATE_NO_SUCH_NOTE &&
+                ref.category == 5,
+            "a bookmark whose note is gone names nothing");
+    require(folio_state_preview_bookmark(state, 0) == FOLIO_STATE_NO_SUCH_CATEGORY &&
+                folio_state_preview_bookmark(state, 1) == FOLIO_STATE_NO_SUCH_NOTE &&
+                folio_state_bookmark_preview_count(state) == 0,
+            "no preview for a bookmark whose note is gone");
+    require(folio_state_remove_bookmark(state, 0) == FOLIO_STATE_STORE_FAILED &&
+                folio_state_bookmark_count(state) == 2,
+            "a failed write keeps the list");
+    folio_state_destroy(state);
+    test_adapter_destroy(adapter);
+}
+
 void run_bookmark_state_tests(void)
 {
+    verify_list_surface();
+    verify_list_missing();
     verify_allocations();
     verify_follow_note_rename();
     verify_follow_category_rename();
