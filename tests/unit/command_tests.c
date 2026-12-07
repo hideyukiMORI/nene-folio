@@ -5,6 +5,7 @@
 #include "folio_shortcut.h"
 #include "key_guide.h"
 #include "unit_tests.h"
+#include "view_motion.h"
 
 #include <string.h>
 
@@ -613,8 +614,97 @@ static void verify_key_guide_language(enum folio_language language)
 
 static void verify_menu_captions(void);
 
+/* #1409 / ADR 0126: 閲覧の本文の移動の鍵。1 打・数・2 打・取り消し・移動でない鍵。 */
+static enum view_motion_kind typed(struct view_motion_keys *_Nonnull keys,
+                                   const char *_Nonnull text, unsigned *_Nonnull count)
+{
+    enum view_motion_kind kind = VIEW_MOTION_NONE;
+    for (size_t index = 0; text[index] != '\0'; ++index)
+        kind = view_motion_feed(keys, (unsigned char)text[index], count);
+    return kind;
+}
+
+static void verify_view_motion_singles(void)
+{
+    static const struct
+    {
+        const char *text;
+        enum view_motion_kind kind;
+    } cases[] = {{"h", VIEW_MOTION_LEFT},
+                 {"j", VIEW_MOTION_DOWN},
+                 {"k", VIEW_MOTION_UP},
+                 {"l", VIEW_MOTION_RIGHT},
+                 {"w", VIEW_MOTION_WORD_NEXT},
+                 {"b", VIEW_MOTION_WORD_PREVIOUS},
+                 {"0", VIEW_MOTION_LINE_START},
+                 {"^", VIEW_MOTION_LINE_START},
+                 {"$", VIEW_MOTION_LINE_END},
+                 {"G", VIEW_MOTION_DOCUMENT_END},
+                 {"gg", VIEW_MOTION_DOCUMENT_START},
+                 {"d", VIEW_MOTION_HALF_PAGE_DOWN},
+                 {"\x04", VIEW_MOTION_HALF_PAGE_DOWN},
+                 {"u", VIEW_MOTION_HALF_PAGE_UP},
+                 {"\x15", VIEW_MOTION_HALF_PAGE_UP},
+                 {"H", VIEW_MOTION_SCREEN_TOP},
+                 {"M", VIEW_MOTION_SCREEN_MIDDLE},
+                 {"L", VIEW_MOTION_SCREEN_BOTTOM},
+                 {"zt", VIEW_MOTION_CARET_TO_TOP},
+                 {"zz", VIEW_MOTION_CARET_TO_MIDDLE},
+                 {"zb", VIEW_MOTION_CARET_TO_BOTTOM},
+                 {"{", VIEW_MOTION_PARAGRAPH_PREVIOUS},
+                 {"}", VIEW_MOTION_PARAGRAPH_NEXT}};
+    for (size_t index = 0; index < sizeof cases / sizeof cases[0]; ++index)
+    {
+        struct view_motion_keys keys = {0};
+        unsigned count = 0;
+        require(typed(&keys, cases[index].text, &count) == cases[index].kind && count == 1 &&
+                    keys.count == 0 && keys.prefix == VIEW_MOTION_PREFIX_NONE,
+                "each motion key decides its motion once and leaves nothing pending");
+    }
+}
+
+static void verify_view_motion_sequences(void)
+{
+    struct view_motion_keys keys = {0};
+    unsigned count = 0;
+    require(typed(&keys, "1", &count) == VIEW_MOTION_CONSUMED &&
+                typed(&keys, "0", &count) == VIEW_MOTION_CONSUMED && keys.count == 10 &&
+                typed(&keys, "j", &count) == VIEW_MOTION_DOWN && count == 10 && keys.count == 0,
+            "a number comes first; 0 after a digit is a digit, not the line start");
+    require(typed(&keys, "99999", &count) == VIEW_MOTION_CONSUMED &&
+                keys.count == view_motion_count_limit &&
+                typed(&keys, "k", &count) == VIEW_MOTION_UP && count == view_motion_count_limit,
+            "the number stops at its limit");
+    require(typed(&keys, "g", &count) == VIEW_MOTION_CONSUMED &&
+                keys.prefix == VIEW_MOTION_PREFIX_G &&
+                typed(&keys, "j", &count) == VIEW_MOTION_CONSUMED &&
+                keys.prefix == VIEW_MOTION_PREFIX_NONE,
+            "a wrong second key is swallowed with the first");
+    require(typed(&keys, "zi", &count) == VIEW_MOTION_CONSUMED &&
+                typed(&keys, "i", &count) == VIEW_MOTION_NONE,
+            "zi does not reach the edit key; a plain i does");
+    require(typed(&keys, "3", &count) == VIEW_MOTION_CONSUMED &&
+                typed(&keys, ":", &count) == VIEW_MOTION_NONE && keys.count == 0 &&
+                typed(&keys, "j", &count) == VIEW_MOTION_DOWN && count == 1,
+            "a number before a key that is no motion is dropped");
+    require(typed(&keys, "n", &count) == VIEW_MOTION_NONE &&
+                typed(&keys, "/", &count) == VIEW_MOTION_NONE &&
+                typed(&keys, "\x1b", &count) == VIEW_MOTION_NONE,
+            "the search keys and Esc are not motions");
+    require(typed(&keys, "5gg", &count) == VIEW_MOTION_DOCUMENT_START && count == 5 &&
+                keys.count == 0 && typed(&keys, "3zt", &count) == VIEW_MOTION_CARET_TO_TOP &&
+                count == 3 && keys.count == 0,
+            "the number is reported with every motion; the pane ignores it where it means nothing");
+    require(typed(&keys, "5", &count) == VIEW_MOTION_CONSUMED, "a pending number");
+    view_motion_reset(&keys);
+    require(keys.count == 0 && typed(&keys, "l", &count) == VIEW_MOTION_RIGHT && count == 1,
+            "reset forgets the number");
+}
+
 void run_command_tests(void)
 {
+    verify_view_motion_singles();
+    verify_view_motion_sequences();
     verify_menu_catalog();
     verify_layout_commands();
     verify_aliases();

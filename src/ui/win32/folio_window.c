@@ -102,6 +102,7 @@
 #include "ui_text_request.h"
 #include "utf16_text.h"
 #include "utf8_text.h"
+#include "view_motion.h"
 #include "window_restore.h"
 
 #include <commctrl.h>
@@ -13892,7 +13893,18 @@ static bool view_character(struct folio_window *_Nonnull self, WPARAM character)
 {
     if (folio_state_pane_mode(self->state) != PANE_MODE_VIEW)
     {
+        view_motion_reset(note_pane_view_keys(self->pane));
         return false;
+    }
+    /* #1409 / ADR 0126: 移動の鍵が先。数だけ打って移動でない鍵が来たら、数は捨てて下へ渡す。 */
+    unsigned count = 1;
+    enum view_motion_kind motion =
+        view_motion_feed(note_pane_view_keys(self->pane), (unsigned)character, &count);
+    if (motion != VIEW_MOTION_NONE)
+    {
+        if (motion != VIEW_MOTION_CONSUMED)
+            note_pane_view_motion(self->pane, motion, count);
+        return true;
     }
     if (character == ':')
     {
@@ -13909,6 +13921,11 @@ static bool view_character(struct folio_window *_Nonnull self, WPARAM character)
 
 static LRESULT pane_character(struct folio_window *_Nonnull self, WPARAM character)
 {
+    /* Ctrl+N・Ctrl+S・Ctrl+P は移動の鍵の入口を通らないので、打ちかけの並びをここで忘れる。 */
+    if (character == shortcut_character_for(FOLIO_COMMAND_NEW) ||
+        character == shortcut_character_for(FOLIO_COMMAND_SAVE) ||
+        character == shortcut_character_for(FOLIO_COMMAND_HELP))
+        view_motion_reset(note_pane_view_keys(self->pane));
     if (character == shortcut_character_for(FOLIO_COMMAND_NEW))
     {
         execute_command(self, FOLIO_COMMAND_NEW, "");
@@ -14033,9 +14050,14 @@ static LRESULT pane_key(struct folio_window *_Nonnull self, WPARAM key)
     }
     if (key == VK_ESCAPE)
     {
+        view_motion_reset(note_pane_view_keys(self->pane));
         leave_pane(self);
         return 1;
     }
+    /* 文字にならないキー（矢印・PgUp など）が挟まれば、打ちかけの数や 1 打目は忘れる。 */
+    if (key != VK_SHIFT && key != VK_CONTROL && key != VK_MENU &&
+        MapVirtualKeyW((UINT)key, MAPVK_VK_TO_CHAR) == 0)
+        view_motion_reset(note_pane_view_keys(self->pane));
     return 0;
 }
 
