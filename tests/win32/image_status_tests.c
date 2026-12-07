@@ -2143,6 +2143,23 @@ static void view_motion_lines(struct folio_window *_Nonnull window, HWND body)
     require(motion_caret(body) == start, "b goes back by a word");
 }
 
+/* #1410 / ADR 0127: a number before G or gg is a line of the source. */
+static void view_motion_line_numbers(struct folio_window *_Nonnull window, HWND body)
+{
+    motion_type(window, body, "3G");
+    LONG third = motion_caret(body);
+    motion_type(window, body, "1G");
+    require(third > 0 && motion_caret(body) == 0, "3G goes below the first line and 1G to it");
+    motion_type(window, body, "3gg");
+    require(motion_caret(body) == third, "3gg is the same place as 3G");
+    motion_type(window, body, "9999G");
+    LONG beyond = motion_caret(body);
+    motion_type(window, body, "G");
+    require(beyond > third && motion_line(body) >= SendMessageW(body, EM_EXLINEFROMCHAR, 0, beyond),
+            "a line past the end is the last line");
+    motion_type(window, body, "gg");
+}
+
 static void view_motion_keys(struct folio_window *_Nonnull window)
 {
     HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
@@ -2180,6 +2197,7 @@ static void view_motion_keys(struct folio_window *_Nonnull window)
     require(motion_line(body) == 5 && SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0) == 5,
             "zt scrolls the caret line to the top without moving the caret");
     motion_type(window, body, "gg");
+    view_motion_line_numbers(window, body);
     /* A number typed before the keyboard leaves the body is forgotten. */
     motion_type(window, body, "7");
     SendMessageW(body, WM_KILLFOCUS, 0, 0);

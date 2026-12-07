@@ -4,6 +4,7 @@
 #include "folio_menu_action.h"
 #include "folio_shortcut.h"
 #include "key_guide.h"
+#include "line_place.h"
 #include "unit_tests.h"
 #include "view_motion.h"
 
@@ -691,9 +692,12 @@ static void verify_view_motion_sequences(void)
                 typed(&keys, "/", &count) == VIEW_MOTION_NONE &&
                 typed(&keys, "\x1b", &count) == VIEW_MOTION_NONE,
             "the search keys and Esc are not motions");
-    require(typed(&keys, "5gg", &count) == VIEW_MOTION_DOCUMENT_START && count == 5 &&
-                keys.count == 0 && typed(&keys, "3zt", &count) == VIEW_MOTION_CARET_TO_TOP &&
-                count == 3 && keys.count == 0,
+    require(typed(&keys, "5gg", &count) == VIEW_MOTION_LINE_NUMBER && count == 5 &&
+                typed(&keys, "12G", &count) == VIEW_MOTION_LINE_NUMBER && count == 12 &&
+                typed(&keys, "G", &count) == VIEW_MOTION_DOCUMENT_END &&
+                typed(&keys, "gg", &count) == VIEW_MOTION_DOCUMENT_START && keys.count == 0 &&
+                typed(&keys, "3zt", &count) == VIEW_MOTION_CARET_TO_TOP && count == 3 &&
+                keys.count == 0,
             "the number is reported with every motion; the pane ignores it where it means nothing");
     require(typed(&keys, "5", &count) == VIEW_MOTION_CONSUMED, "a pending number");
     view_motion_reset(&keys);
@@ -701,8 +705,53 @@ static void verify_view_motion_sequences(void)
             "reset forgets the number");
 }
 
+/* #1410 / ADR 0127: 行番号で移動する先。 */
+static bool parsed_line(const char *_Nonnull text, size_t *_Nonnull line)
+{
+    return line_place_parse(text, strlen(text), line);
+}
+
+static void verify_line_place_parse(void)
+{
+    size_t line = 77;
+    require(parsed_line(":12", &line) && line == 12 && parsed_line("12", &line) && line == 12 &&
+                parsed_line(" : 7 ", &line) && line == 7,
+            "a number alone is a line, with or without the colon and spaces");
+    require(parsed_line(":0", &line) && line == 1 && parsed_line(":$", &line) &&
+                line == line_place_last && parsed_line(":99999999999999999999", &line) &&
+                line == line_place_limit,
+            "0 is the first line, $ the last, and a huge number stops at the limit");
+    line = 77;
+    require(!parsed_line(":", &line) && !parsed_line("", &line) && !parsed_line(":12a", &line) &&
+                !parsed_line(":s/a/b/", &line) && !parsed_line(":$$", &line) &&
+                !parsed_line(":1 2", &line) && !parsed_line(":-1", &line) && line == 77,
+            "anything else is not a line and leaves the output alone");
+}
+
+static void verify_line_place_span(void)
+{
+    static const char source[] = "one\r\n\ntwo\nlast\n";
+    size_t length = sizeof source - 1;
+    struct note_byte_span span = {9, 9};
+    require(line_place_span(source, length, 1, &span) == 1 && span.start == 0 && span.end == 3,
+            "the first line stops before its CR");
+    require(line_place_span(source, length, 2, &span) == 2 && span.start == 5 && span.end == 5,
+            "an empty line is an empty span");
+    require(line_place_span(source, length, 3, &span) == 3 && span.start == 6 && span.end == 9,
+            "the third line");
+    require(line_place_span(source, length, 4, &span) == 4 && span.start == 10 && span.end == 14 &&
+                line_place_span(source, length, 5, &span) == 4 &&
+                line_place_span(source, length, line_place_last, &span) == 4 && span.start == 10,
+            "past the end is the last line; the final newline starts no line");
+    require(line_place_span("", 0, 3, &span) == 1 && span.start == 0 && span.end == 0 &&
+                line_place_span("x", 1, 1, &span) == 1 && span.end == 1,
+            "an empty source has one empty line");
+}
+
 void run_command_tests(void)
 {
+    verify_line_place_parse();
+    verify_line_place_span();
     verify_view_motion_singles();
     verify_view_motion_sequences();
     verify_menu_catalog();

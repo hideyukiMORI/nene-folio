@@ -55,6 +55,7 @@
 #include "icon_paint.h"
 #include "key_guide.h"
 #include "layout_metrics.h"
+#include "line_place.h"
 #include "markdown_media.h"
 #include "menu_request.h"
 #include "minimap_update.h"
@@ -13852,6 +13853,31 @@ static void release_key(struct folio_window *_Nonnull self, WPARAM key)
     }
 }
 
+/* #1410 / ADR 0127: 原文の line 行目（1 から。line_place_last
+ * は最後の行）へキャレットを置く。編集では
+ * 本文の段落がそのまま原文の行。閲覧では、原文の行から閲覧の段落を対応表（ADR 0116）で引く。
+ * 引けなければ動かさず、音で知らせる。 */
+static void jump_to_line(struct folio_window *_Nonnull self, size_t line)
+{
+    if (self->pane == nullptr)
+        return;
+    size_t ordinal = line - 1;
+    bool found = true;
+    if (folio_state_pane_mode(self->state) == PANE_MODE_VIEW)
+    {
+        struct note_byte_span span = {0, 0};
+        size_t total = 0;
+        struct markdown_source_selection paragraphs = {0, 0};
+        found =
+            folio_state_line_span(self->state, line, &span) &&
+            note_pane_paragraph_total(self->pane, &total) &&
+            folio_state_open_paragraphs(self->state, span, total, &paragraphs) == FOLIO_STATE_READY;
+        ordinal = paragraphs.first;
+    }
+    if (!found || !note_pane_caret_paragraph(self->pane, ordinal))
+        MessageBeep(MB_ICONWARNING);
+}
+
 /* 本文の Esc。編集中なら保存してから、フォーカスを索引へ返す（ADR 0013 の決定 3）。
  * 保存できなければ 1 行が出て、区画も本文もそのまま。 */
 static void leave_pane(struct folio_window *_Nonnull self)
@@ -13902,7 +13928,9 @@ static bool view_character(struct folio_window *_Nonnull self, WPARAM character)
         view_motion_feed(note_pane_view_keys(self->pane), (unsigned)character, &count);
     if (motion != VIEW_MOTION_NONE)
     {
-        if (motion != VIEW_MOTION_CONSUMED)
+        if (motion == VIEW_MOTION_LINE_NUMBER)
+            jump_to_line(self, count);
+        else if (motion != VIEW_MOTION_CONSUMED)
             note_pane_view_motion(self->pane, motion, count);
         return true;
     }
@@ -14680,6 +14708,21 @@ static bool execute_selection_input(struct folio_window *_Nonnull self)
     return false;
 }
 
+/* Ex の 1 行が、コマンドの名前を引かずに済むもの: 空（閉じるだけ）と、行番号（`:12`・`:$`。面を
+ * 閉じて鍵を返してから、その行へ。#1410 / ADR 0127）。扱ったら true。 */
+static bool ex_without_command(struct folio_window *_Nonnull self, const char *_Nonnull bytes,
+                               size_t length)
+{
+    size_t line = 0;
+    bool empty = length == 0 || (length == 1 && bytes[0] == ':');
+    if (!empty && !line_place_parse(bytes, length, &line))
+        return false;
+    close_command_surface(self);
+    if (!empty)
+        jump_to_line(self, line);
+    return true;
+}
+
 static void execute_command_input(struct folio_window *_Nonnull self)
 {
     if (execute_selection_input(self))
@@ -14716,10 +14759,9 @@ static void execute_command_input(struct folio_window *_Nonnull self)
         utf8_text_destroy(query);
         return;
     case COMMAND_SURFACE_EX:
-        if (length == 0 || (length == 1 && bytes[0] == ':'))
+        if (ex_without_command(self, bytes, length))
         {
             utf8_text_destroy(query);
-            close_command_surface(self);
             return;
         }
         found = folio_command_parse(bytes, length, &command, &argument);
