@@ -849,6 +849,14 @@ folio_state_history_diff_state(const struct folio_state *_Nonnull state);
 /* 見比べの行の数（同じ行も含む）と、違う行の数。見比べが無ければ 0。 */
 [[nodiscard]] size_t folio_state_history_diff_count(const struct folio_state *_Nonnull state);
 [[nodiscard]] size_t folio_state_history_diff_changes(const struct folio_state *_Nonnull state);
+/* 見比べの中の kind の行の数。見比べが無ければ 0。 */
+[[nodiscard]] size_t folio_state_history_diff_kind_count(const struct folio_state *_Nonnull state,
+                                                         enum line_diff_kind kind);
+/* 要約（違う行と、その前後の行。省いた並びは GAP 1 行）の行の数と、その at 行目。 */
+[[nodiscard]] size_t folio_state_history_digest_count(const struct folio_state *_Nonnull state);
+[[nodiscard]] bool folio_state_history_digest_line(const struct folio_state *_Nonnull state,
+                                                   size_t at,
+                                                   struct history_diff_line *_Nonnull out);
 /* 見比べの at 行目。範囲の外・見比べが無ければ false で out に触れない。 */
 [[nodiscard]] bool folio_state_history_diff_line(const struct folio_state *_Nonnull state,
                                                  size_t at, struct history_diff_line *_Nonnull out);

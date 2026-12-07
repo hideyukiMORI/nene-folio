@@ -4,6 +4,7 @@
 #define NENEFOLIO_THEME_CONTRAST_H
 
 #include "rgb_color.h"
+#include "theme_diff.h"
 #include "theme_line.h"
 #include "theme_primary_hover.h"
 #include "theme_unsaved.h"
@@ -31,5 +32,11 @@ theme_contrast_unsaved(const struct theme_palette *_Nonnull palette);
  * 高コントラストではOSのhighlight/button対を保つ。外周は既存unsaved.fillで描く（#496）。 */
 [[nodiscard]] struct theme_primary_hover
 theme_contrast_primary_hover(const struct theme_palette *_Nonnull palette);
+
+/* 見比べの行の色。地は dialog_surface に緑・赤を混ぜ、current_text が 4.5:1 を保てるものを選ぶ
+ * （明るい緑・赤を 20% → 14% → 8%、次に暗い緑・赤を 40% →
+ * 28%）。どれも保てなければ面の色のまま。記号は明るい色と暗い色のうち、
+ * 地との比が大きいほう。高コントラストでは地を塗らず、記号は current_text（#1413）。 */
+[[nodiscard]] struct theme_diff theme_contrast_diff(const struct theme_palette *_Nonnull palette);
 
 #endif

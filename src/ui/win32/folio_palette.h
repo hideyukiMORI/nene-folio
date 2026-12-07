@@ -49,6 +49,11 @@ struct folio_palette
     COLORREF unsaved_ink;
     COLORREF primary_hover_fill; /* coreのtheme_contrast_primary_hoverから導く面 */
     COLORREF primary_hover_ink;  /* 同じ対の文字と内側focus */
+    /* 見比べの行（#1413）。core の theme_contrast_diff から導く */
+    COLORREF diff_added_fill;
+    COLORREF diff_added_mark;
+    COLORREF diff_removed_fill;
+    COLORREF diff_removed_mark;
 };
 
 [[nodiscard]] struct folio_palette folio_palette_from(const struct theme_palette *_Nonnull palette);

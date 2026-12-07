@@ -15,7 +15,9 @@ struct line_diff
 {
     struct line_diff_row *_Nullable rows;
     size_t count;
-    size_t changes;
+    size_t kinds[4]; /* enum line_diff_kind ごとの行の数 */
+    struct line_diff_row *_Nullable digest;
+    size_t digest_count;
     const char *_Nonnull text[sides];
     size_t *_Nullable starts[sides];
     size_t *_Nullable lengths[sides];
@@ -123,9 +125,63 @@ static bool fill_table(struct line_diff *_Nonnull diff)
 static void push(struct line_diff *_Nonnull diff, enum line_diff_kind kind, size_t line)
 {
     size_t side = kind == LINE_DIFF_ONLY_NEW ? new_side : old_side;
-    diff->rows[diff->count++] = (struct line_diff_row){
-        .kind = kind, .offset = diff->starts[side][line], .length = diff->lengths[side][line]};
-    diff->changes += kind == LINE_DIFF_SAME ? 0U : 1U;
+    diff->rows[diff->count++] = (struct line_diff_row){.kind = kind,
+                                                       .offset = diff->starts[side][line],
+                                                       .length = diff->lengths[side][line],
+                                                       .line = line + 1};
+    diff->kinds[kind] += 1;
+}
+
+/* 違う行から line_diff_context 行以内の行に印を付ける。前からと後ろからの 2 回で数える。 */
+static void mark_kept(const struct line_diff *_Nonnull diff, bool *_Nonnull keep)
+{
+    size_t away = line_diff_context + 1;
+    for (size_t index = 0; index < diff->count; ++index)
+    {
+        away = diff->rows[index].kind == LINE_DIFF_SAME ? away + 1 : 0;
+        keep[index] = away <= line_diff_context;
+    }
+    away = line_diff_context + 1;
+    for (size_t index = diff->count; index-- > 0;)
+    {
+        away = diff->rows[index].kind == LINE_DIFF_SAME ? away + 1 : 0;
+        keep[index] = keep[index] || away <= line_diff_context;
+    }
+}
+
+/* 印の付いた行を写し、付いていない並びを GAP 1 行にまとめる。 */
+static void fill_digest(struct line_diff *_Nonnull diff, const bool *_Nonnull keep)
+{
+    bool gap = false;
+    for (size_t index = 0; index < diff->count; ++index)
+    {
+        if (keep[index])
+            diff->digest[diff->digest_count++] = diff->rows[index];
+        else if (gap)
+            diff->digest[diff->digest_count - 1].length += 1;
+        else
+            diff->digest[diff->digest_count++] =
+                (struct line_diff_row){.kind = LINE_DIFF_GAP, .length = 1};
+        diff->kinds[LINE_DIFF_GAP] += !keep[index] && !gap ? 1U : 0U;
+        gap = !keep[index];
+    }
+}
+
+/* 要約を作る。違いが無ければ作らない（0 行）。 */
+static bool build_digest(struct line_diff *_Nonnull diff)
+{
+    if (diff->kinds[LINE_DIFF_ONLY_OLD] + diff->kinds[LINE_DIFF_ONLY_NEW] == 0)
+        return true;
+    bool *_Nullable keep = calloc(diff->count, sizeof *keep);
+    diff->digest = calloc(diff->count, sizeof *diff->digest);
+    if (keep != nullptr && diff->digest != nullptr)
+    {
+        mark_kept(diff, keep);
+        fill_digest(diff, keep);
+    }
+    bool built = keep != nullptr && diff->digest != nullptr;
+    free(keep);
+    return built;
 }
 
 /* 表をたどって、残りの行を「同じ・古い側だけ・新しい側だけ」に並べる。 */
@@ -173,7 +229,7 @@ static enum line_diff_outcome build(struct line_diff *_Nonnull diff)
     walk_table(diff);
     for (size_t line = diff->head + diff->span[old_side]; line < diff->lines[old_side]; ++line)
         push(diff, LINE_DIFF_SAME, line);
-    return LINE_DIFF_READY;
+    return build_digest(diff) ? LINE_DIFF_READY : LINE_DIFF_OUT_OF_MEMORY;
 }
 
 static void release_work(struct line_diff *_Nonnull diff)
@@ -216,7 +272,26 @@ size_t line_diff_count(const struct line_diff *_Nonnull diff)
 
 size_t line_diff_changes(const struct line_diff *_Nonnull diff)
 {
-    return diff->changes;
+    return diff->kinds[LINE_DIFF_ONLY_OLD] + diff->kinds[LINE_DIFF_ONLY_NEW];
+}
+
+size_t line_diff_kind_count(const struct line_diff *_Nonnull diff, enum line_diff_kind kind)
+{
+    return diff->kinds[kind];
+}
+
+size_t line_diff_digest_count(const struct line_diff *_Nonnull diff)
+{
+    return diff->digest_count;
+}
+
+bool line_diff_digest_at(const struct line_diff *_Nonnull diff, size_t index,
+                         struct line_diff_row *_Nonnull out)
+{
+    if (index >= diff->digest_count || diff->digest == nullptr)
+        return false;
+    *out = diff->digest[index];
+    return true;
 }
 
 bool line_diff_at(const struct line_diff *_Nonnull diff, size_t index,
@@ -234,5 +309,6 @@ void line_diff_destroy(struct line_diff *_Nullable diff)
         return;
     release_work(diff);
     free(diff->rows);
+    free(diff->digest);
     free(diff);
 }

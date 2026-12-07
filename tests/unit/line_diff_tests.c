@@ -101,8 +101,51 @@ static void verify_limit(void)
     free(newer);
 }
 
+/* 要約を「=行」「-行」「+行」「~省いた数」に写して比べる。行番号は、その側での番号。 */
+static void expect_digest(const char *_Nonnull older, const char *_Nonnull newer,
+                          const char *_Nonnull expected)
+{
+    struct line_diff *diff = diff_of(older, newer);
+    char shown[512] = {0};
+    size_t used = 0;
+    size_t gaps = 0;
+    for (size_t index = 0; index < line_diff_digest_count(diff); ++index)
+    {
+        struct line_diff_row row = {0};
+        require(line_diff_digest_at(diff, index, &row), "every digest row is readable");
+        const char marks[] = {'=', '-', '+', '~'};
+        shown[used++] = marks[row.kind];
+        gaps += row.kind == LINE_DIFF_GAP ? 1U : 0U;
+        size_t number = row.kind == LINE_DIFF_GAP ? row.length : row.line;
+        shown[used++] = (char)('0' + number % 10);
+    }
+    struct line_diff_row beyond = {0};
+    require(strcmp(shown, expected) == 0, expected);
+    require(line_diff_kind_count(diff, LINE_DIFF_GAP) == gaps &&
+                !line_diff_digest_at(diff, line_diff_digest_count(diff), &beyond),
+            "the gap count matches and the digest end is closed");
+    line_diff_destroy(diff);
+}
+
+static void verify_digest(void)
+{
+    expect_digest("a\nb\n", "a\nb\n", "");
+    expect_digest("a\nb\nc\n", "a\nx\nc\n", "=1-2+2=3");
+    /* 違う行の前後 2 行を残し、その外を 1 行の区切りにまとめる。 */
+    expect_digest("1\n2\n3\n4\nX\n6\n7\n8\n9\n", "1\n2\n3\n4\nY\n6\n7\n8\n9\n", "~2=3=4-5+5=6=7~2");
+    expect_digest("X\n2\n3\n4\n5\n6\n7\nZ\n", "Y\n2\n3\n4\n5\n6\n7\nW\n", "-1+1=2=3~2=6=7-8+8");
+    expect_digest("X\n2\n3\n4\n5\nZ\n", "Y\n2\n3\n4\n5\nW\n", "-1+1=2=3=4=5-6+6");
+    struct line_diff *diff = diff_of("a\nb\nc\n", "b\nd\n");
+    require(line_diff_kind_count(diff, LINE_DIFF_SAME) == 1 &&
+                line_diff_kind_count(diff, LINE_DIFF_ONLY_OLD) == 2 &&
+                line_diff_kind_count(diff, LINE_DIFF_ONLY_NEW) == 1,
+            "each kind is counted");
+    line_diff_destroy(diff);
+}
+
 void run_line_diff_tests(void)
 {
+    verify_digest();
     verify_same_and_empty();
     verify_changes();
     verify_limit();

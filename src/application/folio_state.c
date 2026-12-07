@@ -5622,20 +5622,48 @@ size_t folio_state_history_diff_changes(const struct folio_state *_Nonnull state
     return state->history_diff == nullptr ? 0 : line_diff_changes(state->history_diff);
 }
 
+size_t folio_state_history_diff_kind_count(const struct folio_state *_Nonnull state,
+                                           enum line_diff_kind kind)
+{
+    return state->history_diff == nullptr ? 0 : line_diff_kind_count(state->history_diff, kind);
+}
+
+size_t folio_state_history_digest_count(const struct folio_state *_Nonnull state)
+{
+    return state->history_diff == nullptr ? 0 : line_diff_digest_count(state->history_diff);
+}
+
+/* 違いの行を、本文の中を指す表示値へ写す。 */
+static bool diff_line_view(const struct folio_state *_Nonnull state,
+                           const struct line_diff_row *_Nonnull row,
+                           struct history_diff_line *_Nonnull out)
+{
+    const struct note_text *_Nullable version =
+        folio_state_history_body(state, state->history_diff_row);
+    if (version == nullptr || state->body == nullptr)
+        return false;
+    const struct note_text *source = row->kind == LINE_DIFF_ONLY_NEW ? state->body : version;
+    out->kind = row->kind;
+    out->text = row->kind == LINE_DIFF_GAP ? "" : note_text_bytes(source) + row->offset;
+    out->length = row->length;
+    out->line = row->line;
+    return true;
+}
+
+bool folio_state_history_digest_line(const struct folio_state *_Nonnull state, size_t at,
+                                     struct history_diff_line *_Nonnull out)
+{
+    struct line_diff_row row = {0};
+    return state->history_diff != nullptr && line_diff_digest_at(state->history_diff, at, &row) &&
+           diff_line_view(state, &row, out);
+}
+
 bool folio_state_history_diff_line(const struct folio_state *_Nonnull state, size_t at,
                                    struct history_diff_line *_Nonnull out)
 {
     struct line_diff_row row = {0};
-    const struct note_text *_Nullable version =
-        folio_state_history_body(state, state->history_diff_row);
-    if (state->history_diff == nullptr || version == nullptr || state->body == nullptr ||
-        !line_diff_at(state->history_diff, at, &row))
-        return false;
-    const struct note_text *source = row.kind == LINE_DIFF_ONLY_NEW ? state->body : version;
-    out->kind = row.kind;
-    out->text = note_text_bytes(source) + row.offset;
-    out->length = row.length;
-    return true;
+    return state->history_diff != nullptr && line_diff_at(state->history_diff, at, &row) &&
+           diff_line_view(state, &row, out);
 }
 
 void folio_state_close_history(struct folio_state *_Nonnull state)

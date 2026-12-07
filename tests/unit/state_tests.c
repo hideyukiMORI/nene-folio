@@ -7693,6 +7693,9 @@ static void expect_no_diff(const struct folio_state *_Nonnull state)
     require(folio_state_history_diff_state(state) == HISTORY_DIFF_NONE &&
                 folio_state_history_diff_count(state) == 0 &&
                 folio_state_history_diff_changes(state) == 0 &&
+                folio_state_history_digest_count(state) == 0 &&
+                folio_state_history_diff_kind_count(state, LINE_DIFF_SAME) == 0 &&
+                !folio_state_history_digest_line(state, 0, &line) &&
                 !folio_state_history_diff_line(state, 0, &line),
             "no comparison is held");
 }
@@ -7720,6 +7723,14 @@ static void verify_history_compare(void)
     expect_diff_line(state, 2, LINE_DIFF_ONLY_OLD, "old body");
     expect_diff_line(state, 3, LINE_DIFF_ONLY_OLD, "more");
     expect_diff_line(state, 4, LINE_DIFF_ONLY_NEW, "body");
+    struct history_diff_line digest = {};
+    require(folio_state_history_diff_kind_count(state, LINE_DIFF_ONLY_OLD) == 2 &&
+                folio_state_history_diff_kind_count(state, LINE_DIFF_ONLY_NEW) == 1 &&
+                folio_state_history_digest_count(state) == 5 &&
+                folio_state_history_digest_line(state, 2, &digest) &&
+                digest.kind == LINE_DIFF_ONLY_OLD && digest.line == 3 && digest.length == 8 &&
+                !folio_state_history_digest_line(state, 5, &digest),
+            "the digest keeps the changed lines with their line numbers");
     require(folio_state_compare_history(state, 1) == FOLIO_STATE_READY &&
                 folio_state_history_diff_count(state) == 3 &&
                 folio_state_history_diff_changes(state) == 0,

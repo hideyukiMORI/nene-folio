@@ -11,6 +11,8 @@
 struct line_diff;
 struct line_diff_text;
 
+/* 要約で、違う行の前後に残す同じ行の数。 */
+constexpr size_t line_diff_context = 2;
 /* 対応を取る表の升目（残りの古い行数 × 残りの新しい行数）の上限。 */
 constexpr size_t line_diff_cell_limit = 1000000;
 
@@ -21,6 +23,14 @@ constexpr size_t line_diff_cell_limit = 1000000;
 [[nodiscard]] size_t line_diff_count(const struct line_diff *_Nonnull diff);
 /* 違う行（ONLY_OLD と ONLY_NEW）の数。0 なら 2 つは行として同じ。 */
 [[nodiscard]] size_t line_diff_changes(const struct line_diff *_Nonnull diff);
+/* kind の行の数。GAP は要約の中の区切りの数。 */
+[[nodiscard]] size_t line_diff_kind_count(const struct line_diff *_Nonnull diff,
+                                          enum line_diff_kind kind);
+/* 要約: 違う行と、その前後 line_diff_context 行だけを残し、省いた並びを GAP 1 行にしたもの。
+ * 違いが無ければ 0 行。 */
+[[nodiscard]] size_t line_diff_digest_count(const struct line_diff *_Nonnull diff);
+[[nodiscard]] bool line_diff_digest_at(const struct line_diff *_Nonnull diff, size_t index,
+                                       struct line_diff_row *_Nonnull out);
 /* index 番目の行。範囲の外は false で out に触れない。 */
 [[nodiscard]] bool line_diff_at(const struct line_diff *_Nonnull diff, size_t index,
                                 struct line_diff_row *_Nonnull out);
