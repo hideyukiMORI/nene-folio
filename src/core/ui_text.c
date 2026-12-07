@@ -1013,6 +1013,12 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
     [UI_TEXT_FAILURE_HISTORY_EMPTY] = {"履歴はありません。", "No history.", "没有历史记录。"},
     [UI_TEXT_FAILURE_HISTORY_UNREADABLE] = {"その版は読めません。", "That version cannot be read.",
                                             "无法读取该版本。"},
+    [UI_TEXT_FAILURE_BOOKMARKS_UNREADABLE] =
+        {"ブックマークのファイルを読めません。直すまで、ブックマークは変えられません。",
+         "The bookmarks file cannot be read. Bookmarks cannot be changed until it is fixed.",
+         "无法读取书签文件。修复之前无法更改书签。"},
+    [UI_TEXT_FAILURE_BOOKMARKS_FULL] = {"ブックマークは 256 件までです。",
+                                        "Bookmarks are limited to 256.", "书签最多 256 个。"},
     [UI_TEXT_FAILURE_CATEGORY_NAME_INVALID] =
         {"使えないカテゴリ名です。先頭のピリオド・予約名・末尾の空白やピリオド・区切りを避け、"
          "255バイト以内で指定してください。",
@@ -1150,6 +1156,13 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
     [UI_TEXT_COMMAND_TOGGLE_NOTE_HEADER] = {"ノートの上部の表示を切り替える", "Toggle note header",
                                             "切换笔记顶部"},
     [UI_TEXT_KEY_NOTE_HEADER] = {"Ctrl+Shift+H", "Ctrl+Shift+H", "Ctrl+Shift+H"},
+    [UI_TEXT_COMMAND_TOGGLE_BOOKMARK] = {"いまの行のブックマークを付け外しする",
+                                         "Toggle the bookmark on this line", "切换当前行的书签"},
+    [UI_TEXT_KEY_BOOKMARK] = {"Ctrl+Shift+B", "Ctrl+Shift+B", "Ctrl+Shift+B"},
+    [UI_TEXT_BOOKMARK_ADDED] = {"{n} 行目にブックマークを付けました。", "Bookmarked line {n}.",
+                                "已为第 {n} 行添加书签。"},
+    [UI_TEXT_BOOKMARK_REMOVED] = {"{n} 行目のブックマークを外しました。",
+                                  "Removed the bookmark from line {n}.", "已移除第 {n} 行的书签。"},
     [UI_TEXT_COMMAND_COLLAPSE_ALL] = {"すべてのカテゴリを畳む", "Collapse all categories",
                                       "折叠所有分类"},
     [UI_TEXT_COMMAND_EXPAND_ALL] = {"すべてのカテゴリを開く", "Expand all categories",

@@ -1,4 +1,6 @@
 #include "folio_state.h"
+#include "bookmark_list.h"
+#include "bookmark_place.h"
 #include "caret_glide.h"
 #include "line_diff.h"
 #include "line_diff_text.h"
@@ -202,6 +204,9 @@ struct folio_state
     /* 開いている履歴の一覧（ADR 0038 の決定 7）。版番号の昇順に history_count 行。
      * 本文が null の行は読めない版。閉じる・別の文書へ移る・保存するときに捨てる（決定 10） */
     struct note_text *_Nullable history[note_history_depth];
+    /* ブックマークの一覧（#1417）。notice が READY でなければ、ファイルが読めない形で、変えない */
+    struct bookmark_list *_Nullable bookmarks;
+    enum folio_state_outcome bookmarks_notice;
     /* 見比べ（#1413）。history_diff は history_diff_row 行目の版と body の行ごとの違い */
     struct line_diff *_Nullable history_diff;
     size_t history_diff_row;
@@ -418,6 +423,23 @@ enum folio_state_outcome folio_state_source_caret(struct folio_state *_Nonnull s
     return FOLIO_STATE_READY;
 }
 
+enum folio_state_outcome folio_state_source_line(struct folio_state *_Nonnull state, size_t ordinal,
+                                                 size_t view_total, size_t *_Nonnull line)
+{
+    if (!folio_state_source_mapped(state, view_total))
+        return FOLIO_STATE_SOURCE_UNMAPPED;
+    size_t caret =
+        markdown_source_lookup_caret(markdown_rtf_source_map(state->pane), state->body, ordinal);
+    if (caret == markdown_source_none)
+        return FOLIO_STATE_SOURCE_UNMAPPED;
+    const char *_Nonnull bytes = note_text_bytes(state->body);
+    size_t number = 1;
+    for (size_t at = 0; at < caret; ++at)
+        number += bytes[at] == '\n' ? 1 : 0;
+    *line = number;
+    return FOLIO_STATE_READY;
+}
+
 enum folio_state_outcome folio_state_copy_markdown(struct folio_state *_Nonnull state,
                                                    struct markdown_source_selection selection,
                                                    size_t view_total)
@@ -624,10 +646,71 @@ static enum folio_state_outcome recopy_rename(struct folio_state *_Nonnull state
 /* 名前も判定の対象なので、写しを付け替えたら一致集合も作り直す。どの意図が改名を完了させても
  * （`apply_rename` でも `resume_rename` でも）同じ結果になるよう、ここ 1 か所で行う
  * （ADR 0024 の補正 3）。絞り込んでいなければ `refresh_filter` は何もしない。 */
+/* ブックマークの追随（#1417 / ADR 0132 の決定 5）。名前変更・移動・ごみ箱は、もう済んだ事実
+ * なので、一覧はそれに合わせて採用し、ファイルへは書けるときに書く（書けなければ、次に書けた
+ * ときに揃う）。作れなかった一覧（メモリ不足）は捨て、元の一覧のまま。 */
+static void follow_bookmarks(struct folio_state *_Nonnull state, enum bookmark_list_outcome made,
+                             struct bookmark_list *_Nullable changed)
+{
+    if (made != BOOKMARK_LIST_ACCEPTED || changed == nullptr)
+    {
+        bookmark_list_destroy(changed);
+        return;
+    }
+    bookmark_list_destroy(state->bookmarks);
+    state->bookmarks = changed;
+    if (state->bookmarks_notice != FOLIO_STATE_READY)
+        return;
+    enum persistence_outcome stored = state->port.write_bookmarks(state->port.adapter, changed);
+    (void)stored;
+}
+
+/* 追随する件があり得るか（1 件も無ければ、何も作らず何も書かない）。 */
+static bool bookmarks_follow(const struct folio_state *_Nonnull state)
+{
+    return state->bookmarks != nullptr && bookmark_list_count(state->bookmarks) > 0;
+}
+
+/* from のノートを指す件を to のノートへ向け直す（ノートの名前変更と、カテゴリの間の移動）。 */
+static void retarget_bookmarks(struct folio_state *_Nonnull state,
+                               const struct bookmark_entry *_Nonnull from,
+                               const struct bookmark_entry *_Nonnull to)
+{
+    if (!bookmarks_follow(state))
+        return;
+    struct bookmark_list *_Nullable changed = nullptr;
+    enum bookmark_list_outcome made =
+        bookmark_list_retargeted(state->bookmarks, from, to, &changed);
+    follow_bookmarks(state, made, changed);
+}
+
+static void follow_note_rename(struct folio_state *_Nonnull state,
+                               const struct rename_plan *_Nonnull intent)
+{
+    const char *_Nonnull category = rename_plan_category(intent);
+    struct bookmark_entry from = {
+        .category = category, .note = rename_plan_from(intent), .line = 0, .text = ""};
+    struct bookmark_entry to = {
+        .category = category, .note = rename_plan_to(intent), .line = 0, .text = ""};
+    retarget_bookmarks(state, &from, &to);
+}
+
+static void follow_category_rename(struct folio_state *_Nonnull state,
+                                   const struct rename_plan *_Nonnull intent)
+{
+    if (!bookmarks_follow(state))
+        return;
+    struct bookmark_list *_Nullable changed = nullptr;
+    enum bookmark_list_outcome made = bookmark_list_recategorized(
+        state->bookmarks, rename_plan_from(intent), rename_plan_to(intent), &changed);
+    follow_bookmarks(state, made, changed);
+}
+
 static enum folio_state_outcome adopt_note_rename(struct folio_state *_Nonnull state)
 {
     enum folio_state_outcome copied = recopy_rename(state);
     struct rename_plan *_Nonnull intent = state->rename;
+    follow_note_rename(state, intent);
     struct note_ledger *_Nonnull renamed = rename_plan_take_note_ledger(intent);
     note_ledger_destroy(state->notes[state->rename_category]);
     state->notes[state->rename_category] = renamed;
@@ -642,6 +725,7 @@ static enum folio_state_outcome adopt_category_rename(struct folio_state *_Nonnu
 {
     image_origin_changed(state);
     struct rename_plan *_Nonnull intent = state->rename;
+    follow_category_rename(state, intent);
     category_ledger_destroy(state->categories);
     state->categories = rename_plan_take_category_ledger(intent);
     note_corpus_destroy(state->corpus);
@@ -916,6 +1000,24 @@ static enum folio_state_outcome adopt_settings(struct folio_state *_Nonnull stat
     return FOLIO_STATE_READY;
 }
 
+/* data/bookmarks.json を読む。無ければ空の一覧。読めない形なら、空の一覧を見せつつ、上書きしない
+ * よう notice を立てる（ADR 0132 の決定 4）。 */
+static enum folio_state_outcome load_bookmarks(struct folio_state *_Nonnull state,
+                                               const struct persistence_port *_Nonnull port)
+{
+    struct bookmark_list *_Nullable loaded = nullptr;
+    enum persistence_outcome read = port->read_bookmarks(port->adapter, &loaded);
+    if (read == PERSISTENCE_OUT_OF_MEMORY)
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    if (read != PERSISTENCE_LOADED && bookmark_list_empty(&loaded) != BOOKMARK_LIST_ACCEPTED)
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    state->bookmarks = loaded;
+    state->bookmarks_notice = read == PERSISTENCE_LOADED || read == PERSISTENCE_ABSENT
+                                  ? FOLIO_STATE_READY
+                                  : FOLIO_STATE_BOOKMARKS_UNREADABLE;
+    return FOLIO_STATE_READY;
+}
+
 static enum folio_state_outcome load_settings(struct folio_state *_Nonnull state,
                                               const struct persistence_port *_Nonnull port)
 {
@@ -1025,6 +1127,10 @@ enum folio_state_outcome folio_state_create(const struct folio_ports *_Nonnull p
     if (outcome == FOLIO_STATE_READY)
     {
         outcome = load_settings(state, persistence);
+    }
+    if (outcome == FOLIO_STATE_READY)
+    {
+        outcome = load_bookmarks(state, persistence);
     }
     if (outcome == FOLIO_STATE_READY)
     {
@@ -2718,6 +2824,24 @@ static enum folio_state_outcome refresh_transfer(struct folio_state *_Nonnull st
 }
 
 /* 別カテゴリへ移す。移動先台帳→md→移動元台帳の順で星を守る（ADR0090）。 */
+/* カテゴリの間を移したノートの件は、移した先を指す（同じカテゴリの中の並べ替えは何も変えない）。 */
+static void follow_transfer(struct folio_state *_Nonnull state, struct note_ref from,
+                            size_t category)
+{
+    if (from.category == category)
+        return;
+    const char *_Nonnull note = note_ledger_name(state->notes[from.category], from.note);
+    struct bookmark_entry old = {.category = category_ledger_name(state->categories, from.category),
+                                 .note = note,
+                                 .line = 0,
+                                 .text = ""};
+    struct bookmark_entry moved = {.category = category_ledger_name(state->categories, category),
+                                   .note = note,
+                                   .line = 0,
+                                   .text = ""};
+    retarget_bookmarks(state, &old, &moved);
+}
+
 static enum folio_state_outcome transfer_note(struct folio_state *_Nonnull state,
                                               struct note_ref from, struct note_ref to)
 {
@@ -2751,6 +2875,7 @@ static enum folio_state_outcome transfer_note(struct folio_state *_Nonnull state
         state->selected_note == from.note)
         image_origin_changed(state);
     enum folio_state_outcome copied = recopy_move(state, from, to.category);
+    follow_transfer(state, from, to.category);
     note_ledger_destroy(state->notes[from.category]);
     state->notes[from.category] = pair[0];
     note_ledger_destroy(state->notes[to.category]);
@@ -4275,6 +4400,21 @@ static enum folio_state_outcome finish_trash(struct folio_state *_Nonnull state,
     return outcome;
 }
 
+/* target のノートを指す件を除いた一覧を作る。件が 1 つも無ければ作らない（out は nullptr）。 */
+static enum bookmark_list_outcome bookmarks_without(const struct folio_state *_Nonnull state,
+                                                    struct note_ref target,
+                                                    struct bookmark_list *_Nullable *_Nonnull out)
+{
+    if (!bookmarks_follow(state))
+        return BOOKMARK_LIST_ACCEPTED;
+    struct bookmark_entry note = {
+        .category = category_ledger_name(state->categories, target.category),
+        .note = note_ledger_name(state->notes[target.category], target.note),
+        .line = 0,
+        .text = ""};
+    return bookmark_list_without(state->bookmarks, &note, out);
+}
+
 /* The note to bin is there, and the repairs before the intent left the list as the caller saw
  * it (synchronize_places). */
 static enum folio_state_outcome trash_target(struct folio_state *_Nonnull state,
@@ -4322,7 +4462,13 @@ enum folio_state_outcome folio_state_trash_note(struct folio_state *_Nonnull sta
         note_ledger_destroy(ledger);
         return FOLIO_STATE_OUT_OF_MEMORY;
     }
-    return finish_trash(state, target, ledger, filter);
+    /* ごみ箱へ移したノートの件は外す。名前は一覧を替える前に読むので、先に作っておく。 */
+    struct bookmark_list *_Nullable left = nullptr;
+    enum bookmark_list_outcome made = bookmarks_without(state, target, &left);
+    enum folio_state_outcome outcome = finish_trash(state, target, ledger, filter);
+    bool binned = outcome == FOLIO_STATE_READY || outcome == FOLIO_STATE_LEDGER_STALE;
+    follow_bookmarks(state, binned ? made : BOOKMARK_LIST_INVALID, left);
+    return outcome;
 }
 
 /* カテゴリ名もディレクトリ名なので、大小文字だけ違う名前を衝突として断る（ADR 0039 の決定 10）。 */
@@ -5589,6 +5735,108 @@ static void discard_history_diff(struct folio_state *_Nonnull state)
     state->history_diff_state = HISTORY_DIFF_NONE;
 }
 
+/* 変えた一覧を、先に書いてから採用する。書けなければ changed を捨て、元の一覧のまま。 */
+static enum folio_state_outcome store_bookmarks(struct folio_state *_Nonnull state,
+                                                struct bookmark_list *_Nonnull changed)
+{
+    enum persistence_outcome stored = state->port.write_bookmarks(state->port.adapter, changed);
+    if (stored != PERSISTENCE_STORED)
+    {
+        bookmark_list_destroy(changed);
+        return from_store(stored);
+    }
+    bookmark_list_destroy(state->bookmarks);
+    state->bookmarks = changed;
+    return FOLIO_STATE_READY;
+}
+
+static enum folio_state_outcome from_bookmarks(enum bookmark_list_outcome outcome)
+{
+    switch (outcome)
+    {
+    case BOOKMARK_LIST_ACCEPTED:
+        return FOLIO_STATE_READY;
+    case BOOKMARK_LIST_FULL:
+        return FOLIO_STATE_BOOKMARKS_FULL;
+    case BOOKMARK_LIST_OUT_OF_MEMORY:
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    case BOOKMARK_LIST_MALFORMED:
+    case BOOKMARK_LIST_UNSUPPORTED_VERSION:
+    case BOOKMARK_LIST_INVALID:
+    case BOOKMARK_LIST_DUPLICATE:
+        break;
+    }
+    return FOLIO_STATE_STORE_FAILED;
+}
+
+/* いまのノートの line 行目を指す件（text は空）。名前のあるノートを選んでいなければ false。 */
+static bool current_place(const struct folio_state *_Nonnull state, size_t line,
+                          struct bookmark_entry *_Nonnull out)
+{
+    if (state->document != FOLIO_DOCUMENT_NAMED)
+        return false;
+    *out = (struct bookmark_entry){
+        .category = category_ledger_name(state->categories, state->selected_category),
+        .note = note_ledger_name(state->notes[state->selected_category], state->selected_note),
+        .line = line,
+        .text = ""};
+    return true;
+}
+
+static enum folio_state_outcome bookmark_refusal(const struct folio_state *_Nonnull state)
+{
+    if (state->document == FOLIO_DOCUMENT_NONE)
+        return FOLIO_STATE_NOTHING_SELECTED;
+    if (state->document == FOLIO_DOCUMENT_UNTITLED)
+        return FOLIO_STATE_NAME_REQUIRED;
+    return state->bookmarks_notice;
+}
+
+enum folio_state_outcome folio_state_toggle_bookmark(struct folio_state *_Nonnull state,
+                                                     size_t line, bool *_Nonnull now)
+{
+    struct bookmark_entry place = {.category = "", .note = "", .line = 0, .text = ""};
+    enum folio_state_outcome refused = bookmark_refusal(state);
+    if (refused != FOLIO_STATE_READY || !current_place(state, line, &place) ||
+        state->bookmarks == nullptr)
+        return refused != FOLIO_STATE_READY ? refused : FOLIO_STATE_NOTHING_SELECTED;
+    char text[bookmark_list_text_limit + 1] = {0};
+    if (state->body != nullptr)
+        bookmark_place_text(note_text_bytes(state->body), note_text_length(state->body), line,
+                            text);
+    place.text = text;
+    size_t index = 0;
+    bool present = bookmark_list_find(state->bookmarks, &place, &index);
+    struct bookmark_list *_Nullable changed = nullptr;
+    enum folio_state_outcome outcome =
+        from_bookmarks(present ? bookmark_list_removed(state->bookmarks, index, &changed)
+                               : bookmark_list_added(state->bookmarks, &place, &changed));
+    if (outcome == FOLIO_STATE_READY && changed != nullptr)
+        outcome = store_bookmarks(state, changed);
+    if (outcome == FOLIO_STATE_READY)
+        *now = !present;
+    return outcome;
+}
+
+bool folio_state_bookmarked(const struct folio_state *_Nonnull state, size_t line)
+{
+    struct bookmark_entry place = {.category = "", .note = "", .line = 0, .text = ""};
+    size_t index = 0;
+    return state->bookmarks != nullptr && current_place(state, line, &place) &&
+           bookmark_list_find(state->bookmarks, &place, &index);
+}
+
+size_t folio_state_bookmark_count(const struct folio_state *_Nonnull state)
+{
+    return state->bookmarks == nullptr ? 0 : bookmark_list_count(state->bookmarks);
+}
+
+bool folio_state_bookmark_at(const struct folio_state *_Nonnull state, size_t index,
+                             struct bookmark_entry *_Nonnull out)
+{
+    return state->bookmarks != nullptr && bookmark_list_at(state->bookmarks, index, out);
+}
+
 enum folio_state_outcome folio_state_compare_history(struct folio_state *_Nonnull state,
                                                      size_t index)
 {
@@ -5967,6 +6215,8 @@ static const enum ui_text failure_lines[] = {
     [FOLIO_STATE_FONT_BUNDLE_UNAVAILABLE] = UI_TEXT_FAILURE_FONT_BUNDLE_UNAVAILABLE,
     [FOLIO_STATE_HISTORY_EMPTY] = UI_TEXT_FAILURE_HISTORY_EMPTY,
     [FOLIO_STATE_HISTORY_UNREADABLE] = UI_TEXT_FAILURE_HISTORY_UNREADABLE,
+    [FOLIO_STATE_BOOKMARKS_UNREADABLE] = UI_TEXT_FAILURE_BOOKMARKS_UNREADABLE,
+    [FOLIO_STATE_BOOKMARKS_FULL] = UI_TEXT_FAILURE_BOOKMARKS_FULL,
     [FOLIO_STATE_CATEGORY_NAME_INVALID] = UI_TEXT_FAILURE_CATEGORY_NAME_INVALID,
     [FOLIO_STATE_CATEGORY_NAME_TAKEN] = UI_TEXT_FAILURE_CATEGORY_NAME_TAKEN,
     [FOLIO_STATE_CATEGORY_NOT_CREATED] = UI_TEXT_FAILURE_CATEGORY_NOT_CREATED,
@@ -6028,6 +6278,7 @@ void folio_state_destroy(struct folio_state *_Nullable state)
     replace_preview_destroy(state->preview);
     free(state->found);
     folio_state_close_history(state);
+    bookmark_list_destroy(state->bookmarks);
     free(state);
 }
 
@@ -6202,7 +6453,7 @@ static enum folio_state_outcome query_held_note(const struct folio_state *_Nonnu
         return FOLIO_STATE_NOTHING_SELECTED;
     bool named = command == FOLIO_COMMAND_RENAME || command == FOLIO_COMMAND_TRASH_NOTE ||
                  command == FOLIO_COMMAND_HISTORY || command == FOLIO_COMMAND_TOGGLE_FAVORITE ||
-                 command == FOLIO_COMMAND_MOVE_NOTE;
+                 command == FOLIO_COMMAND_TOGGLE_BOOKMARK || command == FOLIO_COMMAND_MOVE_NOTE;
     bool editing = command == FOLIO_COMMAND_REPLACE || command == FOLIO_COMMAND_SUBSTITUTE ||
                    command == FOLIO_COMMAND_DISCARD_EDITS;
     if (named && state->document == FOLIO_DOCUMENT_UNTITLED)

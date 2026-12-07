@@ -497,6 +497,9 @@ static const char *_Nonnull const expected[] = {
                                       "saveas）または名前変更（:rename）を使ってください。",
     [UI_TEXT_FAILURE_HISTORY_EMPTY] = "履歴はありません。",
     [UI_TEXT_FAILURE_HISTORY_UNREADABLE] = "その版は読めません。",
+    [UI_TEXT_FAILURE_BOOKMARKS_UNREADABLE] =
+        "ブックマークのファイルを読めません。直すまで、ブックマークは変えられません。",
+    [UI_TEXT_FAILURE_BOOKMARKS_FULL] = "ブックマークは 256 件までです。",
     [UI_TEXT_FAILURE_CATEGORY_NAME_INVALID] =
         "使えないカテゴリ名です。先頭のピリオド・予約名・末尾の空白やピリオド・区切りを避け、"
         "255バイト以内で指定してください。",
@@ -850,6 +853,10 @@ static const char *_Nonnull const expected[] = {
     [UI_TEXT_KEY_OUTLINE] = "Ctrl+Shift+O",
     [UI_TEXT_COMMAND_TOGGLE_NOTE_HEADER] = "ノートの上部の表示を切り替える",
     [UI_TEXT_KEY_NOTE_HEADER] = "Ctrl+Shift+H",
+    [UI_TEXT_COMMAND_TOGGLE_BOOKMARK] = "いまの行のブックマークを付け外しする",
+    [UI_TEXT_KEY_BOOKMARK] = "Ctrl+Shift+B",
+    [UI_TEXT_BOOKMARK_ADDED] = "{n} 行目にブックマークを付けました。",
+    [UI_TEXT_BOOKMARK_REMOVED] = "{n} 行目のブックマークを外しました。",
     [UI_TEXT_COMMAND_COLLAPSE_ALL] = "すべてのカテゴリを畳む",
     [UI_TEXT_COMMAND_EXPAND_ALL] = "すべてのカテゴリを開く",
     [UI_TEXT_KEY_COLLAPSE_ALL] = "Ctrl+Shift+[",

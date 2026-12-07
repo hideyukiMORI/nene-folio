@@ -18,6 +18,7 @@ struct note_file_times;
 #include "trash_outcome.h"
 
 struct category_ledger;
+struct bookmark_list;
 struct folio_settings;
 struct name_list;
 struct note_ledger;
@@ -134,6 +135,15 @@ struct persistence_port
     enum persistence_outcome (*_Nonnull write_settings)(
         struct persistence_adapter *_Nonnull adapter,
         const struct folio_settings *_Nonnull settings);
+    /* data/bookmarks.json（ADR 0132）。無ければ ABSENT で、空の一覧で始める。形が違えば MALFORMED。
+     */
+    enum persistence_outcome (*_Nonnull read_bookmarks)(
+        struct persistence_adapter *_Nonnull adapter,
+        struct bookmark_list *_Nullable *_Nonnull out);
+    /* data/bookmarks.json を台帳と同じ原子的な置き換えで書く。最初の変更で初めて作られる。 */
+    enum persistence_outcome (*_Nonnull write_bookmarks)(
+        struct persistence_adapter *_Nonnull adapter,
+        const struct bookmark_list *_Nonnull bookmarks);
 };
 
 #endif

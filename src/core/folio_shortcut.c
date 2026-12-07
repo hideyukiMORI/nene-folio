@@ -35,6 +35,9 @@ static const struct folio_shortcut bindings[] = {
     /* #1264: the note's top part; Ctrl+h alone stays the editor's caret key. */
     {FOLIO_SHORTCUT_ACTION_COMMAND, FOLIO_COMMAND_TOGGLE_NOTE_HEADER, FOLIO_SHORTCUT_KEY_H,
      FOLIO_SHORTCUT_MOD_CONTROL_SHIFT, FOLIO_SHORTCUT_HACCEL, UI_TEXT_KEY_NOTE_HEADER},
+    /* #1417: the bookmark on the caret's line. Ctrl+B alone is kept for the list of bookmarks. */
+    {FOLIO_SHORTCUT_ACTION_COMMAND, FOLIO_COMMAND_TOGGLE_BOOKMARK, FOLIO_SHORTCUT_KEY_B,
+     FOLIO_SHORTCUT_MOD_CONTROL_SHIFT, FOLIO_SHORTCUT_HACCEL, UI_TEXT_KEY_BOOKMARK},
     /* #1388: fold or unfold every category in the list, from anywhere. */
     {FOLIO_SHORTCUT_ACTION_COMMAND, FOLIO_COMMAND_COLLAPSE_ALL, FOLIO_SHORTCUT_KEY_LEFT_BRACKET,
      FOLIO_SHORTCUT_MOD_CONTROL_SHIFT, FOLIO_SHORTCUT_HACCEL, UI_TEXT_KEY_COLLAPSE_ALL},
