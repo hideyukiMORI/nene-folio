@@ -2277,6 +2277,57 @@ enum folio_state_outcome folio_state_set_expansion(struct folio_state *_Nonnull 
     return toggle_fresh(state, index);
 }
 
+/* 読み直した台帳から、開閉の違う番号だけを反転した 1 つの台帳を作る。違いが無ければ *out は
+ * nullptr のまま READY。 */
+static enum folio_state_outcome all_expanded(const struct category_ledger *_Nonnull ledger,
+                                             bool expanded,
+                                             struct category_ledger *_Nullable *_Nonnull out)
+{
+    struct category_ledger *_Nullable current = nullptr;
+    for (size_t index = 0; index < category_ledger_count(ledger); ++index)
+    {
+        if (category_ledger_expanded(ledger, index) == expanded)
+            continue;
+        struct category_ledger *_Nullable next = nullptr;
+        enum folio_state_outcome outcome = from_category_ledger(
+            category_ledger_toggled(current != nullptr ? current : ledger, index, &next));
+        category_ledger_destroy(current);
+        if (outcome != FOLIO_STATE_READY)
+            return outcome;
+        current = next;
+    }
+    *out = current;
+    return FOLIO_STATE_READY;
+}
+
+enum folio_state_outcome folio_state_set_all_expanded(struct folio_state *_Nonnull state,
+                                                      bool expanded)
+{
+    state->ledger_notice = false;
+    if (folio_state_filtering(state))
+        return FOLIO_STATE_FILTERED; /* 絞り込み中は台帳を書く操作を断る（ADR 0024 の決定 4） */
+    enum folio_state_outcome outcome = synchronize(state);
+    if (outcome == FOLIO_STATE_READY)
+        outcome = refresh_categories(state, nullptr, nullptr);
+    struct category_ledger *_Nullable changed = nullptr;
+    if (outcome == FOLIO_STATE_READY)
+        outcome = all_expanded(state->categories, expanded, &changed);
+    if (outcome != FOLIO_STATE_READY || changed == nullptr)
+        return outcome;
+    enum persistence_outcome stored =
+        state->port.write_category_ledger(state->port.adapter, changed);
+    if (stored != PERSISTENCE_STORED)
+    {
+        category_ledger_destroy(changed);
+        return from_store(stored);
+    }
+    category_ledger_destroy(state->categories);
+    state->categories = changed;
+    layout_changed(state);
+    settle_cursor(state);
+    return FOLIO_STATE_READY;
+}
+
 enum folio_state_outcome folio_state_set_category_expanded(struct folio_state *_Nonnull state,
                                                            size_t index, bool expanded,
                                                            enum folio_untitled_policy untitled)

@@ -1982,6 +1982,40 @@ static void switch_and_return(struct folio_window *_Nonnull window,
     note_text_destroy(saved);
 }
 
+static void append_switch_lines(struct folio_window *_Nonnull window)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    CHARRANGE end = {.cpMin = -1, .cpMax = -1};
+    SendMessageW(body, EM_EXSETSEL, 0, (LPARAM)&end);
+    for (int line = 0; line < 150; ++line)
+        SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"\r\rline");
+    pump(window);
+}
+
+/* #1391: the other note opens at its beginning, not where the previous one was scrolled. */
+static void switch_starts_at_top(struct folio_window *_Nonnull window,
+                                 struct native_fixture *_Nonnull fixture)
+{
+    append_switch_lines(window);
+    action(window, ACCESSIBLE_VIEW); /* the reading view, where the report was made */
+    choose_note(window, fixture->state, 1, ACCESSIBLE_ACTION_SELECT);
+    expect_note_selection(window, fixture->state, 1);
+    action(window, ACCESSIBLE_EDIT);
+    append_switch_lines(window);
+    action(window, ACCESSIBLE_VIEW);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SendMessageW(body, WM_VSCROLL, SB_BOTTOM, 0);
+    pump(window);
+    require(SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0) > 0, "the long note is scrolled");
+    choose_note(window, fixture->state, 0, ACCESSIBLE_ACTION_SELECT);
+    expect_note_selection(window, fixture->state, 0);
+    body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    POINT scroll = {0};
+    SendMessageW(body, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
+    require(SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0) == 0 && scroll.y == 0,
+            "the other note opens at its beginning");
+}
+
 static void run_note_switch_case(struct native_fixture *_Nonnull fixture)
 {
     require(strcmp(folio_state_note_name(fixture->state, (struct note_ref){0, 0}), "one") == 0 &&
@@ -2005,6 +2039,7 @@ static void run_note_switch_case(struct native_fixture *_Nonnull fixture)
     reselect_unsaved(window, fixture, &snapshot);
     switch_and_return(window, fixture, &snapshot);
     require(controlled.requests == 0, "plain note switching does not request image work");
+    switch_starts_at_top(window, fixture);
     folio_window_destroy(window);
     for (size_t version = 0; version <= note_history_depth; ++version)
         note_text_destroy(snapshot.files[version]);
@@ -4980,6 +5015,36 @@ static void header_left_is_caption(struct folio_window *_Nonnull window)
             "F6 enters the top band at the selected layout choice");
 }
 
+/* #1386: the maximize button answers HTMAXBUTTON so that Windows 11 offers its snap layouts;
+ * a press there still maximizes and a second one restores, through the same part press. */
+static void maximize_answers_snap(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    struct accessible_item item = {.kind = ACCESSIBLE_MAXIMIZE};
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &item, &view) == S_OK && !view.offscreen,
+            "the maximize button is shown");
+    POINT screen = {(view.bounds.left + view.bounds.right) / 2,
+                    (view.bounds.top + view.bounds.bottom) / 2};
+    require(SendMessageW(root, WM_NCHITTEST, 0, MAKELPARAM(screen.x, screen.y)) == HTMAXBUTTON,
+            "the maximize button is a maximize button to Windows");
+    POINT client = screen;
+    ScreenToClient(root, &client);
+    for (int round = 0; round < 2; ++round)
+    {
+        bool before = IsZoomed(root) != 0;
+        SendMessageW(root, WM_NCLBUTTONDOWN, HTMAXBUTTON, MAKELPARAM(screen.x, screen.y));
+        require(GetCapture() == root, "the press holds the pointer like the other buttons");
+        SendMessageW(root, WM_LBUTTONUP, 0, MAKELPARAM(client.x, client.y));
+        require((IsZoomed(root) != 0) != before, "a press on the button maximizes or restores");
+        require(folio_window_accessible_read(window, &item, &view) == S_OK, "read again");
+        screen = (POINT){(view.bounds.left + view.bounds.right) / 2,
+                         (view.bounds.top + view.bounds.bottom) / 2};
+        client = screen;
+        ScreenToClient(root, &client);
+    }
+}
+
 /* A focus on the mark does not stay there when the drawer goes away; in the list alone (the
  * narrow window) the mark still sits right of the search field. */
 static void new_note_mark_layouts(struct folio_window *_Nonnull window)
@@ -5061,6 +5126,7 @@ static void run_layout_case(struct native_fixture *_Nonnull fixture)
     verify_history_unchanged(fixture, &history);
     require(controlled.requests == 0, "plain layout changes do not request image work");
     header_left_is_caption(window);
+    maximize_answers_snap(window);
     new_note_mark_layouts(window);
     new_note_mark_keys(window, fixture);
     folio_window_destroy(window);
@@ -5885,6 +5951,67 @@ static void rename_edit(struct folio_window *_Nonnull window,
 }
 
 /* #717: Save changed text before rename, moving every history slot without reloading the editor. */
+/* #1389: the rename surface's name field shows the name from its first character. The field was
+ * filled and selected while it had no size, so it stayed scrolled to the end when it grew. */
+static struct
+{
+    HWND root;
+    UINT_PTR timer;
+    unsigned ticks;
+    bool seen;
+    LRESULT first;
+    LRESULT length;
+} rename_field;
+
+static BOOL CALLBACK inspect_rename_field(HWND dialog, LPARAM parameter)
+{
+    wchar_t kind[32];
+    if (GetAncestor(dialog, GA_ROOTOWNER) != (HWND)parameter || !IsWindowVisible(dialog) ||
+        GetClassNameW(dialog, kind, 32) == 0 || wcscmp(kind, L"#32770") != 0)
+        return TRUE;
+    HWND name = FindWindowExW(dialog, nullptr, L"EDIT", nullptr);
+    require(name != nullptr, "the rename surface has a name field");
+    RECT client = {0};
+    GetClientRect(name, &client);
+    LRESULT margins = SendMessageW(name, EM_GETMARGINS, 0, 0);
+    LRESULT hit =
+        SendMessageW(name, EM_CHARFROMPOS, 0, MAKELPARAM(LOWORD(margins) + 1, client.bottom / 2));
+    rename_field.first = (LRESULT)LOWORD(hit);
+    rename_field.length = GetWindowTextLengthW(name);
+    require(KillTimer(nullptr, rename_field.timer), "stop the rename field observer");
+    rename_field.timer = 0;
+    rename_field.seen = true;
+    SendMessageW(GetDlgItem(dialog, IDCANCEL), BM_CLICK, 0, 0);
+    return FALSE;
+}
+
+static void CALLBACK observe_rename_field(HWND window, UINT message, UINT_PTR timer,
+                                          DWORD tick_millis)
+{
+    (void)window;
+    (void)message;
+    (void)timer;
+    (void)tick_millis;
+    require(++rename_field.ticks < 400, "the rename surface opens");
+    EnumThreadWindows(GetCurrentThreadId(), inspect_rename_field, (LPARAM)rename_field.root);
+}
+
+static void rename_field_starts_left(struct folio_window *_Nonnull window)
+{
+    rename_field.root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    rename_field.ticks = 0;
+    rename_field.seen = false;
+    rename_field.timer = SetTimer(nullptr, 0, 10, observe_rename_field);
+    require(rename_field.timer != 0, "observe the rename surface");
+    submit_ex(window, L":rename");
+    pump(window);
+    printf("rename field: first visible %lld of %lld units\n", (long long)rename_field.first,
+           (long long)rename_field.length);
+    fflush(stdout);
+    require(rename_field.seen && rename_field.length > 0 && rename_field.first == 0,
+            "the name field shows the name from its first character");
+}
+
 static void run_rename_case(struct native_fixture *_Nonnull fixture)
 {
     select_rename_source(fixture);
@@ -5915,6 +6042,7 @@ static void run_rename_case(struct native_fixture *_Nonnull fixture)
             "rename preserves VIEW and readonly mode");
     expect_renamed_files(fixture, &expected);
     require(controlled.requests == 0, "plain rename does not request image work");
+    rename_field_starts_left(window);
     folio_window_destroy(window);
     note_text_destroy(edited);
     for (size_t version = 0; version <= note_history_depth; ++version)
@@ -15509,6 +15637,79 @@ static void text_menu_edit_here(struct folio_window *_Nonnull window,
     action(window, ACCESSIBLE_VIEW);
 }
 
+static size_t body_line(HWND body, LRESULT line, wchar_t *_Nonnull text, size_t capacity)
+{
+    text[0] = (wchar_t)(capacity - 1);
+    LRESULT copied = SendMessageW(body, EM_GETLINE, (WPARAM)line, (LPARAM)text);
+    size_t length = copied >= 0 && (size_t)copied < capacity ? (size_t)copied : 0;
+    text[length] = L'\0';
+    for (size_t at = 0; at < length; ++at)
+        if (text[at] == L'\r' || text[at] == L'\v' || text[at] == L'\a')
+            text[at] = L'\0';
+    return wcslen(text);
+}
+
+/* #1390: the caret put in a later paragraph of the reading view is on that paragraph's
+ * source line when the editing view opens (not back at the top). */
+static void mode_keeps_caret(struct folio_window *_Nonnull window,
+                             struct native_fixture *_Nonnull fixture)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    wchar_t text[512] = {0};
+    LRESULT line = SendMessageW(body, EM_GETLINECOUNT, 0, 0) - 1;
+    while (line > 0 &&
+           (body_line(body, line, text, 512) < 3 || wcsstr(text, L"HYPERLINK") != nullptr))
+        --line;
+    require(line > 0, "the reading view has a later line with text");
+    wchar_t chosen[4] = {0};
+    for (size_t at = 0; at < 3 && text[at] != L'\t'; ++at)
+        chosen[at] = text[at]; /* a table row's cells are tab-separated in the reading view */
+    LRESULT start = SendMessageW(body, EM_LINEINDEX, (WPARAM)line, 0);
+    CHARRANGE at = {.cpMin = (LONG)start + 1, .cpMax = (LONG)start + 1};
+    SendMessageW(body, EM_EXSETSEL, 0, (LPARAM)&at);
+    action(window, ACCESSIBLE_EDIT);
+    body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    CHARRANGE caret = {0, 0};
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&caret);
+    LRESULT edited = SendMessageW(body, EM_EXLINEFROMCHAR, 0, caret.cpMin);
+    (void)body_line(body, edited, text, 512);
+    printf("keep caret: view line %lld, edit line %lld, chosen %ls, found %d\n", (long long)line,
+           (long long)edited, chosen, wcsstr(text, chosen) != nullptr);
+    fflush(stdout);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT && edited > 0 &&
+                wcsstr(text, chosen) != nullptr,
+            "the editing view opens with the caret on the paragraph read last");
+    action(window, ACCESSIBLE_VIEW);
+}
+
+/* #1390 (hide): reading at the end with the caret left at the top, the editing view opens
+ * where it was being read, not back at the top. */
+static void mode_starts_where_read(struct folio_window *_Nonnull window,
+                                   struct native_fixture *_Nonnull fixture)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SendMessageW(body, EM_SETSEL, 0, 0);
+    SendMessageW(body, WM_VSCROLL, SB_BOTTOM, 0);
+    pump(window);
+    action(window, ACCESSIBLE_EDIT);
+    body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    CHARRANGE caret = {0, 0};
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&caret);
+    LRESULT edited = SendMessageW(body, EM_EXLINEFROMCHAR, 0, caret.cpMin);
+    POINTL place = {0};
+    SendMessageW(body, EM_POSFROMCHAR, (WPARAM)&place, caret.cpMin);
+    RECT client = {0};
+    GetClientRect(body, &client);
+    printf("start where read: edit line %lld at %ld of %ld\n", (long long)edited, place.y,
+           client.bottom);
+    fflush(stdout);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT && edited > 0,
+            "the editing view opens where the reading view was read");
+    require(place.y >= 0 && place.y < client.bottom / 4,
+            "the line read at the top of the reading view is at the top of the editing view");
+    action(window, ACCESSIBLE_VIEW);
+}
+
 /* #1052: the reading view's menu is as wide as its longest row, up to a ceiling (360 at 96
  * DPI) past which text would be cut. In every language its rows stay under that ceiling. */
 static void text_menu_languages(struct native_fixture *_Nonnull fixture)
@@ -15628,6 +15829,8 @@ static void text_menu_visual(struct native_fixture *_Nonnull fixture)
         require(all.cpMin == 0 && all.cpMax > 9 && GetFocus() == body,
                 "Select all runs in the body and the focus returns to it");
         text_menu_edit_here(window, fixture);
+        mode_keeps_caret(window, fixture);
+        mode_starts_where_read(window, fixture);
         text_menu_mismatch(window);
         action(window, ACCESSIBLE_EDIT);
         body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
