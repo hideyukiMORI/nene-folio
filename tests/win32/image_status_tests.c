@@ -1771,7 +1771,8 @@ static void browse_bookmarks(struct folio_window *_Nonnull window,
             "Esc drops the rows and the removed one, and the note is as it was");
 }
 
-/* 行番号と本文の間のすき間（8 DIP）の絵。主窓を実際に描かせて、その帯だけを 1 つの値にする。 */
+/* 本文の左の余白のうち、しおりの列の絵（本文の左端の 48〜22 DIP 手前。1〜2 桁の行番号には
+ * 掛からない）。主窓を実際に描かせて、その帯だけを 1 つの値にする。 */
 static uint64_t favorite_pixel_hash(HDC dc, RECT bounds);
 
 static uint64_t gutter_gap_pixels(struct folio_window *_Nonnull window)
@@ -1783,8 +1784,8 @@ static uint64_t gutter_gap_pixels(struct folio_window *_Nonnull window)
     RECT strip;
     GetWindowRect(body, &strip);
     MapWindowPoints(nullptr, root, (POINT *)&strip, 2);
-    strip.right = strip.left;
-    strip.left -= MulDiv(8, (int)GetDpiForWindow(root), 96);
+    strip.right = strip.left - MulDiv(22, (int)GetDpiForWindow(root), 96);
+    strip.left -= MulDiv(48, (int)GetDpiForWindow(root), 96);
     HDC source = GetDC(root), dc = CreateCompatibleDC(source);
     HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
     HGDIOBJ old = SelectObject(dc, bitmap);
@@ -1803,19 +1804,18 @@ static uint64_t gutter_gap_pixels(struct folio_window *_Nonnull window)
 static void gutter_marks_bookmark(struct folio_window *_Nonnull window,
                                   struct native_fixture *_Nonnull fixture)
 {
-    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT, "the gutter is an EDIT thing");
     size_t count = folio_state_bookmark_count(fixture->state);
     uint64_t before = gutter_gap_pixels(window);
     invoke_operation(window, FOLIO_COMMAND_TOGGLE_BOOKMARK);
     pump(window);
-    require(folio_state_bookmark_count(fixture->state) != count, "the bookmark is toggled in EDIT");
+    require(folio_state_bookmark_count(fixture->state) != count, "the bookmark is toggled");
     uint64_t toggled = gutter_gap_pixels(window);
     invoke_operation(window, FOLIO_COMMAND_TOGGLE_BOOKMARK);
     pump(window);
     uint64_t again = gutter_gap_pixels(window);
     printf("gutter-mark before=%llu toggled=%llu again=%llu\n", (unsigned long long)before,
            (unsigned long long)toggled, (unsigned long long)again);
-    require(toggled != before, "a bookmark changes the strip beside its line number");
+    require(toggled != before, "a bookmark changes the margin left of its line");
     require(again == before && folio_state_bookmark_count(fixture->state) == count,
             "removing it restores the strip");
 }
@@ -1838,6 +1838,8 @@ static void run_history_case(struct native_fixture *_Nonnull fixture)
     verify_history_unchanged(fixture, &snapshot);
     toggle_bookmark_roundtrip(window, fixture);
     verify_history_unchanged(fixture, &snapshot);
+    gutter_marks_bookmark(window, fixture); /* 決定 21: 閲覧の表示でも、左の余白にしおりが出る */
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW, "the ribbon was seen in VIEW");
     browse_bookmarks(window, fixture);
     verify_history_unchanged(fixture, &snapshot);
     adopt_history(window, fixture->state, 1, history_oldest);
@@ -1846,6 +1848,7 @@ static void run_history_case(struct native_fixture *_Nonnull fixture)
     history_undo(window);
     expect_editor(window, fixture->state, L"# Current 日本語 😀 **saved**", FOLIO_NOTE_SAME);
     verify_history_unchanged(fixture, &snapshot);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT, "the ribbon is seen in EDIT");
     gutter_marks_bookmark(window, fixture);
     expect_editor(window, fixture->state, L"# Current 日本語 😀 **saved**", FOLIO_NOTE_SAME);
     verify_history_unchanged(fixture, &snapshot);

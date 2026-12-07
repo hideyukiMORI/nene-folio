@@ -2244,6 +2244,109 @@ bool note_pane_visible_rows(struct note_pane *_Nonnull pane, struct gutter_row *
     return true;
 }
 
+/* position の表示行の上端と baseline を、主窓の client 座標で row に書く。見えていなければ false。
+ */
+static bool place_row(struct note_pane *_Nonnull pane, ITextRange *_Nonnull range, size_t position,
+                      struct gutter_row *_Nonnull row)
+{
+    RECT bounds = {0, 0, 0, 0};
+    GetClientRect(pane->handle, &bounds);
+    POINT origin = {.x = 0, .y = 0};
+    MapWindowPoints(pane->handle, GetParent(pane->handle), &origin, 1);
+    POINTL point = {.x = 0, .y = 0};
+    SendMessageW(pane->handle, EM_POSFROMCHAR, (WPARAM)&point, (LPARAM)position);
+    LONG baseline = 0;
+    if (point.y >= bounds.bottom || !row_baseline(range, position, &baseline) || baseline <= 0)
+        return false;
+    row->top = origin.y + (int)point.y;
+    row->baseline = origin.y + (int)baseline;
+    row->height = (int)(baseline - point.y);
+    return true;
+}
+
+/* rows の number に入れた文字位置を、その表示行の場所に置き換える。見えているものだけを前へ詰めて、
+ * 数を返す。 */
+static size_t place_rows(struct note_pane *_Nonnull pane, struct gutter_row *_Nonnull rows,
+                         size_t count)
+{
+    ITextRange *_Nullable range = measuring_range(pane);
+    if (range == nullptr)
+        return 0;
+    size_t shown = 0;
+    for (size_t at = 0; at < count; ++at)
+    {
+        struct gutter_row row = {.top = 0, .height = 0, .baseline = 0, .number = 0};
+        if (!place_row(pane, range, rows[at].number, &row))
+            continue;
+        rows[shown] = row;
+        shown += 1;
+    }
+    range->lpVtbl->Release(range);
+    return shown;
+}
+
+size_t note_pane_line_places(struct note_pane *_Nonnull pane, const size_t *_Nonnull numbers,
+                             size_t count, struct gutter_row *_Nonnull rows)
+{
+    if (pane->handle == nullptr || !refresh_lines(pane))
+        return 0;
+    size_t found = 0;
+    for (size_t at = 0; at < count; ++at)
+    {
+        size_t position = 0;
+        if (line_index_start(pane->lines, numbers[at], &position) != LINE_INDEX_READY)
+            continue;
+        rows[found].number = position;
+        found += 1;
+    }
+    return place_rows(pane, rows, found);
+}
+
+/* index から先へ、段落の記号を need 個越えた位置。足りなければ read + 1。 */
+static size_t after_marks(const wchar_t *_Nonnull text, size_t read, size_t index, size_t need)
+{
+    while (need > 0 && index < read)
+    {
+        need -= paragraph_mark(text[index]) ? 1 : 0;
+        index += 1;
+    }
+    return need == 0 ? index : read + 1;
+}
+
+/* rows の number に入れた段落の番号（昇順）を、生の本文の 1 回の走査で文字位置に置き換える。
+ * 段落が足りなくなったら、そこで止める。置き換えた数を返す。 */
+static size_t paragraph_positions(const wchar_t *_Nonnull text, size_t read,
+                                  struct gutter_row *_Nonnull rows, size_t count)
+{
+    size_t index = 0;
+    size_t passed = 0;
+    size_t found = 0;
+    while (found < count)
+    {
+        index = after_marks(text, read, index, rows[found].number - passed);
+        if (index > read)
+            break;
+        passed = rows[found].number;
+        rows[found].number = index;
+        found += 1;
+    }
+    return found;
+}
+
+size_t note_pane_paragraph_places(struct note_pane *_Nonnull pane, const size_t *_Nonnull ordinals,
+                                  size_t count, struct gutter_row *_Nonnull rows)
+{
+    size_t read = 0;
+    wchar_t *_Nullable text = raw_text(pane, &read);
+    if (text == nullptr)
+        return 0;
+    for (size_t at = 0; at < count; ++at)
+        rows[at].number = ordinals[at];
+    size_t found = paragraph_positions(text, read, rows, count);
+    free(text);
+    return place_rows(pane, rows, found);
+}
+
 size_t note_pane_line_digits(struct note_pane *_Nonnull pane)
 {
     /* 作り直せなかった（確保失敗・流し込み中）ときも、古い表があればその桁数を答える。

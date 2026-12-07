@@ -5844,6 +5844,26 @@ bool folio_state_bookmarked(const struct folio_state *_Nonnull state, size_t lin
            bookmark_list_find(state->bookmarks, &place, &index);
 }
 
+size_t folio_state_bookmark_lines(const struct folio_state *_Nonnull state, size_t *_Nonnull lines,
+                                  size_t capacity)
+{
+    struct bookmark_entry place = {.category = "", .note = "", .line = 0, .text = ""};
+    if (state->bookmarks == nullptr || !current_place(state, 1, &place))
+        return 0;
+    size_t count = 0;
+    for (size_t at = 0; at < bookmark_list_count(state->bookmarks) && count < capacity; ++at)
+    {
+        struct bookmark_entry entry = place;
+        if (bookmark_list_at(state->bookmarks, at, &entry) &&
+            strcmp(entry.category, place.category) == 0 && strcmp(entry.note, place.note) == 0)
+        {
+            lines[count] = entry.line;
+            count += 1;
+        }
+    }
+    return count;
+}
+
 enum folio_state_outcome folio_state_bookmarks_outcome(const struct folio_state *_Nonnull state)
 {
     return state->bookmarks_notice;

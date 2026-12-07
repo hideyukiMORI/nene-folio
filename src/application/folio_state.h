@@ -858,6 +858,10 @@ folio_state_toggle_bookmark(struct folio_state *_Nonnull state, size_t line, boo
 folio_state_bookmarks_outcome(const struct folio_state *_Nonnull state);
 /* いまのノートの line 行目に印があるか。 */
 [[nodiscard]] bool folio_state_bookmarked(const struct folio_state *_Nonnull state, size_t line);
+/* いまのノートの印の行番号を、一覧の順のまま lines へ capacity 件まで書き、書いた数を返す（#1426。
+ * 本文の左のしおりを描くため）。名前のあるノートを開いていなければ 0。 */
+[[nodiscard]] size_t folio_state_bookmark_lines(const struct folio_state *_Nonnull state,
+                                                size_t *_Nonnull lines, size_t capacity);
 /* 一覧の件数と、その index 番目（文字列は次の意図まで有効）。範囲の外は false で out に触れない。
  */
 [[nodiscard]] size_t folio_state_bookmark_count(const struct folio_state *_Nonnull state);
