@@ -1,6 +1,7 @@
 #include "persistence_adapter.h"
 #include "request_file.h"
 
+#include "bookmark_list.h"
 #include "category_contents.h"
 #include "category_ledger.h"
 #include "data_lock.h"
@@ -46,6 +47,7 @@ struct persistence_adapter
 static const wchar_t journal_leaf[] = L".rename.json";
 /* 設定（ADR 0025 の決定 1）。data/ の直下で、無ければ既定値で始める。 */
 static const wchar_t settings_leaf[] = L"settings.json";
+static const wchar_t bookmarks_leaf[] = L"bookmarks.json";
 static const wchar_t note_extension[] = L".md";
 constexpr size_t note_extension_length = 3;
 /* 履歴の置き場所（ADR 0012 の決定 1）。`.` で始まるのでカテゴリの走査には出ない（決定 4）。 */
@@ -806,6 +808,47 @@ static enum persistence_outcome write_settings(struct persistence_adapter *_Nonn
         return PERSISTENCE_OUT_OF_MEMORY;
     }
     folio_settings_write(settings, writer);
+    return store_document(path, writer);
+}
+
+/* data/bookmarks.json を読む（ADR 0132）。版が違う・形が違うは、どちらも「読めない形」。 */
+static enum persistence_outcome read_bookmarks(struct persistence_adapter *_Nonnull adapter,
+                                               struct bookmark_list *_Nullable *_Nonnull out)
+{
+    wchar_t path[path_capacity];
+    if (!compose(adapter, nullptr, bookmarks_leaf, path))
+    {
+        return PERSISTENCE_UNREADABLE;
+    }
+    struct file_bytes *_Nullable bytes = nullptr;
+    enum persistence_outcome outcome = file_bytes_read(path, &bytes);
+    if (outcome != PERSISTENCE_LOADED)
+    {
+        return outcome;
+    }
+    enum bookmark_list_outcome parsed =
+        bookmark_list_parse(file_bytes_data(bytes), file_bytes_length(bytes), out);
+    file_bytes_destroy(bytes);
+    if (parsed == BOOKMARK_LIST_ACCEPTED)
+        return PERSISTENCE_LOADED;
+    return parsed == BOOKMARK_LIST_OUT_OF_MEMORY ? PERSISTENCE_OUT_OF_MEMORY
+                                                 : PERSISTENCE_MALFORMED;
+}
+
+static enum persistence_outcome write_bookmarks(struct persistence_adapter *_Nonnull adapter,
+                                                const struct bookmark_list *_Nonnull bookmarks)
+{
+    wchar_t path[path_capacity];
+    if (!compose(adapter, nullptr, bookmarks_leaf, path) || !writable_data(adapter))
+    {
+        return PERSISTENCE_UNWRITABLE;
+    }
+    struct json_writer *_Nullable writer = nullptr;
+    if (json_writer_create(&writer) != JSON_WRITER_ACCEPTED)
+    {
+        return PERSISTENCE_OUT_OF_MEMORY;
+    }
+    bookmark_list_write(bookmarks, writer);
     return store_document(path, writer);
 }
 
@@ -1846,6 +1889,8 @@ struct persistence_port persistence_adapter_port(struct persistence_adapter *_No
         .write_category_ledger = write_category_ledger,
         .read_settings = read_settings,
         .write_settings = write_settings,
+        .read_bookmarks = read_bookmarks,
+        .write_bookmarks = write_bookmarks,
         .read_note = read_note,
         .read_note_times = read_note_times,
         .store_note = store_note,

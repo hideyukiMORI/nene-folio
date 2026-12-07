@@ -37,6 +37,7 @@ folio_state_tag_management_phase(const struct folio_state *_Nonnull state);
 [[nodiscard]] const struct note_tag *_Nullable folio_state_tag_management_target(
     const struct folio_state *_Nonnull state);
 
+#include "bookmark_entry.h"
 #include "category_rename_target.h"
 #include "discovery_summary.h"
 #include "discovery_target_check.h"
@@ -838,6 +839,20 @@ folio_state_pane_edit_rtf(struct folio_state *_Nonnull state);
 /* 一覧の index 行の本文。読めない版と範囲の外は nullptr。次の意図まで有効。 */
 [[nodiscard]] const struct note_text *_Nullable folio_state_history_body(
     const struct folio_state *_Nonnull state, size_t index);
+/* ブックマーク（#1417 / ADR 0132）。いまのノート（名前のある、保存したノート）の line 行目（原文の
+ * 行、1 始まり）の印を付け外しする。付いていれば外し、無ければ足す。覚える行の字は、保存してある
+ * 本文の line 行目。先に書いてから採用し、書けなければ何も変えない。now は、済んだ後に印が付いて
+ * いるか。何も選んでいなければ NOTHING_SELECTED、無題は NAME_REQUIRED、ファイルが読めない形なら
+ * BOOKMARKS_UNREADABLE、上限なら BOOKMARKS_FULL。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_toggle_bookmark(struct folio_state *_Nonnull state, size_t line, bool *_Nonnull now);
+/* いまのノートの line 行目に印があるか。 */
+[[nodiscard]] bool folio_state_bookmarked(const struct folio_state *_Nonnull state, size_t line);
+/* 一覧の件数と、その index 番目（文字列は次の意図まで有効）。範囲の外は false で out に触れない。
+ */
+[[nodiscard]] size_t folio_state_bookmark_count(const struct folio_state *_Nonnull state);
+[[nodiscard]] bool folio_state_bookmark_at(const struct folio_state *_Nonnull state, size_t index,
+                                           struct bookmark_entry *_Nonnull out);
 /* index 行の版と、保存してある本文（最後に読んだ・書いた本文）を行ごとに見比べる（#1413 /
  * ADR 0131）。前の見比べは先に捨てる。読めない行と範囲の外は HISTORY_UNREADABLE、確保の失敗は
  * OUT_OF_MEMORY で、どちらも見比べを持たない。違いが大きすぎるときも READY で、状態が

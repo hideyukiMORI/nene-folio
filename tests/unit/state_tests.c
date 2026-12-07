@@ -1,11 +1,13 @@
 #include "allocation_probe.h"
 #include "appearance_port.h"
+#include "bookmark_list.h"
 #include "category_ledger.h"
 #include "category_name.h"
 #include "discovery_target.h"
 #include "drawer_layout.h"
 #include "folio_settings.h"
 #include "folio_state.h"
+#include "json_writer.h"
 #include "markdown_rtf.h"
 #include "name_list.h"
 #include "note_excerpt.h"
@@ -156,6 +158,12 @@ struct persistence_adapter
     size_t ledger_fail_at; /* この番号（1 始まり）の索引の書き戻しだけ失敗させる。0 なら使わない */
     /* data/settings.json（ADR 0025）。既定は「ファイルが無い」 */
     enum persistence_outcome settings_outcome;
+    /* data/bookmarks.json の偽物（#1417）。text が nullptr なら ABSENT。書かれた字面は written
+     * に残す */
+    const char *_Nullable bookmarks_text;
+    enum persistence_outcome bookmarks_write_outcome;
+    size_t bookmarks_writes;
+    char bookmarks_written[2048];
     const char *_Nonnull settings_text;
     size_t settings_reads;
     enum persistence_outcome settings_write_outcome;
@@ -998,6 +1006,41 @@ static enum persistence_outcome fake_read_settings(struct persistence_adapter *_
     return PERSISTENCE_MALFORMED;
 }
 
+/* 偽のポートも core の bookmark_list を通す（確保点を踏ませるため）。 */
+static enum persistence_outcome fake_read_bookmarks(struct persistence_adapter *_Nonnull adapter,
+                                                    struct bookmark_list *_Nullable *_Nonnull out)
+{
+    if (adapter->bookmarks_text == nullptr)
+        return PERSISTENCE_ABSENT;
+    enum bookmark_list_outcome parsed =
+        bookmark_list_parse(adapter->bookmarks_text, strlen(adapter->bookmarks_text), out);
+    if (parsed == BOOKMARK_LIST_ACCEPTED)
+        return PERSISTENCE_LOADED;
+    return parsed == BOOKMARK_LIST_OUT_OF_MEMORY ? PERSISTENCE_OUT_OF_MEMORY
+                                                 : PERSISTENCE_MALFORMED;
+}
+
+static enum persistence_outcome fake_write_bookmarks(struct persistence_adapter *_Nonnull adapter,
+                                                     const struct bookmark_list *_Nonnull bookmarks)
+{
+    adapter->bookmarks_writes += 1;
+    if (adapter->bookmarks_write_outcome != PERSISTENCE_STORED)
+        return adapter->bookmarks_write_outcome;
+    struct json_writer *_Nullable writer = nullptr;
+    if (json_writer_create(&writer) != JSON_WRITER_ACCEPTED)
+        return PERSISTENCE_OUT_OF_MEMORY;
+    bookmark_list_write(bookmarks, writer);
+    enum json_writer_outcome finished = json_writer_finish(writer);
+    /* 字面は、入るぶんだけ残す（入らない長さなら空にする）。 */
+    adapter->bookmarks_written[0] = '\0';
+    if (finished == JSON_WRITER_ACCEPTED &&
+        json_writer_length(writer) < sizeof adapter->bookmarks_written)
+        memcpy(adapter->bookmarks_written, json_writer_text(writer),
+               json_writer_length(writer) + 1);
+    json_writer_destroy(writer);
+    return finished == JSON_WRITER_ACCEPTED ? PERSISTENCE_STORED : PERSISTENCE_OUT_OF_MEMORY;
+}
+
 static enum persistence_outcome fake_write_settings(struct persistence_adapter *_Nonnull adapter,
                                                     const struct folio_settings *_Nonnull settings)
 {
@@ -1021,6 +1064,10 @@ static enum persistence_outcome fake_write_settings(struct persistence_adapter *
 static void healthy_settings(struct persistence_adapter *_Nonnull adapter)
 {
     adapter->settings_outcome = PERSISTENCE_ABSENT;
+    adapter->bookmarks_text = nullptr;
+    adapter->bookmarks_write_outcome = PERSISTENCE_STORED;
+    adapter->bookmarks_writes = 0;
+    adapter->bookmarks_written[0] = '\0';
     adapter->settings_text = "{\"version\": 1, \"number\": true}";
     adapter->settings_reads = 0;
     adapter->settings_write_outcome = PERSISTENCE_STORED;
@@ -1165,6 +1212,8 @@ static struct persistence_port port_for(struct persistence_adapter *_Nonnull ada
         .write_note_ledger = fake_write_note_ledger,
         .read_settings = fake_read_settings,
         .write_settings = fake_write_settings,
+        .read_bookmarks = fake_read_bookmarks,
+        .write_bookmarks = fake_write_bookmarks,
         .take_open_request = fake_take_open_request,
     };
     return port;
@@ -4144,6 +4193,9 @@ static const char *_Nonnull const expected_failure_lines[] = {
     [FOLIO_STATE_FONT_BUNDLE_UNAVAILABLE] = "同梱の書体を読めなかったので、OS の書体で表示します。",
     [FOLIO_STATE_HISTORY_EMPTY] = "履歴はありません。",
     [FOLIO_STATE_HISTORY_UNREADABLE] = "その版は読めません。",
+    [FOLIO_STATE_BOOKMARKS_UNREADABLE] =
+        "ブックマークのファイルを読めません。直すまで、ブックマークは変えられません。",
+    [FOLIO_STATE_BOOKMARKS_FULL] = "ブックマークは 256 件までです。",
     [FOLIO_STATE_CATEGORY_NAME_INVALID] =
         "使えないカテゴリ名です。先頭のピリオド・予約名・末尾の空白やピリオド・区切りを避け、"
         "255バイト以内で指定してください。",
@@ -4243,6 +4295,19 @@ void test_adapter_history(struct persistence_adapter *_Nonnull adapter, size_t v
     adapter->history[version] = body;
     /* 確保の失敗を数える試験が、時刻の確保も通るようにする（#1419）。 */
     adapter->history_moments[version] = body == nullptr ? nullptr : "2026-01-02 03:04";
+}
+
+void test_adapter_bookmarks(struct persistence_adapter *_Nonnull adapter,
+                            const char *_Nullable text, bool writable)
+{
+    adapter->bookmarks_text = text;
+    adapter->bookmarks_write_outcome = writable ? PERSISTENCE_STORED : PERSISTENCE_UNWRITABLE;
+}
+
+const char *_Nonnull test_adapter_bookmarks_written(
+    const struct persistence_adapter *_Nonnull adapter)
+{
+    return adapter->bookmarks_written;
 }
 
 void test_adapter_history_unreadable(struct persistence_adapter *_Nonnull adapter, size_t version)

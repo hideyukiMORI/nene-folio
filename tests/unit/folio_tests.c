@@ -680,6 +680,7 @@ static void run_part_tests(void)
     run_line_diff_tests();
     run_history_compare_tests();
     run_bookmark_tests();
+    run_bookmark_state_tests();
     run_line_index_tests();
 }
 

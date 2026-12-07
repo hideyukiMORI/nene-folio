@@ -8482,8 +8482,10 @@ static const bool inline_outcomes[] = {
     [FOLIO_STATE_REPLACE_TOO_MANY] = true,
     [FOLIO_STATE_REPLACE_TOO_LARGE] = true,
     [FOLIO_STATE_REPLACE_STALE] = true,
-    [FOLIO_STATE_HISTORY_EMPTY] = true,      /* ADR 0038 の決定 13: 面を開かず欄の 1 行 */
-    [FOLIO_STATE_HISTORY_UNREADABLE] = true, /* 読めない版を選んだ。箱を出すほどではない */
+    [FOLIO_STATE_HISTORY_EMPTY] = true,        /* ADR 0038 の決定 13: 面を開かず欄の 1 行 */
+    [FOLIO_STATE_HISTORY_UNREADABLE] = true,   /* 読めない版を選んだ。箱を出すほどではない */
+    [FOLIO_STATE_BOOKMARKS_UNREADABLE] = true, /* ブックマーク（#1417）。箱を出すほどではない */
+    [FOLIO_STATE_BOOKMARKS_FULL] = true,
     /* 編集で保てない本文（#242）。面が開いていれば欄の 1 行。札からの編集は面が無いので箱 */
     [FOLIO_STATE_NOTE_UNEDITABLE] = true,
     [FOLIO_STATE_REPLACE_BAD_SPAN] = true,

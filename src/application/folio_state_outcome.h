@@ -122,6 +122,10 @@ enum folio_state_outcome : unsigned char
     FOLIO_STATE_HISTORY_EMPTY,
     /* 選んだ版は読めない（無い・UTF-8 でない・読めない）。何も変えていない（決定 9） */
     FOLIO_STATE_HISTORY_UNREADABLE,
+    /* data/bookmarks.json が読めない形。上書きしないよう、ブックマークは変えない（ADR 0132） */
+    FOLIO_STATE_BOOKMARKS_UNREADABLE,
+    /* ブックマークが上限の件数ある。何も変えていない（ADR 0132 の決定 3） */
+    FOLIO_STATE_BOOKMARKS_FULL,
     /* カテゴリ名が空か、カテゴリ名の規則に合わない。何も変えていない（ADR 0039 の補正 1） */
     FOLIO_STATE_CATEGORY_NAME_INVALID,
     /* 同じ名前のカテゴリがある（大小文字だけ違う名前を含む）。何も変えていない（補正 1） */

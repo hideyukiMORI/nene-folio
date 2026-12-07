@@ -497,6 +497,9 @@ static const char *_Nonnull const expected[] = {
                                       "saveas）または名前変更（:rename）を使ってください。",
     [UI_TEXT_FAILURE_HISTORY_EMPTY] = "履歴はありません。",
     [UI_TEXT_FAILURE_HISTORY_UNREADABLE] = "その版は読めません。",
+    [UI_TEXT_FAILURE_BOOKMARKS_UNREADABLE] =
+        "ブックマークのファイルを読めません。直すまで、ブックマークは変えられません。",
+    [UI_TEXT_FAILURE_BOOKMARKS_FULL] = "ブックマークは 256 件までです。",
     [UI_TEXT_FAILURE_CATEGORY_NAME_INVALID] =
         "使えないカテゴリ名です。先頭のピリオド・予約名・末尾の空白やピリオド・区切りを避け、"
         "255バイト以内で指定してください。",

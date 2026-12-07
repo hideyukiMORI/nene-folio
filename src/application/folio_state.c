@@ -1,4 +1,6 @@
 #include "folio_state.h"
+#include "bookmark_list.h"
+#include "bookmark_place.h"
 #include "caret_glide.h"
 #include "line_diff.h"
 #include "line_diff_text.h"
@@ -202,6 +204,9 @@ struct folio_state
     /* 開いている履歴の一覧（ADR 0038 の決定 7）。版番号の昇順に history_count 行。
      * 本文が null の行は読めない版。閉じる・別の文書へ移る・保存するときに捨てる（決定 10） */
     struct note_text *_Nullable history[note_history_depth];
+    /* ブックマークの一覧（#1417）。notice が READY でなければ、ファイルが読めない形で、変えない */
+    struct bookmark_list *_Nullable bookmarks;
+    enum folio_state_outcome bookmarks_notice;
     /* 見比べ（#1413）。history_diff は history_diff_row 行目の版と body の行ごとの違い */
     struct line_diff *_Nullable history_diff;
     size_t history_diff_row;
@@ -916,6 +921,24 @@ static enum folio_state_outcome adopt_settings(struct folio_state *_Nonnull stat
     return FOLIO_STATE_READY;
 }
 
+/* data/bookmarks.json を読む。無ければ空の一覧。読めない形なら、空の一覧を見せつつ、上書きしない
+ * よう notice を立てる（ADR 0132 の決定 4）。 */
+static enum folio_state_outcome load_bookmarks(struct folio_state *_Nonnull state,
+                                               const struct persistence_port *_Nonnull port)
+{
+    struct bookmark_list *_Nullable loaded = nullptr;
+    enum persistence_outcome read = port->read_bookmarks(port->adapter, &loaded);
+    if (read == PERSISTENCE_OUT_OF_MEMORY)
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    if (read != PERSISTENCE_LOADED && bookmark_list_empty(&loaded) != BOOKMARK_LIST_ACCEPTED)
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    state->bookmarks = loaded;
+    state->bookmarks_notice = read == PERSISTENCE_LOADED || read == PERSISTENCE_ABSENT
+                                  ? FOLIO_STATE_READY
+                                  : FOLIO_STATE_BOOKMARKS_UNREADABLE;
+    return FOLIO_STATE_READY;
+}
+
 static enum folio_state_outcome load_settings(struct folio_state *_Nonnull state,
                                               const struct persistence_port *_Nonnull port)
 {
@@ -1025,6 +1048,10 @@ enum folio_state_outcome folio_state_create(const struct folio_ports *_Nonnull p
     if (outcome == FOLIO_STATE_READY)
     {
         outcome = load_settings(state, persistence);
+    }
+    if (outcome == FOLIO_STATE_READY)
+    {
+        outcome = load_bookmarks(state, persistence);
     }
     if (outcome == FOLIO_STATE_READY)
     {
@@ -5589,6 +5616,108 @@ static void discard_history_diff(struct folio_state *_Nonnull state)
     state->history_diff_state = HISTORY_DIFF_NONE;
 }
 
+/* 変えた一覧を、先に書いてから採用する。書けなければ changed を捨て、元の一覧のまま。 */
+static enum folio_state_outcome store_bookmarks(struct folio_state *_Nonnull state,
+                                                struct bookmark_list *_Nonnull changed)
+{
+    enum persistence_outcome stored = state->port.write_bookmarks(state->port.adapter, changed);
+    if (stored != PERSISTENCE_STORED)
+    {
+        bookmark_list_destroy(changed);
+        return from_store(stored);
+    }
+    bookmark_list_destroy(state->bookmarks);
+    state->bookmarks = changed;
+    return FOLIO_STATE_READY;
+}
+
+static enum folio_state_outcome from_bookmarks(enum bookmark_list_outcome outcome)
+{
+    switch (outcome)
+    {
+    case BOOKMARK_LIST_ACCEPTED:
+        return FOLIO_STATE_READY;
+    case BOOKMARK_LIST_FULL:
+        return FOLIO_STATE_BOOKMARKS_FULL;
+    case BOOKMARK_LIST_OUT_OF_MEMORY:
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    case BOOKMARK_LIST_MALFORMED:
+    case BOOKMARK_LIST_UNSUPPORTED_VERSION:
+    case BOOKMARK_LIST_INVALID:
+    case BOOKMARK_LIST_DUPLICATE:
+        break;
+    }
+    return FOLIO_STATE_STORE_FAILED;
+}
+
+/* いまのノートの line 行目を指す件（text は空）。名前のあるノートを選んでいなければ false。 */
+static bool current_place(const struct folio_state *_Nonnull state, size_t line,
+                          struct bookmark_entry *_Nonnull out)
+{
+    if (state->document != FOLIO_DOCUMENT_NAMED)
+        return false;
+    *out = (struct bookmark_entry){
+        .category = category_ledger_name(state->categories, state->selected_category),
+        .note = note_ledger_name(state->notes[state->selected_category], state->selected_note),
+        .line = line,
+        .text = ""};
+    return true;
+}
+
+static enum folio_state_outcome bookmark_refusal(const struct folio_state *_Nonnull state)
+{
+    if (state->document == FOLIO_DOCUMENT_NONE)
+        return FOLIO_STATE_NOTHING_SELECTED;
+    if (state->document == FOLIO_DOCUMENT_UNTITLED)
+        return FOLIO_STATE_NAME_REQUIRED;
+    return state->bookmarks_notice;
+}
+
+enum folio_state_outcome folio_state_toggle_bookmark(struct folio_state *_Nonnull state,
+                                                     size_t line, bool *_Nonnull now)
+{
+    struct bookmark_entry place = {.category = "", .note = "", .line = 0, .text = ""};
+    enum folio_state_outcome refused = bookmark_refusal(state);
+    if (refused != FOLIO_STATE_READY || !current_place(state, line, &place) ||
+        state->bookmarks == nullptr)
+        return refused != FOLIO_STATE_READY ? refused : FOLIO_STATE_NOTHING_SELECTED;
+    char text[bookmark_list_text_limit + 1] = {0};
+    if (state->body != nullptr)
+        bookmark_place_text(note_text_bytes(state->body), note_text_length(state->body), line,
+                            text);
+    place.text = text;
+    size_t index = 0;
+    bool present = bookmark_list_find(state->bookmarks, &place, &index);
+    struct bookmark_list *_Nullable changed = nullptr;
+    enum folio_state_outcome outcome =
+        from_bookmarks(present ? bookmark_list_removed(state->bookmarks, index, &changed)
+                               : bookmark_list_added(state->bookmarks, &place, &changed));
+    if (outcome == FOLIO_STATE_READY && changed != nullptr)
+        outcome = store_bookmarks(state, changed);
+    if (outcome == FOLIO_STATE_READY)
+        *now = !present;
+    return outcome;
+}
+
+bool folio_state_bookmarked(const struct folio_state *_Nonnull state, size_t line)
+{
+    struct bookmark_entry place = {.category = "", .note = "", .line = 0, .text = ""};
+    size_t index = 0;
+    return state->bookmarks != nullptr && current_place(state, line, &place) &&
+           bookmark_list_find(state->bookmarks, &place, &index);
+}
+
+size_t folio_state_bookmark_count(const struct folio_state *_Nonnull state)
+{
+    return state->bookmarks == nullptr ? 0 : bookmark_list_count(state->bookmarks);
+}
+
+bool folio_state_bookmark_at(const struct folio_state *_Nonnull state, size_t index,
+                             struct bookmark_entry *_Nonnull out)
+{
+    return state->bookmarks != nullptr && bookmark_list_at(state->bookmarks, index, out);
+}
+
 enum folio_state_outcome folio_state_compare_history(struct folio_state *_Nonnull state,
                                                      size_t index)
 {
@@ -5967,6 +6096,8 @@ static const enum ui_text failure_lines[] = {
     [FOLIO_STATE_FONT_BUNDLE_UNAVAILABLE] = UI_TEXT_FAILURE_FONT_BUNDLE_UNAVAILABLE,
     [FOLIO_STATE_HISTORY_EMPTY] = UI_TEXT_FAILURE_HISTORY_EMPTY,
     [FOLIO_STATE_HISTORY_UNREADABLE] = UI_TEXT_FAILURE_HISTORY_UNREADABLE,
+    [FOLIO_STATE_BOOKMARKS_UNREADABLE] = UI_TEXT_FAILURE_BOOKMARKS_UNREADABLE,
+    [FOLIO_STATE_BOOKMARKS_FULL] = UI_TEXT_FAILURE_BOOKMARKS_FULL,
     [FOLIO_STATE_CATEGORY_NAME_INVALID] = UI_TEXT_FAILURE_CATEGORY_NAME_INVALID,
     [FOLIO_STATE_CATEGORY_NAME_TAKEN] = UI_TEXT_FAILURE_CATEGORY_NAME_TAKEN,
     [FOLIO_STATE_CATEGORY_NOT_CREATED] = UI_TEXT_FAILURE_CATEGORY_NOT_CREATED,
@@ -6028,6 +6159,7 @@ void folio_state_destroy(struct folio_state *_Nullable state)
     replace_preview_destroy(state->preview);
     free(state->found);
     folio_state_close_history(state);
+    bookmark_list_destroy(state->bookmarks);
     free(state);
 }
 
