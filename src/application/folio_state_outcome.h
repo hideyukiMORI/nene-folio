@@ -14,6 +14,10 @@ enum folio_state_outcome : unsigned char
 
     FOLIO_STATE_WEB_LINK_REJECTED,
     FOLIO_STATE_WEB_LINK_UNAVAILABLE,
+    /* #1381 / ADR0125: エクスプローラーへ渡せなかった。何も変えていない。 */
+    FOLIO_STATE_REVEAL_UNAVAILABLE,
+    /* #1381: 見せるファイル・フォルダーが外で消されていた。何も変えていない。 */
+    FOLIO_STATE_REVEAL_ABSENT,
     /* 現在の閲覧表示に無いコードブロックへのコピー。クリップボードには触れていない（ADR0098） */
     FOLIO_STATE_CODE_COPY_REJECTED,
     /* #1012 / ADR0116: the reading view and its source map disagree, or the place has no source

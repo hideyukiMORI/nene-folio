@@ -89,6 +89,12 @@ struct persistence_adapter
     size_t note_reads;               /* read_note が呼ばれた回数（遅延読み込みの証拠） */
     size_t old_category_reads;
     char read_category[64];
+    /* #1381: the last reveal asked for, and how many. */
+    enum reveal_outcome reveal_outcome;
+    size_t reveals;
+    char revealed_category[64];
+    char revealed_note[64];
+    bool revealed_folder;
     const char *_Nullable rare_note; /* この名前のノートだけ別の本文を返す */
     const char *_Nullable rare_body;
     const char *_Nullable missing_note; /* この名前のノートだけ読めない（写しを持たない） */
@@ -1106,6 +1112,16 @@ fake_read_note_times(struct persistence_adapter *_Nonnull adapter, const char *_
 
 /* The request files waiting in the fake folder, oldest first. With request_endless, a file
  * that is no request is always there. */
+static enum reveal_outcome fake_reveal(struct persistence_adapter *_Nonnull adapter,
+                                       const char *_Nonnull category, const char *_Nullable note)
+{
+    adapter->reveals += 1;
+    copy_name(adapter->revealed_category, sizeof adapter->revealed_category, category);
+    copy_name(adapter->revealed_note, sizeof adapter->revealed_note, note != nullptr ? note : "");
+    adapter->revealed_folder = note == nullptr;
+    return adapter->reveal_outcome;
+}
+
 static enum request_outcome fake_take_open_request(struct persistence_adapter *_Nonnull adapter,
                                                    char *_Nonnull buffer, size_t capacity,
                                                    size_t *_Nonnull length)
@@ -1146,6 +1162,7 @@ static struct persistence_port port_for(struct persistence_adapter *_Nonnull ada
         .write_note_ledger = fake_write_note_ledger,
         .read_settings = fake_read_settings,
         .write_settings = fake_write_settings,
+        .reveal = fake_reveal,
         .take_open_request = fake_take_open_request,
     };
     return port;
@@ -4009,6 +4026,9 @@ static const char *_Nonnull const expected_failure_lines[] = {
     [FOLIO_STATE_EXPORT_IMAGE_UNREADABLE] =
         "画像を同梱できませんでした。画像の参照先と読み取り権限を確認してください。",
     [FOLIO_STATE_WEB_LINK_REJECTED] = "このリンクは開けません。",
+    [FOLIO_STATE_REVEAL_UNAVAILABLE] = "エクスプローラーで開けませんでした。",
+    [FOLIO_STATE_REVEAL_ABSENT] =
+        "ファイルが見つからないので、エクスプローラーで開けませんでした。",
     [FOLIO_STATE_WEB_LINK_UNAVAILABLE] = "既定のブラウザーでリンクを開けませんでした。",
     [FOLIO_STATE_CODE_COPY_REJECTED] = "このコードブロックはコピーできません。",
     [FOLIO_STATE_SOURCE_UNMAPPED] = "この場所の原文を特定できません。",
@@ -10022,6 +10042,53 @@ static void verify_favorite_state(void)
     folio_state_destroy(state);
 }
 
+/* #1381 / ADR0125: showing a note or a category in Explorer asks the port with the row's own
+ * names, writes nothing, changes no selection, and maps each refusal to its own line. */
+static void verify_reveal(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = transfer_state(&adapter);
+    struct note_ref none = {0};
+    require(!folio_state_selection(state, &none), "nothing is open before the reveal");
+    require(folio_state_reveal_note(state, at(0, 2)) == FOLIO_STATE_READY && adapter.reveals == 1 &&
+                same_text(adapter.revealed_category, "B") &&
+                same_text(adapter.revealed_note, "three") && !adapter.revealed_folder,
+            "the note row's file is shown by its category and note names");
+    require(adapter.writes == 0 && adapter.note_writes == 0 && adapter.note_reads == 0 &&
+                !folio_state_selection(state, &none),
+            "showing a note reads, writes and selects nothing");
+    require(folio_state_reveal_category(state, 0) == FOLIO_STATE_READY && adapter.reveals == 2 &&
+                same_text(adapter.revealed_category, "B") && adapter.revealed_folder,
+            "the category row's folder is shown without a note");
+    require(folio_state_reveal_note(state, at(0, 9)) == FOLIO_STATE_NO_SUCH_NOTE &&
+                folio_state_reveal_category(state, 9) == FOLIO_STATE_NO_SUCH_CATEGORY &&
+                adapter.reveals == 2,
+            "a row that is not there never reaches the port");
+    adapter.reveal_outcome = REVEAL_ABSENT;
+    require(folio_state_reveal_note(state, at(0, 0)) == FOLIO_STATE_REVEAL_ABSENT &&
+                folio_state_reveal_category(state, 0) == FOLIO_STATE_REVEAL_ABSENT,
+            "a file or folder gone outside is reported as not there");
+    adapter.reveal_outcome = REVEAL_UNAVAILABLE;
+    require(folio_state_reveal_note(state, at(0, 0)) == FOLIO_STATE_REVEAL_UNAVAILABLE,
+            "a shell refusal has its own line");
+    adapter.reveal_outcome = REVEAL_OUT_OF_MEMORY;
+    require(folio_state_reveal_category(state, 0) == FOLIO_STATE_OUT_OF_MEMORY,
+            "memory exhaustion is not a missing folder");
+    require(folio_state_command_availability(state, FOLIO_COMMAND_REVEAL_NOTE,
+                                             FOLIO_COMMAND_TARGET_CURRENT,
+                                             none) == FOLIO_STATE_NOTHING_SELECTED,
+            "the palette's reveal needs an open note");
+    folio_state_set_note_scope(state, NOTE_SCOPE_FAVORITES);
+    require(folio_state_command_availability(state, FOLIO_COMMAND_REVEAL_CATEGORY,
+                                             FOLIO_COMMAND_TARGET_CATEGORY,
+                                             at(0, 0)) == FOLIO_STATE_READY &&
+                folio_state_command_availability(state, FOLIO_COMMAND_RENAME_CATEGORY,
+                                                 FOLIO_COMMAND_TARGET_CATEGORY,
+                                                 at(0, 0)) == FOLIO_STATE_FILTERED,
+            "showing a category still works while filtering, unlike changing it");
+    folio_state_destroy(state);
+}
+
 static void verify_favorite_failure_and_order(void)
 {
     struct persistence_adapter adapter = healthy_adapter();
@@ -10078,6 +10145,7 @@ void run_favorite_state_tests(void)
 {
     finder = test_regex_port();
     verify_favorite_state();
+    verify_reveal();
     verify_favorite_failure_and_order();
     verify_move_rollback_pending();
     verify_transfer_note();

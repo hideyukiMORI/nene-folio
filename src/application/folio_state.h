@@ -854,6 +854,13 @@ folio_state_recolor_availability(const struct folio_state *_Nonnull state, size_
 [[nodiscard]] size_t folio_state_favorite_count(const struct folio_state *_Nonnull state);
 [[nodiscard]] enum folio_state_outcome
 folio_state_toggle_favorite(struct folio_state *_Nonnull state, struct note_ref ref);
+/* #1381 / ADR0125: 行のノートの .md を選んだ状態で、その場所をエクスプローラーで開く。
+ * 台帳にも書かず、選択・本文・カーソルも変えない。ファイルが外で消されていれば REVEAL_ABSENT。 */
+[[nodiscard]] enum folio_state_outcome folio_state_reveal_note(struct folio_state *_Nonnull state,
+                                                               struct note_ref ref);
+/* #1381 / ADR0125: カテゴリのフォルダーをエクスプローラーで開く。無ければ REVEAL_ABSENT。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_reveal_category(struct folio_state *_Nonnull state, size_t category);
 /* #1069 / ADR0117: 台帳を書く意図の結果を、利用者へ伝える結果に直す唯一の場所。意図が、書く前に
  * 読み直した一覧をメモリへ採用していて、結果が READY なら LEDGER_REFRESHED。ほかの結果はそのまま。
  * 読むと知らせは消える（1回だけ伝える）。台帳を書く意図を呼んだ直後に、必ず1回通す。 */

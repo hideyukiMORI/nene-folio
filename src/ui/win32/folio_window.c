@@ -8265,6 +8265,8 @@ static const bool inline_outcomes[] = {
     [FOLIO_STATE_PANE_RECOLOR_FAILED] = false,
     [FOLIO_STATE_WEB_LINK_REJECTED] = true,
     [FOLIO_STATE_WEB_LINK_UNAVAILABLE] = true,
+    [FOLIO_STATE_REVEAL_UNAVAILABLE] = true,
+    [FOLIO_STATE_REVEAL_ABSENT] = true,
     [FOLIO_STATE_CODE_COPY_REJECTED] = true,
     [FOLIO_STATE_SOURCE_UNMAPPED] = true,
     [FOLIO_STATE_LEDGER_CHANGED_OUTSIDE] = true,
@@ -11755,6 +11757,54 @@ static void execute_expand_all(struct folio_window *_Nonnull self, const char *_
     fold_all(self, true);
 }
 
+/* #1381 / ADR0125: 見せるだけ。保存も選択も変えないので、面の外の状態はそのまま。 */
+static void reveal_note_at(struct folio_window *_Nonnull self, struct note_ref target)
+{
+    enum folio_state_outcome outcome = folio_state_reveal_note(self->state, target);
+    if (outcome != FOLIO_STATE_READY)
+        report_outcome(self, outcome);
+}
+
+static void reveal_category_at(struct folio_window *_Nonnull self, size_t category)
+{
+    enum folio_state_outcome outcome = folio_state_reveal_category(self->state, category);
+    if (outcome != FOLIO_STATE_READY)
+        report_outcome(self, outcome);
+}
+
+static void execute_reveal_note(struct folio_window *_Nonnull self, const char *_Nonnull argument)
+{
+    (void)argument;
+    struct note_ref target = {0};
+    enum folio_state_outcome outcome = folio_state_command_availability(
+        self->state, FOLIO_COMMAND_REVEAL_NOTE, FOLIO_COMMAND_TARGET_CURRENT, target);
+    if (outcome == FOLIO_STATE_READY && !folio_state_selection(self->state, &target))
+        outcome = FOLIO_STATE_NOTHING_SELECTED;
+    if (outcome != FOLIO_STATE_READY)
+    {
+        report_outcome(self, outcome);
+        return;
+    }
+    if (!hide_command_surface(self))
+        return;
+    reveal_note_at(self, target);
+}
+
+static void execute_reveal_category(struct folio_window *_Nonnull self,
+                                    const char *_Nonnull argument)
+{
+    (void)argument;
+    size_t category = 0;
+    if (!category_command_target(self, &category))
+    {
+        report_outcome(self, FOLIO_STATE_CATEGORY_NOT_SELECTED);
+        return;
+    }
+    if (!hide_command_surface(self))
+        return;
+    reveal_category_at(self, category);
+}
+
 static void execute_toggle_favorites_only(struct folio_window *_Nonnull self,
                                           const char *_Nonnull argument)
 {
@@ -12513,6 +12563,8 @@ static void (*_Nonnull const command_runs[])(struct folio_window *_Nonnull self,
     [FOLIO_COMMAND_MOVE_NOTE] = execute_move_note,
     [FOLIO_COMMAND_COLLAPSE_ALL] = execute_collapse_all,
     [FOLIO_COMMAND_EXPAND_ALL] = execute_expand_all,
+    [FOLIO_COMMAND_REVEAL_NOTE] = execute_reveal_note,
+    [FOLIO_COMMAND_REVEAL_CATEGORY] = execute_reveal_category,
 };
 
 /* GUI・キー・Exで同じ操作と引数を実行する（ADR0020）。 */
@@ -23774,6 +23826,8 @@ static void menu_run_note(struct folio_window *_Nonnull self, enum folio_command
     /* #941: the row's note moves without being opened, as a drag moves it. */
     if (command == FOLIO_COMMAND_MOVE_NOTE)
         show_move_surface(self, target);
+    if (command == FOLIO_COMMAND_REVEAL_NOTE)
+        reveal_note_at(self, target);
 }
 
 static void menu_run_target(struct folio_window *_Nonnull self, enum folio_command command,
@@ -23802,6 +23856,8 @@ static void menu_run_target(struct folio_window *_Nonnull self, enum folio_comma
         import_at(self, request->target.category);
     if (command == FOLIO_COMMAND_EXPORT_CATEGORY)
         export_at(self, NOTE_EXPORT_CATEGORY, request->target.category);
+    if (command == FOLIO_COMMAND_REVEAL_CATEGORY)
+        reveal_category_at(self, request->target.category);
     self->command_context = previous;
     self->reporting_command = previous_command;
 }

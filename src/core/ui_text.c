@@ -674,6 +674,13 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
 
     [UI_TEXT_FAILURE_WEB_LINK_REJECTED] = {"このリンクは開けません。",
                                            "This link cannot be opened.", "无法打开此链接。"},
+    [UI_TEXT_FAILURE_REVEAL_UNAVAILABLE] = {"エクスプローラーで開けませんでした。",
+                                            "Could not open File Explorer.",
+                                            "无法在资源管理器中打开。"},
+    [UI_TEXT_FAILURE_REVEAL_ABSENT] =
+        {"ファイルが見つからないので、エクスプローラーで開けませんでした。",
+         "The file was not found, so File Explorer was not opened.",
+         "找不到文件，因此无法在资源管理器中打开。"},
     [UI_TEXT_FAILURE_WEB_LINK_UNAVAILABLE] = {"既定のブラウザーでリンクを開けませんでした。",
                                               "Could not open the link in the default browser.",
                                               "无法在默认浏览器中打开此链接。"},
@@ -1111,6 +1118,10 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
                                         "切换标题栏"},
     [UI_TEXT_KEY_OUTLINE] = {"Ctrl+Shift+O", "Ctrl+Shift+O", "Ctrl+Shift+O"},
     /* #1264: ノートの上部を畳む。HIDE / SHOW は畳む釦・戻す釦の名前。 */
+    [UI_TEXT_COMMAND_REVEAL_NOTE] = {"エクスプローラーで表示", "Show in Explorer",
+                                     "在资源管理器中显示"},
+    [UI_TEXT_COMMAND_REVEAL_CATEGORY] = {"エクスプローラーで開く", "Open in Explorer",
+                                         "在资源管理器中打开"},
     [UI_TEXT_COMMAND_TOGGLE_NOTE_HEADER] = {"ノートの上部の表示を切り替える", "Toggle note header",
                                             "切换笔记顶部"},
     [UI_TEXT_KEY_NOTE_HEADER] = {"Ctrl+Shift+H", "Ctrl+Shift+H", "Ctrl+Shift+H"},

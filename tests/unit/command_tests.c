@@ -249,7 +249,7 @@ static void verify_listed(void)
                                   FOLIO_LANGUAGE_JA),
             "the palette finds the toggle by label");
     /* パレットの箱の高さはlisted数で決まり、Ex専用の2操作は数えない（補正9）。 */
-    require(folio_command_listed_count() == 40, "forty operations are offered on a surface");
+    require(folio_command_listed_count() == 42, "forty-two operations are offered on a surface");
     require(folio_command_listed_count() == folio_command_count() - 2,
             "exactly the two unlisted Ex grammars are left out");
     require(folio_command_alias_count(FOLIO_COMMAND_REPLACE) == 0 &&
@@ -415,55 +415,62 @@ static void verify_rejections(void)
     }
 }
 
+/* カタログの並び（表示の順）。増やしたら、ここと数を合わせる。 */
+static const enum folio_command catalog_order[] = {
+    FOLIO_COMMAND_SAVE,
+    FOLIO_COMMAND_QUIT,
+    FOLIO_COMMAND_SAVE_QUIT,
+    FOLIO_COMMAND_FORCE_QUIT,
+    FOLIO_COMMAND_HELP,
+    FOLIO_COMMAND_EDIT,
+    FOLIO_COMMAND_VIEW,
+    FOLIO_COMMAND_NEW,
+    FOLIO_COMMAND_SAVE_AS,
+    FOLIO_COMMAND_RENAME,
+    FOLIO_COMMAND_FIND,
+    FOLIO_COMMAND_SET,
+    FOLIO_COMMAND_TOGGLE_NUMBER,
+    FOLIO_COMMAND_REPLACE,
+    FOLIO_COMMAND_SUBSTITUTE,
+    FOLIO_COMMAND_SETTINGS,
+    FOLIO_COMMAND_DISCARD_EDITS,
+    FOLIO_COMMAND_HISTORY,
+    FOLIO_COMMAND_NEW_CATEGORY,
+    FOLIO_COMMAND_TRASH_NOTE,
+    FOLIO_COMMAND_DELETE_CATEGORY,
+    FOLIO_COMMAND_RENAME_CATEGORY,
+    FOLIO_COMMAND_LAYOUT_DRAWER,
+    FOLIO_COMMAND_LAYOUT_BOTH,
+    FOLIO_COMMAND_LAYOUT_NOTE,
+    FOLIO_COMMAND_IMPORT,
+    FOLIO_COMMAND_EXPORT_NOTE,
+    FOLIO_COMMAND_EXPORT_CATEGORY,
+    FOLIO_COMMAND_EXPORT_ALL,
+    FOLIO_COMMAND_TOGGLE_MINIMAP,
+    FOLIO_COMMAND_TOGGLE_FAVORITE,
+    FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY,
+    FOLIO_COMMAND_TOGGLE_FAVORITES_FIRST,
+    FOLIO_COMMAND_EDIT_TAGS,
+    FOLIO_COMMAND_FILTER_TAGS,
+    FOLIO_COMMAND_MANAGE_TAGS,
+    FOLIO_COMMAND_DISCOVER_NOTES,
+    FOLIO_COMMAND_MOVE_NOTE,
+    FOLIO_COMMAND_TOGGLE_OUTLINE,
+    FOLIO_COMMAND_TOGGLE_NOTE_HEADER,
+    FOLIO_COMMAND_COLLAPSE_ALL,
+    FOLIO_COMMAND_EXPAND_ALL,
+    FOLIO_COMMAND_REVEAL_NOTE,
+    FOLIO_COMMAND_REVEAL_CATEGORY,
+};
+
 static void verify_catalog(void)
 {
-    require(folio_command_count() == 42, "only implemented commands are registered");
-    const enum folio_command expected[] = {FOLIO_COMMAND_SAVE,
-                                           FOLIO_COMMAND_QUIT,
-                                           FOLIO_COMMAND_SAVE_QUIT,
-                                           FOLIO_COMMAND_FORCE_QUIT,
-                                           FOLIO_COMMAND_HELP,
-                                           FOLIO_COMMAND_EDIT,
-                                           FOLIO_COMMAND_VIEW,
-                                           FOLIO_COMMAND_NEW,
-                                           FOLIO_COMMAND_SAVE_AS,
-                                           FOLIO_COMMAND_RENAME,
-                                           FOLIO_COMMAND_FIND,
-                                           FOLIO_COMMAND_SET,
-                                           FOLIO_COMMAND_TOGGLE_NUMBER,
-                                           FOLIO_COMMAND_REPLACE,
-                                           FOLIO_COMMAND_SUBSTITUTE,
-                                           FOLIO_COMMAND_SETTINGS,
-                                           FOLIO_COMMAND_DISCARD_EDITS,
-                                           FOLIO_COMMAND_HISTORY,
-                                           FOLIO_COMMAND_NEW_CATEGORY,
-                                           FOLIO_COMMAND_TRASH_NOTE,
-                                           FOLIO_COMMAND_DELETE_CATEGORY,
-                                           FOLIO_COMMAND_RENAME_CATEGORY,
-                                           FOLIO_COMMAND_LAYOUT_DRAWER,
-                                           FOLIO_COMMAND_LAYOUT_BOTH,
-                                           FOLIO_COMMAND_LAYOUT_NOTE,
-                                           FOLIO_COMMAND_IMPORT,
-                                           FOLIO_COMMAND_EXPORT_NOTE,
-                                           FOLIO_COMMAND_EXPORT_CATEGORY,
-                                           FOLIO_COMMAND_EXPORT_ALL,
-                                           FOLIO_COMMAND_TOGGLE_MINIMAP,
-                                           FOLIO_COMMAND_TOGGLE_FAVORITE,
-                                           FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY,
-                                           FOLIO_COMMAND_TOGGLE_FAVORITES_FIRST,
-                                           FOLIO_COMMAND_EDIT_TAGS,
-                                           FOLIO_COMMAND_FILTER_TAGS,
-                                           FOLIO_COMMAND_MANAGE_TAGS,
-                                           FOLIO_COMMAND_DISCOVER_NOTES,
-                                           FOLIO_COMMAND_MOVE_NOTE,
-                                           FOLIO_COMMAND_TOGGLE_OUTLINE,
-                                           FOLIO_COMMAND_TOGGLE_NOTE_HEADER,
-                                           FOLIO_COMMAND_COLLAPSE_ALL,
-                                           FOLIO_COMMAND_EXPAND_ALL};
+    require(folio_command_count() == 44 && sizeof catalog_order / sizeof catalog_order[0] == 44,
+            "only implemented commands are registered");
     for (size_t index = 0; index < folio_command_count(); ++index)
     {
         enum folio_command command = folio_command_at(index);
-        require(command == expected[index], "catalog order is stable");
+        require(command == catalog_order[index], "catalog order is stable");
         require(strlen(folio_command_label(command, FOLIO_LANGUAGE_JA)) > 0,
                 "palette label comes from catalog");
         for (size_t alias = 0; alias < folio_command_alias_count(command); ++alias)
@@ -749,10 +756,10 @@ static void verify_menu_catalog(void)
                                            FOLIO_COMMAND_DISCARD_EDITS,
                                            FOLIO_COMMAND_TRASH_NOTE};
     const size_t counts[] = {
-        [FOLIO_MENU_OPERATIONS] = 21, [FOLIO_MENU_LAYOUT] = 3,   [FOLIO_MENU_CATEGORY] = 7,
-        [FOLIO_MENU_NOTE] = 4,        [FOLIO_MENU_EMPTY] = 1,    [FOLIO_MENU_TEXT_EDIT] = 5,
+        [FOLIO_MENU_OPERATIONS] = 21, [FOLIO_MENU_LAYOUT] = 3,   [FOLIO_MENU_CATEGORY] = 8,
+        [FOLIO_MENU_NOTE] = 5,        [FOLIO_MENU_EMPTY] = 1,    [FOLIO_MENU_TEXT_EDIT] = 5,
         [FOLIO_MENU_TEXT_VIEW] = 4,   [FOLIO_MENU_TEXT_LINK] = 6};
-    require(folio_command_count() == 42, "stable command IDs and count");
+    require(folio_command_count() == 44, "stable command IDs and count");
     for (size_t context = 0; context < sizeof counts / sizeof counts[0]; ++context)
     {
         require(folio_menu_action_count((enum folio_menu_context)context) == counts[context],

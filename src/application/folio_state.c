@@ -1879,6 +1879,43 @@ enum folio_state_outcome folio_state_ledger_outcome(struct folio_state *_Nonnull
     return noticed && outcome == FOLIO_STATE_READY ? FOLIO_STATE_LEDGER_REFRESHED : outcome;
 }
 
+static enum folio_state_outcome revealed(enum reveal_outcome outcome)
+{
+    switch (outcome)
+    {
+    case REVEAL_SHOWN:
+        return FOLIO_STATE_READY;
+    case REVEAL_ABSENT:
+        return FOLIO_STATE_REVEAL_ABSENT;
+    case REVEAL_UNAVAILABLE:
+        return FOLIO_STATE_REVEAL_UNAVAILABLE;
+    case REVEAL_OUT_OF_MEMORY:
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    }
+    return FOLIO_STATE_REVEAL_UNAVAILABLE;
+}
+
+enum folio_state_outcome folio_state_reveal_note(struct folio_state *_Nonnull state,
+                                                 struct note_ref ref)
+{
+    if (!holds_category(state, ref.category))
+        return FOLIO_STATE_NO_SUCH_CATEGORY;
+    if (ref.note >= note_ledger_count(state->notes[ref.category]))
+        return FOLIO_STATE_NO_SUCH_NOTE;
+    return revealed(state->port.reveal(state->port.adapter,
+                                       category_ledger_name(state->categories, ref.category),
+                                       note_ledger_name(state->notes[ref.category], ref.note)));
+}
+
+enum folio_state_outcome folio_state_reveal_category(struct folio_state *_Nonnull state,
+                                                     size_t category)
+{
+    if (!holds_category(state, category))
+        return FOLIO_STATE_NO_SUCH_CATEGORY;
+    return revealed(state->port.reveal(state->port.adapter,
+                                       category_ledger_name(state->categories, category), nullptr));
+}
+
 enum folio_state_outcome folio_state_toggle_favorite(struct folio_state *_Nonnull state,
                                                      struct note_ref ref)
 {
@@ -5678,6 +5715,8 @@ static const enum ui_text failure_lines[] = {
 
     [FOLIO_STATE_WEB_LINK_REJECTED] = UI_TEXT_FAILURE_WEB_LINK_REJECTED,
     [FOLIO_STATE_WEB_LINK_UNAVAILABLE] = UI_TEXT_FAILURE_WEB_LINK_UNAVAILABLE,
+    [FOLIO_STATE_REVEAL_UNAVAILABLE] = UI_TEXT_FAILURE_REVEAL_UNAVAILABLE,
+    [FOLIO_STATE_REVEAL_ABSENT] = UI_TEXT_FAILURE_REVEAL_ABSENT,
     [FOLIO_STATE_CODE_COPY_REJECTED] = UI_TEXT_FAILURE_CODE_COPY_REJECTED,
     [FOLIO_STATE_SOURCE_UNMAPPED] = UI_TEXT_FAILURE_SOURCE_UNMAPPED,
     [FOLIO_STATE_LEDGER_CHANGED_OUTSIDE] = UI_TEXT_FAILURE_LEDGER_CHANGED_OUTSIDE,
@@ -5953,7 +5992,9 @@ static enum folio_state_outcome query_category_command(const struct folio_state 
                                                        enum folio_command_target target_kind,
                                                        struct note_ref target)
 {
-    if (folio_state_filtering(state) && command != FOLIO_COMMAND_EXPORT_CATEGORY)
+    /* 見せるだけの操作は、絞り込みの中でも効く（書き出しと同じ）。 */
+    if (folio_state_filtering(state) && command != FOLIO_COMMAND_EXPORT_CATEGORY &&
+        command != FOLIO_COMMAND_REVEAL_CATEGORY)
         return FOLIO_STATE_FILTERED;
     if (command == FOLIO_COMMAND_NEW_CATEGORY)
         return FOLIO_STATE_READY;
@@ -5977,7 +6018,7 @@ static enum folio_state_outcome query_held_note(const struct folio_state *_Nonnu
         return FOLIO_STATE_NOTHING_SELECTED;
     bool named = command == FOLIO_COMMAND_RENAME || command == FOLIO_COMMAND_TRASH_NOTE ||
                  command == FOLIO_COMMAND_HISTORY || command == FOLIO_COMMAND_TOGGLE_FAVORITE ||
-                 command == FOLIO_COMMAND_MOVE_NOTE;
+                 command == FOLIO_COMMAND_MOVE_NOTE || command == FOLIO_COMMAND_REVEAL_NOTE;
     bool editing = command == FOLIO_COMMAND_REPLACE || command == FOLIO_COMMAND_SUBSTITUTE ||
                    command == FOLIO_COMMAND_DISCARD_EDITS;
     if (named && state->document == FOLIO_DOCUMENT_UNTITLED)

@@ -360,6 +360,9 @@ static const char *_Nonnull const expected[] = {
     [UI_TEXT_FILTER_ZIP] = "ZIP (*.zip)",
 
     [UI_TEXT_FAILURE_WEB_LINK_REJECTED] = "このリンクは開けません。",
+    [UI_TEXT_FAILURE_REVEAL_UNAVAILABLE] = "エクスプローラーで開けませんでした。",
+    [UI_TEXT_FAILURE_REVEAL_ABSENT] =
+        "ファイルが見つからないので、エクスプローラーで開けませんでした。",
     [UI_TEXT_FAILURE_WEB_LINK_UNAVAILABLE] = "既定のブラウザーでリンクを開けませんでした。",
     [UI_TEXT_ACCESSIBLE_COMMAND] = "コマンド入力",
     [UI_TEXT_ACCESSIBLE_PALETTE] = "コマンド一覧",
@@ -818,6 +821,8 @@ static const char *_Nonnull const expected[] = {
     [UI_TEXT_KEY_MINIMAP] = "Ctrl+Shift+M",
     [UI_TEXT_COMMAND_TOGGLE_OUTLINE] = "見出しの欄の表示を切り替える",
     [UI_TEXT_KEY_OUTLINE] = "Ctrl+Shift+O",
+    [UI_TEXT_COMMAND_REVEAL_NOTE] = "エクスプローラーで表示",
+    [UI_TEXT_COMMAND_REVEAL_CATEGORY] = "エクスプローラーで開く",
     [UI_TEXT_COMMAND_TOGGLE_NOTE_HEADER] = "ノートの上部の表示を切り替える",
     [UI_TEXT_KEY_NOTE_HEADER] = "Ctrl+Shift+H",
     [UI_TEXT_COMMAND_COLLAPSE_ALL] = "すべてのカテゴリを畳む",

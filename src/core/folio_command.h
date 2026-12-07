@@ -63,6 +63,10 @@ enum folio_command : unsigned char
     /* #1388: 左の欄のカテゴリを、すべて畳む・すべて開く。開いているノートは変えない。 */
     FOLIO_COMMAND_COLLAPSE_ALL,
     FOLIO_COMMAND_EXPAND_ALL,
+    /* #1381 / ADR0125: ノートの .md を選んだ状態でエクスプローラーを開く。 */
+    FOLIO_COMMAND_REVEAL_NOTE,
+    /* #1381 / ADR0125: カテゴリのフォルダーをエクスプローラーで開く。 */
+    FOLIO_COMMAND_REVEAL_CATEGORY,
 
 };
 
