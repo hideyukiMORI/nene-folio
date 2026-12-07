@@ -252,6 +252,24 @@ enum bookmark_list_outcome bookmark_list_added(const struct bookmark_list *_Nonn
     return complete(grown, append(grown, entry), out);
 }
 
+enum bookmark_list_outcome bookmark_list_inserted(const struct bookmark_list *_Nonnull list,
+                                                  size_t index,
+                                                  const struct bookmark_entry *_Nonnull entry,
+                                                  struct bookmark_list *_Nullable *_Nonnull out)
+{
+    struct bookmark_list *_Nullable copy = nullptr;
+    enum bookmark_list_outcome outcome = bookmark_list_empty(&copy);
+    size_t place = index < list->count ? index : list->count;
+    for (size_t at = 0; outcome == BOOKMARK_LIST_ACCEPTED && at <= list->count; ++at)
+    {
+        if (at == place)
+            outcome = append(copy, entry);
+        if (outcome == BOOKMARK_LIST_ACCEPTED && at < list->count)
+            outcome = append(copy, &list->entries[at]);
+    }
+    return complete(copy, outcome, out);
+}
+
 enum bookmark_list_outcome bookmark_list_removed(const struct bookmark_list *_Nonnull list,
                                                  size_t index,
                                                  struct bookmark_list *_Nullable *_Nonnull out)
