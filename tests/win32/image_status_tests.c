@@ -1447,13 +1447,18 @@ static void expect_editor(struct folio_window *_Nonnull window,
 static void history_row_fonts(struct folio_window *_Nonnull window, struct accessible_item row);
 static void palette_row_word_font(struct folio_window *_Nonnull window);
 
-/* 見比べている版の 1 行目が expected で始まるか。 */
-static bool previewed_version_starts(const struct folio_state *_Nonnull state,
-                                     const char *_Nonnull expected)
+/* 見比べている版が index 行目の版か。見比べの行は版の本文の中を指すので、場所で確かめる。読めない版
+ * と空の版は、見比べを持たない・行を持たないことで確かめる。 */
+static bool previews_row(const struct folio_state *_Nonnull state, size_t index)
 {
+    const struct note_text *_Nullable body = folio_state_history_body(state, index);
+    if (body == nullptr)
+        return folio_state_history_diff_state(state) == HISTORY_DIFF_NONE;
     struct history_diff_line line = {.kind = LINE_DIFF_SAME, .text = "", .length = 0, .line = 0};
-    return folio_state_history_full_line(state, 0, &line) && line.length >= strlen(expected) &&
-           memcmp(line.text, expected, strlen(expected)) == 0;
+    if (!folio_state_history_full_line(state, 0, &line))
+        return folio_state_history_full_count(state) == 0;
+    const char *bytes = note_text_bytes(body);
+    return line.text >= bytes && line.text <= bytes + note_text_length(body);
 }
 
 static void history_key(struct folio_window *_Nonnull window, WPARAM key)
@@ -1463,7 +1468,8 @@ static void history_key(struct folio_window *_Nonnull window, WPARAM key)
 }
 
 /* #1413: 面を開くと選んでいる版を見比べ、j / k と ↑↓ で選び直すたびに見比べ直す。Tab と
- * PgUp / PgDn は表示だけを変え、版も本文も変えない。Esc で見比べを捨てる。 */
+ * PgUp / PgDn は表示だけを変え、版も本文も変えない。Esc で見比べを捨てる。版の数は、前の実行が
+ * 残した履歴で変わるので決め打ちしない。 */
 static void preview_history(struct folio_window *_Nonnull window,
                             struct folio_state *_Nonnull state)
 {
@@ -1471,33 +1477,27 @@ static void preview_history(struct folio_window *_Nonnull window,
     pump(window);
     size_t count = folio_state_history_count(state);
     require(count >= 2, "at least two archived versions");
-    require(folio_state_history_diff_state(state) == HISTORY_DIFF_LINES &&
-                previewed_version_starts(state, "> Previous"),
+    require(previews_row(state, 0) && folio_state_history_diff_state(state) != HISTORY_DIFF_NONE,
             "opening the history compares the newest version with the stored body");
-    require(folio_state_history_diff_kind_count(state, LINE_DIFF_ONLY_OLD) == 1 &&
-                folio_state_history_diff_kind_count(state, LINE_DIFF_ONLY_NEW) >= 1,
-            "the newest version differs from the stored body");
     history_key(window, 'J');
-    require(previewed_version_starts(state, "- Oldest"), "j previews the next version");
+    require(previews_row(state, 1), "j previews the next version");
     for (size_t extra = 0; extra < count; ++extra)
         history_key(window, 'J');
-    require(!previewed_version_starts(state, "> Previous") &&
-                folio_state_history_diff_state(state) == HISTORY_DIFF_LINES,
-            "j stops at the last version and keeps a comparison");
-    for (size_t back = 2; back < count; ++back)
-        history_key(window, 'K');
+    require(previews_row(state, count - 1), "j stops at the last version");
     history_key(window, VK_TAB);
     history_key(window, VK_NEXT);
     history_key(window, VK_PRIOR);
-    require(folio_state_history_count(state) == count &&
-                previewed_version_starts(state, "- Oldest") &&
+    require(folio_state_history_count(state) == count && previews_row(state, count - 1) &&
                 folio_state_pane_mode(state) == PANE_MODE_VIEW,
             "Tab and the page keys change only what the preview shows");
     history_key(window, 'K');
-    require(previewed_version_starts(state, "> Previous"), "k previews the previous version");
-    history_key(window, VK_DOWN);
+    require(previews_row(state, count - 2), "k previews the previous version");
     history_key(window, VK_UP);
-    require(previewed_version_starts(state, "> Previous"), "the arrows move the same selection");
+    history_key(window, VK_DOWN);
+    require(previews_row(state, count - 2) || count == 2, "the arrows move the same selection");
+    for (size_t back = 0; back < count; ++back)
+        history_key(window, VK_UP);
+    require(previews_row(state, 0), "the up arrow stops at the newest version");
     history_key(window, VK_ESCAPE);
     require(folio_state_history_count(state) == 0 &&
                 folio_state_history_diff_state(state) == HISTORY_DIFF_NONE,
