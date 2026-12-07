@@ -1371,6 +1371,27 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
     [UI_TEXT_HISTORY_ROW_UNREADABLE_BEFORE] = {"{n}  {from} より前  （読めません）",
                                                "{n}  before {from}  (cannot be read)",
                                                "{n}  {from} 之前  （无法读取）"},
+    /* 履歴の面のプレビュー（#1413 / ADR 0131）。{n} はこの版にだけある行（戻すと戻る行）、
+     * {k} はいまの本文にだけある行（戻すと消える行）の数。 */
+    [UI_TEXT_HISTORY_GUIDANCE_PREVIEW] =
+        {"1 が最新 / ↑↓ 選択 / Tab 違い ⇄ 全文 / PgUp PgDn 送り / Enter 戻す / Esc 閉じる",
+         "1 is newest / ↑↓ Select / Tab Changes ⇄ Full / PgUp PgDn Scroll / Enter Restore / Esc "
+         "Close",
+         "1 为最新 / ↑↓ 选择 / Tab 差异 ⇄ 全文 / PgUp PgDn 滚动 / Enter 恢复 / Esc 关闭"},
+    [UI_TEXT_HISTORY_PREVIEW_DIFF] = {"いまとの違い（＋ 戻る {n} 行 / − 消える {k} 行）",
+                                      "Changes from now (+ {n} restored / − {k} removed)",
+                                      "与当前的差异（＋ 恢复 {n} 行 / − 移除 {k} 行）"},
+    [UI_TEXT_HISTORY_PREVIEW_FULL] =
+        {"この版の全文（＋ はいまの本文に無い行）",
+         "This version in full (+ marks lines not in the current text)",
+         "此版本全文（＋ 为当前正文中没有的行）"},
+    [UI_TEXT_HISTORY_PREVIEW_SAME] = {"いまの本文と同じです", "Same as the current text",
+                                      "与当前正文相同"},
+    [UI_TEXT_HISTORY_PREVIEW_LARGE] = {"違いが大きいため、全文だけを表示しています",
+                                       "Too different to compare; showing the full text only",
+                                       "差异过大，仅显示全文"},
+    [UI_TEXT_HISTORY_PREVIEW_UNREADABLE] = {"この版は読めません", "This version cannot be read",
+                                            "无法读取此版本"},
     [UI_TEXT_APP_LOGO] = {"NENE FOLIO", "NENE FOLIO", "NENE FOLIO"},
     [UI_TEXT_TITLE_CATEGORIES] = {"カテゴリ", "Categories", "分类"},
     /* 見出しの行の説明と、読み上げの数の要素の名前（#1199・ADR0122）。絞り込み中も全体の数。 */

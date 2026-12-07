@@ -1447,6 +1447,63 @@ static void expect_editor(struct folio_window *_Nonnull window,
 static void history_row_fonts(struct folio_window *_Nonnull window, struct accessible_item row);
 static void palette_row_word_font(struct folio_window *_Nonnull window);
 
+/* 見比べている版の 1 行目が expected で始まるか。 */
+static bool previewed_version_starts(const struct folio_state *_Nonnull state,
+                                     const char *_Nonnull expected)
+{
+    struct history_diff_line line = {.kind = LINE_DIFF_SAME, .text = "", .length = 0, .line = 0};
+    return folio_state_history_full_line(state, 0, &line) && line.length >= strlen(expected) &&
+           memcmp(line.text, expected, strlen(expected)) == 0;
+}
+
+static void history_key(struct folio_window *_Nonnull window, WPARAM key)
+{
+    PostMessageW(GetFocus(), WM_KEYDOWN, key, 0);
+    pump(window);
+}
+
+/* #1413: 面を開くと選んでいる版を見比べ、j / k と ↑↓ で選び直すたびに見比べ直す。Tab と
+ * PgUp / PgDn は表示だけを変え、版も本文も変えない。Esc で見比べを捨てる。 */
+static void preview_history(struct folio_window *_Nonnull window,
+                            struct folio_state *_Nonnull state)
+{
+    invoke_operation(window, FOLIO_COMMAND_HISTORY);
+    pump(window);
+    size_t count = folio_state_history_count(state);
+    require(count >= 2, "at least two archived versions");
+    require(folio_state_history_diff_state(state) == HISTORY_DIFF_LINES &&
+                previewed_version_starts(state, "> Previous"),
+            "opening the history compares the newest version with the stored body");
+    require(folio_state_history_diff_kind_count(state, LINE_DIFF_ONLY_OLD) == 1 &&
+                folio_state_history_diff_kind_count(state, LINE_DIFF_ONLY_NEW) >= 1,
+            "the newest version differs from the stored body");
+    history_key(window, 'J');
+    require(previewed_version_starts(state, "- Oldest"), "j previews the next version");
+    for (size_t extra = 0; extra < count; ++extra)
+        history_key(window, 'J');
+    require(!previewed_version_starts(state, "> Previous") &&
+                folio_state_history_diff_state(state) == HISTORY_DIFF_LINES,
+            "j stops at the last version and keeps a comparison");
+    for (size_t back = 2; back < count; ++back)
+        history_key(window, 'K');
+    history_key(window, VK_TAB);
+    history_key(window, VK_NEXT);
+    history_key(window, VK_PRIOR);
+    require(folio_state_history_count(state) == count &&
+                previewed_version_starts(state, "- Oldest") &&
+                folio_state_pane_mode(state) == PANE_MODE_VIEW,
+            "Tab and the page keys change only what the preview shows");
+    history_key(window, 'K');
+    require(previewed_version_starts(state, "> Previous"), "k previews the previous version");
+    history_key(window, VK_DOWN);
+    history_key(window, VK_UP);
+    require(previewed_version_starts(state, "> Previous"), "the arrows move the same selection");
+    history_key(window, VK_ESCAPE);
+    require(folio_state_history_count(state) == 0 &&
+                folio_state_history_diff_state(state) == HISTORY_DIFF_NONE,
+            "closing the history drops the comparison");
+}
+
 static void adopt_history(struct folio_window *_Nonnull window, struct folio_state *_Nonnull state,
                           size_t index, const char *_Nonnull expected)
 {
@@ -1545,6 +1602,8 @@ static void run_history_case(struct native_fixture *_Nonnull fixture)
             "real history window");
     pump(window);
     require(folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW, "start from saved view");
+    preview_history(window, fixture->state);
+    verify_history_unchanged(fixture, &snapshot);
     adopt_history(window, fixture->state, 1, history_oldest);
     expect_editor(window, fixture->state, L"- Oldest 履歴 🌸", FOLIO_NOTE_CHANGED);
     verify_history_unchanged(fixture, &snapshot);
