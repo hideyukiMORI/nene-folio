@@ -10670,6 +10670,7 @@ static void refresh_bookmark_rows(struct folio_window *_Nonnull self)
     rearrange_keeping_line(self);
     sync_bookmark_preview(self);
     reveal_bookmark_selection(self);
+    invalidate_surface_items(self); /* 行が入れ替わった。状態の行（決定 20）も読み直させる */
     redraw_command_layer(self);
 }
 
@@ -20707,8 +20708,29 @@ static enum ui_text surface_button_label(const struct folio_window *_Nonnull sel
     return standard_surface_button_label(self, slot);
 }
 
+/* ブックマークの面の状態の行（読み上げ。ADR 0132 の決定 20）。外した直後は「元に戻す」の 1 行、
+ * 1 行も無いときはその理由。画面に描く字と同じ文言を使う。言うことが無ければ false。 */
+static bool bookmark_status_text(const struct folio_window *_Nonnull self, char *_Nonnull out)
+{
+    if (!bookmark_surface(self))
+        return false;
+    enum ui_text said = UI_TEXT_BOOKMARK_UNDO;
+    if (!folio_state_bookmark_removed(self->state))
+    {
+        if (folio_state_bookmark_row_count(self->state) != 0)
+            return false;
+        said = folio_state_bookmark_count(self->state) == 0 ? UI_TEXT_BOOKMARK_NONE_LEFT
+                                                            : UI_TEXT_BOOKMARK_NO_MATCH;
+    }
+    (void)bounded_text_copy(out, replace_status_capacity,
+                            ui_text_line(said, folio_state_language(self->state)));
+    return true;
+}
+
 static void surface_empty_status(const struct folio_window *_Nonnull self, char *_Nonnull out)
 {
+    if (bookmark_status_text(self, out))
+        return;
     /* #941: the picker names the note it moves; it is moved without being opened. */
     if (move_surface(self))
     {
@@ -21141,6 +21163,8 @@ static RECT surface_status_rect(const struct folio_window *_Nonnull self)
         return settings_status_rect(self);
     if (about_surface(self))
         return about_notice_rect(self);
+    if (bookmark_surface(self) && folio_state_bookmark_removed(self->state))
+        return bookmark_notice_rect(self); /* 押すと戻る 1 行そのもの */
     RECT bounds = {0};
     GetClientRect(self->command_layer, &bounds);
     int height = scale(base_command_status_height, GetDpiForWindow(self->handle));
