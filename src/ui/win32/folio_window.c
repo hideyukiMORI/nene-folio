@@ -800,6 +800,7 @@ constexpr int base_settings_mark_box = 24;
 constexpr int base_settings_width = 480;
 /* 履歴の面のプレビュー（#1413 / ADR 0131）。面の幅、一覧の幅、プレビューを出す窓の幅の下限、
  * プレビューを出すときの面の行の数の下限、プレビューの 1 行の高さ、行番号と記号の欄の幅。 */
+constexpr int base_gutter_mark = 3; /* ブックマークのある行の帯の幅（#1426） */
 constexpr int base_history_preview_width = 920;
 constexpr int base_history_list_width = 320;
 constexpr int base_history_preview_minimum = 760;
@@ -7626,6 +7627,20 @@ static bool paint_intersects(RECT bounds, RECT damage)
  * y は note_pane が主窓の client 座標へ直して返す。
  * 帯に掛からない更新矩形では番号の一巡（EM_LINEINDEX / EM_POSFROMCHAR）ごと飛ばし、
  * 升目は帯でクリップして上の操作行へはみ出させない（ADR 0026 の補正 7）。 */
+/* #1426 / ADR 0132: ブックマークのある行の印。行番号と本文の間のすき間に細い帯を置く（色だけに
+ * 頼らないよう、行番号も本文の色で濃く描く）。色はテーマの今ある色（focus の線）を使う。 */
+static void draw_gutter_mark(const struct folio_window *_Nonnull self, HDC device, RECT band,
+                             const struct gutter_row *_Nonnull row)
+{
+    UINT dpi = GetDpiForWindow(self->handle);
+    int width = scale(base_gutter_mark, dpi);
+    int left = band.right + (scale(base_gutter_gap, dpi) - width) / 2;
+    RECT bar = {left, row->top, left + width, row->top + row->height};
+    HBRUSH brush = CreateSolidBrush(self->palette.focus_line);
+    FillRect(device, &bar, brush);
+    DeleteObject(brush);
+}
+
 static void draw_gutter(const struct folio_window *_Nonnull self, HDC device, RECT damage)
 {
     RECT band = gutter_rect(self);
@@ -7644,7 +7659,10 @@ static void draw_gutter(const struct folio_window *_Nonnull self, HDC device, RE
     {
         return;
     }
-    IntersectClipRect(device, band.left, band.top, band.right, band.bottom);
+    /* 行番号は欄の中、ブックマークの帯は欄と本文の間のすき間に描く（#1426）。 */
+    IntersectClipRect(device, band.left, band.top,
+                      band.right + scale(base_gutter_gap, GetDpiForWindow(self->handle)),
+                      band.bottom);
     SetTextColor(device, self->palette.gutter_text);
     SelectObject(device, gutter_font(self));
     SetTextCharacterExtra(device, 0);
@@ -7653,6 +7671,10 @@ static void draw_gutter(const struct folio_window *_Nonnull self, HDC device, RE
     {
         wchar_t label[24];
         int length = number_units(rows[at].number, label, 24);
+        bool marked = folio_state_bookmarked(self->state, rows[at].number);
+        if (marked)
+            draw_gutter_mark(self, device, band, &rows[at]);
+        SetTextColor(device, marked ? self->palette.editor_text : self->palette.gutter_text);
         TextOutW(device, band.right, rows[at].baseline, label, length);
     }
     RestoreDC(device, saved);
@@ -12339,6 +12361,7 @@ static void execute_toggle_bookmark(struct folio_window *_Nonnull self,
         report_outcome(self, outcome);
         return;
     }
+    InvalidateRect(self->handle, nullptr, FALSE); /* 行番号の欄の印を描き直す（#1426） */
     struct ui_text_request said = {.id = now ? UI_TEXT_BOOKMARK_ADDED : UI_TEXT_BOOKMARK_REMOVED,
                                    .language = folio_state_language(self->state),
                                    .n = line};
