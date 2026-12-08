@@ -5057,6 +5057,75 @@ static bool tag_match_slot(size_t slot)
     return slot == ACCESSIBLE_SURFACE_TAG_ALL || slot == ACCESSIBLE_SURFACE_TAG_ANY;
 }
 
+/* 名前の右に添えるキーの名前（ADR 0036・#1458）。名前は言葉の書体、キーの名前は等幅で描き分ける
+ * ので、文言の中には書かず、ここで差し込む。無ければ UI_TEXT_EMPTY。 */
+static enum ui_text surface_button_key(const struct folio_window *_Nonnull self, size_t slot)
+{
+    if (!discovery_surface(self))
+        return UI_TEXT_EMPTY;
+    if (slot == ACCESSIBLE_SURFACE_DISCOVERY_OPEN)
+        return UI_TEXT_DISCOVERY_KEY_OPEN;
+    return slot == ACCESSIBLE_SURFACE_DISCOVERY_EDIT ? UI_TEXT_DISCOVERY_KEY_EDIT : UI_TEXT_EMPTY;
+}
+
+static enum ui_text surface_tab_key(const struct folio_window *_Nonnull self, size_t slot)
+{
+    if (!discovery_surface(self))
+        return UI_TEXT_EMPTY;
+    return slot == 0 ? UI_TEXT_DISCOVERY_KEY_NAMES : UI_TEXT_DISCOVERY_KEY_BODY;
+}
+
+/* 名前とキーの名前のあいだの空き。 */
+static int key_gap(const struct folio_window *_Nonnull self)
+{
+    return scale(6, GetDpiForWindow(self->handle));
+}
+
+static int key_width(const struct folio_window *_Nonnull self, HDC device, const char *_Nonnull key)
+{
+    HGDIOBJ words = SelectObject(device, self->mono_font);
+    int width = measure_utf8(device, key);
+    SelectObject(device, words);
+    return width;
+}
+
+/* キーの名前を、room の左から等幅で描く。device に選んである書体（名前の書体）で room の縦の
+ * 中央に 1 行を置いたときの基線に、キーの基線をそろえる（2 つの書体は行の高さが違う）。 */
+static void draw_key_after(const struct folio_window *_Nonnull self, HDC device,
+                           const char *_Nonnull key, RECT room)
+{
+    TEXTMETRICW name = {0};
+    TEXTMETRICW mono = {0};
+    bool named = GetTextMetricsW(device, &name) != 0;
+    HGDIOBJ words = SelectObject(device, self->mono_font);
+    UINT format = DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
+    if (named && GetTextMetricsW(device, &mono) != 0)
+    {
+        room.top += (room.bottom - room.top - name.tmHeight) / 2 + name.tmAscent - mono.tmAscent;
+        room.bottom = room.top + mono.tmHeight;
+    }
+    else
+    {
+        format |= DT_VCENTER;
+    }
+    draw_units(device, key, room, format);
+    SelectObject(device, words);
+}
+
+/* ボタンの名前を描いた後で、キーの名前があれば右に添える。 */
+static void surface_button_key_text(const struct folio_window *_Nonnull self, HDC device,
+                                    size_t slot, RECT label)
+{
+    enum ui_text key = surface_button_key(self, slot);
+    if (key == UI_TEXT_EMPTY)
+        return;
+    enum folio_language language = folio_state_language(self->state);
+    label.left += measure_utf8(device, ui_text_line(surface_button_label(self, slot), language)) +
+                  key_gap(self);
+    if (label.left < label.right)
+        draw_key_after(self, device, ui_text_line(key, language), label);
+}
+
 static void surface_button_text(const struct folio_window *_Nonnull self, HDC device, size_t slot,
                                 RECT label)
 {
@@ -5088,6 +5157,7 @@ static void surface_button_text(const struct folio_window *_Nonnull self, HDC de
         return;
     }
     draw_utf8(device, text, label);
+    surface_button_key_text(self, device, slot, label);
 }
 
 /* 折り返すタグの面の釦は、右にも左と同じ余白を空ける（ADR 0060 の決定 2・#1341）。字の幅で
@@ -5427,9 +5497,31 @@ static bool surface_tab_focused(const struct folio_window *_Nonnull self, size_t
            (self->discovery_mode_focus == DISCOVERY_MODE_BODY) == (slot == 1);
 }
 
-static void draw_command_guidance(const struct folio_window *_Nonnull self, HDC device)
+/* タブの字。キーの名前があるタブ（「ノートを探す」）は、名前（言葉の書体）とキーの名前（等幅）を
+ * まとめて中央に置く。 */
+static void draw_tab_label(const struct folio_window *_Nonnull self, HDC device, size_t slot,
+                           RECT label)
 {
     enum folio_language language = folio_state_language(self->state);
+    const char *_Nonnull name = ui_text_line(surface_tab_label(self, slot), language);
+    enum ui_text key = surface_tab_key(self, slot);
+    if (key == UI_TEXT_EMPTY)
+    {
+        draw_units(device, name, label, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+        return;
+    }
+    const char *_Nonnull keys = ui_text_line(key, language);
+    int named = measure_utf8(device, name);
+    int spare = label.right - label.left - named - key_gap(self) - key_width(self, device, keys);
+    label.left += spare > 0 ? spare / 2 : 0;
+    draw_utf8(device, name, label);
+    label.left += named + key_gap(self);
+    if (label.left < label.right)
+        draw_key_after(self, device, keys, label);
+}
+
+static void draw_command_guidance(const struct folio_window *_Nonnull self, HDC device)
+{
     RECT first = command_tab_rect(self, 0);
     RECT group = first;
     group.right = command_tab_rect(self, 1).right;
@@ -5454,8 +5546,7 @@ static void draw_command_guidance(const struct folio_window *_Nonnull self, HDC 
                                                 (self->focus_cues || self->focus_cues_always)};
         struct ui_part_ink ink = ui_part_draw(device, &self->palette, &part);
         SetTextColor(device, ink.text);
-        draw_units(device, ui_text_line(surface_tab_label(self, index), language), ink.label,
-                   DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+        draw_tab_label(self, device, index, ink.label);
     }
     if (command_keys(self))
     {
@@ -21365,6 +21456,19 @@ static void surface_time_help(const struct folio_window *_Nonnull self, struct a
     (void)wide_units(text, out->help);
 }
 
+/* 名前の右に添えたキーは、読み上げには名前でなく AcceleratorKey で伝える（#1458）。 */
+static void surface_key_view(const struct folio_window *_Nonnull self, struct accessible_item item,
+                             struct accessible_view *_Nonnull out)
+{
+    enum ui_text key = UI_TEXT_EMPTY;
+    if (item.kind == ACCESSIBLE_SURFACE_BUTTON)
+        key = surface_button_key(self, item.slot);
+    if (item.kind == ACCESSIBLE_SURFACE_TAB)
+        key = surface_tab_key(self, item.slot);
+    if (key != UI_TEXT_EMPTY)
+        (void)wide_units(ui_text_line(key, folio_state_language(self->state)), out->accelerator);
+}
+
 static HRESULT surface_name(const struct folio_window *_Nonnull self, struct accessible_item item,
                             struct accessible_view *_Nonnull out)
 {
@@ -21388,6 +21492,7 @@ static HRESULT surface_name(const struct folio_window *_Nonnull self, struct acc
     enum folio_language language = folio_state_language(self->state);
     (void)wide_units(ui_text_line(surface_control_label(self, item), language), out->name);
     surface_button_help(self, item, out);
+    surface_key_view(self, item, out);
     surface_time_help(self, item, out);
     if (self->command_surface == COMMAND_SURFACE_SETTINGS &&
         item.kind == ACCESSIBLE_SURFACE_TOGGLE &&
