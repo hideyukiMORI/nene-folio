@@ -14362,6 +14362,63 @@ static void note_tag_elements(struct folio_window *_Nonnull window,
     note_tag_fold(window, fixture);
 }
 
+/* #1473: while the attach surface is open, a press on one of the note header's labels removes
+ * that tag (press and release on the same label). A release elsewhere removes nothing and keeps
+ * the surface. Where a label was removed, the next press is not taken until the pointer moves:
+ * the next label slides under the pointer, and a double click must not remove two. EDIT mode,
+ * so one native Undo restores the source. */
+static void tags_chip_detaches(struct folio_window *_Nonnull window,
+                               struct native_fixture *_Nonnull fixture)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    struct accessible_item items[note_tag_child_limit];
+    require(note_tag_children(window, items) == 3, "two labels and the entry before detaching");
+    RECT label = note_tag_view(window, items[0]).bounds;
+    MapWindowPoints(nullptr, root, (POINT *)&label, 2);
+    POINT chip = {(label.left + label.right) / 2, (label.top + label.bottom) / 2};
+    RECT second = note_tag_view(window, items[1]).bounds;
+    MapWindowPoints(nullptr, root, (POINT *)&second, 2);
+    POINT other = {(second.left + second.right) / 2, (second.top + second.bottom) / 2};
+    RECT client;
+    GetClientRect(root, &client);
+    POINT outside = {client.right - 6, client.bottom - 6};
+    tags_open(window, ACCESSIBLE_TAG_EDIT);
+    tags_settle(window, fixture->state);
+    backdrop_click(window, chip, outside);
+    require(IsWindowVisible(input), "a press on a label released elsewhere keeps the surface");
+    tags_expect_text(window, tags_original);
+    backdrop_click(window, chip, other);
+    tags_settle(window, fixture->state);
+    require(IsWindowVisible(input), "a press released on another label keeps the surface");
+    tags_expect_text(window, tags_original);
+    backdrop_click(window, chip, chip);
+    tags_settle(window, fixture->state);
+    struct native_body_snapshot once = {0};
+    capture_native_body(window, &once);
+    require(tags_attach_ready(window) && wcsstr(once.text, L"red") == nullptr &&
+                wcsstr(once.text, L"blue") != nullptr,
+            "a press on a label removes that tag at once and reopens the surface");
+    backdrop_click(window, chip, chip);
+    tags_settle(window, fixture->state);
+    expect_native_body(window, &once);
+    require(IsWindowVisible(input),
+            "a second press at the same point removes nothing until the pointer moves");
+    SendMessageW(backdrop_window(window), WM_MOUSEMOVE, 0, MAKELPARAM(chip.x + 1, chip.y));
+    backdrop_click(window, chip, chip);
+    tags_settle(window, fixture->state);
+    struct native_body_snapshot twice = {0};
+    capture_native_body(window, &twice);
+    require(tags_attach_ready(window) && wcsstr(twice.text, L"blue") == nullptr,
+            "once the pointer has moved, the label that slid under it can be removed");
+    tags_close(window);
+    require(SendMessageW(body, EM_UNDO, 0, 0) && SendMessageW(body, EM_UNDO, 0, 0),
+            "each removal is one native Undo unit");
+    pump(window);
+    tags_expect_text(window, tags_original);
+}
+
 static void run_tags_case(struct native_fixture *_Nonnull fixture)
 {
     require(folio_state_select_note(fixture->state, 0, 0, FOLIO_UNTITLED_PROTECT) ==
@@ -14399,6 +14456,7 @@ static void run_tags_case(struct native_fixture *_Nonnull fixture)
     note_tag_elements(window, fixture);
     tags_attach_waits(window, fixture);
     tags_edit_roundtrip(window, fixture);
+    tags_chip_detaches(window, fixture);
     tags_view_save(window, fixture);
     tags_surfaces_told_apart(window, fixture);
     tags_keyboard(window, fixture);

@@ -298,6 +298,13 @@ struct folio_window
     char attach_new[note_tag_max_bytes + 1];
     bool attach_exact;      /* 打った名前と同じ候補がある */
     bool tag_attach_reopen; /* 付け外しを本文へ入れた。次の合流点で面を開き直す */
+    /* 付ける面が開いているあいだの、ノートの頭の札の押下。押下が乗った札（無ければ SIZE_MAX）と、
+     * 外した点（ポインタが動くまで、同じ点の次の押下を受けない・ADR 0122 と同じ守り）。 */
+    size_t attach_chip;
+    bool attach_blocked;
+    POINT attach_block_point;
+    /* 開き直した後に読み上げへ知らせる文（付けました／外しました: 名前）。無ければ空。 */
+    char attach_notice[note_tag_max_bytes + 64];
     size_t command_selection;
     size_t command_first;
     /* 履歴の面のプレビュー（#1413）。full は「この版の全文」を出しているか、first は先頭の行 */
@@ -1328,7 +1335,7 @@ static void tag_query_changed(struct folio_window *_Nonnull self);
 static void tag_toggle_row(struct folio_window *_Nonnull self);
 static void tag_add_input(struct folio_window *_Nonnull self);
 static bool tag_apply(struct folio_window *_Nonnull self);
-static void attach_commit(struct folio_window *_Nonnull self, enum folio_state_outcome staged);
+static bool attach_commit(struct folio_window *_Nonnull self, enum folio_state_outcome staged);
 static RECT attach_anchor(const struct folio_window *_Nonnull self);
 static void tag_filter_mode(struct folio_window *_Nonnull self, enum tag_match_mode mode);
 static void tag_clear_filters(struct folio_window *_Nonnull self);
@@ -10598,7 +10605,10 @@ static void release_tag_surface(struct folio_window *_Nonnull self, enum command
     /* 付け外しの後の開き直し（#1469）のあいだは、目録を保つ。捨てると、開き直すたびに候補が
      * 空になり、その間の Enter が、あるタグの代わりに打った字を新しい名前として付ける。 */
     if (!self->tag_attach_reopen)
+    {
         folio_state_close_tag_catalog(self->state);
+        self->attach_blocked = false; /* 外した点の守りは、開き直しのあいだだけ保つ */
+    }
     folio_state_stop_tag_management(self->state);
     folio_state_close_tag_management(self->state);
     note_tag_destroy(self->management_source);
@@ -13923,7 +13933,7 @@ static void tag_toggle_row(struct folio_window *_Nonnull self)
         tag_candidates_tag(self->tag_candidates, self->command_selection);
     if (self->command_surface == COMMAND_SURFACE_TAG_EDIT)
     {
-        attach_commit(self, folio_state_toggle_edit_tag(self->state, tag));
+        (void)attach_commit(self, folio_state_toggle_edit_tag(self->state, tag));
         return;
     }
     tag_action_finished(self, toggle_filter_tag(self, tag));
@@ -13937,7 +13947,7 @@ static void tag_add_input(struct folio_window *_Nonnull self)
     int count = GetWindowTextW(self->command_input, units, (int)command_input_capacity);
     enum folio_state_outcome outcome = folio_state_enter_edit_tag(
         self->state, (const char16_t *)units, count > 0 ? (size_t)count : 0);
-    attach_commit(self, outcome);
+    (void)attach_commit(self, outcome);
 }
 
 /* 入力で Enter（#1469）。打った名前と同じ候補があるか、候補が 1 つも無ければ、打った名前を
@@ -13962,8 +13972,8 @@ static void attach_enter(struct folio_window *_Nonnull self)
     const struct note_tag *_Nonnull tag = tag_candidates_tag(self->tag_candidates, kept);
     const struct note_tags *_Nullable chosen = surface_tags(self);
     bool attached = chosen != nullptr && note_tags_contains(chosen, tag);
-    attach_commit(self,
-                  attached ? FOLIO_STATE_READY : folio_state_toggle_edit_tag(self->state, tag));
+    (void)attach_commit(self, attached ? FOLIO_STATE_READY
+                                       : folio_state_toggle_edit_tag(self->state, tag));
 }
 
 static enum folio_state_outcome prepare_tag_apply(struct folio_window *_Nonnull self,
@@ -14018,20 +14028,60 @@ static bool tag_apply(struct folio_window *_Nonnull self)
  * （前書きの範囲だけの 1 つの置き換え。閲覧からは、保存して閲覧へ戻る）。入ったら、次の
  * 合流点（保存の状態と、ノートの頭の札を確定した後）で面を開き直す。ここで開き直すと、
  * 「＋ タグ」の場所が 1 件分古い。 */
-static void attach_commit(struct folio_window *_Nonnull self, enum folio_state_outcome staged)
+/* 片方にあって、もう片方に無い、初めのタグ。無ければ nullptr。 */
+static const struct note_tag *_Nullable attach_only_in(const struct note_tags *_Nullable tags,
+                                                       const struct note_tags *_Nullable other)
+{
+    size_t count = tags == nullptr ? 0 : note_tags_count(tags);
+    for (size_t index = 0; index < count; ++index)
+        if (other == nullptr || !note_tags_contains(other, note_tags_at(tags, index)))
+            return note_tags_at(tags, index);
+    return nullptr;
+}
+
+/* これから本文へ入れる 1 件（面の選択と、ノートの頭の札の写しの違い）を、開き直した後に
+ * 読み上げへ知らせる文にする。違いが無ければ空。 */
+static void attach_note_change(struct folio_window *_Nonnull self)
+{
+    self->attach_notice[0] = '\0';
+    const struct note_tags *_Nullable chosen = surface_tags(self);
+    const struct note_tag *_Nullable added = attach_only_in(chosen, self->tag_strip_tags);
+    const struct note_tag *_Nullable removed = attach_only_in(self->tag_strip_tags, chosen);
+    const struct note_tag *_Nullable changed = added != nullptr ? added : removed;
+    size_t now = chosen == nullptr ? 0 : note_tags_count(chosen);
+    size_t before = self->tag_strip_tags == nullptr ? 0 : note_tags_count(self->tag_strip_tags);
+    /* 違いがちょうど 1 件のときだけ知らせる（札の写しが古ければ、何も知らせない）。 */
+    bool single = added != nullptr ? (removed == nullptr && now == before + 1)
+                                   : (removed != nullptr && before == now + 1);
+    if (changed == nullptr || !single)
+        return;
+    struct ui_text_request request = {.id = added != nullptr ? UI_TEXT_TAG_ATTACHED
+                                                             : UI_TEXT_TAG_DETACHED,
+                                      .language = folio_state_language(self->state),
+                                      .name = note_tag_bytes(changed)};
+    if (ui_text_format(&request, self->attach_notice, sizeof self->attach_notice) !=
+        UI_TEXT_FORMAT_READY)
+        self->attach_notice[0] = '\0';
+}
+
+/* 本文へ入ったら真（面は、次の合流点で開き直る）。 */
+static bool attach_commit(struct folio_window *_Nonnull self, enum folio_state_outcome staged)
 {
     if (staged != FOLIO_STATE_READY)
     {
         tag_action_finished(self, staged);
-        return;
+        return false;
     }
+    attach_note_change(self);
     /* 印は、面を隠す前に立てる（隠すときに、目録を保つかを見る）。 */
     self->tag_attach_reopen = true;
     if (tag_apply(self))
-        return;
+        return true;
     self->tag_attach_reopen = false;
+    self->attach_notice[0] = '\0';
     if (!tag_surface(self))
         folio_state_close_tag_catalog(self->state);
+    return false;
 }
 
 static void tag_filter_mode(struct folio_window *_Nonnull self, enum tag_match_mode mode)
@@ -18859,13 +18909,60 @@ static bool backdrop_point(const struct folio_window *_Nonnull self, POINT point
     return PtInRect(&client, point) && !PtInRect(&layer, point);
 }
 
+/* 付ける面が開いているあいだ、幕の上の点が、ノートの頭のどの札に当たるか（幕の座標は、主窓の
+ * client 座標）。札でなければ SIZE_MAX。「+N」と「＋ タグ」は札に数えない。 */
+static size_t attach_chip_at(const struct folio_window *_Nonnull self, POINT point)
+{
+    if (!attach_popover(self))
+        return SIZE_MAX;
+    struct tag_strip_layout layout;
+    tag_strip_arrange(self, &layout);
+    for (size_t slot = 0; slot < layout.shown; ++slot)
+        if (PtInRect(&layout.labels[slot], point))
+            return slot;
+    return SIZE_MAX;
+}
+
+/* 外した点では、ポインタが動くまで次の押下を受けない: 外すと隣の札が同じ場所へ来るので、
+ * ダブルクリックで 2 つ外れる（ADR 0122 の「続けて押したとき」と同じ守り）。 */
+static bool attach_press_blocked(struct folio_window *_Nonnull self, POINT point)
+{
+    if (self->attach_blocked && attach_popover(self) && point.x == self->attach_block_point.x &&
+        point.y == self->attach_block_point.y)
+        return true;
+    self->attach_blocked = false;
+    return false;
+}
+
+/* 札を押して外す（#1473）。札の名前で、面の選択から外す（頭の札の写しと、面の選択は、別の
+ * 写し）。面の選択に無い名前は、何もしない。 */
+static void attach_detach_chip(struct folio_window *_Nonnull self, size_t slot, POINT point)
+{
+    const struct note_tags *_Nullable chosen = surface_tags(self);
+    if (chosen == nullptr || self->tag_strip_tags == nullptr ||
+        slot >= note_tags_count(self->tag_strip_tags))
+        return;
+    const struct note_tag *_Nonnull tag = note_tags_at(self->tag_strip_tags, slot);
+    if (!note_tags_contains(chosen, tag))
+        return;
+    if (!attach_commit(self, folio_state_toggle_edit_tag(self->state, tag)))
+        return;
+    self->attach_blocked = true;
+    self->attach_block_point = point;
+}
+
 /* 押下（左・右・中の釦とホイール）: これまでどおり入力欄へ focus を戻す。左釦で、閉じてよい
  * 面なら、離しを待つ。 */
-static void backdrop_button_down(struct folio_window *_Nonnull self, HWND window, UINT message)
+static void backdrop_button_down(struct folio_window *_Nonnull self, HWND window, UINT message,
+                                 LPARAM lparam)
 {
     focus_command_input(self);
     if (message != WM_LBUTTONDOWN || !backdrop_dismisses(self))
         return;
+    POINT point = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+    if (attach_press_blocked(self, point))
+        return; /* 押下を消費する */
+    self->attach_chip = attach_chip_at(self, point);
     self->backdrop_pressed = true;
     SetCapture(window);
 }
@@ -18876,9 +18973,21 @@ static void backdrop_button_down(struct folio_window *_Nonnull self, HWND window
 static void backdrop_released(struct folio_window *_Nonnull self, LPARAM lparam, bool blocked)
 {
     bool pressed = self->backdrop_pressed;
+    size_t chip = self->attach_chip;
+    self->attach_chip = SIZE_MAX;
     cancel_backdrop_press(self);
     POINT point = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-    if (pressed && !blocked && backdrop_dismisses(self) && backdrop_point(self, point))
+    if (!pressed || blocked || !backdrop_dismisses(self))
+        return;
+    /* 札の上で押して、同じ札の上で離したら、その札を外す。札の上で押して、よそで離したら、
+     * 何もしない（面も閉じない）。 */
+    if (chip != SIZE_MAX)
+    {
+        if (attach_chip_at(self, point) == chip)
+            attach_detach_chip(self, chip, point);
+        return;
+    }
+    if (backdrop_point(self, point))
         close_command_surface(self);
 }
 
@@ -18923,11 +19032,15 @@ static LRESULT CALLBACK settings_backdrop_procedure(HWND window, UINT message, W
         return 1;
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
+    case WM_MOUSEMOVE:
+        /* ポインタが動いたら、外した点の守りを外す。 */
+        (void)attach_press_blocked(self, (POINT){GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});
+        return DefWindowProcW(window, message, wparam, lparam);
     case WM_LBUTTONDOWN:
     case WM_RBUTTONDOWN:
     case WM_MBUTTONDOWN:
     case WM_MOUSEWHEEL:
-        backdrop_button_down(self, window, message);
+        backdrop_button_down(self, window, message, lparam);
         return 0;
     default:
         return DefWindowProcW(window, message, wparam, lparam);
@@ -24947,9 +25060,26 @@ static void resume_tag_attach(struct folio_window *_Nonnull self)
     {
         if (!tag_surface(self))
             folio_state_close_tag_catalog(self->state);
+        self->attach_notice[0] = '\0';
         return;
     }
     open_tag_surface(self, COMMAND_SURFACE_TAG_EDIT);
+    if (!tag_surface(self))
+        self->attach_notice[0] = '\0';
+}
+
+/* 付けた・外したことの知らせ（#1473）。出したら真。保存の知らせと同じ道（後の知らせが前の
+ * 知らせを置き換える）なので、この回は「保存しました」の代わりに、これだけを出す。 */
+static bool announce_attach(struct folio_window *_Nonnull self)
+{
+    if (self->attach_notice[0] == '\0' || self->tag_attach_reopen)
+        return false;
+    char16_t text[draw_unit_limit];
+    (void)wide_units(self->attach_notice, text);
+    self->attach_notice[0] = '\0';
+    accessibility_host_notify(self->accessibility,
+                              (struct accessible_item){.kind = ACCESSIBLE_WINDOW}, text);
+    return true;
 }
 
 static void refresh_after_input(struct folio_window *_Nonnull self)
@@ -24961,7 +25091,7 @@ static void refresh_after_input(struct folio_window *_Nonnull self)
     present_pending_surface(self->settings_backdrop);
     present_pending_surface(self->command_layer);
     accessibility_host_refresh(self->accessibility);
-    if (saved)
+    if (!announce_attach(self) && saved)
     {
         announce_saved(self);
     }
