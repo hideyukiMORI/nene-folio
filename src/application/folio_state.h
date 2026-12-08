@@ -79,6 +79,7 @@ folio_state_tag_management_phase(const struct folio_state *_Nonnull state);
 #include "open_place_kind.h"
 #include "pane_mode.h"
 #include "search_scope.h"
+#include "visit_direction.h"
 
 #include "pane_title_view.h"
 #include "product_link.h"
@@ -867,6 +868,20 @@ folio_state_bookmarks_outcome(const struct folio_state *_Nonnull state);
 [[nodiscard]] size_t folio_state_bookmark_count(const struct folio_state *_Nonnull state);
 [[nodiscard]] bool folio_state_bookmark_at(const struct folio_state *_Nonnull state, size_t index,
                                            struct bookmark_entry *_Nonnull out);
+/* #1447 / ADR 0134: 「戻る／進む」のための、たどった所。動いている間だけ覚える。
+ * visit は、開いているノート（名前のあるもの）の line 行目へ来たことを覚える。いま居る所と同じなら
+ * 何も変えない。名前の無いノート・何も開いていないときは何もしない。 */
+void folio_state_visit(struct folio_state *_Nonnull state, size_t line);
+/* 離れる前に、いま居る所の行を line（読んでいた行）に直す。いま居る所が開いているノートでなければ
+ * 何もしない。 */
+void folio_state_mark_visit(struct folio_state *_Nonnull state, size_t line);
+/* direction の側の隣の所の、いまの一覧での場所と行。無くなったノートの件は捨てて、その先を見る。
+ * 移る先が無ければ false で out と line は変えない。いま居る所は動かさない。 */
+[[nodiscard]] bool folio_state_visit_target(struct folio_state *_Nonnull state,
+                                            enum visit_direction direction,
+                                            struct note_ref *_Nonnull out, size_t *_Nonnull line);
+/* いま居る所を direction の側へ 1 つ移す（visit_target の先を開けた後に呼ぶ）。 */
+void folio_state_visit_step(struct folio_state *_Nonnull state, enum visit_direction direction);
 /* #1425: 一覧の index 番目が指すノートの、いまの一覧での場所。カテゴリが無ければ NO_SUCH_CATEGORY、
  * ノートが無い・index が範囲の外なら NO_SUCH_NOTE で、out は変えない。何も読まない・変えない。 */
 [[nodiscard]] enum folio_state_outcome

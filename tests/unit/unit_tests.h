@@ -132,6 +132,7 @@ void run_line_diff_tests(void);
 void run_history_compare_tests(void);
 void run_bookmark_tests(void);
 void run_bookmark_state_tests(void);
+void run_visit_trail_tests(void);
 void run_replace_tests(void);
 void run_replace_template_tests(void);
 void run_replace_state_tests(void);
