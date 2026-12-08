@@ -17101,6 +17101,28 @@ static void invoke_part(struct folio_window *_Nonnull window, enum accessible_ki
     require(folio_window_accessible_action(window, &request) == S_OK, "the part is invoked");
 }
 
+/* #1450: 戻る・進むのボタンのツールチップ。移る先があれば、行き先のノートの名前を含む。 */
+static void expect_visit_tip(struct folio_window *_Nonnull window, enum accessible_kind kind,
+                             const wchar_t *_Nullable note)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    HWND tooltip = status_tooltip(root);
+    wchar_t text[1024] = {0};
+    TOOLINFOW tool = {.cbSize = offsetof(TOOLINFOW, lParam) + sizeof(LPARAM),
+                      .hwnd = root,
+                      .uId = kind,
+                      .lpszText = text};
+    require(tooltip != nullptr, "the main window has a native tooltip");
+    SendMessageW(tooltip, TTM_GETTEXTW, 1024, (LPARAM)&tool);
+    bool keyed = wcsstr(text, L"Alt+") != nullptr;
+    if (note == nullptr)
+        require(keyed && wcsstr(text, L"one") == nullptr && wcsstr(text, L"two") == nullptr,
+                "a button with nowhere to go keeps the command's name and key");
+    else
+        require(keyed && wcsstr(text, note) != nullptr,
+                "a button with a place to go names the note it goes to");
+}
+
 /* #1447: 上の帯のボタン。いちばん新しい所（two）に居て、1 つ前が one のときに呼ぶ。 */
 static void press_visit_buttons(struct native_fixture *_Nonnull fixture,
                                 struct folio_window *_Nonnull window)
@@ -17115,9 +17137,12 @@ static void press_visit_buttons(struct native_fixture *_Nonnull fixture,
                 back.enabled && !ahead.enabled && back.bounds.right == ahead.bounds.left &&
                 back.bounds.right > back.bounds.left,
             "the back button can be pressed at the newest place, the forward one cannot");
+    expect_visit_tip(window, ACCESSIBLE_GO_BACK, L"one");
+    expect_visit_tip(window, ACCESSIBLE_GO_FORWARD, nullptr);
     invoke_part(window, ACCESSIBLE_GO_BACK);
     pump(window);
     expect_place(fixture, "one", "the back button goes back");
+    expect_visit_tip(window, ACCESSIBLE_GO_FORWARD, L"two");
     require(SUCCEEDED(folio_window_accessible_read(window, &ahead_item, &ahead)) && ahead.enabled,
             "and the forward button can be pressed after it");
     invoke_part(window, ACCESSIBLE_GO_FORWARD);

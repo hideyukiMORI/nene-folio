@@ -80,6 +80,7 @@ folio_state_tag_management_phase(const struct folio_state *_Nonnull state);
 #include "pane_mode.h"
 #include "search_scope.h"
 #include "visit_direction.h"
+#include "visit_place.h"
 
 #include "pane_title_view.h"
 #include "product_link.h"
@@ -883,6 +884,11 @@ void folio_state_mark_visit(struct folio_state *_Nonnull state, size_t line);
 /* direction の側に、移る先の件があるか（ボタンを押せる形にするか）。何も変えない。 */
 [[nodiscard]] bool folio_state_can_visit(const struct folio_state *_Nonnull state,
                                          enum visit_direction direction);
+/* direction の側の隣の件（ツールチップに行き先を出す・#1450）。名前は、state を次に変えるまで
+ * 有効。無ければ false で out に触れない。何も変えない（無くなったノートの件も、そのまま返す）。 */
+[[nodiscard]] bool folio_state_visit_peek(const struct folio_state *_Nonnull state,
+                                          enum visit_direction direction,
+                                          struct visit_place *_Nonnull out);
 /* いま居る所を direction の側へ 1 つ移す（visit_target の先を開けた後に呼ぶ）。 */
 void folio_state_visit_step(struct folio_state *_Nonnull state, enum visit_direction direction);
 /* #1425: 一覧の index 番目が指すノートの、いまの一覧での場所。カテゴリが無ければ NO_SUCH_CATEGORY、

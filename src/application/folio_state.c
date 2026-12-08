@@ -5995,6 +5995,12 @@ bool folio_state_can_visit(const struct folio_state *_Nonnull state, enum visit_
     return visit_trail_peek(state->trail, direction, &place);
 }
 
+bool folio_state_visit_peek(const struct folio_state *_Nonnull state,
+                            enum visit_direction direction, struct visit_place *_Nonnull out)
+{
+    return visit_trail_peek(state->trail, direction, out);
+}
+
 void folio_state_visit_step(struct folio_state *_Nonnull state, enum visit_direction direction)
 {
     visit_trail_step(state->trail, direction);
