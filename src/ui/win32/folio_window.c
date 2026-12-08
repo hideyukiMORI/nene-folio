@@ -483,10 +483,10 @@ static const struct
                          UI_TEXT_TOOLTIP_TOGGLE_MODE, ACCESSIBLE_MAIN_PANE},
     [ACCESSIBLE_NOTE_HEADER] = {ACCESSIBLE_PANE_TOOLS, UI_TEXT_NOTE_HEADER_HIDE, true,
                                 UI_TEXT_EMPTY, ACCESSIBLE_MAIN_PANE},
-    [ACCESSIBLE_GO_BACK] = {ACCESSIBLE_PANE_TOOLS, UI_TEXT_COMMAND_GO_BACK, true,
-                            UI_TEXT_COMMAND_GO_BACK, ACCESSIBLE_MAIN_PANE},
-    [ACCESSIBLE_GO_FORWARD] = {ACCESSIBLE_PANE_TOOLS, UI_TEXT_COMMAND_GO_FORWARD, true,
-                               UI_TEXT_COMMAND_GO_FORWARD, ACCESSIBLE_MAIN_PANE},
+    [ACCESSIBLE_GO_BACK] = {ACCESSIBLE_HEADER, UI_TEXT_COMMAND_GO_BACK, true,
+                            UI_TEXT_COMMAND_GO_BACK, ACCESSIBLE_MAIN_HEADER},
+    [ACCESSIBLE_GO_FORWARD] = {ACCESSIBLE_HEADER, UI_TEXT_COMMAND_GO_FORWARD, true,
+                               UI_TEXT_COMMAND_GO_FORWARD, ACCESSIBLE_MAIN_HEADER},
     [ACCESSIBLE_ACTION_GROUP] = {ACCESSIBLE_PANE_TOOLS, UI_TEXT_ACCESSIBLE_NOTE_ACTIONS, false,
                                  UI_TEXT_EMPTY, ACCESSIBLE_MAIN_GROUP},
     [ACCESSIBLE_SAVE] = {ACCESSIBLE_ACTION_GROUP, UI_TEXT_COMMAND_SAVE, true, UI_TEXT_COMMAND_SAVE,
@@ -722,7 +722,7 @@ constexpr int base_mode_item_width = 56;
 constexpr int base_unsaved_mark = 8;
 constexpr int base_unsaved_gap = 6;
 constexpr int base_note_header_gap = 8; /* 閲覧／編集と、上部を畳む釦の間（#1264） */
-constexpr int base_visit_gap = 8;       /* 戻る・進むのボタンと、パンくずの間（#1447） */
+constexpr int base_visit_gap = 16;      /* 「NENE FOLIO」と、戻る・進むのボタンの間（#1447） */
 /* 空状態の案内の行間（ADR0060 の決定 13）。 */
 constexpr int base_guide_gap = 8;
 /* 案内の「新しいノート」の行を押せる矩形が、字の上下に足す幅（#1315）。行の間（8）より小さい。 */
@@ -3810,35 +3810,6 @@ static RECT caption_rect(const struct folio_window *_Nonnull self)
     return caption;
 }
 
-/* 戻る・進むのボタン（#1447 / ADR 0134 の決定 9）。頭の帯の左端に、部品の高さの正方形を 2 つ
- * 並べる。パンくずは、その右から始まる。上部を畳んでいるあいだは出さない。 */
-static RECT visit_part_rect(const struct folio_window *_Nonnull self, int index)
-{
-    RECT caption = caption_rect(self);
-    int size = scale(ui_part_height, GetDpiForWindow(self->handle));
-    int top = (caption.top + caption.bottom - size) / 2;
-    int left = caption.left + size * index;
-    return (RECT){left, top, left + size, top + size};
-}
-
-static RECT go_back_rect(const struct folio_window *_Nonnull self)
-{
-    return visit_part_rect(self, 0);
-}
-
-static RECT go_forward_rect(const struct folio_window *_Nonnull self)
-{
-    return visit_part_rect(self, 1);
-}
-
-/* パンくずの場所。頭の帯から、戻る・進むのボタンと、その右の間を除いた残り。 */
-static RECT title_rect(const struct folio_window *_Nonnull self)
-{
-    RECT title = caption_rect(self);
-    title.left = go_forward_rect(self).right + scale(base_visit_gap, GetDpiForWindow(self->handle));
-    return title;
-}
-
 /* 上部を畳む・戻す山形の釦（#1264）。頭の帯の右端の、部品の高さの正方形。閲覧／編集の右端が
  * 持っていた縦線（× の当たりの右端と同じ）は、この釦が持つ。 */
 static RECT note_header_rect(const struct folio_window *_Nonnull self)
@@ -3896,6 +3867,48 @@ static RECT settings_rect(const struct folio_window *_Nonnull self)
 static RECT help_rect(const struct folio_window *_Nonnull self)
 {
     return header_offset_rect(self, 4);
+}
+
+static RECT layout_slot_rect(const struct folio_window *_Nonnull self);
+
+/* 上の帯の「NENE FOLIO」の字の右端（字は等幅・字間つき。描く側と同じ測り方）。 */
+static int logo_right(const struct folio_window *_Nonnull self)
+{
+    UINT dpi = GetDpiForWindow(self->handle);
+    int left = scale(ui_part_edge, dpi);
+    HDC device = GetDC(self->handle);
+    if (device == nullptr)
+        return left;
+    HGDIOBJ previous = SelectObject(device, self->mono_font);
+    SetTextCharacterExtra(device, scale(base_tracking, dpi));
+    int width =
+        measure_utf8(device, ui_text_line(UI_TEXT_APP_LOGO, folio_state_language(self->state)));
+    SetTextCharacterExtra(device, 0);
+    SelectObject(device, previous);
+    ReleaseDC(self->handle, device);
+    return left + width;
+}
+
+/* 戻る・進むのボタン（#1447 / ADR 0134 の決定 9）。上の帯の「NENE FOLIO」の右に、部品の高さの
+ * 正方形を 2 つ並べる。表示の切り替えの場所に掛かる狭い窓では出さない（空の矩形）。 */
+static RECT visit_part_rect(const struct folio_window *_Nonnull self, int index)
+{
+    UINT dpi = GetDpiForWindow(self->handle);
+    int size = scale(ui_part_height, dpi);
+    int left = logo_right(self) + scale(base_visit_gap, dpi);
+    if (left + size * 2 + scale(base_visit_gap, dpi) > layout_slot_rect(self).left)
+        return (RECT){0};
+    return header_part_rect(self, left + size * index, size);
+}
+
+static RECT go_back_rect(const struct folio_window *_Nonnull self)
+{
+    return visit_part_rect(self, 0);
+}
+
+static RECT go_forward_rect(const struct folio_window *_Nonnull self)
+{
+    return visit_part_rect(self, 1);
 }
 
 /* 同じDPI済み残量から3択/chooserを決める。左には縁 16 と移動 24 を残す（「新しいノート」の
@@ -4328,7 +4341,7 @@ static RECT breadcrumb_rect(const struct folio_window *_Nonnull self)
     }
     HGDIOBJ previous = SelectObject(device, self->mono_font);
     SetTextCharacterExtra(device, scale(base_tracking, GetDpiForWindow(self->handle)));
-    struct breadcrumb_layout cells = breadcrumb_cells(self, device, title, title_rect(self));
+    struct breadcrumb_layout cells = breadcrumb_cells(self, device, title, caption_rect(self));
     SetTextCharacterExtra(device, 0);
     SelectObject(device, previous);
     ReleaseDC(self->handle, device);
@@ -7583,9 +7596,12 @@ static LRESULT hit_test(const struct folio_window *_Nonnull self, LPARAM lparam)
      * 押下と hover は非クライアントのマウスメッセージで受けて、ほかの釦と同じ処理へ渡す。 */
     if (PtInRect(&maximize, point) && part_enabled(self, ACCESSIBLE_MAXIMIZE))
         return HTMAXBUTTON;
+    RECT back = go_back_rect(self);
+    RECT ahead = go_forward_rect(self);
     bool button = PtInRect(&group, point) || PtInRect(&close, point) ||
                   PtInRect(&settings, point) || PtInRect(&help, point) ||
-                  PtInRect(&minimize, point) || PtInRect(&maximize, point);
+                  PtInRect(&minimize, point) || PtInRect(&maximize, point) ||
+                  PtInRect(&back, point) || PtInRect(&ahead, point);
     return button ? HTCLIENT : HTCAPTION;
 }
 
@@ -8624,7 +8640,9 @@ static void draw_common_header(const struct folio_window *_Nonnull self, HDC dev
     const char *heading = ui_text_line(UI_TEXT_LAYOUT_GROUP, folio_state_language(self->state));
     SelectObject(device, word_font(self));
     int heading_width = measure_utf8(device, heading);
-    if (logo.right - logo.left >= heading_width + scale(128, dpi))
+    /* 128 は「NENE FOLIO」の分。その右に、戻る・進むのボタン（間 16＋28×2）が入る（#1447）。 */
+    if (logo.right - logo.left >=
+        heading_width + scale(128 + base_visit_gap * 2 + ui_part_height * 2, dpi))
     {
         RECT label = logo;
         label.left = label.right - heading_width;
@@ -8647,6 +8665,12 @@ static void draw_common_header(const struct folio_window *_Nonnull self, HDC dev
         for (size_t index = 0; index < layout_button_count(); ++index)
             draw_choice_item(self, device, layout_buttons[index].kind,
                              mode == layout_buttons[index].mode);
+    }
+    RECT back = go_back_rect(self);
+    if (!IsRectEmpty(&back))
+    {
+        draw_icon_part(self, device, ACCESSIBLE_GO_BACK, ICON_PAINT_ARROW_LEFT);
+        draw_icon_part(self, device, ACCESSIBLE_GO_FORWARD, ICON_PAINT_ARROW_RIGHT);
     }
     draw_icon_part(self, device, ACCESSIBLE_HELP, ICON_PAINT_HELP);
     draw_icon_part(self, device, ACCESSIBLE_SETTINGS, ICON_PAINT_SETTINGS);
@@ -8717,9 +8741,7 @@ static void draw_caption(const struct folio_window *_Nonnull self, HDC device, R
         draw_slim_title(self, device, caption);
     else
     {
-        draw_icon_part(self, device, ACCESSIBLE_GO_BACK, ICON_PAINT_ARROW_LEFT);
-        draw_icon_part(self, device, ACCESSIBLE_GO_FORWARD, ICON_PAINT_ARROW_RIGHT);
-        draw_breadcrumb(self, device, title_rect(self));
+        draw_breadcrumb(self, device, caption);
         draw_mode_group(self, device);
     }
     draw_icon_part(self, device, ACCESSIBLE_NOTE_HEADER,
@@ -22228,8 +22250,7 @@ static bool collapsed_part(enum accessible_kind kind)
 {
     return kind == ACCESSIBLE_MODE_GROUP || kind == ACCESSIBLE_VIEW || kind == ACCESSIBLE_EDIT ||
            kind == ACCESSIBLE_ACTION_GROUP || kind == ACCESSIBLE_SAVE || kind == ACCESSIBLE_FIND ||
-           kind == ACCESSIBLE_MENU || kind == ACCESSIBLE_TAG_EDIT || kind == ACCESSIBLE_GO_BACK ||
-           kind == ACCESSIBLE_GO_FORWARD;
+           kind == ACCESSIBLE_MENU || kind == ACCESSIBLE_TAG_EDIT;
 }
 
 /* ノートのタグの行の部品（群・荷札・「+N」・釦）か（#1309）。 */
@@ -22385,8 +22406,6 @@ static RECT accessible_pane_rect(const struct folio_window *_Nonnull self,
                  {ACCESSIBLE_NOTE_TAG_GROUP, tag_entry_rect},
                  {ACCESSIBLE_NOTE_TAG_MORE, tag_more_rect},
                  {ACCESSIBLE_NOTE_HEADER, note_header_rect},
-                 {ACCESSIBLE_GO_BACK, go_back_rect},
-                 {ACCESSIBLE_GO_FORWARD, go_forward_rect},
                  {ACCESSIBLE_OUTLINE, outline_rect},
                  {ACCESSIBLE_BREADCRUMB, breadcrumb_rect},
                  {ACCESSIBLE_GUIDE, guide_rect},
@@ -22425,7 +22444,9 @@ static RECT accessible_header_rect(const struct folio_window *_Nonnull self,
                     {ACCESSIBLE_MAXIMIZE, maximize_rect},
                     {ACCESSIBLE_SETTINGS, settings_rect},
                     {ACCESSIBLE_CLOSE, close_rect},
-                    {ACCESSIBLE_HELP, help_rect}};
+                    {ACCESSIBLE_HELP, help_rect},
+                    {ACCESSIBLE_GO_BACK, go_back_rect},
+                    {ACCESSIBLE_GO_FORWARD, go_forward_rect}};
     for (size_t at = 0; at < sizeof controls / sizeof controls[0]; ++at)
     {
         if (controls[at].kind == kind)
