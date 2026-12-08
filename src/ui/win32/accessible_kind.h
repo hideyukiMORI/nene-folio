@@ -27,7 +27,7 @@ enum accessible_kind : unsigned char
     ACCESSIBLE_EDIT,
     /* ノートの上部を畳む・戻す山形の釦（#1264）。頭の帯の右端。 */
     ACCESSIBLE_NOTE_HEADER,
-    /* 前に見ていた所へ戻る・戻る前の所へ進む矢印の釦（#1447）。頭の帯の左端、パンくずの左。 */
+    /* 前に見ていた所へ戻る・戻る前の所へ進む矢印の釦（#1447）。上の帯の「NENE FOLIO」の右。 */
     ACCESSIBLE_GO_BACK,
     ACCESSIBLE_GO_FORWARD,
     ACCESSIBLE_ACTION_GROUP,

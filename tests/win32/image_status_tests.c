@@ -17101,11 +17101,11 @@ static void invoke_part(struct folio_window *_Nonnull window, enum accessible_ki
     require(folio_window_accessible_action(window, &request) == S_OK, "the part is invoked");
 }
 
-/* #1447: パンくずの左のボタン。いちばん新しい所（two）に居て、1 つ前が one のときに呼ぶ。 */
+/* #1447: 上の帯のボタン。いちばん新しい所（two）に居て、1 つ前が one のときに呼ぶ。 */
 static void press_visit_buttons(struct native_fixture *_Nonnull fixture,
                                 struct folio_window *_Nonnull window)
 {
-    /* パンくずの左のボタン。移る先がある向きだけ押せる。 */
+    /* 上の帯のボタン。移る先がある向きだけ押せる。 */
     struct accessible_view back = {0};
     struct accessible_view ahead = {0};
     struct accessible_item back_item = {.kind = ACCESSIBLE_GO_BACK};
