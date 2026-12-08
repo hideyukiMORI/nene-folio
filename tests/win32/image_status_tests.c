@@ -1774,6 +1774,55 @@ static void browse_bookmarks(struct folio_window *_Nonnull window,
             "Esc drops the rows and the removed one, and the note is as it was");
 }
 
+/* 本文の左の余白のうち、しおりの列の絵（本文の左端の 48〜22 DIP 手前。1〜2 桁の行番号には
+ * 掛からない）。主窓を実際に描かせて、その帯だけを 1 つの値にする。 */
+static uint64_t favorite_pixel_hash(HDC dc, RECT bounds);
+
+static uint64_t gutter_gap_pixels(struct folio_window *_Nonnull window)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    HWND root = GetAncestor(body, GA_ROOT);
+    RECT client;
+    GetClientRect(root, &client);
+    RECT strip;
+    GetWindowRect(body, &strip);
+    MapWindowPoints(nullptr, root, (POINT *)&strip, 2);
+    strip.right = strip.left - MulDiv(22, (int)GetDpiForWindow(root), 96);
+    strip.left -= MulDiv(48, (int)GetDpiForWindow(root), 96);
+    HDC source = GetDC(root), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    require(PrintWindow(root, dc, PW_CLIENTONLY), "render the real window for the gutter");
+    uint64_t value = favorite_pixel_hash(dc, strip);
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(root, source);
+    return value;
+}
+
+/* #1426 / ADR 0132 決定 16: 編集の行番号の欄で、ブックマークのある行に印が出て、外すと消える。
+ * 前の実行が残した印がその行にあっても通るよう、「付け外しで絵が変わり、もう一度で元に戻る」
+ * の形で確かめる（どちらが付いた側かは決め打ちしない）。 */
+static void gutter_marks_bookmark(struct folio_window *_Nonnull window,
+                                  struct native_fixture *_Nonnull fixture)
+{
+    size_t count = folio_state_bookmark_count(fixture->state);
+    uint64_t before = gutter_gap_pixels(window);
+    invoke_operation(window, FOLIO_COMMAND_TOGGLE_BOOKMARK);
+    pump(window);
+    require(folio_state_bookmark_count(fixture->state) != count, "the bookmark is toggled");
+    uint64_t toggled = gutter_gap_pixels(window);
+    invoke_operation(window, FOLIO_COMMAND_TOGGLE_BOOKMARK);
+    pump(window);
+    uint64_t again = gutter_gap_pixels(window);
+    printf("gutter-mark before=%llu toggled=%llu again=%llu\n", (unsigned long long)before,
+           (unsigned long long)toggled, (unsigned long long)again);
+    require(toggled != before, "a bookmark changes the margin left of its line");
+    require(again == before && folio_state_bookmark_count(fixture->state) == count,
+            "removing it restores the strip");
+}
+
 /* #649: 通常の履歴採用は未保存の編集で、VIEW/EDITのどちらからもUndo一回で戻せる。 */
 static void run_history_case(struct native_fixture *_Nonnull fixture)
 {
@@ -1792,12 +1841,18 @@ static void run_history_case(struct native_fixture *_Nonnull fixture)
     verify_history_unchanged(fixture, &snapshot);
     toggle_bookmark_roundtrip(window, fixture);
     verify_history_unchanged(fixture, &snapshot);
+    gutter_marks_bookmark(window, fixture); /* 決定 21: 閲覧の表示でも、左の余白にしおりが出る */
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW, "the ribbon was seen in VIEW");
     browse_bookmarks(window, fixture);
     verify_history_unchanged(fixture, &snapshot);
     adopt_history(window, fixture->state, 1, history_oldest);
     expect_editor(window, fixture->state, L"- Oldest 履歴 🌸", FOLIO_NOTE_CHANGED);
     verify_history_unchanged(fixture, &snapshot);
     history_undo(window);
+    expect_editor(window, fixture->state, L"# Current 日本語 😀 **saved**", FOLIO_NOTE_SAME);
+    verify_history_unchanged(fixture, &snapshot);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT, "the ribbon is seen in EDIT");
+    gutter_marks_bookmark(window, fixture);
     expect_editor(window, fixture->state, L"# Current 日本語 😀 **saved**", FOLIO_NOTE_SAME);
     verify_history_unchanged(fixture, &snapshot);
     history_from_edit(window, fixture, &snapshot);

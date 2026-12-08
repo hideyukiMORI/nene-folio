@@ -33,7 +33,9 @@ enum icon_paint_kind : unsigned char
     /* 2つのタグの面の題の印（#1316）。荷札（このノートのタグ。穴は抜く）と # （タグで絞り込み）。
      */
     ICON_PAINT_TAG_LABEL,
-    ICON_PAINT_TAG_HASH
+    ICON_PAINT_TAG_HASH,
+    /* しおり（#1426 / ADR 0132 の決定 16）。升目の横の中央の半分を使う、下に切れ込みのある帯。 */
+    ICON_PAINT_BOOKMARK
 };
 
 #endif

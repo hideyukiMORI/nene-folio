@@ -5,6 +5,7 @@
 #include "accessible_request.h"
 #include "accessible_surface_button.h"
 #include "accessible_view.h"
+#include "bookmark_list.h"
 #include "bookmark_place.h"
 #include "bounded_text.h"
 #include "dropped_files.h"
@@ -809,6 +810,11 @@ constexpr int base_settings_mark_box = 24;
 constexpr int base_settings_width = 480;
 /* 履歴の面のプレビュー（#1413 / ADR 0131）。面の幅、一覧の幅、プレビューを出す窓の幅の下限、
  * プレビューを出すときの面の行の数の下限、プレビューの 1 行の高さ、行番号と記号の欄の幅。 */
+/* ブックマークのある行のしおり（#1426 / ADR 0132 の決定 16・21）。行番号の左に列を 1 つ取り、
+ * その中に置く。升目は正方形で、形の幅はその半分。 */
+constexpr int base_bookmark_column = 14; /* 仕切りの線の右から、しおりの右端まで */
+constexpr int base_bookmark_ribbon = 16;
+constexpr int base_bookmark_inset = 6; /* 余白の左端から、しおりの左端まで（仕切りの線の右） */
 constexpr int base_history_preview_width = 920;
 constexpr int base_history_list_width = 320;
 constexpr int base_bookmark_number = 36;      /* 一覧の行番号の幅 */
@@ -3044,8 +3050,11 @@ static int pane_inset(const struct folio_window *_Nonnull self, UINT dpi)
     {
         return base;
     }
-    int needed =
-        self->digit_width * (int)note_pane_line_digits(self->pane) + scale(base_gutter_gap, dpi);
+    /* 左から、しおりの列・番号・すき間（#1426）。番号を出すと、しおりの列の分だけ本文が右へ寄る。
+     */
+    int needed = scale(base_bookmark_column, dpi) +
+                 self->digit_width * (int)note_pane_line_digits(self->pane) +
+                 scale(base_gutter_gap, dpi);
     return needed > base ? needed : base;
 }
 
@@ -7933,6 +7942,86 @@ static bool paint_intersects(RECT bounds, RECT damage)
  * y は note_pane が主窓の client 座標へ直して返す。
  * 帯に掛からない更新矩形では番号の一巡（EM_LINEINDEX / EM_POSFROMCHAR）ごと飛ばし、
  * 升目は帯でクリップして上の操作行へはみ出させない（ADR 0026 の補正 7）。 */
+/* 昇順で重なりの無い並び ordinals（count 件）へ、ordinal を入れる。入れた後の件数を返す。 */
+static size_t insert_ordinal(size_t *_Nonnull ordinals, size_t count, size_t ordinal)
+{
+    size_t at = 0;
+    while (at < count && ordinals[at] < ordinal)
+        ++at;
+    if (at < count && ordinals[at] == ordinal)
+        return count;
+    for (size_t move = count; move > at; --move)
+        ordinals[move] = ordinals[move - 1];
+    ordinals[at] = ordinal;
+    return count + 1;
+}
+
+/* 原文の line 行目が入っている、閲覧の段落（ADR 0116 の対応表。行番号での移動と同じ道）。 */
+static bool view_paragraph(const struct folio_window *_Nonnull self, size_t line, size_t total,
+                           size_t *_Nonnull ordinal)
+{
+    struct note_byte_span span = {0, 0};
+    struct markdown_source_selection paragraphs = {0, 0};
+    if (!folio_state_line_span(self->state, line, &span) ||
+        folio_state_open_paragraphs(self->state, span, total, &paragraphs) != FOLIO_STATE_READY)
+        return false;
+    *ordinal = paragraphs.first;
+    return true;
+}
+
+/* いまのノートのブックマークのうち、いま見えている行の場所。編集では原文の行がそのまま本文の行。
+ * 閲覧では、その行が入っている段落（1 つの段落に印がいくつあっても、しおりは 1 つ）。 */
+static size_t bookmark_places(const struct folio_window *_Nonnull self,
+                              struct gutter_row *_Nonnull rows)
+{
+    size_t lines[bookmark_list_limit];
+    size_t count = folio_state_bookmark_lines(self->state, lines, bookmark_list_limit);
+    if (count == 0)
+        return 0; /* 印の無いノートでは、本文へ何も問い合わせない */
+    if (folio_state_pane_mode(self->state) == PANE_MODE_EDIT)
+        return note_pane_line_places(self->pane, lines, count, rows);
+    size_t total = 0;
+    if (!note_pane_paragraph_total(self->pane, &total))
+        return 0;
+    size_t ordinals[bookmark_list_limit];
+    size_t kept = 0;
+    for (size_t at = 0; at < count; ++at)
+    {
+        size_t ordinal = 0;
+        if (view_paragraph(self, lines[at], total, &ordinal))
+            kept = insert_ordinal(ordinals, kept, ordinal);
+    }
+    return note_pane_paragraph_places(self->pane, ordinals, kept, rows);
+}
+
+/* #1426 / ADR 0132 の決定 16・21:
+ * ブックマークのある行の左の余白に、しおりを描く。編集でも閲覧でも、
+ * 行番号の欄が出ていてもいなくても、同じ場所（余白の左端）。印は保存してある行番号に出る。色は
+ * テーマの今ある色（focus の線）で、形で見分けられる（色だけに頼らない）。 */
+static void draw_bookmark_ribbons(const struct folio_window *_Nonnull self, HDC device, RECT damage)
+{
+    RECT band = gutter_rect(self);
+    if (!pane_visible(self) || self->pane == nullptr || !paint_intersects(band, damage))
+        return;
+    struct gutter_row rows[bookmark_list_limit];
+    size_t count = bookmark_places(self, rows);
+    int saved = count == 0 ? 0 : SaveDC(device);
+    if (saved == 0)
+        return;
+    IntersectClipRect(device, band.left, band.top, band.right, band.bottom);
+    UINT dpi = GetDpiForWindow(self->handle);
+    int box = scale(base_bookmark_ribbon, dpi);
+    int left = band.left + scale(base_bookmark_inset, dpi) - box / 4;
+    for (size_t at = 0; at < count; ++at)
+    {
+        /* 字の高さの中ほど（上端から baseline までの 5 分の 3）に、しおりの中央を合わせる */
+        int middle = rows[at].top + rows[at].height * 3 / 5;
+        RECT bounds = {left, middle - box / 2, left + box, middle - box / 2 + box};
+        icon_paint_fill(device, bounds, ICON_PAINT_BOOKMARK, self->palette.focus_line);
+    }
+    RestoreDC(device, saved);
+}
+
 static void draw_gutter(const struct folio_window *_Nonnull self, HDC device, RECT damage)
 {
     RECT band = gutter_rect(self);
@@ -7960,6 +8049,9 @@ static void draw_gutter(const struct folio_window *_Nonnull self, HDC device, RE
     {
         wchar_t label[24];
         int length = number_units(rows[at].number, label, 24);
+        /* ブックマークのある行は、番号も本文の色で濃く描く（しおりは draw_bookmark_ribbons） */
+        bool marked = folio_state_bookmarked(self->state, rows[at].number);
+        SetTextColor(device, marked ? self->palette.editor_text : self->palette.gutter_text);
         TextOutW(device, band.right, rows[at].baseline, label, length);
     }
     RestoreDC(device, saved);
@@ -8610,6 +8702,7 @@ static void draw_pane(const struct folio_window *_Nonnull self, HDC device, RECT
     draw_minimap(self, device, damage);
     draw_outline(self, device, damage);
     draw_gutter(self, device, damage);
+    draw_bookmark_ribbons(self, device, damage);
     draw_splitter(self, device);
 }
 
@@ -12760,6 +12853,7 @@ static void execute_toggle_bookmark(struct folio_window *_Nonnull self,
         report_outcome(self, outcome);
         return;
     }
+    InvalidateRect(self->handle, nullptr, FALSE); /* 行番号の欄の印を描き直す（#1426） */
     struct ui_text_request said = {.id = now ? UI_TEXT_BOOKMARK_ADDED : UI_TEXT_BOOKMARK_REMOVED,
                                    .language = folio_state_language(self->state),
                                    .n = line};

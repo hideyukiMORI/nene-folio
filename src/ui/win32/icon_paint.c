@@ -350,6 +350,10 @@ static int add_polygon(struct GpPath *_Nonnull path, const float *_Nonnull point
  * 90°回したもの。 */
 static const float fold_open[] = {6.0f, 9.0f, 18.0f, 9.0f, 12.0f, 16.0f};
 static const float fold_closed[] = {9.0f, 6.0f, 16.0f, 12.0f, 9.0f, 18.0f};
+/* しおり（#1426）。模式図の 10×14 の形（上の 2 つの角・下の 2 つの角・その間の切れ込み）を 1.2
+ * 倍して、 升目の中央に置いたもの。 */
+static const float bookmark_ribbon[] = {6.0f,  3.6f,  18.0f, 3.6f, 18.0f,
+                                        20.4f, 12.0f, 15.6f, 6.0f, 20.4f};
 
 /* コピー（ADR0098）。設計の16単位の線画（前の紙の輪郭と、後ろの紙のL字）を1.5倍して、線幅2.1の
  * 面へ畳んだ。前の紙は外周と内周で、内周は Alternate で抜ける。後ろの紙のL字は重ならない。 */
@@ -538,6 +542,8 @@ static int build_path(struct GpPath *_Nonnull path, enum icon_paint_kind kind)
         return add_tag_label_path(path);
     case ICON_PAINT_TAG_HASH:
         return add_tag_hash_path(path);
+    case ICON_PAINT_BOOKMARK:
+        return add_polygon(path, bookmark_ribbon, sizeof bookmark_ribbon / sizeof(float));
     }
     return gdiplus_ok;
 }
@@ -557,6 +563,7 @@ static int fill_mode_for(enum icon_paint_kind kind)
     case ICON_PAINT_CHEVRON_UP:
     case ICON_PAINT_CHEVRON_DOWN:
     case ICON_PAINT_TAG_HASH:
+    case ICON_PAINT_BOOKMARK:
         return gdiplus_fill_winding;
     case ICON_PAINT_STAR:
     case ICON_PAINT_STAR_OUTLINE:

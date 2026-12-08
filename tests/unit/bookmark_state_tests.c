@@ -58,6 +58,33 @@ static void expect_bookmark(const struct folio_state *_Nonnull state, size_t ind
     require(strcmp(entry.text, text) == 0, text);
 }
 
+/* #1426: いまのノートの印の行を、一覧の順のまま返す。入れ物が足りなければ入る分だけ。ノートを
+ * 選んでいない・別のノートでは 0。 */
+static void verify_lines(void)
+{
+    struct persistence_adapter *adapter = test_adapter_create(categories_text, notes_text);
+    struct folio_state *state = bookmark_state(adapter);
+    size_t lines[4] = {0, 0, 0, 0};
+    bool now = false;
+    require(folio_state_bookmark_lines(state, lines, 4) == 0, "no lines before a note is selected");
+    select_first(state);
+    require(folio_state_bookmark_lines(state, lines, 4) == 0, "no lines without bookmarks");
+    require(folio_state_toggle_bookmark(state, 3, &now) == FOLIO_STATE_READY &&
+                folio_state_toggle_bookmark(state, 1, &now) == FOLIO_STATE_READY,
+            "two bookmarks in the open note");
+    require(folio_state_bookmark_lines(state, lines, 4) == 2 && lines[0] == 3 && lines[1] == 1 &&
+                lines[2] == 0,
+            "the open note's bookmarked lines in list order");
+    lines[0] = 0;
+    require(folio_state_bookmark_lines(state, lines, 1) == 1 && lines[0] == 3 && lines[1] == 1,
+            "no more lines than the caller holds");
+    require(folio_state_select_note(state, 0, 1, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY,
+            "select another note");
+    require(folio_state_bookmark_lines(state, lines, 4) == 0, "another note has its own lines");
+    folio_state_destroy(state);
+    test_adapter_destroy(adapter);
+}
+
 static void verify_toggle(void)
 {
     struct persistence_adapter *adapter = test_adapter_create(categories_text, notes_text);
@@ -529,6 +556,7 @@ void run_bookmark_state_tests(void)
     verify_follow_category_rename();
     verify_follow_move_and_trash();
     verify_toggle();
+    verify_lines();
     verify_refusals();
     verify_loaded();
 }

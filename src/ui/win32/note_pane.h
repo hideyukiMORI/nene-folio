@@ -190,6 +190,17 @@ void note_pane_invalidate_lines(struct note_pane *_Nonnull pane);
 [[nodiscard]] bool note_pane_visible_rows(struct note_pane *_Nonnull pane,
                                           struct gutter_row *_Nonnull rows, size_t capacity,
                                           size_t *_Nonnull count);
+/* #1426 / ADR 0132 の決定 16・21: 本文の左に印を描くための、行の場所。numbers は論理行の番号
+ * （1 始まり。編集の本文の行）、ordinals は段落の番号（0 始まり・昇順。閲覧の本文は表の升目も
+ * 1 段落）。いま見えているものだけを rows へ詰めて並べ、その数を返す（count 件まで）。top と
+ * baseline は主窓の client 座標、height は上端から baseline まで、number は 0。本文・選択・送りは
+ * 変えない。本文を読めなければ 0。 */
+[[nodiscard]] size_t note_pane_line_places(struct note_pane *_Nonnull pane,
+                                           const size_t *_Nonnull numbers, size_t count,
+                                           struct gutter_row *_Nonnull rows);
+[[nodiscard]] size_t note_pane_paragraph_places(struct note_pane *_Nonnull pane,
+                                                const size_t *_Nonnull ordinals, size_t count,
+                                                struct gutter_row *_Nonnull rows);
 /* 番号の桁数（帯の幅を決める・決定 6）。古ければ表ごと作り直す（平文を取り出すのは
  * 本文が変わったあとの 1 回だけで、配置のたびではない）。取り出せなければ最小の桁数。 */
 [[nodiscard]] size_t note_pane_line_digits(struct note_pane *_Nonnull pane);
