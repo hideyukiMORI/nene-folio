@@ -965,10 +965,9 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
                            "尚无已保存的标签。"},
     [UI_TEXT_TAG_NO_MATCH] = {"一致するタグがありません。", "No matching tags.",
                               "没有匹配的标签。"},
-    [UI_TEXT_TAG_EDIT_HINT] =
-        {"名前を打って Enter で付ける。付いている札を押すと外れる。",
-         "Type a name and press Enter to attach. Press an attached label to remove it.",
-         "输入名称后按 Enter 添加。点按已添加的标签可移除。"},
+    [UI_TEXT_TAG_EDIT_HINT] = {"名前を打って Enter で付ける。札を押すと外れる。",
+                               "Type a name and press Enter to attach. Press a label to remove it.",
+                               "输入名称后按 Enter 添加。点按标签可移除。"},
     [UI_TEXT_TAG_FILTER_HINT] =
         {"選択するとすぐ絞り込みます。検索・お気に入りも使えます。",
          "Selections filter immediately, together with search and favorites.",
