@@ -26,7 +26,12 @@ Status: accepted / 2026-12-08 / Issue #1447（hide の依頼: 2026-12-08「ノ�
 8. **呼び名と入口**: 命令は「前に見ていた所へ戻る」（`:back`）と「戻る前の所へ進む」（`:forward`）。キーは `Alt+←` / `Alt+→`、マウスの横のボタンとキーボードの戻る・進むの鍵（`WM_APPCOMMAND` の `APPCOMMAND_BROWSER_BACKWARD` / `FORWARD`）、操作のメニューとパレット。
    - 「履歴」は使わない。この製品では、版の履歴（履歴の面）の名前に使っている。
    - `Alt+←` / `Alt+→` は「ノートを探す」の面の中で名前／本文の切り替えに使っている。面が開いている間、主窓のキーは働かないので、ぶつからない。
-   - **画面のボタン**は、置き場所を hide が模式図（4 案）から選んでから足す。この ADR の版では、ボタンは無い。
+9. **画面のボタンは、パンくずの左**（hide の選択 2026-12-08:「おすすめの場所で」。模式図の 4 案＝パンくずの左／上の帯／パンくずの右／ボタン無し、のうち席の推しの案 A）。
+   - 頭の帯の左端（本文の左端と同じ位置）に、部品の高さの正方形を 2 つ（←・→）並べ、8 DIP 空けてパンくずが始まる。パンくずの形・色・書体は変えない。使える幅が、ボタンの分（125% の画面で約 76 px）だけ狭くなる。
+   - 絵だけのボタン（様式は、上部を畳む山形のボタンと同じ）。名前とツールチップは、命令の名前。
+   - 移る先が無い向きは、押せない形（薄い絵）。押せる・押せないは、たどった所の並びから毎回引く。
+   - ノートを開いていないとき・上部を畳んでいるときは出さない（頭の帯が無い・細い 1 行になる）。キーとマウスのボタンは、そのときも働く。
+   - Tab では止まらない（キーボードには `Alt+←` / `Alt+→` がある）。UI Automation では、押せるボタンとして見える。
 
 ## 却下した選択肢
 
@@ -41,12 +46,11 @@ Status: accepted / 2026-12-08 / Issue #1447（hide の依頼: 2026-12-08「ノ�
 
 - core: `visit_place.h`・`visit_direction.h`・`visit_trail_outcome.h`・`visit_trail.h/.c`（新設）。`folio_command`（2 つ足す）・`folio_shortcut`（`Alt+←/→`）・`folio_menu_action`・`key_guide`・`ui_text`。
 - application: `folio_state` が並びを持つ（`folio_state_visit`・`folio_state_mark_visit`・`folio_state_visit_target`・`folio_state_visit_step`）。名前から一覧の場所を引く所は、ブックマークと同じ関数にまとめた。
-- ui/win32: `folio_window`（覚える所の 3 つの道具・`step_visit`・`WM_APPCOMMAND`）。
+- ui/win32: `folio_window`（覚える所の 3 つの道具・`step_visit`・`WM_APPCOMMAND`・ボタンの場所と描画）、`accessible_kind`（`ACCESSIBLE_GO_BACK` / `ACCESSIBLE_GO_FORWARD`）、`icon_paint`（左右の矢印）。
 - 試験: `tests/unit/visit_trail_tests.c`（中核と状態）、`open_link_native` の中の「戻る／進む」（実窓）。
 - 文書: `SPECIFICATION.md` の FR-072、`docs/KEY_BINDINGS.md`。
 
 ## 残していること
 
-- 画面のボタン（hide の選択待ち）。
 - 見出しの欄・検索の一致・札で跳ぶ・脚注を覚える。
 - 無題のノート・何も開いていない状態は覚えない。無題を開いている間に戻ると、「いま居る所」の 1 つ前へ行く（無題へ来る前に居た所は、進むで行ける）。
