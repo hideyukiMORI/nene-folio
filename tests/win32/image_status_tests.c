@@ -20100,20 +20100,37 @@ static void finder_status_face(struct folio_window *_Nonnull window,
                                              "the finder's status is in the language's face"});
 }
 
-/* The default button ("一致行を開く Enter" while the bodies are searched). The same drawing
- * names the buttons of the other surfaces. The band is inside the button's frame. */
+/* The default button ("一致行を開く" and its key "Enter" while the bodies are searched). The
+ * same drawing names the buttons of the other surfaces. The bands are inside the button's
+ * frame. The name is in the language's face and the key after it is monospace (#1458): the
+ * name starts 12 DIP in, and the key 6 DIP after the name; the bands meet halfway. */
 static void finder_button_face(struct folio_window *_Nonnull window)
 {
-    int dpi = (int)GetDpiForWindow(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    int dpi = (int)GetDpiForWindow(root);
     RECT button =
         tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_DISCOVERY_OPEN).bounds;
     int inset = MulDiv(5, dpi, 96);
+    const char *name = ui_text_line(UI_TEXT_DISCOVERY_BODY_OPEN, FOLIO_LANGUAGE_JA);
+    wchar_t wide[128], face[LF_FACESIZE];
+    require(MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, -1, wide, 128) > 1,
+            "the button's name is there to measure");
+    ui_face_for(FOLIO_LANGUAGE_JA, face);
+    LONG split = button.left + MulDiv(12 + 3, dpi, 96) +
+                 header_text_width(root, wide, (struct header_font){face, 11, FW_NORMAL});
+    printf("finder-button split=%ld of %ld..%ld\n", split, button.left, button.right);
+    require(split < button.right - inset, "the key has room after the name");
+    finder_face(window, (struct finder_face){
+                            {button.left + inset, button.top + inset, split, button.bottom - inset},
+                            name,
+                            false,
+                            "a finder button's name is in the language's face"});
     finder_face(window,
-                (struct finder_face){{button.left + inset, button.top + inset, button.right - inset,
-                                      button.bottom - inset},
-                                     ui_text_line(UI_TEXT_DISCOVERY_BODY_OPEN, FOLIO_LANGUAGE_JA),
-                                     false,
-                                     "a finder button's name is in the language's face"});
+                (struct finder_face){
+                    {split, button.top + inset, button.right - inset, button.bottom - inset},
+                    ui_text_line(UI_TEXT_DISCOVERY_KEY_OPEN, FOLIO_LANGUAGE_JA),
+                    true,
+                    "a finder button's key is monospace"});
 }
 
 /* The numbers of four lines are read one by one and compared side by side: each has a slot. */
@@ -20875,7 +20892,8 @@ static void body_discovery_mode_keys(struct folio_window *_Nonnull window,
     struct accessible_view open =
         tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_DISCOVERY_OPEN);
     require(wcsstr(status.name, L"検索語を入力") != nullptr && !open.enabled &&
-                wcscmp(open.name, L"一致行を開く Enter") == 0 &&
+                wcscmp(open.name, L"一致行を開く") == 0 &&
+                wcscmp(open.accelerator, L"Enter") == 0 &&
                 wcsstr(open.help, L"編集表示") != nullptr,
             "empty-body guidance and explicit editing action have matching accessible labels");
     discovery_query(window, fixture->state, L"needle");
@@ -21100,8 +21118,9 @@ static void discovery_edit_open(struct folio_window *_Nonnull window,
         tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_DISCOVERY_OPEN);
     printf("edit open: buttons %ls | %ls\n", edit.name, open.name);
     fflush(stdout);
-    require(edit.enabled && wcscmp(edit.name, L"編集で開く Ctrl+Enter") == 0 &&
-                wcscmp(open.name, L"開く Enter") == 0 && edit.bounds.right <= open.bounds.left,
+    require(edit.enabled && wcscmp(edit.name, L"編集で開く") == 0 &&
+                wcscmp(edit.accelerator, L"Ctrl+Enter") == 0 && wcscmp(open.name, L"開く") == 0 &&
+                wcscmp(open.accelerator, L"Enter") == 0 && edit.bounds.right <= open.bounds.left,
             "both open actions show their keys side by side");
     HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
     SetFocus(input);
