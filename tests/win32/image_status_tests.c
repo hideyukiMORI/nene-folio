@@ -139,6 +139,9 @@ static bool tags_reload_case;
 static bool tags_metrics_case;
 static bool favorites_visual_case;
 static bool favorites_ui_case;
+/* #1440: favorites_ui の確認のうち、窓を作る前の寸法と「新しいノート」の印だけを流す（1 つの試験が
+ * 上限の 30 秒に近づかないよう、2 つに分けた）。真のあいだ favorites_ui_case も真。 */
+static bool favorites_layout_case;
 static bool favorite_high_contrast;
 static bool code_copy_case;
 static bool footnote_jump_case;
@@ -12061,13 +12064,27 @@ static void new_note_mark_case(struct native_fixture *_Nonnull fixture)
     folio_window_destroy(window);
 }
 
-static void run_favorites_ui(struct native_fixture *_Nonnull fixture)
+/* #1440: 窓を作る前の寸法の確認と、「新しいノート」の印（それぞれ自分の窓を作って捨てる）。 */
+static void run_favorites_layout(struct native_fixture *_Nonnull fixture)
 {
     prepare_favorites(fixture);
     header_count_units(fixture);
     filter_chip_shift(fixture);
     filter_match_narrow(fixture);
     filter_mark_needs_a_term(fixture);
+    puts("favorites layout: new-note mark");
+    fflush(stdout);
+    new_note_mark_case(fixture);
+}
+
+static void run_favorites_ui(struct native_fixture *_Nonnull fixture)
+{
+    if (favorites_layout_case)
+    {
+        run_favorites_layout(fixture);
+        return;
+    }
+    prepare_favorites(fixture);
     struct folio_window *window = nullptr;
     require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
                 FOLIO_WINDOW_CREATED,
@@ -12091,9 +12108,6 @@ static void run_favorites_ui(struct native_fixture *_Nonnull fixture)
     fflush(stdout);
     favorite_scope_input(window, fixture);
     folio_window_destroy(window);
-    puts("favorites UI: new-note mark");
-    fflush(stdout);
-    new_note_mark_case(fixture);
 }
 
 static void run_favorites_case(struct native_fixture *_Nonnull fixture)
@@ -23089,7 +23103,8 @@ static void run_fixture(struct native_fixture *_Nonnull fixture, int argc,
 static void select_favorites_fixture(const char *_Nonnull selector)
 {
     favorites_visual_case = strcmp(selector, "--favorites-visual") == 0;
-    favorites_ui_case = strcmp(selector, "--favorites-ui") == 0;
+    favorites_layout_case = strcmp(selector, "--favorites-layout") == 0;
+    favorites_ui_case = strcmp(selector, "--favorites-ui") == 0 || favorites_layout_case;
     favorites_case =
         strcmp(selector, "--favorites") == 0 || favorites_visual_case || favorites_ui_case;
 }
