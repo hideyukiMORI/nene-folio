@@ -16964,6 +16964,72 @@ static void open_link_rereads(struct native_fixture *_Nonnull fixture,
     expect_link_exact(folio_window_accessible_window(window, ACCESSIBLE_BODY), L"外で足した段落。");
 }
 
+/* #1442 / ADR0133: 閉じて、状態と窓を作り直す（次の起動と同じ）。 */
+static struct folio_window *_Nonnull restart_window(struct native_fixture *_Nonnull fixture,
+                                                    struct folio_window *_Nonnull window)
+{
+    close_theme_window(window);
+    folio_window_destroy(window);
+    destroy_fixture(fixture);
+    *fixture = (struct native_fixture){0};
+    create_fixture(fixture);
+    require(folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_NONE,
+            "a fresh start holds no note until something opens one");
+    struct folio_window *next = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &next) ==
+                FOLIO_WINDOW_CREATED,
+            "the next start's window");
+    pump(next);
+    folio_window_reopen_last(next);
+    pump(next);
+    return next;
+}
+
+/* #1442 / ADR0133: 閉じたときに開いていたノートを、次の起動で開く。無くなっていれば黙って開かず、
+ * 何も開かずに閉じたら、次は何も開かない。 */
+static struct folio_window *_Nonnull reopen_last_note_cycle(struct native_fixture *_Nonnull fixture,
+                                                            struct folio_window *_Nonnull window)
+{
+    open_link_send(window, "nenefolio://open?category=schedule&note=two");
+    window = restart_window(fixture, window);
+    struct pane_title_view title = folio_state_pane_title(fixture->state);
+    require(folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_NAMED && title.any &&
+                strcmp(title.category, "schedule") == 0 && strcmp(title.note, "two") == 0 &&
+                folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW,
+            "the note open at closing is open again after the next start, in the reading view");
+    require(GetFocus() == folio_window_accessible_window(window, ACCESSIBLE_BODY),
+            "and the keyboard is in its text");
+    /* A request that opened a note first wins: the recorded note does not replace it. */
+    open_link_send(window, "nenefolio://open?category=schedule&note=one");
+    folio_window_reopen_last(window);
+    pump(window);
+    require(strcmp(folio_state_pane_title(fixture->state).note, "one") == 0,
+            "the note already open stays when the recorded one is asked for");
+    open_link_send(window, "nenefolio://open?category=schedule&note=two");
+    close_theme_window(window);
+    folio_window_destroy(window);
+    destroy_fixture(fixture);
+    *fixture = (struct native_fixture){0};
+    create_fixture(fixture); /* the fixture puts its notes back, so the note goes after this */
+    wchar_t path[storage_native_capacity];
+    native_file_path(fixture, L"\\schedule\\two.md", path);
+    require(DeleteFileW(path) != 0, "the note is removed outside before the next start reads");
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "a start after the note went away");
+    pump(window);
+    folio_window_reopen_last(window);
+    pump(window);
+    require(folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_NONE &&
+                !folio_state_pane_title(fixture->state).any,
+            "a note that is gone is not opened, and nothing else is opened in its place");
+    /* Nothing is open now, so this close removes the record; the fixture puts the note back. */
+    window = restart_window(fixture, window);
+    require(folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_NONE,
+            "closing with no note open leaves nothing to reopen, though the note exists again");
+    return window;
+}
+
 static void open_link(struct native_fixture *_Nonnull fixture)
 {
     require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
@@ -17002,6 +17068,9 @@ static void open_link(struct native_fixture *_Nonnull fixture)
     puts("open link: the open note changed outside");
     fflush(stdout);
     open_link_rereads(fixture, window);
+    puts("open link: the note open at closing, at the next start");
+    fflush(stdout);
+    window = reopen_last_note_cycle(fixture, window);
     folio_window_destroy(window);
 }
 

@@ -8,6 +8,7 @@
 #include <stddef.h>
 struct category_name;
 struct note_name;
+struct json_writer;
 struct open_request;
 /* リンク全体の上限（UTF-8 のバイト数）。コマンドラインと Shell の上限の内側に置く。 */
 constexpr size_t open_request_byte_limit = 2048;
@@ -47,5 +48,10 @@ open_request_create_json(const char *_Nonnull bytes, size_t length,
 /* 探す文（終端付きの UTF-8）。無ければ空文字列で、長さは 0。request が生きている間だけ有効。 */
 [[nodiscard]] const char *_Nonnull open_request_text(const struct open_request *_Nonnull request);
 [[nodiscard]] size_t open_request_text_length(const struct open_request *_Nonnull request);
+/* #1442 / ADR0133: 依頼のファイルと同じ形で、「このノートを開く」を書く（箇所は無い）。
+ * `{"version":1,"action":"open","category":"…","note":"…"}`。名前は確かめない: 読む側
+ * （open_request_create_json）が確かめる。 */
+void open_request_write_json(const char *_Nonnull category, const char *_Nonnull note,
+                             struct json_writer *_Nonnull writer);
 void open_request_destroy(struct open_request *_Nullable request);
 #endif

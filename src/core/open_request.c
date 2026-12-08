@@ -2,6 +2,7 @@
 #include "ascii_fold.h"
 #include "category_name.h"
 #include "json_reader.h"
+#include "json_writer.h"
 #include "note_name.h"
 #include "utf8_text.h"
 #include <stdlib.h>
@@ -443,6 +444,21 @@ enum open_request_outcome open_request_create_json(const char *_Nonnull bytes, s
     }
     *out = request;
     return OPEN_REQUEST_ACCEPTED;
+}
+
+void open_request_write_json(const char *_Nonnull category, const char *_Nonnull note,
+                             struct json_writer *_Nonnull writer)
+{
+    json_writer_object_begin(writer);
+    json_writer_key(writer, "version");
+    json_writer_unsigned(writer, 1);
+    json_writer_key(writer, "action");
+    json_writer_string(writer, "open");
+    json_writer_key(writer, "category");
+    json_writer_string(writer, category);
+    json_writer_key(writer, "note");
+    json_writer_string(writer, note);
+    json_writer_object_end(writer);
 }
 
 const struct category_name *_Nonnull open_request_category(

@@ -8,6 +8,7 @@
 struct storage_state;
 struct storage_port;
 struct storage_path;
+struct open_request;
 [[nodiscard]] enum storage_outcome
 storage_state_create(const struct storage_port *_Nonnull port,
                      struct storage_state *_Nullable *_Nonnull out);
@@ -43,5 +44,17 @@ storage_state_set_window_restore(struct storage_state *_Nonnull state, bool rest
 [[nodiscard]] enum storage_outcome
 storage_state_record_window(struct storage_state *_Nonnull state,
                             const struct window_placement *_Nonnull recorded);
+/* #1442 / ADR0133: the note that was open when the window last closed on this machine, as an
+ * open request (the same validated type a link becomes). `out` is left alone when nothing was
+ * recorded or the record cannot be read. The caller destroys what it gets. */
+void storage_state_read_last_note(const struct storage_state *_Nonnull state,
+                                  struct open_request *_Nullable *_Nonnull out);
+/* The saved note open at closing, by its names. */
+[[nodiscard]] enum storage_outcome
+storage_state_record_last_note(struct storage_state *_Nonnull state, const char *_Nonnull category,
+                               const char *_Nonnull note);
+/* Closing with no saved note open: the next start opens none. */
+[[nodiscard]] enum storage_outcome
+storage_state_forget_last_note(struct storage_state *_Nonnull state);
 void storage_state_destroy(struct storage_state *_Nullable state);
 #endif
