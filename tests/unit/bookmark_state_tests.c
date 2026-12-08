@@ -3,6 +3,7 @@
 #include "allocation_probe.h"
 #include "appearance_port.h"
 #include "bookmark_list.h"
+#include "bookmark_view.h"
 #include "category_name.h"
 #include "category_rename_target.h"
 #include "folio_state.h"
@@ -111,6 +112,7 @@ static void verify_refusals(void)
     select_first(state);
     require(folio_state_bookmark_count(state) == 0 &&
                 folio_state_toggle_bookmark(state, 1, &now) == FOLIO_STATE_BOOKMARKS_UNREADABLE &&
+                folio_state_bookmarks_outcome(state) == FOLIO_STATE_BOOKMARKS_UNREADABLE &&
                 test_adapter_bookmarks_written(adapter)[0] == '\0',
             "an unreadable file is never overwritten");
     folio_state_destroy(state);
@@ -262,8 +264,12 @@ static bool list_scenario(void)
     struct bookmark_entry from = {.category = "B", .note = "one", .line = 0, .text = ""};
     struct bookmark_entry to = {.category = "C", .note = "uno", .line = 0, .text = ""};
     struct bookmark_list *made[6] = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+    struct bookmark_list *inserted = nullptr;
+    struct bookmark_view *view = nullptr;
     bool completed =
         bookmark_list_parse(text, sizeof text - 1, &made[0]) == BOOKMARK_LIST_ACCEPTED &&
+        bookmark_list_inserted(made[0], 1, &extra, &inserted) == BOOKMARK_LIST_ACCEPTED &&
+        bookmark_view_create(made[0], "", &view) == BOOKMARK_LIST_ACCEPTED &&
         bookmark_list_added(made[0], &extra, &made[1]) == BOOKMARK_LIST_ACCEPTED &&
         bookmark_list_removed(made[1], 0, &made[2]) == BOOKMARK_LIST_ACCEPTED &&
         bookmark_list_retargeted(made[0], &from, &to, &made[3]) == BOOKMARK_LIST_ACCEPTED &&
@@ -271,6 +277,8 @@ static bool list_scenario(void)
         bookmark_list_without(made[0], &from, &made[5]) == BOOKMARK_LIST_ACCEPTED;
     for (size_t at = 0; at < 6; ++at)
         bookmark_list_destroy(made[at]);
+    bookmark_view_destroy(view);
+    bookmark_list_destroy(inserted);
     return completed;
 }
 
@@ -297,6 +305,15 @@ static bool state_scenario(void)
         outcome = folio_state_toggle_bookmark(state, 3, &now);
     if (outcome == FOLIO_STATE_READY)
         outcome = folio_state_toggle_bookmark(state, 1, &now);
+    if (outcome == FOLIO_STATE_READY)
+        outcome = folio_state_preview_bookmark(state, 1);
+    size_t restored = 0;
+    if (outcome == FOLIO_STATE_READY)
+        outcome = folio_state_filter_bookmarks(state, "");
+    if (outcome == FOLIO_STATE_READY)
+        outcome = folio_state_remove_bookmark(state, 0);
+    if (outcome == FOLIO_STATE_READY)
+        outcome = folio_state_restore_bookmark(state, &restored);
     if (outcome == FOLIO_STATE_READY)
         outcome =
             folio_state_trash_note(state, (struct note_ref){.category = 0, .note = 0}, u"", 0);
@@ -335,8 +352,178 @@ static void verify_allocations(void)
     exhaust(state_scenario, "bookmark state scenario never completed");
 }
 
+/* #1425: 一覧の件が指す先・プレビュー・外す。保存してある本文は "# Hello\n\nbody"。 */
+static void verify_list_surface(void)
+{
+    struct marked made = marked_state();
+    struct folio_state *state = made.state;
+    struct note_ref ref = {.category = 9, .note = 9};
+    require(folio_state_bookmark_target(state, 0, &ref) == FOLIO_STATE_READY && ref.category == 0 &&
+                ref.note == 0,
+            "a bookmark resolves to its note");
+    require(folio_state_bookmark_target(state, 7, &ref) == FOLIO_STATE_NO_SUCH_NOTE &&
+                ref.category == 0,
+            "an index past the end names no note");
+    require(folio_state_bookmark_preview_count(state) == 0 &&
+                folio_state_bookmark_preview_target(state) == 0,
+            "no preview before one is asked for");
+    require(folio_state_preview_bookmark(state, 1) == FOLIO_STATE_READY &&
+                folio_state_bookmark_preview_count(state) == 3 &&
+                folio_state_bookmark_preview_target(state) == 3,
+            "the preview holds the note and the line of the bookmark");
+    struct history_diff_line line = {.kind = LINE_DIFF_GAP, .text = "", .length = 0, .line = 0};
+    require(folio_state_bookmark_preview_line(state, 2, &line) && line.kind == LINE_DIFF_SAME &&
+                line.line == 3 && line.length == 4 && memcmp(line.text, "body", 4) == 0,
+            "a preview line is the stored line");
+    require(folio_state_bookmark_preview_line(state, 1, &line) && line.length == 0 &&
+                !folio_state_bookmark_preview_line(state, 3, &line),
+            "an empty line is a line, and the end is closed");
+    require(folio_state_bookmark_line(state, 1) == 3 && folio_state_bookmark_line(state, 9) == 1,
+            "the line in the open note");
+    require(folio_state_remove_bookmark(state, 9) == FOLIO_STATE_NO_SUCH_NOTE &&
+                folio_state_remove_bookmark(state, 0) == FOLIO_STATE_READY &&
+                folio_state_bookmark_count(state) == 1 &&
+                folio_state_bookmark_preview_count(state) == 0,
+            "removing one drops it and the preview");
+    require(folio_state_preview_bookmark(state, 0) == FOLIO_STATE_READY,
+            "the remaining one is previewed");
+    folio_state_close_bookmarks(state);
+    require(folio_state_bookmark_preview_count(state) == 0, "closing drops the preview");
+    drop(made);
+}
+
+/* 一覧の面の並び・絞り込み・「元に戻す」。印は 1 行目と 3 行目（同じノート）。 */
+static void verify_list_view(void)
+{
+    struct marked made = marked_state();
+    struct folio_state *state = made.state;
+    struct bookmark_view_row row = {.heading = false, .index = 9};
+    size_t at = 9;
+    require(folio_state_bookmark_row_count(state) == 0 && folio_state_bookmark_shown(state) == 0 &&
+                !folio_state_bookmark_row(state, 0, &row) &&
+                !folio_state_bookmark_row_of(state, 0, &at) && !folio_state_bookmark_removed(state),
+            "no rows before the surface asks for them");
+    require(folio_state_remove_bookmark(state, 1) == FOLIO_STATE_READY &&
+                !folio_state_bookmark_removed(state),
+            "removing outside the surface keeps nothing to undo");
+    bool now = false;
+    require(folio_state_toggle_bookmark(state, 3, &now) == FOLIO_STATE_READY && now,
+            "the bookmark is back for the rest");
+    require(folio_state_filter_bookmarks(state, "") == FOLIO_STATE_READY &&
+                folio_state_bookmark_row_count(state) == 3 &&
+                folio_state_bookmark_shown(state) == 2,
+            "one heading and two bookmarks");
+    require(folio_state_bookmark_row(state, 0, &row) && row.heading && row.index == 0 &&
+                folio_state_bookmark_row(state, 2, &row) && !row.heading && row.index == 1 &&
+                folio_state_bookmark_row_of(state, 1, &at) && at == 2,
+            "rows name the bookmarks");
+    require(folio_state_filter_bookmarks(state, "BODY") == FOLIO_STATE_READY &&
+                folio_state_bookmark_row_count(state) == 2 &&
+                folio_state_bookmark_shown(state) == 1 &&
+                folio_state_bookmark_row(state, 1, &row) && row.index == 1,
+            "the filter narrows by the line text");
+    drop(made);
+}
+
+/* 外した件は、面を開いているあいだ、元の場所へ戻せる。 */
+static void verify_list_undo(void)
+{
+    struct marked made = marked_state();
+    struct folio_state *state = made.state;
+    require(folio_state_filter_bookmarks(state, "BODY") == FOLIO_STATE_READY &&
+                folio_state_bookmark_row_count(state) == 2,
+            "rows under a filter");
+    size_t restored = 9;
+    require(folio_state_restore_bookmark(state, &restored) == FOLIO_STATE_NO_SUCH_NOTE &&
+                restored == 9,
+            "nothing to undo yet");
+    require(folio_state_remove_bookmark(state, 1) == FOLIO_STATE_READY &&
+                folio_state_bookmark_count(state) == 1 && folio_state_bookmark_removed(state) &&
+                folio_state_bookmark_row_count(state) == 0,
+            "removing rebuilds the rows under the same filter and keeps the one to undo");
+    require(folio_state_restore_bookmark(state, &restored) == FOLIO_STATE_READY && restored == 1 &&
+                folio_state_bookmark_count(state) == 2 && !folio_state_bookmark_removed(state) &&
+                folio_state_bookmark_row_count(state) == 2,
+            "undo puts it back where it was");
+    expect_bookmark(state, 1, 3, "body");
+    require(folio_state_remove_bookmark(state, 0) == FOLIO_STATE_READY &&
+                folio_state_restore_bookmark(state, &restored) == FOLIO_STATE_READY &&
+                restored == 0,
+            "the first one comes back first");
+    expect_bookmark(state, 1, 3, "body");
+    require(folio_state_remove_bookmark(state, 0) == FOLIO_STATE_READY, "remove once more");
+    folio_state_leave_bookmarks(state);
+    require(folio_state_bookmark_row_count(state) == 0 && !folio_state_bookmark_removed(state) &&
+                folio_state_restore_bookmark(state, &restored) == FOLIO_STATE_NO_SUCH_NOTE,
+            "leaving drops the rows, the filter and the one to undo");
+    require(folio_state_filter_bookmarks(state, "") == FOLIO_STATE_READY &&
+                folio_state_bookmark_row_count(state) == 2,
+            "the filter does not outlive the surface");
+    drop(made);
+}
+
+/* 書けないときは、外すのも戻すのも一覧を変えない。長すぎる絞り込みは先頭だけを使う。 */
+static void verify_list_view_refusals(void)
+{
+    struct marked made = marked_state();
+    struct folio_state *state = made.state;
+    require(folio_state_filter_bookmarks(state, "") == FOLIO_STATE_READY, "rows");
+    test_adapter_bookmarks(made.adapter, nullptr, false);
+    require(folio_state_remove_bookmark(state, 0) == FOLIO_STATE_STORE_FAILED &&
+                folio_state_bookmark_count(state) == 2 && !folio_state_bookmark_removed(state),
+            "a failed write removes nothing and keeps nothing to undo");
+    test_adapter_bookmarks(made.adapter, nullptr, true);
+    require(folio_state_remove_bookmark(state, 0) == FOLIO_STATE_READY, "removed");
+    test_adapter_bookmarks(made.adapter, nullptr, false);
+    size_t restored = 9;
+    require(folio_state_restore_bookmark(state, &restored) == FOLIO_STATE_STORE_FAILED &&
+                folio_state_bookmark_count(state) == 1 && folio_state_bookmark_removed(state),
+            "a failed write restores nothing and the undo stays");
+    test_adapter_bookmarks(made.adapter, nullptr, true);
+    char query[600];
+    memset(query, 'q', sizeof query - 1);
+    query[sizeof query - 1] = '\0';
+    require(folio_state_filter_bookmarks(state, query) == FOLIO_STATE_READY &&
+                folio_state_bookmark_row_count(state) == 0,
+            "an overlong filter is cut, not refused");
+    drop(made);
+}
+
+/* 指す先が無い印は、一覧には残り、プレビューを持たない。 */
+static void verify_list_missing(void)
+{
+    struct persistence_adapter *adapter = test_adapter_create(categories_text, notes_text);
+    test_adapter_bookmarks(adapter,
+                           "{\"version\": 1, \"bookmarks\": ["
+                           "{\"category\": \"gone\", \"note\": \"none\", \"line\": 9, "
+                           "\"text\": \"x\"},"
+                           "{\"category\": \"B\", \"note\": \"none\", \"line\": 2, "
+                           "\"text\": \"y\"}]}",
+                           false);
+    struct folio_state *state = bookmark_state(adapter);
+    struct note_ref ref = {.category = 5, .note = 5};
+    require(folio_state_bookmark_target(state, 0, &ref) == FOLIO_STATE_NO_SUCH_CATEGORY &&
+                folio_state_bookmark_target(state, 1, &ref) == FOLIO_STATE_NO_SUCH_NOTE &&
+                ref.category == 5,
+            "a bookmark whose note is gone names nothing");
+    require(folio_state_preview_bookmark(state, 0) == FOLIO_STATE_NO_SUCH_CATEGORY &&
+                folio_state_preview_bookmark(state, 1) == FOLIO_STATE_NO_SUCH_NOTE &&
+                folio_state_bookmark_preview_count(state) == 0,
+            "no preview for a bookmark whose note is gone");
+    require(folio_state_remove_bookmark(state, 0) == FOLIO_STATE_STORE_FAILED &&
+                folio_state_bookmark_count(state) == 2,
+            "a failed write keeps the list");
+    folio_state_destroy(state);
+    test_adapter_destroy(adapter);
+}
+
 void run_bookmark_state_tests(void)
 {
+    verify_list_surface();
+    verify_list_view();
+    verify_list_undo();
+    verify_list_view_refusals();
+    verify_list_missing();
     verify_allocations();
     verify_follow_note_rename();
     verify_follow_category_rename();

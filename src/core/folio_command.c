@@ -151,6 +151,10 @@ static const struct
                                        UI_TEXT_COMMAND_TOGGLE_BOOKMARK,
                                        1,
                                        {"bookmark", ""}},
+    [FOLIO_COMMAND_BOOKMARKS] = {FOLIO_COMMAND_BOOKMARKS,
+                                 UI_TEXT_COMMAND_BOOKMARKS,
+                                 1,
+                                 {"bookmarks", ""}},
 
 };
 
@@ -195,6 +199,7 @@ static enum folio_argument_kind argument_kind(enum folio_command command)
     case FOLIO_COMMAND_DISCOVER_NOTES:
     case FOLIO_COMMAND_MOVE_NOTE:
     case FOLIO_COMMAND_COLLAPSE_ALL:
+    case FOLIO_COMMAND_BOOKMARKS:
     case FOLIO_COMMAND_EXPAND_ALL:
     case FOLIO_COMMAND_EXPORT_NOTE:
     case FOLIO_COMMAND_EXPORT_CATEGORY:
@@ -243,6 +248,7 @@ bool folio_command_listed(enum folio_command command)
     case FOLIO_COMMAND_DISCOVER_NOTES:
     case FOLIO_COMMAND_MOVE_NOTE:
     case FOLIO_COMMAND_COLLAPSE_ALL:
+    case FOLIO_COMMAND_BOOKMARKS:
     case FOLIO_COMMAND_EXPAND_ALL:
     case FOLIO_COMMAND_IMPORT:
     case FOLIO_COMMAND_EXPORT_NOTE:
@@ -623,6 +629,7 @@ enum folio_command_scope folio_command_scope(enum folio_command command)
     case FOLIO_COMMAND_TOGGLE_NOTE_HEADER:
     case FOLIO_COMMAND_TOGGLE_NUMBER:
     case FOLIO_COMMAND_COLLAPSE_ALL:
+    case FOLIO_COMMAND_BOOKMARKS:
     case FOLIO_COMMAND_EXPAND_ALL:
         return FOLIO_COMMAND_SCOPE_APP;
     case FOLIO_COMMAND_IMPORT:
