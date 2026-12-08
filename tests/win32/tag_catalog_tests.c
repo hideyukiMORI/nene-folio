@@ -124,6 +124,49 @@ static void require_order(const struct tag_candidates *_Nonnull candidates,
                 "candidate order");
 }
 
+/* #1465: after the pinned ones, the most used tag comes first; equal counts keep the name order;
+ * a selected name the catalog does not hold counts 0 and comes last. */
+static void ordered_by_usage(void)
+{
+    const char *one[] = {"cat"}, *two[] = {"cat", "ant", "bee"}, *three[] = {"dog", "bee", "cat"};
+    const char *chosen[] = {"aaa", "dog"};
+    struct note_tags *first = named_tags(one, 1), *second = named_tags(two, 3);
+    struct note_tags *third = named_tags(three, 3), *selected = named_tags(chosen, 2);
+    const struct note_tags *notes[] = {first, second, third};
+    struct tag_catalog *catalog = nullptr;
+    struct utf8_text *empty = nullptr, *query = nullptr;
+    struct tag_candidates *candidates = nullptr;
+    require(tag_catalog_create(notes, 3, &catalog) == TAG_CATALOG_READY &&
+                utf8_text_create(u"", 0, &empty) == UTF8_TEXT_CONVERTED &&
+                utf8_text_create(u"e", 1, &query) == UTF8_TEXT_CONVERTED &&
+                tag_candidates_create(&candidates) == CANDIDATE_CREATED,
+            "usage owners");
+    struct tag_candidates_source source = {
+        .catalog = catalog, .selected = selected, .query = empty, .revision = 1};
+    require(tag_candidates_prepare(candidates, &source) == CANDIDATE_CREATED, "usage prepare");
+    const char *all[] = {"cat", "bee", "ant", "dog", "aaa"};
+    require_order(candidates, all, 5);
+    require(tag_candidates_usage(candidates, 0) == 3 && tag_candidates_usage(candidates, 1) == 2 &&
+                tag_candidates_usage(candidates, 2) == 1 &&
+                tag_candidates_usage(candidates, 3) == 1 &&
+                tag_candidates_usage(candidates, 4) == 0,
+            "the counts move with their names");
+    source.query = query;
+    require(tag_candidates_prepare(candidates, &source) == CANDIDATE_CREATED, "usage query");
+    const char *some[] = {"aaa", "dog", "bee"};
+    require_order(candidates, some, 3);
+    require(tag_candidates_pinned(candidates) == 2,
+            "the pinned ones keep their own order, ahead of the most used");
+    tag_candidates_destroy(candidates);
+    utf8_text_destroy(empty);
+    utf8_text_destroy(query);
+    note_tags_destroy(selected);
+    tag_catalog_destroy(catalog);
+    note_tags_destroy(first);
+    note_tags_destroy(second);
+    note_tags_destroy(third);
+}
+
 /* #1352: a selected tag outside the query stays first, with its saved count. */
 static void pinned_selected(void)
 {
@@ -167,6 +210,7 @@ int main(int argc, char *_Nonnull argv[])
     measured = argc == 2 && strcmp(argv[1], "--measure") == 0;
     require(argc == 1 || measured, "optional --measure protocol");
     pinned_selected();
+    ordered_by_usage();
     const size_t counts[] = {100, 1000, 10000};
     for (size_t at = 0; at < sizeof counts / sizeof counts[0]; ++at)
         measure(counts[at]);
