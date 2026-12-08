@@ -11905,6 +11905,7 @@ static void apply_language(struct folio_window *_Nonnull self, enum folio_langua
         return;
     }
     refresh_word_font(self, GetDpiForWindow(self->handle));
+    refresh_tooltip_style(self);
     refresh_part_metrics(self, GetDpiForWindow(self->handle));
     if (settings_surface(self))
     {
@@ -17568,11 +17569,14 @@ static void activate_tooltip(const struct folio_window *_Nonnull self)
     SendMessageW(self->tooltip, TTM_ACTIVATE, active, 0);
 }
 
+/* ツールチップの字は、名前もキーも言葉の書体（hide の判断 2026-11-25。標準のツールチップは
+ * 書体を 1 つしか持てない）。言葉の書体を作り直す所（DPI・言語）は、どれもこの後で
+ * ここを呼んで付け直す。捨てた書体をツールチップに持たせたままにしない。 */
 static void refresh_tooltip_style(const struct folio_window *_Nonnull self)
 {
     if (self->tooltip != nullptr)
     {
-        SendMessageW(self->tooltip, WM_SETFONT, (WPARAM)self->mono_font, FALSE);
+        SendMessageW(self->tooltip, WM_SETFONT, (WPARAM)word_font(self), FALSE);
         SendMessageW(self->tooltip, TTM_SETTIPBKCOLOR, self->palette.dialog_surface, 0);
         SendMessageW(self->tooltip, TTM_SETTIPTEXTCOLOR, self->palette.current_text, 0);
         SendMessageW(self->tooltip, TTM_SETMAXTIPWIDTH, 0,

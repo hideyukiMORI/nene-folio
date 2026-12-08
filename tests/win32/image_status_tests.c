@@ -20725,6 +20725,25 @@ static void finder_input_placeholder(struct folio_window *_Nonnull window,
     surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
 }
 
+/* The tooltip says its words in the language's face, keys too (#1222; a native tooltip has
+ * one font). The font it holds is alive: a face made again must be given to it again. */
+static void tooltip_face(struct folio_window *_Nonnull window, enum folio_language language,
+                         const char *_Nonnull message)
+{
+    HWND tooltip = status_tooltip(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    require(tooltip != nullptr, "the main window has a native tooltip");
+    HFONT font = (HFONT)SendMessageW(tooltip, WM_GETFONT, 0, 0);
+    LOGFONTW held = {0};
+    require(font != nullptr && GetObjectW(font, sizeof held, &held) == sizeof held,
+            "the tooltip holds a font that is alive");
+    wchar_t face[LF_FACESIZE];
+    ui_face_for(language, face);
+    wchar_t mono[LF_FACESIZE];
+    (void)ui_face_mono(mono, 11);
+    printf("tooltip-face language=%u face=%ls\n", (unsigned)language, held.lfFaceName);
+    require(wcscmp(held.lfFaceName, face) == 0 && wcscmp(held.lfFaceName, mono) != 0, message);
+}
+
 /* The words' faces are made again when the language changes, and the band is measured again
  * with them: its label is then in the new language's face (the Japanese face lacks glyphs of
  * the Chinese label), and the field starts where it did (the label's column is as wide as the
@@ -20732,14 +20751,17 @@ static void finder_input_placeholder(struct folio_window *_Nonnull window,
 static void band_language_switch(struct folio_window *_Nonnull window,
                                  struct native_fixture *_Nonnull fixture, LONG field)
 {
+    tooltip_face(window, FOLIO_LANGUAGE_JA, "the tooltip is in the language's face");
     submit_ex(window, L":set language=zh-Hans");
     require(folio_state_language(fixture->state) == FOLIO_LANGUAGE_ZH_HANS,
             "the line changes the language");
+    tooltip_face(window, FOLIO_LANGUAGE_ZH_HANS, "the tooltip is given the new language's face");
     filter_placeholder_faces(window, FOLIO_LANGUAGE_ZH_HANS, FOLIO_LANGUAGE_JA);
     LONG chinese = band_search_faces(window, FOLIO_LANGUAGE_ZH_HANS, FOLIO_LANGUAGE_JA);
     submit_ex(window, L":set language=ja");
     require(folio_state_language(fixture->state) == FOLIO_LANGUAGE_JA,
             "the line changes the language back");
+    tooltip_face(window, FOLIO_LANGUAGE_JA, "the tooltip is given the face back");
     printf("band-language field ja=%ld zh=%ld\n", field, chinese);
     require(chinese == field, "the band's label column does not depend on the language");
 }
