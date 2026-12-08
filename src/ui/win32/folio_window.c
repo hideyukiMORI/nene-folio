@@ -10588,6 +10588,17 @@ static struct window_placement closing_placement(const struct folio_window *_Non
     return closing;
 }
 
+/* #1442 / ADR0133: 次の起動で開くノート。保存してあるノートを開いていれば、その名前を書く。
+ * 無題・何も開いていないなら、記録を消す（次は何も開かずに始まる）。書けなくても終了は妨げない。 */
+static void record_last_note(struct folio_window *_Nonnull self)
+{
+    struct pane_title_view title = folio_state_pane_title(self->state);
+    if (title.any && folio_state_document_kind(self->state) == FOLIO_DOCUMENT_NAMED)
+        (void)storage_state_record_last_note(self->storage, title.category, title.note);
+    else
+        (void)storage_state_forget_last_note(self->storage);
+}
+
 static void finish_quit(struct folio_window *_Nonnull self, enum folio_state_outcome outcome)
 {
     if (outcome != FOLIO_STATE_READY)
@@ -10596,6 +10607,7 @@ static void finish_quit(struct folio_window *_Nonnull self, enum folio_state_out
         return;
     }
     clear_session_reason(self);
+    record_last_note(self);
     /* #891: the place this window had, for the next start. Failing to write it never keeps the
      * window open; the next start then uses the earlier record or the initial place. */
     struct window_placement closing = closing_placement(self);
@@ -18386,6 +18398,29 @@ static void open_link_now(struct folio_window *_Nonnull self, const char *_Nonnu
     open_request_destroy(request);
 }
 
+/* #1442 / ADR0133: 前に閉じたときのノートを、いつもの切り替えの道で開く。まだ何も開いていない
+ * ときだけ（リンクや依頼が先に開いていたら、そちらが勝つ）。無くなったノートは、黙って開かない。 */
+static void reopen_last_note(struct folio_window *_Nonnull self)
+{
+    struct open_request *_Nullable request = nullptr;
+    storage_state_read_last_note(self->storage, &request);
+    if (request == nullptr)
+        return;
+    struct note_ref ref = {0, 0};
+    if (folio_state_document_kind(self->state) == FOLIO_DOCUMENT_NONE && !open_link_blocked(self) &&
+        folio_state_locate_open_request(self->state, request, &ref) == FOLIO_STATE_READY &&
+        switch_note(self, ref.category, ref.note) == FOLIO_STATE_READY)
+        focus_pane(self);
+    open_request_destroy(request);
+    redraw_drawer(self);
+    InvalidateRect(self->handle, nullptr, FALSE);
+}
+
+void folio_window_reopen_last(struct folio_window *_Nonnull self)
+{
+    (void)PostMessageW(self->handle, folio_message_reopen_last, 0, 0);
+}
+
 static void open_queued_link(struct folio_window *_Nonnull self)
 {
     char *_Nullable link = self->queued_link;
@@ -18449,6 +18484,9 @@ static LRESULT on_child_request(struct folio_window *_Nonnull self, UINT message
         return on_copy_data(self, lparam);
     case folio_message_open_link:
         open_queued_link(self);
+        return 0;
+    case folio_message_reopen_last:
+        reopen_last_note(self);
         return 0;
     case folio_message_files_dropped:
         files_dropped(self, (HDROP)lparam, (size_t)wparam);
