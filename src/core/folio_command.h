@@ -67,6 +67,9 @@ enum folio_command : unsigned char
     FOLIO_COMMAND_TOGGLE_BOOKMARK,
     /* #1425: ブックマークの一覧＋プレビューの面を開く（ADR 0132）。 */
     FOLIO_COMMAND_BOOKMARKS,
+    /* #1447: 前に見ていた所へ戻る・戻った所から進む（ADR 0134）。 */
+    FOLIO_COMMAND_GO_BACK,
+    FOLIO_COMMAND_GO_FORWARD,
 
 };
 
