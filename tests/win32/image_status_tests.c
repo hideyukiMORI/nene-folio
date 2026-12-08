@@ -20371,6 +20371,26 @@ static RECT band_search_label(struct folio_window *_Nonnull window)
                   field.bottom};
 }
 
+/* The face a field types in (#1456): the words' face of the language where words are typed
+ * (the filter field, the finder's input), monospace elsewhere (search and replace take
+ * regular expressions). The font the field holds is alive. */
+static void input_face(HWND field, bool worded, enum folio_language language,
+                       const char *_Nonnull message)
+{
+    HFONT font = (HFONT)SendMessageW(field, WM_GETFONT, 0, 0);
+    LOGFONTW held = {0};
+    require(font != nullptr && GetObjectW(font, sizeof held, &held) == sizeof held,
+            "the field holds a font that is alive");
+    wchar_t face[LF_FACESIZE];
+    ui_face_for(language, face);
+    wchar_t mono[LF_FACESIZE];
+    (void)ui_face_mono(mono, 11);
+    printf("input-face worded=%d language=%u face=%ls\n", (int)worded, (unsigned)language,
+           held.lfFaceName);
+    require(wcscmp(face, mono) != 0, "the two faces have different names");
+    require(wcscmp(held.lfFaceName, worded ? face : mono) == 0, message);
+}
+
 /* The search band of a wide window: the label, the count of a found word and the result's
  * rectangle. Returns where the field starts (the label's width decides it). */
 static LONG band_search_faces(struct folio_window *_Nonnull window, enum folio_language language,
@@ -20380,6 +20400,8 @@ static LONG band_search_faces(struct folio_window *_Nonnull window, enum folio_l
     invoke_operation(window, FOLIO_COMMAND_FIND);
     pump(window);
     search_term(window, L"needle");
+    input_face(folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT), false, language,
+               "the search band's field types in monospace");
     wchar_t label[128];
     band_words(UI_TEXT_STATUS_SEARCH_FORWARD, language, label);
     RECT band = band_search_label(window);
@@ -20574,15 +20596,24 @@ static void field_face(HWND field, struct field_face expected)
                  "the placeholder's name is in the window's language's face");
 }
 
-/* How wide the key is in the field's own (monospace) face. */
+/* How wide the key is in the monospace face: the key stays monospace where the field's own
+ * face is the words' face (the filter field, #1456). */
 static int field_key_width(HWND field, const wchar_t *_Nonnull key)
 {
     HDC device = GetDC(field);
-    HGDIOBJ previous = SelectObject(device, (HFONT)SendMessageW(field, WM_GETFONT, 0, 0));
+    wchar_t mono[LF_FACESIZE];
+    int mono_size = ui_face_mono(mono, 11);
+    HFONT face =
+        CreateFontW(-MulDiv(mono_size, (int)GetDpiForWindow(field), 96), 0, 0, 0, FW_NORMAL, FALSE,
+                    FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                    CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, mono);
+    require(face != nullptr, "the monospace face for the field's key");
+    HGDIOBJ previous = SelectObject(device, face);
     SIZE size = {0};
     require(GetTextExtentPoint32W(device, key, (int)wcslen(key), &size) != 0,
             "measure the field's key");
     SelectObject(device, previous);
+    DeleteObject(face);
     ReleaseDC(field, device);
     return size.cx;
 }
@@ -20644,6 +20675,7 @@ static void filter_placeholder_faces(struct folio_window *_Nonnull window,
     HWND field = folio_window_accessible_window(window, ACCESSIBLE_FILTER);
     require(IsWindowVisible(field) && GetWindowTextLengthW(field) == 0,
             "the filter field is shown and empty");
+    input_face(field, true, language, "the filter field types in the language's face");
     struct accessible_view splitter = header_part(window, ACCESSIBLE_SPLITTER);
     int wide = splitter.range_maximum < 400 ? splitter.range_maximum : 400;
     field_drawer_width(window, wide);
@@ -20711,6 +20743,7 @@ static void finder_input_placeholder(struct folio_window *_Nonnull window,
     HWND field = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
     require(IsWindowVisible(field) && GetWindowTextLengthW(field) == 0,
             "the finder opens with an empty input");
+    input_face(field, true, FOLIO_LANGUAGE_JA, "the finder's input types in the language's face");
     bool body = folio_state_discovery_summary(fixture->state).mode == DISCOVERY_MODE_BODY;
     wchar_t name[128];
     band_words(body ? UI_TEXT_DISCOVERY_BODY_INPUT : UI_TEXT_DISCOVERY_INPUT, FOLIO_LANGUAGE_JA,

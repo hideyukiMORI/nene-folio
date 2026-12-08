@@ -1703,6 +1703,41 @@ static HFONT _Nullable language_font(const struct folio_window *_Nonnull self,
     return font != nullptr ? font : word_font(self);
 }
 
+/* 入力欄（EDIT）に打つ字の書体を決める唯一の所（hide の判断 2026-11-25・ADR 0036）。
+ * 言葉を打つ欄（左の欄の絞り込み・「ノートを探す」の入力）は言葉の書体、それ以外
+ * （検索と置換＝正規表現、「:」の行、下見の原文など）は等幅。共有の入力欄は、開いている面で
+ * 決まる。 */
+static HFONT _Nullable input_font(const struct folio_window *_Nonnull self, HWND _Nonnull input)
+{
+    bool worded =
+        input == self->filter_input || (input == self->command_input && discovery_surface(self));
+    return worded ? word_font(self) : self->mono_font;
+}
+
+/* 書体を作り直した後に、全部の入力欄へ付け直す。作り直した書体が前と同じ値の handle でも、
+ * 欄は行の高さを覚え直す必要があるので、比べずに送る。DPI や言語が変わった欄が、捨てた
+ * HFONT を持ったままにならないようにする（ADR 0024 の補正 5）。 */
+static void refresh_input_fonts(const struct folio_window *_Nonnull self)
+{
+    HWND _Nullable inputs[3 + replace_input_count] = {self->command_input, self->discovery_preview,
+                                                      self->filter_input};
+    for (size_t index = 0; index < replace_input_count; ++index)
+        inputs[3 + index] = self->replace_inputs[index];
+    for (size_t index = 0; index < 3 + replace_input_count; ++index)
+    {
+        if (inputs[index] != nullptr)
+            SendMessageW(inputs[index], WM_SETFONT, (WPARAM)input_font(self, inputs[index]), TRUE);
+    }
+}
+
+/* 共有の入力欄は、面を並べるたびに、その面の書体になっているかを見る。 */
+static void fit_command_input_font(const struct folio_window *_Nonnull self)
+{
+    HFONT _Nullable font = input_font(self, self->command_input);
+    if ((HFONT)SendMessageW(self->command_input, WM_GETFONT, 0, 0) != font)
+        SendMessageW(self->command_input, WM_SETFONT, (WPARAM)font, TRUE);
+}
+
 static void refresh_font(struct folio_window *_Nonnull self, UINT dpi)
 {
     if (self->native_metrics != nullptr)
@@ -1722,29 +1757,11 @@ static void refresh_font(struct folio_window *_Nonnull self, UINT dpi)
     self->mono_font = CreateFontW(-scale(mono_size, dpi), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                                   DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                   CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, mono_face);
-    if (self->command_input != nullptr)
-    {
-        SendMessageW(self->command_input, WM_SETFONT, (WPARAM)self->mono_font, TRUE);
-    }
-    if (self->discovery_preview != nullptr)
-        SendMessageW(self->discovery_preview, WM_SETFONT, (WPARAM)self->mono_font, TRUE);
-    /* 置換の 2 欄も同じ等幅で、DPI が変わったら破棄済みの HFONT を持たないように付け直す。 */
-    for (size_t index = 0; index < replace_input_count; ++index)
-    {
-        if (self->replace_inputs[index] != nullptr)
-        {
-            SendMessageW(self->replace_inputs[index], WM_SETFONT, (WPARAM)self->mono_font, TRUE);
-        }
-    }
-    /* 常設の絞り込みの欄も同じ等幅を使う。作り直した書体をここで付け直さないと、
-     * DPI が変わった欄が破棄済みの HFONT を持ったままになる（ADR 0024 の補正 5）。 */
-    if (self->filter_input != nullptr)
-    {
-        SendMessageW(self->filter_input, WM_SETFONT, (WPARAM)self->mono_font, TRUE);
-    }
     /* 帯の幅の材料はここで 1 回だけ測る。DPI の変更でもこの関数が走るので測り直る（補正 7）。 */
     refresh_gutter_font(self, dpi);
     refresh_word_font(self, dpi);
+    /* 入力欄は、等幅と言葉の書体の両方を作り直した後で付け直す。 */
+    refresh_input_fonts(self);
     refresh_part_metrics(self, dpi);
     refresh_tooltip_style(self);
 }
@@ -2837,6 +2854,7 @@ static void arrange_command_contents(struct folio_window *_Nonnull self)
     }
     if (command_keys(self))
         self->command_help_scroll = command_help_offset(self);
+    fit_command_input_font(self);
     place_field(self->command_input, command_input_rect(self), 0);
     arrange_surface_selection(self);
     arrange_replace_inputs(self);
@@ -11905,6 +11923,7 @@ static void apply_language(struct folio_window *_Nonnull self, enum folio_langua
         return;
     }
     refresh_word_font(self, GetDpiForWindow(self->handle));
+    refresh_input_fonts(self);
     refresh_tooltip_style(self);
     refresh_part_metrics(self, GetDpiForWindow(self->handle));
     if (settings_surface(self))
@@ -17036,6 +17055,9 @@ static bool filter_input_handled(struct folio_window *_Nonnull self, UINT messag
  * clear button, so the key may use its margin; the right padding mirrors the left one.
  * キーの名前は等幅（呼ぶ側が選んである）。名前の幅と空き（名前の行の高さの半分）は、名前を
  * 描いた言葉の書体で測ってある（#1305）。 */
+static RECT placeholder_label_rect(HDC _Nonnull device, HWND window, HFONT _Nullable word,
+                                   RECT bounds);
+
 static void paint_placeholder_hint(HDC _Nonnull device, HWND window, RECT label,
                                    const char *_Nonnull hint)
 {
@@ -17054,7 +17076,11 @@ static void paint_placeholder_hint(HDC _Nonnull device, HWND window, RECT label,
     if ((label.right - label.left) + gap + (measured.right - measured.left) >
         bounds.right - bounds.left)
         return;
-    DrawTextW(device, key, keys, &bounds, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
+    /* キーの名前も、基線を打つ字にそろえる（欄の書体が言葉の書体でも等幅でも同じ行に乗る）。
+     * キーの書体（等幅）は、呼ぶ側が device に選んである。 */
+    RECT line =
+        placeholder_label_rect(device, window, (HFONT)GetCurrentObject(device, OBJ_FONT), bounds);
+    DrawTextW(device, key, keys, &line, DT_SINGLELINE | DT_RIGHT | DT_NOPREFIX);
 }
 
 /* 案内の名前を描く矩形。欄（単一行 EDIT）の高さは打つ字の書体の 1 行で、言葉の書体の 1 行は
@@ -17490,7 +17516,8 @@ static bool create_filter_input(struct folio_window *_Nonnull self, HWND window)
         return false;
     }
     SendMessageW(self->filter_input, EM_LIMITTEXT, filter_input_capacity - 1, 0);
-    SendMessageW(self->filter_input, WM_SETFONT, (WPARAM)self->mono_font, TRUE);
+    SendMessageW(self->filter_input, WM_SETFONT, (WPARAM)input_font(self, self->filter_input),
+                 TRUE);
     SetWindowPos(self->filter_input, HWND_TOP, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     return true;
