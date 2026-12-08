@@ -229,6 +229,10 @@ static void expect_target(struct folio_state *_Nonnull state, enum visit_directi
     require(folio_state_visit_target(state, direction, &ref, &line), "there is a place to go");
     require(ref.category == wanted.category && ref.note == wanted.note, "the place is the note");
     require(line == wanted_line, "the place keeps its line");
+    struct visit_place place = {.category = "", .note = "", .line = 0};
+    require(folio_state_visit_peek(state, direction, &place) && place.line == wanted_line &&
+                place.note[0] != '\0',
+            "the same place can be read by name without changing anything");
 }
 
 static void expect_no_target(struct folio_state *_Nonnull state, enum visit_direction direction)
@@ -237,6 +241,9 @@ static void expect_no_target(struct folio_state *_Nonnull state, enum visit_dire
     size_t line = 77;
     require(!folio_state_visit_target(state, direction, &ref, &line), "there is nowhere to go");
     require(ref.category == 99 && line == 77, "a refused target leaves the outputs alone");
+    struct visit_place place = {.category = "", .note = "", .line = 77};
+    require(!folio_state_visit_peek(state, direction, &place) && place.line == 77,
+            "and there is no name to read");
 }
 
 static void verify_state(void)

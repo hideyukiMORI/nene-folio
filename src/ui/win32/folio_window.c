@@ -15548,9 +15548,32 @@ static void labeled_part_tooltip(const struct folio_window *_Nonnull self,
         out[0] = '\0';
 }
 
+/* 戻る・進むのボタン（#1450）: 移る先があれば、行き先のノートの名前と行、キーを出す。戻るか
+ * 進むかのボタンでない・移る先が無い・組めないときは false（いつもの名前とキーへ）。 */
+static bool visit_tooltip(const struct folio_window *_Nonnull self, enum accessible_kind kind,
+                          char *_Nonnull out)
+{
+    if (kind != ACCESSIBLE_GO_BACK && kind != ACCESSIBLE_GO_FORWARD)
+        return false;
+    bool back = kind == ACCESSIBLE_GO_BACK;
+    struct visit_place place = {.category = "", .note = "", .line = 0};
+    if (!folio_state_visit_peek(self->state, back ? VISIT_BACK : VISIT_FORWARD, &place))
+        return false;
+    enum folio_language language = folio_state_language(self->state);
+    struct ui_text_request request = {.id = back ? UI_TEXT_TOOLTIP_GO_BACK
+                                                 : UI_TEXT_TOOLTIP_GO_FORWARD,
+                                      .language = language,
+                                      .n = place.line,
+                                      .name = place.note,
+                                      .from = part_shortcut(kind, language)};
+    return ui_text_format(&request, out, draw_unit_limit) == UI_TEXT_FORMAT_READY;
+}
+
 static void part_tooltip(const struct folio_window *_Nonnull self, enum accessible_kind kind,
                          char *_Nonnull out)
 {
+    if (visit_tooltip(self, kind, out))
+        return;
     enum accessible_kind parent = accessible_controls[kind].parent;
     if (parent == ACCESSIBLE_MODE_GROUP || parent == ACCESSIBLE_ACTION_GROUP)
     {
