@@ -70,4 +70,7 @@ constexpr UINT folio_message_files_dropped = WM_APP + 26;
 /* 左の欄の固定帯の高さが変わった（絞り込みの札の行・#1199）。主窓が説明の矩形と focus を
  * 合わせ直す。左の欄が描いた後に post する。 */
 constexpr UINT folio_message_drawer_band = WM_APP + 27;
+/* #1442 / ADR0133: 起動の直後に、前に閉じたときのノートを開く。窓ができた後の、メッセージの待ちの
+ * 先頭で開く（リンクと同じ理由）。 */
+constexpr UINT folio_message_reopen_last = WM_APP + 28;
 #endif

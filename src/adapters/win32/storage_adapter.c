@@ -2,6 +2,7 @@
 #include "data_lock.h"
 #include "file_bytes.h"
 #include "json_writer.h"
+#include "open_request.h"
 #include "startup_settings.h"
 #include "storage_native_path.h"
 #include "storage_path.h"
@@ -21,6 +22,7 @@ struct storage_adapter
     wchar_t config_directory[storage_native_capacity];
     wchar_t config_file[storage_native_capacity];
     wchar_t window_file[storage_native_capacity]; /* #891: beside the startup settings */
+    wchar_t last_file[storage_native_capacity];   /* #1442: the note open at closing */
 };
 
 static bool append_leaf(wchar_t *_Nonnull path, const wchar_t *_Nonnull leaf)
@@ -139,8 +141,11 @@ enum storage_outcome storage_adapter_create(struct storage_adapter *_Nullable *_
            (wcslen(adapter->config_directory) + 1) * sizeof *config);
     memcpy(adapter->window_file, adapter->config_directory,
            (wcslen(adapter->config_directory) + 1) * sizeof *config);
+    memcpy(adapter->last_file, adapter->config_directory,
+           (wcslen(adapter->config_directory) + 1) * sizeof *config);
     if (!append_leaf(adapter->config_file, L"nenefolio-startup.json") ||
-        !append_leaf(adapter->window_file, L"nenefolio-window.json"))
+        !append_leaf(adapter->window_file, L"nenefolio-window.json") ||
+        !append_leaf(adapter->last_file, L"nenefolio-last-note.json"))
     {
         storage_adapter_destroy(adapter);
         return STORAGE_LOCATION_UNAVAILABLE;
@@ -370,6 +375,51 @@ static enum storage_outcome store_window(struct storage_adapter *_Nonnull adapte
     return result;
 }
 
+/* #1442 / ADR0133: any failure leaves `out` alone; the file is never required. The names go
+ * through the one reader every open request goes through. */
+static void read_last_note(struct storage_adapter *_Nonnull adapter,
+                           struct open_request *_Nullable *_Nonnull out)
+{
+    struct file_bytes *_Nullable bytes = nullptr;
+    if (file_bytes_read(adapter->last_file, &bytes) != PERSISTENCE_LOADED)
+        return;
+    struct open_request *_Nullable read = nullptr;
+    if (open_request_create_json(file_bytes_data(bytes), file_bytes_length(bytes), &read) ==
+        OPEN_REQUEST_ACCEPTED)
+        *out = read;
+    file_bytes_destroy(bytes);
+}
+
+static enum storage_outcome store_last_note(struct storage_adapter *_Nonnull adapter,
+                                            const char *_Nonnull category,
+                                            const char *_Nonnull note)
+{
+    if (prepare_directory(adapter->config_directory, STORAGE_CHECK_CHOICE) != STORAGE_READY)
+        return STORAGE_SETTINGS_STORE_FAILED;
+    struct json_writer *_Nullable writer = nullptr;
+    if (json_writer_create(&writer) != JSON_WRITER_ACCEPTED)
+        return STORAGE_OUT_OF_MEMORY;
+    open_request_write_json(category, note, writer);
+    enum storage_outcome result = STORAGE_OUT_OF_MEMORY;
+    if (json_writer_finish(writer) == JSON_WRITER_ACCEPTED)
+        result = file_bytes_store(adapter->last_file, json_writer_text(writer),
+                                  json_writer_length(writer)) == PERSISTENCE_STORED
+                     ? STORAGE_READY
+                     : STORAGE_SETTINGS_STORE_FAILED;
+    json_writer_destroy(writer);
+    return result;
+}
+
+static enum storage_outcome clear_last_note(struct storage_adapter *_Nonnull adapter)
+{
+    if (DeleteFileW(adapter->last_file) != 0)
+        return STORAGE_READY;
+    DWORD error = GetLastError();
+    return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND
+               ? STORAGE_READY
+               : STORAGE_SETTINGS_STORE_FAILED;
+}
+
 struct storage_port storage_adapter_port(struct storage_adapter *_Nonnull adapter)
 {
     return (struct storage_port){.adapter = adapter,
@@ -379,7 +429,10 @@ struct storage_port storage_adapter_port(struct storage_adapter *_Nonnull adapte
                                  .check = check_directory,
                                  .store = store_settings,
                                  .read_window = read_window,
-                                 .store_window = store_window};
+                                 .store_window = store_window,
+                                 .read_last_note = read_last_note,
+                                 .store_last_note = store_last_note,
+                                 .clear_last_note = clear_last_note};
 }
 
 void storage_adapter_destroy(struct storage_adapter *_Nullable adapter)
