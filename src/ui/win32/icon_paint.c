@@ -478,6 +478,18 @@ static int add_star_path(struct GpPath *_Nonnull path, enum icon_paint_kind kind
     return status;
 }
 
+/* 左向き・右向きの矢印（#1447）。太さ 2 の軸と、45° の矢じり。右向きは左右を返した形。 */
+static int add_arrow_path(struct GpPath *_Nonnull path, bool left)
+{
+    static const float back[] = {4.0f,  12.0f, 11.0f, 5.0f,  12.4f, 6.4f, 7.8f,
+                                 11.0f, 20.0f, 11.0f, 20.0f, 13.0f, 7.8f, 13.0f,
+                                 12.4f, 17.6f, 11.0f, 19.0f, 4.0f,  12.0f};
+    static const float ahead[] = {20.0f, 12.0f, 13.0f, 5.0f,  11.6f, 6.4f,  16.2f,
+                                  11.0f, 4.0f,  11.0f, 4.0f,  13.0f, 16.2f, 13.0f,
+                                  11.6f, 17.6f, 13.0f, 19.0f, 20.0f, 12.0f};
+    return add_polygon(path, left ? back : ahead, sizeof back / sizeof back[0]);
+}
+
 /* 上向き・下向きの山形（#1264）。MENU の山形（太さ 2・45°）を、箱の上下の中央へ置いた形。 */
 static int add_chevron_path(struct GpPath *_Nonnull path, bool up)
 {
@@ -538,6 +550,10 @@ static int build_path(struct GpPath *_Nonnull path, enum icon_paint_kind kind)
         return add_chevron_path(path, true);
     case ICON_PAINT_CHEVRON_DOWN:
         return add_chevron_path(path, false);
+    case ICON_PAINT_ARROW_LEFT:
+        return add_arrow_path(path, true);
+    case ICON_PAINT_ARROW_RIGHT:
+        return add_arrow_path(path, false);
     case ICON_PAINT_TAG_LABEL:
         return add_tag_label_path(path);
     case ICON_PAINT_TAG_HASH:
@@ -562,6 +578,8 @@ static int fill_mode_for(enum icon_paint_kind kind)
     case ICON_PAINT_MENU:
     case ICON_PAINT_CHEVRON_UP:
     case ICON_PAINT_CHEVRON_DOWN:
+    case ICON_PAINT_ARROW_LEFT:
+    case ICON_PAINT_ARROW_RIGHT:
     case ICON_PAINT_TAG_HASH:
     case ICON_PAINT_BOOKMARK:
         return gdiplus_fill_winding;

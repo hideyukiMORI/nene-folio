@@ -315,6 +315,7 @@ struct folio_window
     struct ui_part_metrics part_metrics;
     bool command_initializing; /* 同期の初期WM_SETTEXTを利用者のEN_CHANGEから区別する。 */
     bool removal_running;
+    bool visit_stepping; /* 「戻る／進む」で移っている間。新しい所として覚えない（#1447） */
     enum session_phase session_phase;
     HWND _Nullable session_return_focus;
     enum ui_text session_reason;
@@ -482,6 +483,10 @@ static const struct
                          UI_TEXT_TOOLTIP_TOGGLE_MODE, ACCESSIBLE_MAIN_PANE},
     [ACCESSIBLE_NOTE_HEADER] = {ACCESSIBLE_PANE_TOOLS, UI_TEXT_NOTE_HEADER_HIDE, true,
                                 UI_TEXT_EMPTY, ACCESSIBLE_MAIN_PANE},
+    [ACCESSIBLE_GO_BACK] = {ACCESSIBLE_HEADER, UI_TEXT_COMMAND_GO_BACK, true,
+                            UI_TEXT_COMMAND_GO_BACK, ACCESSIBLE_MAIN_HEADER},
+    [ACCESSIBLE_GO_FORWARD] = {ACCESSIBLE_HEADER, UI_TEXT_COMMAND_GO_FORWARD, true,
+                               UI_TEXT_COMMAND_GO_FORWARD, ACCESSIBLE_MAIN_HEADER},
     [ACCESSIBLE_ACTION_GROUP] = {ACCESSIBLE_PANE_TOOLS, UI_TEXT_ACCESSIBLE_NOTE_ACTIONS, false,
                                  UI_TEXT_EMPTY, ACCESSIBLE_MAIN_GROUP},
     [ACCESSIBLE_SAVE] = {ACCESSIBLE_ACTION_GROUP, UI_TEXT_COMMAND_SAVE, true, UI_TEXT_COMMAND_SAVE,
@@ -598,7 +603,8 @@ static const enum accessible_kind main_parts[] = {
     ACCESSIBLE_VIEW,           ACCESSIBLE_EDIT,           ACCESSIBLE_SAVE,
     ACCESSIBLE_FIND,           ACCESSIBLE_MENU,           ACCESSIBLE_SPLITTER,
     ACCESSIBLE_MINIMAP,        ACCESSIBLE_TAG_EDIT,       ACCESSIBLE_OUTLINE,
-    ACCESSIBLE_NOTE_HEADER,    ACCESSIBLE_GUIDE_NEW_NOTE,
+    ACCESSIBLE_NOTE_HEADER,    ACCESSIBLE_GUIDE_NEW_NOTE, ACCESSIBLE_GO_BACK,
+    ACCESSIBLE_GO_FORWARD,
 };
 
 static size_t main_part_count(void)
@@ -716,6 +722,7 @@ constexpr int base_mode_item_width = 56;
 constexpr int base_unsaved_mark = 8;
 constexpr int base_unsaved_gap = 6;
 constexpr int base_note_header_gap = 8; /* 閲覧／編集と、上部を畳む釦の間（#1264） */
+constexpr int base_visit_gap = 16;      /* 「NENE FOLIO」と、戻る・進むのボタンの間（#1447） */
 /* 空状態の案内の行間（ADR0060 の決定 13）。 */
 constexpr int base_guide_gap = 8;
 /* 案内の「新しいノート」の行を押せる矩形が、字の上下に足す幅（#1315）。行の間（8）より小さい。 */
@@ -995,6 +1002,16 @@ static bool shell_ready(const struct folio_window *_Nonnull self)
             (!self->removal_running && !pane_streaming(self) && !self->layout_changing));
 }
 
+/* 戻る・進むのボタンは、移る先があるときだけ押せる（#1447）。ほかの部品は、ここでは止めない。 */
+static bool visit_part_ready(const struct folio_window *_Nonnull self, enum accessible_kind kind)
+{
+    if (kind == ACCESSIBLE_GO_BACK)
+        return folio_state_can_visit(self->state, VISIT_BACK);
+    if (kind == ACCESSIBLE_GO_FORWARD)
+        return folio_state_can_visit(self->state, VISIT_FORWARD);
+    return true;
+}
+
 static bool part_enabled(const struct folio_window *_Nonnull self, enum accessible_kind kind)
 {
     if (kind == ACCESSIBLE_MINIMAP)
@@ -1003,7 +1020,8 @@ static bool part_enabled(const struct folio_window *_Nonnull self, enum accessib
         return outline_available(self);
     if (accessible_item_shell(kind) || kind == ACCESSIBLE_WINDOW || kind == ACCESSIBLE_HEADER)
         return shell_ready(self);
-    return folio_window_accessible_ready(self) && self->command_surface == COMMAND_SURFACE_CLOSED;
+    return folio_window_accessible_ready(self) && self->command_surface == COMMAND_SURFACE_CLOSED &&
+           visit_part_ready(self, kind);
 }
 
 static void dispatch_finished(struct folio_window *_Nonnull self)
@@ -1382,6 +1400,10 @@ static bool bookmark_heading_row(const struct folio_window *_Nonnull self, size_
 
 static void sync_bookmark_preview(struct folio_window *_Nonnull self);
 static void open_bookmark_row(struct folio_window *_Nonnull self);
+static bool holds_document(const struct folio_window *_Nonnull self, struct note_ref target);
+static void invalidate_part(const struct folio_window *_Nonnull self, enum accessible_kind kind);
+static void execute_go_back(struct folio_window *_Nonnull self, const char *_Nonnull argument);
+static void execute_go_forward(struct folio_window *_Nonnull self, const char *_Nonnull argument);
 static void remove_bookmark_row(struct folio_window *_Nonnull self);
 static void toggle_preview_view(struct folio_window *_Nonnull self);
 
@@ -3845,6 +3867,48 @@ static RECT settings_rect(const struct folio_window *_Nonnull self)
 static RECT help_rect(const struct folio_window *_Nonnull self)
 {
     return header_offset_rect(self, 4);
+}
+
+static RECT layout_slot_rect(const struct folio_window *_Nonnull self);
+
+/* 上の帯の「NENE FOLIO」の字の右端（字は等幅・字間つき。描く側と同じ測り方）。 */
+static int logo_right(const struct folio_window *_Nonnull self)
+{
+    UINT dpi = GetDpiForWindow(self->handle);
+    int left = scale(ui_part_edge, dpi);
+    HDC device = GetDC(self->handle);
+    if (device == nullptr)
+        return left;
+    HGDIOBJ previous = SelectObject(device, self->mono_font);
+    SetTextCharacterExtra(device, scale(base_tracking, dpi));
+    int width =
+        measure_utf8(device, ui_text_line(UI_TEXT_APP_LOGO, folio_state_language(self->state)));
+    SetTextCharacterExtra(device, 0);
+    SelectObject(device, previous);
+    ReleaseDC(self->handle, device);
+    return left + width;
+}
+
+/* 戻る・進むのボタン（#1447 / ADR 0134 の決定 9）。上の帯の「NENE FOLIO」の右に、部品の高さの
+ * 正方形を 2 つ並べる。表示の切り替えの場所に掛かる狭い窓では出さない（空の矩形）。 */
+static RECT visit_part_rect(const struct folio_window *_Nonnull self, int index)
+{
+    UINT dpi = GetDpiForWindow(self->handle);
+    int size = scale(ui_part_height, dpi);
+    int left = logo_right(self) + scale(base_visit_gap, dpi);
+    if (left + size * 2 + scale(base_visit_gap, dpi) > layout_slot_rect(self).left)
+        return (RECT){0};
+    return header_part_rect(self, left + size * index, size);
+}
+
+static RECT go_back_rect(const struct folio_window *_Nonnull self)
+{
+    return visit_part_rect(self, 0);
+}
+
+static RECT go_forward_rect(const struct folio_window *_Nonnull self)
+{
+    return visit_part_rect(self, 1);
 }
 
 /* 同じDPI済み残量から3択/chooserを決める。左には縁 16 と移動 24 を残す（「新しいノート」の
@@ -7532,9 +7596,12 @@ static LRESULT hit_test(const struct folio_window *_Nonnull self, LPARAM lparam)
      * 押下と hover は非クライアントのマウスメッセージで受けて、ほかの釦と同じ処理へ渡す。 */
     if (PtInRect(&maximize, point) && part_enabled(self, ACCESSIBLE_MAXIMIZE))
         return HTMAXBUTTON;
+    RECT back = go_back_rect(self);
+    RECT ahead = go_forward_rect(self);
     bool button = PtInRect(&group, point) || PtInRect(&close, point) ||
                   PtInRect(&settings, point) || PtInRect(&help, point) ||
-                  PtInRect(&minimize, point) || PtInRect(&maximize, point);
+                  PtInRect(&minimize, point) || PtInRect(&maximize, point) ||
+                  PtInRect(&back, point) || PtInRect(&ahead, point);
     return button ? HTCLIENT : HTCAPTION;
 }
 
@@ -8573,7 +8640,9 @@ static void draw_common_header(const struct folio_window *_Nonnull self, HDC dev
     const char *heading = ui_text_line(UI_TEXT_LAYOUT_GROUP, folio_state_language(self->state));
     SelectObject(device, word_font(self));
     int heading_width = measure_utf8(device, heading);
-    if (logo.right - logo.left >= heading_width + scale(128, dpi))
+    /* 128 は「NENE FOLIO」の分。その右に、戻る・進むのボタン（間 16＋28×2）が入る（#1447）。 */
+    if (logo.right - logo.left >=
+        heading_width + scale(128 + base_visit_gap * 2 + ui_part_height * 2, dpi))
     {
         RECT label = logo;
         label.left = label.right - heading_width;
@@ -8596,6 +8665,12 @@ static void draw_common_header(const struct folio_window *_Nonnull self, HDC dev
         for (size_t index = 0; index < layout_button_count(); ++index)
             draw_choice_item(self, device, layout_buttons[index].kind,
                              mode == layout_buttons[index].mode);
+    }
+    RECT back = go_back_rect(self);
+    if (!IsRectEmpty(&back))
+    {
+        draw_icon_part(self, device, ACCESSIBLE_GO_BACK, ICON_PAINT_ARROW_LEFT);
+        draw_icon_part(self, device, ACCESSIBLE_GO_FORWARD, ICON_PAINT_ARROW_RIGHT);
     }
     draw_icon_part(self, device, ACCESSIBLE_HELP, ICON_PAINT_HELP);
     draw_icon_part(self, device, ACCESSIBLE_SETTINGS, ICON_PAINT_SETTINGS);
@@ -12839,6 +12914,35 @@ static size_t bookmark_line(struct folio_window *_Nonnull self)
 }
 
 /* いまの行のブックマークを付け外しし、どうなったかを 1 行で言う。 */
+/* #1447 / ADR 0134: 大きな移動の前に、いま読んでいる行を、たどった所の「いま居る所」に書く。
+ * 戻ったとき、離れた行へ帰れる。 */
+static void leave_place(struct folio_window *_Nonnull self)
+{
+    folio_state_mark_visit(self->state, bookmark_line(self));
+}
+
+/* 大きな移動の後。同じノートの中の移動なら、着いた行を新しい所として覚える。ノートを替えた後
+ * なら、切り替えが覚えた所（1 行目）を、着いた行に直す。 */
+static void settle_place(struct folio_window *_Nonnull self, bool same_note)
+{
+    if (same_note && !self->visit_stepping)
+        folio_state_visit(self->state, bookmark_line(self));
+    else
+        folio_state_mark_visit(self->state, bookmark_line(self));
+    invalidate_part(self, ACCESSIBLE_GO_BACK);
+    invalidate_part(self, ACCESSIBLE_GO_FORWARD);
+}
+
+/* ノートを替えた後。別のノートを開けたら、そこを新しい所として覚える。「戻る／進む」で移った
+ * ときと、開いているノートの読み直しでは覚えない。 */
+static enum folio_state_outcome visited(struct folio_window *_Nonnull self, bool same_note,
+                                        enum folio_state_outcome outcome)
+{
+    if (outcome == FOLIO_STATE_READY && !same_note && !self->visit_stepping)
+        folio_state_visit(self->state, 1);
+    return outcome;
+}
+
 static void execute_toggle_bookmark(struct folio_window *_Nonnull self,
                                     const char *_Nonnull argument)
 {
@@ -13646,6 +13750,8 @@ static void (*_Nonnull const command_runs[])(struct folio_window *_Nonnull self,
     [FOLIO_COMMAND_EXPAND_ALL] = execute_expand_all,
     [FOLIO_COMMAND_TOGGLE_BOOKMARK] = execute_toggle_bookmark,
     [FOLIO_COMMAND_BOOKMARKS] = execute_bookmarks_command,
+    [FOLIO_COMMAND_GO_BACK] = execute_go_back,
+    [FOLIO_COMMAND_GO_FORWARD] = execute_go_forward,
 };
 
 /* GUI・キー・Exで同じ操作と引数を実行する（ADR0020）。 */
@@ -13736,6 +13842,8 @@ static enum folio_state_outcome switch_note(struct folio_window *_Nonnull self, 
         self->state, (struct note_ref){.category = category, .note = note}, &identity);
     if (outcome != FOLIO_STATE_READY)
         return outcome;
+    bool same = holds_document(self, (struct note_ref){.category = category, .note = note});
+    leave_place(self);
     set_pane_notice(self, PANE_NOTICE_NONE);
     struct name_prompt_result departure = save_edit(self);
     outcome = departure.outcome;
@@ -13744,8 +13852,9 @@ static enum folio_state_outcome switch_note(struct folio_window *_Nonnull self, 
         outcome = folio_state_resolve_note(self->state, identity, &target);
     note_identity_destroy(identity);
     if (outcome == FOLIO_STATE_READY)
-        outcome = opened(self, folio_state_select_note(self->state, target.category, target.note,
-                                                       departure.untitled));
+        outcome = visited(self, same,
+                          opened(self, folio_state_select_note(self->state, target.category,
+                                                               target.note, departure.untitled)));
     /* show_note が入口で印を下げるので、その後に立てる（#258）。 */
     if (outcome == FOLIO_STATE_READY &&
         folio_state_select_notice(self->state) == FOLIO_STATE_NOTE_UNEDITABLE)
@@ -15051,6 +15160,82 @@ static void jump_to_line(struct folio_window *_Nonnull self, size_t line)
         MessageBeep(MB_ICONWARNING);
 }
 
+/* #1447: 利用者が行を指して跳ぶ道（行番号・G・ブックマーク）。離れる行と着いた行を、たどった
+ * 所に覚える。same_note は、ノートを替えずに跳ぶか。 */
+static void go_to_line(struct folio_window *_Nonnull self, bool same_note, size_t line)
+{
+    if (same_note)
+        leave_place(self);
+    jump_to_line(self, line);
+    settle_place(self, same_note);
+}
+
+/* #1447 / ADR 0134: 戻る／進む。移る先のノートを、いつもの切り替え（保存してから移る）で開き、
+ * 離れたときの行へキャレットを置く。開けなければ、たどった所は動かさない。 */
+static void step_visit(struct folio_window *_Nonnull self, enum visit_direction direction,
+                       enum ui_text nowhere)
+{
+    if (!hide_command_surface(self))
+        return;
+    leave_place(self);
+    struct note_ref ref = {.category = 0, .note = 0};
+    size_t line = 1;
+    if (!folio_state_visit_target(self->state, direction, &ref, &line))
+    {
+        struct ui_text_request said = {.id = nowhere,
+                                       .language = folio_state_language(self->state)};
+        if (ui_text_format(&said, self->result_line, sizeof self->result_line) ==
+            UI_TEXT_FORMAT_READY)
+            show_result_line(self);
+        return;
+    }
+    self->visit_stepping = true;
+    enum folio_state_outcome outcome =
+        holds_document(self, ref) ? FOLIO_STATE_READY : switch_note(self, ref.category, ref.note);
+    if (outcome == FOLIO_STATE_READY)
+    {
+        folio_state_visit_step(self->state, direction);
+        redraw_drawer(self);
+        focus_pane(self);
+        jump_to_line(self, line);
+    }
+    else if (outcome != FOLIO_STATE_CANCELLED)
+    {
+        report_outcome(self, outcome);
+    }
+    self->visit_stepping = false;
+    InvalidateRect(self->handle, nullptr, FALSE);
+}
+
+static void execute_go_back(struct folio_window *_Nonnull self, const char *_Nonnull argument)
+{
+    (void)argument;
+    step_visit(self, VISIT_BACK, UI_TEXT_GO_NOWHERE_BACK);
+}
+
+static void execute_go_forward(struct folio_window *_Nonnull self, const char *_Nonnull argument)
+{
+    (void)argument;
+    step_visit(self, VISIT_FORWARD, UI_TEXT_GO_NOWHERE_FORWARD);
+}
+
+/* マウスの横のボタンと、キーボードの「戻る／進む」の鍵（WM_APPCOMMAND）。ほかの依頼は OS へ返す。
+ */
+static LRESULT on_app_command(struct folio_window *_Nonnull self, WPARAM wparam, LPARAM lparam)
+{
+    switch (GET_APPCOMMAND_LPARAM(lparam))
+    {
+    case APPCOMMAND_BROWSER_BACKWARD:
+        execute_command(self, FOLIO_COMMAND_GO_BACK, "");
+        return TRUE;
+    case APPCOMMAND_BROWSER_FORWARD:
+        execute_command(self, FOLIO_COMMAND_GO_FORWARD, "");
+        return TRUE;
+    default: /* OS の依頼の種類は閉じた選択肢ではない */
+        return DefWindowProcW(self->handle, WM_APPCOMMAND, wparam, lparam);
+    }
+}
+
 /* 本文の Esc。編集中なら保存してから、フォーカスを索引へ返す（ADR 0013 の決定 3）。
  * 保存できなければ 1 行が出て、区画も本文もそのまま。 */
 static void leave_pane(struct folio_window *_Nonnull self)
@@ -15102,7 +15287,7 @@ static bool view_character(struct folio_window *_Nonnull self, WPARAM character)
     if (motion != VIEW_MOTION_NONE)
     {
         if (motion == VIEW_MOTION_LINE_NUMBER)
-            jump_to_line(self, count);
+            go_to_line(self, true, count);
         else if (motion != VIEW_MOTION_CONSUMED)
             note_pane_view_motion(self->pane, motion, count);
         return true;
@@ -15294,7 +15479,8 @@ static LRESULT pane_key(struct folio_window *_Nonnull self, WPARAM key)
 static bool part_labeled(const struct folio_window *_Nonnull self, enum accessible_kind kind)
 {
     if (kind == ACCESSIBLE_SETTINGS || accessible_item_shell(kind) || kind == ACCESSIBLE_HELP ||
-        kind == ACCESSIBLE_LAYOUT_CHOOSER || kind == ACCESSIBLE_NOTE_HEADER)
+        kind == ACCESSIBLE_LAYOUT_CHOOSER || kind == ACCESSIBLE_NOTE_HEADER ||
+        kind == ACCESSIBLE_GO_BACK || kind == ACCESSIBLE_GO_FORWARD)
     {
         return false;
     }
@@ -15920,7 +16106,7 @@ static bool ex_without_command(struct folio_window *_Nonnull self, const char *_
         return false;
     close_command_surface(self);
     if (!empty)
-        jump_to_line(self, line);
+        go_to_line(self, true, line);
     return true;
 }
 
@@ -18906,6 +19092,8 @@ static void open_bookmark_row(struct folio_window *_Nonnull self)
     }
     if (!hide_command_surface(self))
         return;
+    bool same = holds_document(self, ref);
+    leave_place(self);
     enum folio_state_outcome outcome = open_link_note(self, ref);
     if (outcome != FOLIO_STATE_READY)
     {
@@ -18915,7 +19103,7 @@ static void open_bookmark_row(struct folio_window *_Nonnull self)
     }
     redraw_drawer(self);
     focus_pane(self);
-    jump_to_line(self, folio_state_bookmark_line(self->state, index));
+    go_to_line(self, same, folio_state_bookmark_line(self->state, index));
 }
 
 /* The request is held by name; the places are looked up here and used at once (the lists are
@@ -18933,6 +19121,8 @@ static void open_link_request(struct folio_window *_Nonnull self,
                                                                    : UI_TEXT_OPEN_LINK_NO_CATEGORY);
         return;
     }
+    bool same = holds_document(self, ref); /* #1447: the place left and the place reached */
+    leave_place(self);
     enum folio_state_outcome outcome =
         located == FOLIO_STATE_READY ? open_link_note(self, ref) : located;
     if (outcome != FOLIO_STATE_READY)
@@ -18946,6 +19136,7 @@ static void open_link_request(struct folio_window *_Nonnull self,
     redraw_drawer(self);
     focus_pane(self); /* the pane is laid out and shown before the place is brought into view */
     open_link_place(self, request);
+    settle_place(self, same);
 }
 
 /* A dialog of this window keeps the activation; otherwise the window comes forward. */
@@ -19617,6 +19808,8 @@ static LRESULT on_shell_message(struct folio_window *_Nonnull self, UINT message
         return DefWindowProcW(self->handle, message, wparam, lparam);
     case WM_SYSCOMMAND:
         return shell_system_action(self, wparam, lparam);
+    case WM_APPCOMMAND:
+        return on_app_command(self, wparam, lparam);
     case WM_ACTIVATEAPP:
         application_activation(self, wparam);
         return DefWindowProcW(self->handle, message, wparam, lparam);
@@ -19791,6 +19984,10 @@ static WORD shortcut_virtual_key(enum folio_shortcut_key key)
         return 'O';
     case FOLIO_SHORTCUT_KEY_H:
         return 'H';
+    case FOLIO_SHORTCUT_KEY_LEFT:
+        return VK_LEFT;
+    case FOLIO_SHORTCUT_KEY_RIGHT:
+        return VK_RIGHT;
     case FOLIO_SHORTCUT_KEY_LEFT_BRACKET:
         return VK_OEM_4;
     case FOLIO_SHORTCUT_KEY_RIGHT_BRACKET:
@@ -22247,7 +22444,9 @@ static RECT accessible_header_rect(const struct folio_window *_Nonnull self,
                     {ACCESSIBLE_MAXIMIZE, maximize_rect},
                     {ACCESSIBLE_SETTINGS, settings_rect},
                     {ACCESSIBLE_CLOSE, close_rect},
-                    {ACCESSIBLE_HELP, help_rect}};
+                    {ACCESSIBLE_HELP, help_rect},
+                    {ACCESSIBLE_GO_BACK, go_back_rect},
+                    {ACCESSIBLE_GO_FORWARD, go_forward_rect}};
     for (size_t at = 0; at < sizeof controls / sizeof controls[0]; ++at)
     {
         if (controls[at].kind == kind)
@@ -23475,6 +23674,8 @@ static bool accessible_command(enum accessible_kind kind, enum folio_command *_N
                     {ACCESSIBLE_VIEW, FOLIO_COMMAND_VIEW},
                     {ACCESSIBLE_EDIT, FOLIO_COMMAND_EDIT},
                     {ACCESSIBLE_NOTE_HEADER, FOLIO_COMMAND_TOGGLE_NOTE_HEADER},
+                    {ACCESSIBLE_GO_BACK, FOLIO_COMMAND_GO_BACK},
+                    {ACCESSIBLE_GO_FORWARD, FOLIO_COMMAND_GO_FORWARD},
                     {ACCESSIBLE_NEW_NOTE, FOLIO_COMMAND_NEW},
                     {ACCESSIBLE_GUIDE_NEW_NOTE, FOLIO_COMMAND_NEW},
                     {ACCESSIBLE_NEW_CATEGORY, FOLIO_COMMAND_NEW_CATEGORY},

@@ -62,6 +62,8 @@
 #include "transfer_port.h"
 #include "ui_font.h"
 #include "utf8_text.h"
+#include "visit_names.h"
+#include "visit_trail.h"
 #include "web_link_port.h"
 #include "web_uri.h"
 
@@ -208,6 +210,8 @@ struct folio_state
     /* ブックマークの一覧（#1417）。notice が READY でなければ、ファイルが読めない形で、変えない */
     struct bookmark_list *_Nullable bookmarks;
     enum folio_state_outcome bookmarks_notice;
+    /* 「戻る／進む」のための、たどった所の並び（#1447 / ADR 0134）。動いている間だけ */
+    struct visit_trail *_Nullable trail;
     /* 一覧の面のプレビュー（#1425）。指す先のノートの本文の写しと、突き合わせた行 */
     struct note_text *_Nullable bookmark_body;
     size_t bookmark_target;
@@ -694,6 +698,11 @@ static void retarget_bookmarks(struct folio_state *_Nonnull state,
                                const struct bookmark_entry *_Nonnull from,
                                const struct bookmark_entry *_Nonnull to)
 {
+    /* たどった所も同じノートを指し続ける（ADR 0134 の決定 6）。 */
+    visit_trail_retarget(
+        state->trail,
+        &(struct visit_place){.category = from->category, .note = from->note, .line = 1},
+        &(struct visit_place){.category = to->category, .note = to->note, .line = 1});
     if (!bookmarks_follow(state))
         return;
     struct bookmark_list *_Nullable changed = nullptr;
@@ -716,6 +725,7 @@ static void follow_note_rename(struct folio_state *_Nonnull state,
 static void follow_category_rename(struct folio_state *_Nonnull state,
                                    const struct rename_plan *_Nonnull intent)
 {
+    visit_trail_recategorize(state->trail, rename_plan_from(intent), rename_plan_to(intent));
     if (!bookmarks_follow(state))
         return;
     struct bookmark_list *_Nullable changed = nullptr;
@@ -1033,7 +1043,9 @@ static enum folio_state_outcome load_bookmarks(struct folio_state *_Nonnull stat
     state->bookmarks_notice = read == PERSISTENCE_LOADED || read == PERSISTENCE_ABSENT
                                   ? FOLIO_STATE_READY
                                   : FOLIO_STATE_BOOKMARKS_UNREADABLE;
-    return FOLIO_STATE_READY;
+    /* たどった所の並び（#1447）も、ここで作る。動いている間だけのもので、何も読まない。 */
+    return visit_trail_create(&state->trail) == VISIT_TRAIL_ACCEPTED ? FOLIO_STATE_READY
+                                                                     : FOLIO_STATE_OUT_OF_MEMORY;
 }
 
 static enum folio_state_outcome load_settings(struct folio_state *_Nonnull state,
@@ -4433,6 +4445,33 @@ static enum bookmark_list_outcome bookmarks_without(const struct folio_state *_N
     return bookmark_list_without(state->bookmarks, &note, out);
 }
 
+/* 名前を、たどった所の名前の長さの配列へ写す。収まらなければ空のまま。 */
+static void copy_visit_name(const char *_Nonnull name, char *_Nonnull out)
+{
+    size_t length = strlen(name);
+    if (length <= visit_trail_name_limit)
+        memcpy(out, name, length + 1);
+}
+
+/* target のノートの名前の写し。一覧を替えた後では読めないので、替える前に取る。 */
+static void copy_visit_names(const struct folio_state *_Nonnull state, struct note_ref target,
+                             struct visit_names *_Nonnull out)
+{
+    copy_visit_name(category_ledger_name(state->categories, target.category), out->category);
+    copy_visit_name(note_ledger_name(state->notes[target.category], target.note), out->note);
+}
+
+/* ごみ箱へ移したノートへは、戻らない・進まない（ADR 0134 の決定 6）。空の名前の件は無いので、
+ * 写せなかった名前では何も捨てない。 */
+static void forget_visits(struct folio_state *_Nonnull state, bool binned,
+                          const struct visit_names *_Nonnull names)
+{
+    if (binned)
+        visit_trail_forget(
+            state->trail,
+            &(struct visit_place){.category = names->category, .note = names->note, .line = 1});
+}
+
 /* The note to bin is there, and the repairs before the intent left the list as the caller saw
  * it (synchronize_places). */
 static enum folio_state_outcome trash_target(struct folio_state *_Nonnull state,
@@ -4483,8 +4522,11 @@ enum folio_state_outcome folio_state_trash_note(struct folio_state *_Nonnull sta
     /* ごみ箱へ移したノートの件は外す。名前は一覧を替える前に読むので、先に作っておく。 */
     struct bookmark_list *_Nullable left = nullptr;
     enum bookmark_list_outcome made = bookmarks_without(state, target, &left);
+    struct visit_names names = {.category = {0}, .note = {0}};
+    copy_visit_names(state, target, &names);
     enum folio_state_outcome outcome = finish_trash(state, target, ledger, filter);
     bool binned = outcome == FOLIO_STATE_READY || outcome == FOLIO_STATE_LEDGER_STALE;
+    forget_visits(state, binned, &names);
     follow_bookmarks(state, binned ? made : BOOKMARK_LIST_INVALID, left);
     return outcome;
 }
@@ -5880,24 +5922,82 @@ bool folio_state_bookmark_at(const struct folio_state *_Nonnull state, size_t in
     return state->bookmarks != nullptr && bookmark_list_at(state->bookmarks, index, out);
 }
 
+/* 名前の指すノートの、いまの一覧での場所。何も読まない・変えない。 */
+static enum folio_state_outcome named_target(const struct folio_state *_Nonnull state,
+                                             const char *_Nonnull wanted_category,
+                                             const char *_Nonnull wanted_note,
+                                             struct note_ref *_Nonnull out)
+{
+    size_t count = category_ledger_count(state->categories);
+    for (size_t category = 0; category < count && category < state->notes_count; ++category)
+    {
+        if (strcmp(category_ledger_name(state->categories, category), wanted_category) != 0)
+            continue;
+        size_t note = 0;
+        if (!note_ledger_find(state->notes[category], wanted_note, &note))
+            return FOLIO_STATE_NO_SUCH_NOTE;
+        *out = (struct note_ref){.category = category, .note = note};
+        return FOLIO_STATE_READY;
+    }
+    return FOLIO_STATE_NO_SUCH_CATEGORY;
+}
+
 enum folio_state_outcome folio_state_bookmark_target(const struct folio_state *_Nonnull state,
                                                      size_t index, struct note_ref *_Nonnull out)
 {
     struct bookmark_entry entry = {.category = "", .note = "", .line = 0, .text = ""};
     if (!folio_state_bookmark_at(state, index, &entry))
         return FOLIO_STATE_NO_SUCH_NOTE;
-    size_t count = category_ledger_count(state->categories);
-    for (size_t category = 0; category < count && category < state->notes_count; ++category)
+    return named_target(state, entry.category, entry.note, out);
+}
+
+void folio_state_visit(struct folio_state *_Nonnull state, size_t line)
+{
+    struct bookmark_entry here = {.category = "", .note = "", .line = 0, .text = ""};
+    if (!current_place(state, line, &here))
+        return;
+    enum visit_trail_outcome kept = visit_trail_visit(
+        state->trail,
+        &(struct visit_place){.category = here.category, .note = here.note, .line = line});
+    (void)kept; /* 覚えられない名前（長すぎる）の所は、覚えないだけ */
+}
+
+void folio_state_mark_visit(struct folio_state *_Nonnull state, size_t line)
+{
+    struct bookmark_entry here = {.category = "", .note = "", .line = 0, .text = ""};
+    struct visit_place kept = {.category = "", .note = "", .line = 0};
+    if (current_place(state, line, &here) &&
+        visit_trail_at(state->trail, visit_trail_position(state->trail), &kept) &&
+        strcmp(kept.category, here.category) == 0 && strcmp(kept.note, here.note) == 0)
+        visit_trail_mark(state->trail, line);
+}
+
+bool folio_state_visit_target(struct folio_state *_Nonnull state, enum visit_direction direction,
+                              struct note_ref *_Nonnull out, size_t *_Nonnull line)
+{
+    struct visit_place place = {.category = "", .note = "", .line = 0};
+    while (visit_trail_peek(state->trail, direction, &place))
     {
-        if (strcmp(category_ledger_name(state->categories, category), entry.category) != 0)
-            continue;
-        size_t note = 0;
-        if (!note_ledger_find(state->notes[category], entry.note, &note))
-            return FOLIO_STATE_NO_SUCH_NOTE;
-        *out = (struct note_ref){.category = category, .note = note};
-        return FOLIO_STATE_READY;
+        if (named_target(state, place.category, place.note, out) == FOLIO_STATE_READY)
+        {
+            *line = place.line;
+            return true;
+        }
+        /* 無くなったノートの件は捨てて、その先を見る（決定 6）。 */
+        visit_trail_forget(state->trail, &place);
     }
-    return FOLIO_STATE_NO_SUCH_CATEGORY;
+    return false;
+}
+
+bool folio_state_can_visit(const struct folio_state *_Nonnull state, enum visit_direction direction)
+{
+    struct visit_place place = {.category = "", .note = "", .line = 0};
+    return visit_trail_peek(state->trail, direction, &place);
+}
+
+void folio_state_visit_step(struct folio_state *_Nonnull state, enum visit_direction direction)
+{
+    visit_trail_step(state->trail, direction);
 }
 
 void folio_state_close_bookmarks(struct folio_state *_Nonnull state)
@@ -6539,6 +6639,7 @@ void folio_state_destroy(struct folio_state *_Nullable state)
     folio_state_close_bookmarks(state);
     bookmark_view_destroy(state->bookmark_view);
     bookmark_list_destroy(state->bookmarks);
+    visit_trail_destroy(state->trail);
     free(state);
 }
 
