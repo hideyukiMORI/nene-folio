@@ -341,7 +341,8 @@ static struct stored_folder *_Nonnull folder_of(struct persistence_adapter *_Non
     slot->seed = names;
     slot->seed_count = adapter->scanned_note_count;
     for (size_t at = 0;
-         names != nullptr && (alt ? names[at] != nullptr : at < adapter->scanned_note_count); ++at)
+         names != nullptr && (alt || at < adapter->scanned_note_count) && names[at] != nullptr;
+         ++at)
         folder_put(slot, names[at]);
     return slot;
 }
@@ -982,7 +983,9 @@ static struct appearance_port looks_for(struct appearance_adapter *_Nonnull adap
 static struct regex_port finder;
 
 static const char *const scanned_categories[] = {"A", "B", "C"};
-static const char *const scanned_notes[] = {"two", "one", "three"};
+/* #1444: the fake's lists of names end with nullptr as well as carrying a count, so reading a
+ * list never depends on the count alone (the analyzer could not tell the two always agree). */
+static const char *const scanned_notes[] = {"two", "one", "three", nullptr};
 
 /* 偽のポートも実際に core の folio_settings を通す（確保点を踏ませるため）。 */
 static enum persistence_outcome fake_read_settings(struct persistence_adapter *_Nonnull adapter,
@@ -2526,8 +2529,8 @@ static void verify_rename_refresh(void)
  * written, and the one operation is applied to what was read. The fake keeps what the product
  * wrote; a test edits the folder (`scanned_notes`) or the index (`store_index`) between intents
  * to stand for an editor, a script or an LLM working while the app is open. */
-static const char *const with_four[] = {"two", "one", "three", "four"};
-static const char *const without_two[] = {"one", "three"};
+static const char *const with_four[] = {"two", "one", "three", "four", nullptr};
+static const char *const without_two[] = {"one", "three", nullptr};
 
 /* Whether the intent just made read the list again and took it; asking takes the notice. */
 static bool ledger_noticed(struct folio_state *_Nonnull state)
