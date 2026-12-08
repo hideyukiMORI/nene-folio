@@ -17085,6 +17085,68 @@ static struct folio_window *_Nonnull reopen_last_note_cycle(struct native_fixtur
     return window;
 }
 
+static void expect_place(struct native_fixture *_Nonnull fixture, const char *_Nonnull note,
+                         const char *_Nonnull reason)
+{
+    struct pane_title_view title = folio_state_pane_title(fixture->state);
+    require(folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_NAMED && title.any &&
+                strcmp(title.note, note) == 0,
+            reason);
+}
+
+/* #1447 / ADR 0134: 戻る／進む。ノートを替えた所と、リンクで跳んだ行を覚え、戻ると離れた所へ
+ * 帰り、進むと元の所へ行く。途中から別の所へ行くと、進む先は無くなる。 */
+static void go_back_and_forward(struct native_fixture *_Nonnull fixture,
+                                struct folio_window *_Nonnull window)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    open_link_send(window, "nenefolio://open?category=schedule&note=one&lines=5");
+    CHARRANGE marked = {0, 0};
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&marked);
+    open_link_send(window, "nenefolio://open?category=schedule&note=two");
+    expect_place(fixture, "two", "another note is open");
+    invoke_operation(window, FOLIO_COMMAND_GO_BACK);
+    pump(window);
+    expect_place(fixture, "one", "back returns to the note read before");
+    CHARRANGE caret = {0, 0};
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&caret);
+    LRESULT marked_line = SendMessageW(body, EM_EXLINEFROMCHAR, 0, marked.cpMin);
+    require(SendMessageW(body, EM_EXLINEFROMCHAR, 0, caret.cpMin) == marked_line && marked_line > 0,
+            "and to the line it was left at");
+    require(GetFocus() == body, "the keyboard is in the text after going back");
+    invoke_operation(window, FOLIO_COMMAND_GO_FORWARD);
+    pump(window);
+    expect_place(fixture, "two", "forward goes to the note left by going back");
+    invoke_operation(window, FOLIO_COMMAND_GO_FORWARD);
+    pump(window);
+    expect_place(fixture, "two", "forward at the newest place stays");
+    /* マウスの横のボタン（WM_APPCOMMAND）も同じ命令へ行く。 */
+    HWND root = GetAncestor(body, GA_ROOT);
+    SendMessageW(root, WM_APPCOMMAND, (WPARAM)body,
+                 MAKELPARAM(0, APPCOMMAND_BROWSER_BACKWARD | FAPPCOMMAND_MOUSE));
+    pump(window);
+    expect_place(fixture, "one", "the mouse's back button goes back");
+    SendMessageW(root, WM_APPCOMMAND, (WPARAM)body,
+                 MAKELPARAM(0, APPCOMMAND_BROWSER_FORWARD | FAPPCOMMAND_MOUSE));
+    pump(window);
+    expect_place(fixture, "two", "the mouse's forward button goes forward");
+    require(SendMessageW(root, WM_APPCOMMAND, (WPARAM)body,
+                         MAKELPARAM(0, APPCOMMAND_VOLUME_MUTE | FAPPCOMMAND_KEY)) == 0,
+            "other requests are left to the system");
+    /* 戻ってから別の所へ行くと、進む先は無くなる。 */
+    invoke_operation(window, FOLIO_COMMAND_GO_BACK);
+    pump(window);
+    open_link_send(window, "nenefolio://open?category=schedule&note=one&lines=1");
+    invoke_operation(window, FOLIO_COMMAND_GO_FORWARD);
+    pump(window);
+    expect_place(fixture, "one", "a new place drops what was ahead");
+    invoke_operation(window, FOLIO_COMMAND_GO_BACK);
+    pump(window);
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&caret);
+    require(SendMessageW(body, EM_EXLINEFROMCHAR, 0, caret.cpMin) == marked_line,
+            "back inside one note returns to the line left");
+}
+
 static void open_link(struct native_fixture *_Nonnull fixture)
 {
     require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
@@ -17123,6 +17185,9 @@ static void open_link(struct native_fixture *_Nonnull fixture)
     puts("open link: the open note changed outside");
     fflush(stdout);
     open_link_rereads(fixture, window);
+    puts("open link: back and forward");
+    fflush(stdout);
+    go_back_and_forward(fixture, window);
     puts("open link: the note open at closing, at the next start");
     fflush(stdout);
     window = reopen_last_note_cycle(fixture, window);

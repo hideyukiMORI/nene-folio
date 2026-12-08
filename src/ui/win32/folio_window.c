@@ -19047,6 +19047,8 @@ static void open_link_request(struct folio_window *_Nonnull self,
                                                                    : UI_TEXT_OPEN_LINK_NO_CATEGORY);
         return;
     }
+    bool same = holds_document(self, ref); /* #1447: the place left and the place reached */
+    leave_place(self);
     enum folio_state_outcome outcome =
         located == FOLIO_STATE_READY ? open_link_note(self, ref) : located;
     if (outcome != FOLIO_STATE_READY)
@@ -19060,6 +19062,7 @@ static void open_link_request(struct folio_window *_Nonnull self,
     redraw_drawer(self);
     focus_pane(self); /* the pane is laid out and shown before the place is brought into view */
     open_link_place(self, request);
+    settle_place(self, same);
 }
 
 /* A dialog of this window keeps the activation; otherwise the window comes forward. */
