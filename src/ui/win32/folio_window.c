@@ -483,6 +483,10 @@ static const struct
                          UI_TEXT_TOOLTIP_TOGGLE_MODE, ACCESSIBLE_MAIN_PANE},
     [ACCESSIBLE_NOTE_HEADER] = {ACCESSIBLE_PANE_TOOLS, UI_TEXT_NOTE_HEADER_HIDE, true,
                                 UI_TEXT_EMPTY, ACCESSIBLE_MAIN_PANE},
+    [ACCESSIBLE_GO_BACK] = {ACCESSIBLE_PANE_TOOLS, UI_TEXT_COMMAND_GO_BACK, true,
+                            UI_TEXT_COMMAND_GO_BACK, ACCESSIBLE_MAIN_PANE},
+    [ACCESSIBLE_GO_FORWARD] = {ACCESSIBLE_PANE_TOOLS, UI_TEXT_COMMAND_GO_FORWARD, true,
+                               UI_TEXT_COMMAND_GO_FORWARD, ACCESSIBLE_MAIN_PANE},
     [ACCESSIBLE_ACTION_GROUP] = {ACCESSIBLE_PANE_TOOLS, UI_TEXT_ACCESSIBLE_NOTE_ACTIONS, false,
                                  UI_TEXT_EMPTY, ACCESSIBLE_MAIN_GROUP},
     [ACCESSIBLE_SAVE] = {ACCESSIBLE_ACTION_GROUP, UI_TEXT_COMMAND_SAVE, true, UI_TEXT_COMMAND_SAVE,
@@ -599,7 +603,8 @@ static const enum accessible_kind main_parts[] = {
     ACCESSIBLE_VIEW,           ACCESSIBLE_EDIT,           ACCESSIBLE_SAVE,
     ACCESSIBLE_FIND,           ACCESSIBLE_MENU,           ACCESSIBLE_SPLITTER,
     ACCESSIBLE_MINIMAP,        ACCESSIBLE_TAG_EDIT,       ACCESSIBLE_OUTLINE,
-    ACCESSIBLE_NOTE_HEADER,    ACCESSIBLE_GUIDE_NEW_NOTE,
+    ACCESSIBLE_NOTE_HEADER,    ACCESSIBLE_GUIDE_NEW_NOTE, ACCESSIBLE_GO_BACK,
+    ACCESSIBLE_GO_FORWARD,
 };
 
 static size_t main_part_count(void)
@@ -717,6 +722,7 @@ constexpr int base_mode_item_width = 56;
 constexpr int base_unsaved_mark = 8;
 constexpr int base_unsaved_gap = 6;
 constexpr int base_note_header_gap = 8; /* 閲覧／編集と、上部を畳む釦の間（#1264） */
+constexpr int base_visit_gap = 8;       /* 戻る・進むのボタンと、パンくずの間（#1447） */
 /* 空状態の案内の行間（ADR0060 の決定 13）。 */
 constexpr int base_guide_gap = 8;
 /* 案内の「新しいノート」の行を押せる矩形が、字の上下に足す幅（#1315）。行の間（8）より小さい。 */
@@ -996,6 +1002,16 @@ static bool shell_ready(const struct folio_window *_Nonnull self)
             (!self->removal_running && !pane_streaming(self) && !self->layout_changing));
 }
 
+/* 戻る・進むのボタンは、移る先があるときだけ押せる（#1447）。ほかの部品は、ここでは止めない。 */
+static bool visit_part_ready(const struct folio_window *_Nonnull self, enum accessible_kind kind)
+{
+    if (kind == ACCESSIBLE_GO_BACK)
+        return folio_state_can_visit(self->state, VISIT_BACK);
+    if (kind == ACCESSIBLE_GO_FORWARD)
+        return folio_state_can_visit(self->state, VISIT_FORWARD);
+    return true;
+}
+
 static bool part_enabled(const struct folio_window *_Nonnull self, enum accessible_kind kind)
 {
     if (kind == ACCESSIBLE_MINIMAP)
@@ -1004,7 +1020,8 @@ static bool part_enabled(const struct folio_window *_Nonnull self, enum accessib
         return outline_available(self);
     if (accessible_item_shell(kind) || kind == ACCESSIBLE_WINDOW || kind == ACCESSIBLE_HEADER)
         return shell_ready(self);
-    return folio_window_accessible_ready(self) && self->command_surface == COMMAND_SURFACE_CLOSED;
+    return folio_window_accessible_ready(self) && self->command_surface == COMMAND_SURFACE_CLOSED &&
+           visit_part_ready(self, kind);
 }
 
 static void dispatch_finished(struct folio_window *_Nonnull self)
@@ -1384,6 +1401,7 @@ static bool bookmark_heading_row(const struct folio_window *_Nonnull self, size_
 static void sync_bookmark_preview(struct folio_window *_Nonnull self);
 static void open_bookmark_row(struct folio_window *_Nonnull self);
 static bool holds_document(const struct folio_window *_Nonnull self, struct note_ref target);
+static void invalidate_part(const struct folio_window *_Nonnull self, enum accessible_kind kind);
 static void execute_go_back(struct folio_window *_Nonnull self, const char *_Nonnull argument);
 static void execute_go_forward(struct folio_window *_Nonnull self, const char *_Nonnull argument);
 static void remove_bookmark_row(struct folio_window *_Nonnull self);
@@ -3792,6 +3810,35 @@ static RECT caption_rect(const struct folio_window *_Nonnull self)
     return caption;
 }
 
+/* 戻る・進むのボタン（#1447 / ADR 0134 の決定 9）。頭の帯の左端に、部品の高さの正方形を 2 つ
+ * 並べる。パンくずは、その右から始まる。上部を畳んでいるあいだは出さない。 */
+static RECT visit_part_rect(const struct folio_window *_Nonnull self, int index)
+{
+    RECT caption = caption_rect(self);
+    int size = scale(ui_part_height, GetDpiForWindow(self->handle));
+    int top = (caption.top + caption.bottom - size) / 2;
+    int left = caption.left + size * index;
+    return (RECT){left, top, left + size, top + size};
+}
+
+static RECT go_back_rect(const struct folio_window *_Nonnull self)
+{
+    return visit_part_rect(self, 0);
+}
+
+static RECT go_forward_rect(const struct folio_window *_Nonnull self)
+{
+    return visit_part_rect(self, 1);
+}
+
+/* パンくずの場所。頭の帯から、戻る・進むのボタンと、その右の間を除いた残り。 */
+static RECT title_rect(const struct folio_window *_Nonnull self)
+{
+    RECT title = caption_rect(self);
+    title.left = go_forward_rect(self).right + scale(base_visit_gap, GetDpiForWindow(self->handle));
+    return title;
+}
+
 /* 上部を畳む・戻す山形の釦（#1264）。頭の帯の右端の、部品の高さの正方形。閲覧／編集の右端が
  * 持っていた縦線（× の当たりの右端と同じ）は、この釦が持つ。 */
 static RECT note_header_rect(const struct folio_window *_Nonnull self)
@@ -4281,7 +4328,7 @@ static RECT breadcrumb_rect(const struct folio_window *_Nonnull self)
     }
     HGDIOBJ previous = SelectObject(device, self->mono_font);
     SetTextCharacterExtra(device, scale(base_tracking, GetDpiForWindow(self->handle)));
-    struct breadcrumb_layout cells = breadcrumb_cells(self, device, title, caption_rect(self));
+    struct breadcrumb_layout cells = breadcrumb_cells(self, device, title, title_rect(self));
     SetTextCharacterExtra(device, 0);
     SelectObject(device, previous);
     ReleaseDC(self->handle, device);
@@ -8670,7 +8717,9 @@ static void draw_caption(const struct folio_window *_Nonnull self, HDC device, R
         draw_slim_title(self, device, caption);
     else
     {
-        draw_breadcrumb(self, device, caption);
+        draw_icon_part(self, device, ACCESSIBLE_GO_BACK, ICON_PAINT_ARROW_LEFT);
+        draw_icon_part(self, device, ACCESSIBLE_GO_FORWARD, ICON_PAINT_ARROW_RIGHT);
+        draw_breadcrumb(self, device, title_rect(self));
         draw_mode_group(self, device);
     }
     draw_icon_part(self, device, ACCESSIBLE_NOTE_HEADER,
@@ -12858,6 +12907,8 @@ static void settle_place(struct folio_window *_Nonnull self, bool same_note)
         folio_state_visit(self->state, bookmark_line(self));
     else
         folio_state_mark_visit(self->state, bookmark_line(self));
+    invalidate_part(self, ACCESSIBLE_GO_BACK);
+    invalidate_part(self, ACCESSIBLE_GO_FORWARD);
 }
 
 /* ノートを替えた後。別のノートを開けたら、そこを新しい所として覚える。「戻る／進む」で移った
@@ -15406,7 +15457,8 @@ static LRESULT pane_key(struct folio_window *_Nonnull self, WPARAM key)
 static bool part_labeled(const struct folio_window *_Nonnull self, enum accessible_kind kind)
 {
     if (kind == ACCESSIBLE_SETTINGS || accessible_item_shell(kind) || kind == ACCESSIBLE_HELP ||
-        kind == ACCESSIBLE_LAYOUT_CHOOSER || kind == ACCESSIBLE_NOTE_HEADER)
+        kind == ACCESSIBLE_LAYOUT_CHOOSER || kind == ACCESSIBLE_NOTE_HEADER ||
+        kind == ACCESSIBLE_GO_BACK || kind == ACCESSIBLE_GO_FORWARD)
     {
         return false;
     }
@@ -22176,7 +22228,8 @@ static bool collapsed_part(enum accessible_kind kind)
 {
     return kind == ACCESSIBLE_MODE_GROUP || kind == ACCESSIBLE_VIEW || kind == ACCESSIBLE_EDIT ||
            kind == ACCESSIBLE_ACTION_GROUP || kind == ACCESSIBLE_SAVE || kind == ACCESSIBLE_FIND ||
-           kind == ACCESSIBLE_MENU || kind == ACCESSIBLE_TAG_EDIT;
+           kind == ACCESSIBLE_MENU || kind == ACCESSIBLE_TAG_EDIT || kind == ACCESSIBLE_GO_BACK ||
+           kind == ACCESSIBLE_GO_FORWARD;
 }
 
 /* ノートのタグの行の部品（群・荷札・「+N」・釦）か（#1309）。 */
@@ -22332,6 +22385,8 @@ static RECT accessible_pane_rect(const struct folio_window *_Nonnull self,
                  {ACCESSIBLE_NOTE_TAG_GROUP, tag_entry_rect},
                  {ACCESSIBLE_NOTE_TAG_MORE, tag_more_rect},
                  {ACCESSIBLE_NOTE_HEADER, note_header_rect},
+                 {ACCESSIBLE_GO_BACK, go_back_rect},
+                 {ACCESSIBLE_GO_FORWARD, go_forward_rect},
                  {ACCESSIBLE_OUTLINE, outline_rect},
                  {ACCESSIBLE_BREADCRUMB, breadcrumb_rect},
                  {ACCESSIBLE_GUIDE, guide_rect},
@@ -23598,6 +23653,8 @@ static bool accessible_command(enum accessible_kind kind, enum folio_command *_N
                     {ACCESSIBLE_VIEW, FOLIO_COMMAND_VIEW},
                     {ACCESSIBLE_EDIT, FOLIO_COMMAND_EDIT},
                     {ACCESSIBLE_NOTE_HEADER, FOLIO_COMMAND_TOGGLE_NOTE_HEADER},
+                    {ACCESSIBLE_GO_BACK, FOLIO_COMMAND_GO_BACK},
+                    {ACCESSIBLE_GO_FORWARD, FOLIO_COMMAND_GO_FORWARD},
                     {ACCESSIBLE_NEW_NOTE, FOLIO_COMMAND_NEW},
                     {ACCESSIBLE_GUIDE_NEW_NOTE, FOLIO_COMMAND_NEW},
                     {ACCESSIBLE_NEW_CATEGORY, FOLIO_COMMAND_NEW_CATEGORY},

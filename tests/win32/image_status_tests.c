@@ -17094,6 +17094,37 @@ static void expect_place(struct native_fixture *_Nonnull fixture, const char *_N
             reason);
 }
 
+static void invoke_part(struct folio_window *_Nonnull window, enum accessible_kind kind)
+{
+    struct accessible_request request = {.item = {.kind = kind},
+                                         .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &request) == S_OK, "the part is invoked");
+}
+
+/* #1447: パンくずの左のボタン。いちばん新しい所（two）に居て、1 つ前が one のときに呼ぶ。 */
+static void press_visit_buttons(struct native_fixture *_Nonnull fixture,
+                                struct folio_window *_Nonnull window)
+{
+    /* パンくずの左のボタン。移る先がある向きだけ押せる。 */
+    struct accessible_view back = {0};
+    struct accessible_view ahead = {0};
+    struct accessible_item back_item = {.kind = ACCESSIBLE_GO_BACK};
+    struct accessible_item ahead_item = {.kind = ACCESSIBLE_GO_FORWARD};
+    require(SUCCEEDED(folio_window_accessible_read(window, &back_item, &back)) &&
+                SUCCEEDED(folio_window_accessible_read(window, &ahead_item, &ahead)) &&
+                back.enabled && !ahead.enabled && back.bounds.right == ahead.bounds.left &&
+                back.bounds.right > back.bounds.left,
+            "the back button can be pressed at the newest place, the forward one cannot");
+    invoke_part(window, ACCESSIBLE_GO_BACK);
+    pump(window);
+    expect_place(fixture, "one", "the back button goes back");
+    require(SUCCEEDED(folio_window_accessible_read(window, &ahead_item, &ahead)) && ahead.enabled,
+            "and the forward button can be pressed after it");
+    invoke_part(window, ACCESSIBLE_GO_FORWARD);
+    pump(window);
+    expect_place(fixture, "two", "the forward button goes forward");
+}
+
 /* #1447 / ADR 0134: 戻る／進む。ノートを替えた所と、リンクで跳んだ行を覚え、戻ると離れた所へ
  * 帰り、進むと元の所へ行く。途中から別の所へ行くと、進む先は無くなる。 */
 static void go_back_and_forward(struct native_fixture *_Nonnull fixture,
@@ -17133,6 +17164,7 @@ static void go_back_and_forward(struct native_fixture *_Nonnull fixture,
     require(SendMessageW(root, WM_APPCOMMAND, (WPARAM)body,
                          MAKELPARAM(0, APPCOMMAND_VOLUME_MUTE | FAPPCOMMAND_KEY)) == 0,
             "other requests are left to the system");
+    press_visit_buttons(fixture, window);
     /* 戻ってから別の所へ行くと、進む先は無くなる。 */
     invoke_operation(window, FOLIO_COMMAND_GO_BACK);
     pump(window);

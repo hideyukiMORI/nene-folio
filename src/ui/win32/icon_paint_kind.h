@@ -30,6 +30,9 @@ enum icon_paint_kind : unsigned char
     /* ノートの上部を畳む・戻す釦の山形（#1264）。MENU の山形と同じ太さで、箱の上下の中央。 */
     ICON_PAINT_CHEVRON_UP,
     ICON_PAINT_CHEVRON_DOWN,
+    /* 戻る・進むの矢印（#1447）。太さ 2 の軸と、45° の矢じり。 */
+    ICON_PAINT_ARROW_LEFT,
+    ICON_PAINT_ARROW_RIGHT,
     /* 2つのタグの面の題の印（#1316）。荷札（このノートのタグ。穴は抜く）と # （タグで絞り込み）。
      */
     ICON_PAINT_TAG_LABEL,
