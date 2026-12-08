@@ -294,6 +294,10 @@ struct folio_window
     struct note_tag *_Nullable management_source;
     bool management_merging;
     enum pane_mode tag_origin_mode;
+    /* 付ける面（#1469）。打った名前が候補に無いとき、その名前（新しく付ける行に出す）。 */
+    char attach_new[note_tag_max_bytes + 1];
+    bool attach_exact;      /* 打った名前と同じ候補がある */
+    bool tag_attach_reopen; /* 付け外しを本文へ入れた。次の合流点で面を開き直す */
     size_t command_selection;
     size_t command_first;
     /* 履歴の面のプレビュー（#1413）。full は「この版の全文」を出しているか、first は先頭の行 */
@@ -841,6 +845,10 @@ constexpr int base_theme_height = 560;
 constexpr int base_filter_popover_width = 360;
 constexpr int base_filter_popover_height = 480;
 constexpr int base_filter_popover_gap = 8;
+/* 「＋ タグ」のそばに開く、付ける面（#1469）。 */
+constexpr int base_attach_popover_width = 320;
+constexpr int base_attach_popover_height = 336;
+constexpr int base_attach_popover_edge = 8;
 constexpr int base_theme_row_height = 32;
 constexpr int base_theme_choice_height = 32;
 constexpr int base_settings_padding = 16;
@@ -1319,7 +1327,9 @@ static size_t tag_matches_count(const struct folio_window *_Nonnull self);
 static void tag_query_changed(struct folio_window *_Nonnull self);
 static void tag_toggle_row(struct folio_window *_Nonnull self);
 static void tag_add_input(struct folio_window *_Nonnull self);
-static void tag_apply(struct folio_window *_Nonnull self);
+static bool tag_apply(struct folio_window *_Nonnull self);
+static void attach_commit(struct folio_window *_Nonnull self, enum folio_state_outcome staged);
+static RECT attach_anchor(const struct folio_window *_Nonnull self);
 static void tag_filter_mode(struct folio_window *_Nonnull self, enum tag_match_mode mode);
 static void tag_clear_filters(struct folio_window *_Nonnull self);
 static void management_primary(struct folio_window *_Nonnull self);
@@ -1713,8 +1723,8 @@ static HFONT _Nullable language_font(const struct folio_window *_Nonnull self,
  * 決まる。 */
 static HFONT _Nullable input_font(const struct folio_window *_Nonnull self, HWND _Nonnull input)
 {
-    bool worded =
-        input == self->filter_input || (input == self->command_input && discovery_surface(self));
+    bool worded = input == self->filter_input ||
+                  (input == self->command_input && (discovery_surface(self) || tag_surface(self)));
     return worded ? word_font(self) : self->mono_font;
 }
 
@@ -1914,7 +1924,15 @@ static RECT surface_frame_rect(const struct folio_window *_Nonnull self,
 {
     RECT bounds;
     GetClientRect(self->command_layer, &bounds);
-    return ui_part_surface_rect(bounds, GetDpiForWindow(self->handle), region);
+    UINT dpi = GetDpiForWindow(self->handle);
+    /* 付ける面（#1469）は、題の段を持たない。中身は、枠の内側いっぱい。 */
+    if (self->command_surface == COMMAND_SURFACE_TAG_EDIT && region == UI_PART_SURFACE_CONTENT)
+    {
+        int edge = scale(base_attach_popover_edge, dpi);
+        return (RECT){bounds.left + edge, bounds.top + edge, bounds.right - edge,
+                      bounds.bottom - edge};
+    }
+    return ui_part_surface_rect(bounds, dpi, region);
 }
 
 static RECT settings_dialog_rect(const struct folio_window *_Nonnull self)
@@ -2265,12 +2283,48 @@ static RECT filter_popover_rect(const struct folio_window *_Nonnull self)
     return (RECT){left, top, left + width, top + (height > 0 ? height : 0)};
 }
 
+/* 付ける面（#1469・ADR 0135 の決定 3）を、ノートの頭の「＋ タグ」のそばに開くか。札の列が
+ * 出ていないとき（上部を畳んでいる・ノートを出していない）は、同じ中身を中央に、暗幕つきで開く。 */
+static bool attach_popover(const struct folio_window *_Nonnull self)
+{
+    RECT anchor = attach_anchor(self);
+    return self->command_surface == COMMAND_SURFACE_TAG_EDIT && !IsRectEmpty(&anchor);
+}
+
+/* 入力の箱が「＋ タグ」に重なる位置から。窓に収まらなければ左へ寄せ、下の端までで切る。 */
+static RECT attach_surface_rect(const struct folio_window *_Nonnull self)
+{
+    RECT client;
+    GetClientRect(self->handle, &client);
+    UINT dpi = GetDpiForWindow(self->handle);
+    int edge = scale(base_attach_popover_edge, dpi);
+    int width = scale(base_attach_popover_width, dpi);
+    int height = scale(base_attach_popover_height, dpi);
+    int header = scale(base_common_header_height, dpi);
+    width = width < client.right - 2 * edge ? width : client.right - 2 * edge;
+    RECT anchor = attach_anchor(self);
+    int left = (client.right - width) / 2;
+    int top = header + edge;
+    if (!IsRectEmpty(&anchor))
+    {
+        left = anchor.left - edge;
+        top = (anchor.top + anchor.bottom - scale(ui_part_height, dpi)) / 2 - edge;
+        left = left + width > client.right - edge ? client.right - edge - width : left;
+    }
+    height = height < client.bottom - top - edge ? height : client.bottom - top - edge;
+    if (IsRectEmpty(&anchor))
+        top = header + (client.bottom - header - height) / 2;
+    return (RECT){left, top, left + width, top + (height > 0 ? height : 0)};
+}
+
 static RECT command_surface_rect(const struct folio_window *_Nonnull self)
 {
     if (self->command_surface == COMMAND_SURFACE_MENU)
         return menu_rect(self);
     if (filter_popover(self))
         return filter_popover_rect(self);
+    if (self->command_surface == COMMAND_SURFACE_TAG_EDIT)
+        return attach_surface_rect(self);
 
     switch (self->command_surface)
     {
@@ -2303,7 +2357,8 @@ static RECT theme_input_rect(const struct folio_window *_Nonnull self)
 {
     RECT input = surface_frame_rect(self, UI_PART_SURFACE_CONTENT);
     UINT dpi = GetDpiForWindow(self->handle);
-    input.top += scale(20, dpi);
+    /* 付ける面（#1469）は、入力の上の札を持たない（入力が「＋ タグ」の場所に重なる）。 */
+    input.top += self->command_surface == COMMAND_SURFACE_TAG_EDIT ? 0 : scale(20, dpi);
     input.bottom = input.top + scale(ui_part_height, dpi);
     return input;
 }
@@ -2476,6 +2531,8 @@ static size_t tag_button_first(const struct folio_window *_Nonnull self)
 
 static size_t tag_button_count(const struct folio_window *_Nonnull self)
 {
+    if (self->command_surface == COMMAND_SURFACE_TAG_EDIT)
+        return 1;
     return management_surface(self) ? 2 : 3;
 }
 
@@ -2813,7 +2870,7 @@ static bool set_native_backdrop_region(const struct folio_window *_Nonnull self)
  * 押下が幕を素通りする。OS の対話の幕は、いつもの濃さ。 */
 static BYTE backdrop_alpha(const struct folio_window *_Nonnull self)
 {
-    if (self->native_modal_depth == 0 && filter_popover(self))
+    if (self->native_modal_depth == 0 && (filter_popover(self) || attach_popover(self)))
         return 1;
     return self->palette.dialog_backdrop_alpha;
 }
@@ -5190,12 +5247,29 @@ static void surface_button_key_text(const struct folio_window *_Nonnull self, HD
         draw_key_after(self, device, ui_text_line(key, language), label);
 }
 
+/* 付ける面の「＋「名前」を新しいタグとして付ける」の字（#1469）。その行でなければ偽。 */
+static bool attach_new_text(const struct folio_window *_Nonnull self, size_t slot,
+                            char *_Nonnull out, size_t capacity)
+{
+    if (self->command_surface != COMMAND_SURFACE_TAG_EDIT || slot != ACCESSIBLE_SURFACE_TAG_ADD)
+        return false;
+    struct ui_text_request request = {.id = UI_TEXT_TAG_ATTACH_NEW,
+                                      .language = folio_state_language(self->state),
+                                      .name = self->attach_new};
+    return ui_text_format(&request, out, capacity) == UI_TEXT_FORMAT_READY;
+}
+
 static void surface_button_text(const struct folio_window *_Nonnull self, HDC device, size_t slot,
                                 RECT label)
 {
     const char *_Nonnull text =
         ui_text_line(surface_button_label(self, slot), folio_state_language(self->state));
     char discovery[draw_unit_limit];
+    if (attach_new_text(self, slot, discovery, sizeof discovery))
+    {
+        draw_utf8(device, discovery, label);
+        return;
+    }
     if (discovery_surface(self) && slot == ACCESSIBLE_SURFACE_DISCOVERY_TAG)
     {
         discovery_text_tag(self->state, self->discovery_tag, discovery, sizeof discovery);
@@ -6540,7 +6614,7 @@ static void draw_tag_footer(const struct folio_window *_Nonnull self, HDC device
     char text[ui_text_unit_limit];
     if (tag_filter_surface(self))
         draw_tag_bottom(self, device);
-    else
+    else if (self->command_surface != COMMAND_SURFACE_TAG_EDIT)
     {
         tag_footer_summary(self, text, sizeof text);
         SetTextColor(device, self->palette.current_text);
@@ -6630,7 +6704,7 @@ static void draw_tag_target(const struct folio_window *_Nonnull self, HDC device
 }
 
 /* 2つのタグの面の題（#1316）: 印（荷札／#）・題・「— 対象」。 */
-static void draw_tag_header(const struct folio_window *_Nonnull self, HDC device, bool edit)
+static void draw_tag_header(const struct folio_window *_Nonnull self, HDC device)
 {
     UINT dpi = GetDpiForWindow(self->handle);
     RECT title = surface_frame_rect(self, UI_PART_SURFACE_TITLE_TEXT);
@@ -6639,12 +6713,11 @@ static void draw_tag_header(const struct folio_window *_Nonnull self, HDC device
         int size = scale(base_tag_title_icon, dpi);
         int top = (title.top + title.bottom - size) / 2;
         icon_paint_fill(device, (RECT){title.left, top, title.left + size, top + size},
-                        edit ? ICON_PAINT_TAG_LABEL : ICON_PAINT_TAG_HASH,
-                        self->palette.current_text);
+                        ICON_PAINT_TAG_HASH, self->palette.current_text);
         RECT text = {title.left + size + scale(base_tag_title_gap, dpi), title.top, title.right,
                      title.bottom};
-        const char *base = ui_text_line(edit ? UI_TEXT_TAG_EDIT_TITLE : UI_TEXT_TAG_FILTER_TITLE,
-                                        folio_state_language(self->state));
+        const char *base =
+            ui_text_line(UI_TEXT_TAG_FILTER_TITLE, folio_state_language(self->state));
         SetTextColor(device, self->palette.current_text);
         draw_utf8(device, base, text);
         text.left += measure_utf8(device, base);
@@ -6662,14 +6735,15 @@ static void draw_tag_dialog(const struct folio_window *_Nonnull self, HDC device
     HGDIOBJ previous = SelectObject(device, word_font(self));
     if (management_surface(self))
         draw_floating_header(self, device, UI_TEXT_TAG_MANAGE_TITLE);
-    else
-        draw_tag_header(self, device, edit);
+    else if (!edit)
+        draw_tag_header(self, device);
     RECT input = theme_input_rect(self);
     RECT label = {input.left, input.top - scale(20, GetDpiForWindow(self->handle)), input.right,
                   input.top};
     SetTextColor(device, self->palette.current_text);
-    draw_utf8(device, ui_text_line(tag_input_label(self), folio_state_language(self->state)),
-              label);
+    if (!edit)
+        draw_utf8(device, ui_text_line(tag_input_label(self), folio_state_language(self->state)),
+                  label);
     draw_input_field(self, device, self->command_input, input);
     draw_tag_field_error(self, device, input);
     if (!management_surface(self) || self->tag_management_view != TAG_MANAGEMENT_NAME)
@@ -7943,6 +8017,14 @@ static void tag_strip_arrange(const struct folio_window *_Nonnull self,
     int right = left + add < row.right ? left + add : row.right;
     out->add = (RECT){left, row.top + (row.bottom - row.top - chip) / 2, right,
                       row.top + (row.bottom - row.top - chip) / 2 + chip};
+}
+
+/* 付ける面を開く場所（#1469）: 「＋ タグ」のボタン。札の列が出ていなければ空。 */
+static RECT attach_anchor(const struct folio_window *_Nonnull self)
+{
+    struct tag_strip_layout layout;
+    tag_strip_arrange(self, &layout);
+    return layout.add;
 }
 
 /* 押せる範囲と UIA の矩形: 行の左端から釦の右端まで（荷札を押しても、タグの編集の面が開く）。 */
@@ -9450,6 +9532,9 @@ static int tag_buttons_height(const struct folio_window *_Nonnull self, HDC devi
 {
     UINT dpi = GetDpiForWindow(self->handle);
     int count = (int)tag_button_count(self);
+    /* 付ける面の行（新しいタグとして付ける）は、折り返さない 1 行（#1469）。 */
+    if (self->command_surface == COMMAND_SURFACE_TAG_EDIT)
+        return scale(ui_part_height, dpi);
     /* 描く側（draw_surface_button_in）と同じく、左右に余白 12
      * を空けて測る（字の矩形は焦点で縮まない） （#1341。前は −16
      * で測り、描く側は右の余白なしで、字が右の枠に届いていた）。 */
@@ -9510,7 +9595,9 @@ static bool prepare_tag_metrics(struct folio_window *_Nonnull self)
     RECT count = bounds;
     if (tag_filter_surface(self))
         count.right -= surface_done_reserve(dpi);
-    int summary = text[0] == '\0' ? 0 : wrapped_text(device, text, count, false);
+    /* 付ける面は、件数の行を描かない（付いているタグは、ノートの頭の札に出ている・#1469）。 */
+    bool counted = text[0] != '\0' && self->command_surface != COMMAND_SURFACE_TAG_EDIT;
+    int summary = counted ? wrapped_text(device, text, count, false) : 0;
     int fixed = self->settings_metrics.tag_button_height + notice + summary + scale(8, dpi);
     if (tag_filter_surface(self))
     {
@@ -10508,7 +10595,10 @@ static void release_tag_surface(struct folio_window *_Nonnull self, enum command
         return;
     tag_candidates_invalidate(self->tag_candidates);
     folio_state_close_tag_edit(self->state);
-    folio_state_close_tag_catalog(self->state);
+    /* 付け外しの後の開き直し（#1469）のあいだは、目録を保つ。捨てると、開き直すたびに候補が
+     * 空になり、その間の Enter が、あるタグの代わりに打った字を新しい名前として付ける。 */
+    if (!self->tag_attach_reopen)
+        folio_state_close_tag_catalog(self->state);
     folio_state_stop_tag_management(self->state);
     folio_state_close_tag_management(self->state);
     note_tag_destroy(self->management_source);
@@ -13520,6 +13610,54 @@ static void management_secondary(struct folio_window *_Nonnull self)
         close_command_surface(self);
 }
 
+/* 打った名前と同じ候補（または、もう付いているタグ）があるか。 */
+static bool attach_listed(const struct folio_window *_Nonnull self,
+                          const struct note_tag *_Nonnull tag)
+{
+    const struct note_tags *_Nullable chosen = surface_tags(self);
+    if (chosen != nullptr && note_tags_contains(chosen, tag))
+        return true;
+    size_t count = tag_matches_count(self);
+    for (size_t index = 0; index < count; ++index)
+        if (note_tag_equal(tag_candidates_tag(self->tag_candidates, index), tag))
+            return true;
+    return false;
+}
+
+/* 付ける面（#1469）で、初めに選んでおく行。候補の列の先頭には、打った字に一致しなくても、
+ * もう付いているタグが残る（#1352）。Enter で付けるのは、その後ろの、一致した候補の先頭。
+ * 一致した候補が無ければ 0。 */
+static size_t attach_first_match(const struct folio_window *_Nonnull self)
+{
+    if (self->command_surface != COMMAND_SURFACE_TAG_EDIT || self->tag_candidates == nullptr)
+        return 0;
+    size_t kept = tag_candidates_pinned(self->tag_candidates);
+    return kept < tag_matches_count(self) ? kept : 0;
+}
+
+/* 付ける面（#1469）: 打った字がタグの名前になり、同じ候補が無ければ、「新しいタグとして
+ * 付ける」の行に出す名前を覚える。描く側と読み上げは、ここで覚えた名前だけを見る。 */
+static void refresh_attach_offer(struct folio_window *_Nonnull self)
+{
+    self->attach_new[0] = '\0';
+    self->attach_exact = false;
+    if (self->command_surface != COMMAND_SURFACE_TAG_EDIT ||
+        folio_state_tag_catalog_status(self->state) == TAG_CATALOG_PREPARING)
+        return;
+    struct utf8_text *_Nullable query = nullptr;
+    struct note_tag *_Nullable tag = nullptr;
+    if (command_query(self, &query) == UTF8_TEXT_CONVERTED && query != nullptr &&
+        note_tag_create(utf8_text_bytes(query), utf8_text_length(query), &tag) == NOTE_TAG_READY &&
+        tag != nullptr)
+    {
+        self->attach_exact = attach_listed(self, tag);
+        if (!self->attach_exact)
+            (void)bounded_text_copy(self->attach_new, sizeof self->attach_new, note_tag_bytes(tag));
+    }
+    note_tag_destroy(tag);
+    utf8_text_destroy(query);
+}
+
 static void tag_query_changed(struct folio_window *_Nonnull self)
 {
     if (self->command_composing)
@@ -13537,6 +13675,10 @@ static void tag_query_changed(struct folio_window *_Nonnull self)
     clear_command_status(self);
     if (prepare_tag_candidates(self) != S_OK)
         self->command_failure = FOLIO_STATE_OUT_OF_MEMORY;
+    refresh_attach_offer(self);
+    if (self->attach_new[0] == '\0' && self->tag_focus == TAG_SURFACE_ADD)
+        self->tag_focus = TAG_SURFACE_ROWS; /* 消えた行に焦点を残さない */
+    self->command_selection = attach_first_match(self);
     arrange_command_input(self);
     redraw_command_layer(self);
 }
@@ -13583,7 +13725,10 @@ static void open_tag_surface(struct folio_window *_Nonnull self, enum command_su
             report_outcome(self, outcome);
         return;
     }
-    folio_state_request_tag_catalog(self->state);
+    /* 開き直し（#1469）で保った目録は、そのまま使う。保存で application が捨てていれば、取り直す。
+     */
+    if (folio_state_tag_catalog_status(self->state) != TAG_CATALOG_AVAILABLE)
+        folio_state_request_tag_catalog(self->state);
     self->tag_origin_mode = folio_state_pane_mode(self->state);
     self->tag_focus = TAG_SURFACE_ROWS;
     open_command_surface(self, mode);
@@ -13776,10 +13921,12 @@ static void tag_toggle_row(struct folio_window *_Nonnull self)
         return;
     const struct note_tag *_Nonnull tag =
         tag_candidates_tag(self->tag_candidates, self->command_selection);
-    enum folio_state_outcome outcome = self->command_surface == COMMAND_SURFACE_TAG_EDIT
-                                           ? folio_state_toggle_edit_tag(self->state, tag)
-                                           : toggle_filter_tag(self, tag);
-    tag_action_finished(self, outcome);
+    if (self->command_surface == COMMAND_SURFACE_TAG_EDIT)
+    {
+        attach_commit(self, folio_state_toggle_edit_tag(self->state, tag));
+        return;
+    }
+    tag_action_finished(self, toggle_filter_tag(self, tag));
 }
 
 static void tag_add_input(struct folio_window *_Nonnull self)
@@ -13790,9 +13937,33 @@ static void tag_add_input(struct folio_window *_Nonnull self)
     int count = GetWindowTextW(self->command_input, units, (int)command_input_capacity);
     enum folio_state_outcome outcome = folio_state_enter_edit_tag(
         self->state, (const char16_t *)units, count > 0 ? (size_t)count : 0);
-    if (outcome == FOLIO_STATE_READY)
-        initialize_command_input(self, L"");
-    tag_action_finished(self, outcome);
+    attach_commit(self, outcome);
+}
+
+/* 入力で Enter（#1469）。打った名前と同じ候補があるか、候補が 1 つも無ければ、打った名前を
+ * 付ける。そうでなければ、いま選んでいる候補（初めは先頭）を付ける。もう付いている候補は、
+ * 外さない（外すのは、行を選んでから）。空の入力では何もしない。 */
+static void attach_enter(struct folio_window *_Nonnull self)
+{
+    if (self->command_composing || GetWindowTextLengthW(self->command_input) == 0)
+        return;
+    /* 目録を作っているあいだは、あるタグかどうかが分からない。付けない。 */
+    if (folio_state_tag_catalog_status(self->state) == TAG_CATALOG_PREPARING)
+        return;
+    size_t count = tag_matches_count(self);
+    size_t kept = count == 0 ? 0 : tag_candidates_pinned(self->tag_candidates);
+    /* 先頭に残した「もう付いているタグ」は、打った字の候補ではない。選ぶのは、その後ろの、
+     * 一致した候補の先頭（行の選択は見ない。入力へ戻った後に、見えていない行を付けない）。 */
+    if (self->attach_exact || kept >= count)
+    {
+        tag_add_input(self);
+        return;
+    }
+    const struct note_tag *_Nonnull tag = tag_candidates_tag(self->tag_candidates, kept);
+    const struct note_tags *_Nullable chosen = surface_tags(self);
+    bool attached = chosen != nullptr && note_tags_contains(chosen, tag);
+    attach_commit(self,
+                  attached ? FOLIO_STATE_READY : folio_state_toggle_edit_tag(self->state, tag));
 }
 
 static enum folio_state_outcome prepare_tag_apply(struct folio_window *_Nonnull self,
@@ -13812,7 +13983,8 @@ static enum folio_state_outcome prepare_tag_apply(struct folio_window *_Nonnull 
     return outcome;
 }
 
-static void tag_apply(struct folio_window *_Nonnull self)
+/* 付け外しを本文へ入れる。入ったら真（面は閉じている）。 */
+static bool tag_apply(struct folio_window *_Nonnull self)
 {
     struct replace_edit *_Nullable edit = nullptr;
     enum folio_state_outcome outcome = prepare_tag_apply(self, &edit);
@@ -13821,8 +13993,12 @@ static void tag_apply(struct folio_window *_Nonnull self)
     if (outcome != FOLIO_STATE_READY)
     {
         replace_edit_destroy(edit);
+        /* 入らなかった付け外しを、面の選択に残さない（行の印が本文と食い違う）。本文から
+         * 取り直す。取り直せなければ、選択を閉じる（次の操作は「古い」と断られる）。 */
+        if (prepare_tag_surface(self, COMMAND_SURFACE_TAG_EDIT) != FOLIO_STATE_READY)
+            folio_state_close_tag_edit(self->state);
         tag_action_finished(self, outcome);
-        return;
+        return false;
     }
     bool viewing = self->tag_origin_mode == PANE_MODE_VIEW;
     if (hide_command_surface(self) && edit != nullptr)
@@ -13835,6 +14011,27 @@ static void tag_apply(struct folio_window *_Nonnull self)
     if (outcome != FOLIO_STATE_READY)
         report_outcome(self, outcome);
     InvalidateRect(self->handle, nullptr, FALSE);
+    return outcome == FOLIO_STATE_READY;
+}
+
+/* 1 回の付け外し（#1469・ADR 0135 の決定 3）。面の選択へ入れた 1 件を、すぐ本文へ入れる
+ * （前書きの範囲だけの 1 つの置き換え。閲覧からは、保存して閲覧へ戻る）。入ったら、次の
+ * 合流点（保存の状態と、ノートの頭の札を確定した後）で面を開き直す。ここで開き直すと、
+ * 「＋ タグ」の場所が 1 件分古い。 */
+static void attach_commit(struct folio_window *_Nonnull self, enum folio_state_outcome staged)
+{
+    if (staged != FOLIO_STATE_READY)
+    {
+        tag_action_finished(self, staged);
+        return;
+    }
+    /* 印は、面を隠す前に立てる（隠すときに、目録を保つかを見る）。 */
+    self->tag_attach_reopen = true;
+    if (tag_apply(self))
+        return;
+    self->tag_attach_reopen = false;
+    if (!tag_surface(self))
+        folio_state_close_tag_catalog(self->state);
 }
 
 static void tag_filter_mode(struct folio_window *_Nonnull self, enum tag_match_mode mode)
@@ -14642,11 +14839,54 @@ static size_t tag_next_row(const struct folio_window *_Nonnull self, WPARAM key,
     return at;
 }
 
+/* 付ける面（#1469）の「新しいタグとして付ける」の行は、候補の下にある。いちばん下の候補から
+ * （候補が無ければ入力から）↓ で入り、↑ で戻る。 */
+static void attach_focus(struct folio_window *_Nonnull self, enum tag_surface_focus focus,
+                         HWND _Nullable target)
+{
+    self->tag_focus = focus;
+    SetFocus(target);
+    redraw_command_layer(self);
+    accessibility_host_schedule(self->accessibility);
+}
+
+/* いちばん下の候補にいるか（候補が無ければ、入力にいても真）。 */
+static bool attach_last_row(const struct folio_window *_Nonnull self, size_t count)
+{
+    return count == 0 ||
+           (GetFocus() == self->command_layer && self->command_selection + 1 >= count);
+}
+
+static bool attach_new_focused(const struct folio_window *_Nonnull self)
+{
+    return self->command_surface == COMMAND_SURFACE_TAG_EDIT && self->attach_new[0] != 0 &&
+           GetFocus() == self->command_layer && self->tag_focus == TAG_SURFACE_ADD;
+}
+
+static bool attach_navigate(struct folio_window *_Nonnull self, WPARAM key, size_t count)
+{
+    if (attach_new_focused(self))
+    {
+        if (key == VK_UP)
+            attach_focus(self, TAG_SURFACE_ROWS,
+                         count != 0 ? self->command_layer : self->command_input);
+        return true;
+    }
+    if (self->command_surface != COMMAND_SURFACE_TAG_EDIT || self->attach_new[0] == '\0')
+        return false;
+    if (key != VK_DOWN || !attach_last_row(self, count))
+        return false;
+    attach_focus(self, TAG_SURFACE_ADD, self->command_layer);
+    return true;
+}
+
 static bool tag_navigate(struct folio_window *_Nonnull self, WPARAM key)
 {
     if (key != VK_UP && key != VK_DOWN && key != VK_PRIOR && key != VK_NEXT)
         return false;
     size_t count = tag_matches_count(self);
+    if (attach_navigate(self, key, count))
+        return true;
     if (count == 0)
         return true;
     size_t at = tag_next_row(self, key, count);
@@ -14745,10 +14985,31 @@ static bool management_tab(struct folio_window *_Nonnull self)
     return true;
 }
 
+/* 付ける面（#1469）の巡回: 入力 → 候補 → 新しいタグとして付ける行。無いものは飛ばす。 */
+static bool attach_tab(struct folio_window *_Nonnull self)
+{
+    const bool present[] = {true, tag_matches_count(self) != 0, self->attach_new[0] != '\0'};
+    size_t current = 0;
+    if (GetFocus() == self->command_layer)
+        current = self->tag_focus == TAG_SURFACE_ADD ? 2 : 1;
+    size_t step = (pressed_shortcut_modifiers() & FSHIFT) != 0 ? 2 : 1;
+    do
+        current = (current + step) % 3;
+    while (!present[current]);
+    if (current != 0)
+        self->tag_focus = current == 1 ? TAG_SURFACE_ROWS : TAG_SURFACE_ADD;
+    SetFocus(current == 0 ? self->command_input : self->command_layer);
+    redraw_command_layer(self);
+    accessibility_host_schedule(self->accessibility);
+    return true;
+}
+
 static bool tag_tab(struct folio_window *_Nonnull self)
 {
     if (management_surface(self))
         return management_tab(self);
+    if (self->command_surface == COMMAND_SURFACE_TAG_EDIT)
+        return attach_tab(self);
     const enum tag_surface_focus edit[] = {TAG_SURFACE_ROWS, TAG_SURFACE_ADD, TAG_SURFACE_APPLY,
                                            TAG_SURFACE_CANCEL, TAG_SURFACE_CLOSE};
     /* 絞り込みの面の巡回の最後は、右下の「閉じる」（#1283）。題の右の × は、押せるが巡回に
@@ -14795,6 +15056,18 @@ static bool management_return(struct folio_window *_Nonnull self)
     return true;
 }
 
+/* 付ける面（#1469）の Esc: 字が入っていれば、まず字を消す（面は閉じない）。 */
+static bool attach_escape(struct folio_window *_Nonnull self)
+{
+    if (self->command_surface != COMMAND_SURFACE_TAG_EDIT ||
+        GetWindowTextLengthW(self->command_input) == 0)
+        return false;
+    initialize_command_input(self, L"");
+    tag_query_changed(self);
+    focus_command_input(self);
+    return true;
+}
+
 static bool tag_return(struct folio_window *_Nonnull self)
 {
     if (management_surface(self))
@@ -14802,7 +15075,7 @@ static bool tag_return(struct folio_window *_Nonnull self)
     if (GetFocus() == self->command_input)
     {
         if (self->command_surface == COMMAND_SURFACE_TAG_EDIT)
-            tag_add_input(self);
+            attach_enter(self);
         else
             (void)tag_navigate(self, VK_DOWN);
         return true;
@@ -16822,7 +17095,8 @@ static bool command_key_down(struct folio_window *_Nonnull self, WPARAM key)
             return_to_settings(self);
             return true;
         }
-        close_command_surface(self);
+        if (!attach_escape(self))
+            close_command_surface(self);
         return true;
     }
     if (command_activation_key(self, key))
@@ -18558,9 +18832,9 @@ static void paint_settings_backdrop(const struct folio_window *_Nonnull self, HW
 }
 
 /* 面の外（暗幕）を押して閉じてよい面: 閉じても何も失わない、すぐ効く面だけ（タグで絞り込み・
- * 設定・このアプリについて）。適用／取消のある面（このノートのタグ）、進行のある面（タグの全体
- * 管理）、選ぶと確定する面（テーマ・移動先）、探す面は、閉じない。OS の対話（DialogBox）の暗幕と、
- * 変換中も、閉じない。 */
+ * 設定・このアプリについて。#1469 から、このノートのタグも: 付け外しは、もう本文に入っている）。
+ * 進行のある面（タグの全体管理）、選ぶと確定する面（テーマ・移動先）、探す面は、閉じない。OS
+ * の対話（DialogBox）の暗幕と、 変換中も、閉じない。 */
 static bool backdrop_dismisses(const struct folio_window *_Nonnull self)
 {
     /* 面の「閉じる」の釦と同じ守り（主窓が有効・読み込みや配置の途中でない・変換中でない…）。 */
@@ -18568,6 +18842,7 @@ static bool backdrop_dismisses(const struct folio_window *_Nonnull self)
         self->command_composing)
         return false;
     return self->command_surface == COMMAND_SURFACE_TAG_FILTER ||
+           self->command_surface == COMMAND_SURFACE_TAG_EDIT ||
            self->command_surface == COMMAND_SURFACE_SETTINGS || about_surface(self);
 }
 
@@ -20812,6 +21087,9 @@ static bool surface_button_visible(const struct folio_window *_Nonnull self, siz
         return discovery_button_visible(self, slot);
 
     case ACCESSIBLE_SURFACE_CLOSE:
+        /* 付ける面（#1469）は × を持たない（Esc と、外の押下で閉じる）。 */
+        if (self->command_surface == COMMAND_SURFACE_TAG_EDIT)
+            return false;
         return framed_surface(self) || command_band(self) || preview_surface(self) ||
                self->command_surface == COMMAND_SURFACE_PALETTE;
     case ACCESSIBLE_SURFACE_BACK:
@@ -20835,9 +21113,12 @@ static bool surface_button_visible(const struct folio_window *_Nonnull self, siz
     case ACCESSIBLE_SURFACE_REPLACE_ALL:
         return self->command_surface == COMMAND_SURFACE_REPLACE;
     case ACCESSIBLE_SURFACE_TAG_ADD:
+        /* 打った名前が候補に無いときだけ出る行（#1469）。 */
+        return self->command_surface == COMMAND_SURFACE_TAG_EDIT && self->attach_new[0] != '\0';
     case ACCESSIBLE_SURFACE_TAG_APPLY:
     case ACCESSIBLE_SURFACE_TAG_CANCEL:
-        return self->command_surface == COMMAND_SURFACE_TAG_EDIT;
+        /* 付け外しはすぐ本文へ入る。適用・取消は無い（ADR 0135 の決定 3）。 */
+        return false;
     case ACCESSIBLE_SURFACE_TAG_ALL:
     case ACCESSIBLE_SURFACE_TAG_ANY:
     case ACCESSIBLE_SURFACE_TAG_CLEAR:
@@ -21234,8 +21515,8 @@ static enum ui_text surface_button_label(const struct folio_window *_Nonnull sel
         return management_button_label(self, slot);
     if (slot >= ACCESSIBLE_SURFACE_TAG_ADD)
     {
-        const enum ui_text tags[] = {UI_TEXT_TAG_ADD, UI_TEXT_TAG_APPLY, UI_TEXT_TAG_CANCEL,
-                                     UI_TEXT_TAG_ALL, UI_TEXT_TAG_ANY,   UI_TEXT_TAG_CLEAR};
+        const enum ui_text tags[] = {UI_TEXT_TAG_ATTACH_NEW, UI_TEXT_TAG_APPLY, UI_TEXT_TAG_CANCEL,
+                                     UI_TEXT_TAG_ALL,        UI_TEXT_TAG_ANY,   UI_TEXT_TAG_CLEAR};
         return tags[slot - ACCESSIBLE_SURFACE_TAG_ADD];
     }
     if (about_link_index(slot) < about_link_count)
@@ -21415,6 +21696,13 @@ static bool surface_tag_name(const struct folio_window *_Nonnull self, struct ac
         char text[draw_unit_limit];
         discovery_text_tag(self->state, self->discovery_tag, text, sizeof text);
         (void)wide_units(text, out->name);
+        return true;
+    }
+    char created[draw_unit_limit];
+    if (item.kind == ACCESSIBLE_SURFACE_BUTTON &&
+        attach_new_text(self, item.slot, created, sizeof created))
+    {
+        (void)wide_units(created, out->name);
         return true;
     }
     if (tag_surface(self) &&
@@ -22150,8 +22438,6 @@ static void surface_tag_button_action(struct folio_window *_Nonnull self, size_t
         management_primary(self);
     if (slot == ACCESSIBLE_SURFACE_TAG_SECONDARY)
         management_secondary(self);
-    if (slot == ACCESSIBLE_SURFACE_TAG_APPLY)
-        tag_apply(self);
     if (slot == ACCESSIBLE_SURFACE_TAG_ALL)
         tag_filter_mode(self, TAG_MATCH_ALL);
     if (slot == ACCESSIBLE_SURFACE_TAG_ANY)
@@ -24648,9 +24934,28 @@ static void present_pending_surface(HWND window)
 }
 
 /* 保存状態を確定し、描画してからUIA差分と保存の知らせを出す。 */
+/* 付け外しを本文へ入れた後の、付ける面の開き直し（#1469）。保存の状態とノートの頭の札を
+ * 確定した後に 1 回だけ。別の面や OS の対話が出ている・本文を流し込んでいる回は、開き直さず
+ * に印を下ろす（後から急に面が出ない）。 */
+static void resume_tag_attach(struct folio_window *_Nonnull self)
+{
+    if (!self->tag_attach_reopen)
+        return;
+    self->tag_attach_reopen = false;
+    if (self->command_surface != COMMAND_SURFACE_CLOSED || self->native_modal_depth > 0 ||
+        pane_streaming(self) || !folio_window_accessible_ready(self))
+    {
+        if (!tag_surface(self))
+            folio_state_close_tag_catalog(self->state);
+        return;
+    }
+    open_tag_surface(self, COMMAND_SURFACE_TAG_EDIT);
+}
+
 static void refresh_after_input(struct folio_window *_Nonnull self)
 {
     bool saved = settle_save_state(self);
+    resume_tag_attach(self);
     present_pending_surface(self->handle);
     present_pending_surface(self->drawer == nullptr ? nullptr : drawer_window_handle(self->drawer));
     present_pending_surface(self->settings_backdrop);

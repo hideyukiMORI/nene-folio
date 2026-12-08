@@ -927,7 +927,8 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
     [UI_TEXT_TAG_EDIT_INPUT] = {"タグを探す・新しい名前を入力", "Find a tag or enter a new name",
                                 "查找标签或输入新名称"},
     [UI_TEXT_TAG_FILTER_INPUT] = {"タグを探す", "Find a tag", "查找标签"},
-    [UI_TEXT_TAG_ADD] = {"追加", "Add", "添加"},
+    [UI_TEXT_TAG_ATTACH_NEW] = {"＋「{name}」を新しいタグとして付ける",
+                                "+ Attach \"{name}\" as a new tag", "＋ 将“{name}”作为新标签添加"},
     [UI_TEXT_TAG_APPLY] = {"適用", "Apply", "应用"},
     [UI_TEXT_TAG_CANCEL] = {"取消", "Cancel", "取消"},
     /* 狭い面でも1行に収める（#1341）。英語は最小の窓でも折れない Reset（#1348）。 */
@@ -962,9 +963,9 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
                            "尚无已保存的标签。"},
     [UI_TEXT_TAG_NO_MATCH] = {"一致するタグがありません。", "No matching tags.",
                               "没有匹配的标签。"},
-    [UI_TEXT_TAG_EDIT_HINT] = {"チェックで付け外し。適用すると本文へ反映します。",
-                               "Toggle tags, then Apply to update the note.",
-                               "勾选或取消标签，然后应用到笔记。"},
+    [UI_TEXT_TAG_EDIT_HINT] = {"名前を打って Enter で付ける。行を選ぶと付け外し。",
+                               "Type a name and press Enter to attach. Choose a row to toggle.",
+                               "输入名称后按 Enter 添加。选择一行可添加或移除。"},
     [UI_TEXT_TAG_FILTER_HINT] =
         {"選択するとすぐ絞り込みます。検索・お気に入りも使えます。",
          "Selections filter immediately, together with search and favorites.",

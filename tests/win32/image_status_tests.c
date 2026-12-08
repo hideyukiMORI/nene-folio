@@ -12482,13 +12482,76 @@ static void tags_toggle(struct folio_window *_Nonnull window, const wchar_t *_No
     pump(window);
 }
 
-static void tags_add(struct folio_window *_Nonnull window)
+static void tags_type(struct folio_window *_Nonnull window, const wchar_t *_Nonnull name)
 {
     HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
-    require(input != nullptr && SetWindowTextW(input, L"新規 😀"),
-            "enter an exact Unicode tag name");
+    require(input != nullptr && SetWindowTextW(input, name), "enter an exact Unicode tag name");
+    SetFocus(input);
     pump(window);
-    surface_button(window, ACCESSIBLE_SURFACE_TAG_ADD);
+}
+
+/* #1469: Enter in the field attaches at once, and the surface comes back empty for the next. */
+static void tags_attach(struct folio_window *_Nonnull window,
+                        struct native_fixture *_Nonnull fixture)
+{
+    tags_settle(window, fixture->state); /* Enter waits for the catalog */
+    tags_type(window, L"新規 😀");
+    favorite_key(window, VK_RETURN);
+    pump(window);
+}
+
+/* #1469: the attach surface has no Cancel. Escape clears a typed name first, then closes. */
+static void tags_close(struct folio_window *_Nonnull window)
+{
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    for (size_t press = 0; press < 2 && IsWindowVisible(input); ++press)
+    {
+        SetFocus(input);
+        favorite_key(window, VK_ESCAPE);
+    }
+    require(!IsWindowVisible(input), "Escape closes the attach surface");
+}
+
+static bool tags_saved_is(struct native_fixture *_Nonnull fixture, const char *_Nonnull expected)
+{
+    struct persistence_port disk = persistence_adapter_port(fixture->files);
+    struct note_text *body = nullptr;
+    bool same = disk.read_note(disk.adapter, "schedule", "one", &body) == PERSISTENCE_LOADED &&
+                note_text_length(body) == strlen(expected) &&
+                memcmp(note_text_bytes(body), expected, strlen(expected)) == 0;
+    note_text_destroy(body);
+    return same;
+}
+
+/* #1469: while the catalog is still being built, the surface cannot tell an existing tag from a
+ * new name, so Enter attaches nothing and no new-tag row is offered. */
+static void tags_attach_waits(struct folio_window *_Nonnull window,
+                              struct native_fixture *_Nonnull fixture)
+{
+    tags_open(window, ACCESSIBLE_TAG_EDIT);
+    require(folio_state_tag_catalog_status(fixture->state) == TAG_CATALOG_PREPARING,
+            "a freshly opened attach surface is still building its catalog");
+    tags_type(window, L"新規 😀");
+    struct accessible_item offer = {.kind = ACCESSIBLE_SURFACE_BUTTON,
+                                    .slot = ACCESSIBLE_SURFACE_TAG_ADD,
+                                    .revision = folio_window_accessible_surface_revision(window)};
+    struct accessible_view view = {0};
+    require(FAILED(folio_window_accessible_read(window, &offer, &view)) || view.offscreen,
+            "no new-tag row is offered before the catalog is ready");
+    favorite_key(window, VK_RETURN);
+    pump(window);
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    require(IsWindowVisible(input) && GetWindowTextLengthW(input) != 0 &&
+                note_tags_count(folio_state_edit_tags(fixture->state)) == 2 &&
+                tags_saved_is(fixture, tags_current),
+            "Enter before the catalog is ready attaches nothing and keeps the typed name");
+    tags_close(window);
+}
+
+static bool tags_attach_ready(struct folio_window *_Nonnull window)
+{
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    return IsWindowVisible(input) && GetFocus() == input && GetWindowTextLengthW(input) == 0;
 }
 
 static void tags_expect_text(struct folio_window *_Nonnull window, const wchar_t *_Nonnull expected)
@@ -12513,6 +12576,27 @@ static void tags_expect_saved(struct native_fixture *_Nonnull fixture,
     note_text_destroy(body);
 }
 
+/* An attached name typed again changes nothing: the body, and native Redo, stay as they were. */
+static void tags_edit_unchanged(struct folio_window *_Nonnull window,
+                                struct native_fixture *_Nonnull fixture, HWND body)
+{
+    struct native_body_snapshot before = {0};
+    capture_native_body(window, &before);
+    tags_open(window, ACCESSIBLE_TAG_EDIT);
+    tags_settle(window, fixture->state);
+    tags_type(window, L"red");
+    favorite_key(window, VK_RETURN);
+    pump(window);
+    require(tags_attach_ready(window), "an attached name typed again changes nothing and clears");
+    tags_close(window);
+    expect_native_body(window, &before);
+    require(SendMessageW(body, EM_REDO, 0, 0), "an unchanged attach preserves native Redo");
+    pump(window);
+    tags_expect_text(window, tags_added);
+    require(SendMessageW(body, EM_UNDO, 0, 0), "restore original source before VIEW save");
+    pump(window);
+}
+
 static void tags_edit_roundtrip(struct folio_window *_Nonnull window,
                                 struct native_fixture *_Nonnull fixture)
 {
@@ -12528,48 +12612,49 @@ static void tags_edit_roundtrip(struct folio_window *_Nonnull window,
     require(tag_catalog_count(catalog) == 3 && tag_catalog_unavailable(catalog) == 1,
             "catalog distinguishes unsupported metadata from known empty tags");
     struct accessible_item stale = tags_row(window, L"red");
-    tags_add(window);
-    tags_add(window);
-    require(note_tags_count(folio_state_edit_tags(fixture->state)) == 3,
-            "adding an existing name is idempotent");
+    tags_attach(window, fixture);
+    require(tags_attach_ready(window) && folio_state_edit_tags(fixture->state) != nullptr &&
+                note_tags_count(folio_state_edit_tags(fixture->state)) == 3,
+            "after one attach the surface is open again, empty, focused, with the new set");
     struct accessible_view view = {0};
     require(FAILED(folio_window_accessible_read(window, &stale, &view)),
             "changed candidates invalidate old UIA row generations");
-    surface_button(window, ACCESSIBLE_SURFACE_TAG_CANCEL);
-    expect_native_body(window, &before);
-    tags_expect_saved(fixture, tags_current);
-    tags_open(window, ACCESSIBLE_TAG_EDIT);
-    tags_add(window);
-    surface_button(window, ACCESSIBLE_SURFACE_TAG_APPLY);
     tags_expect_text(window, tags_added);
     require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT &&
                 SendMessageW(body, EM_GETMODIFY, 0, 0),
-            "EDIT tag application stays unsaved");
+            "EDIT tag attach goes into the unsaved body at once");
     tags_expect_saved(fixture, tags_current);
-    require(SendMessageW(body, EM_UNDO, 0, 0), "one native Undo removes the entire tag change");
+    pump(window);
+    require((HIWORD(GetQueueStatus(QS_PAINT | QS_POSTMESSAGE)) & (QS_PAINT | QS_POSTMESSAGE)) == 0,
+            "the reopened attach surface leaves nothing repainting or posting to itself");
+    tags_attach(window, fixture);
+    require(tags_attach_ready(window) &&
+                note_tags_count(folio_state_edit_tags(fixture->state)) == 3,
+            "attaching an attached name is idempotent");
+    tags_expect_text(window, tags_added);
+    tags_close(window);
+    require(folio_state_edit_tags(fixture->state) == nullptr, "closing ends the tag session");
+    tags_expect_text(window, tags_added);
+    require(SendMessageW(body, EM_UNDO, 0, 0), "one native Undo removes the one attached tag");
     pump(window);
     tags_expect_text(window, tags_original);
-    capture_native_body(window, &before);
-    tags_open(window, ACCESSIBLE_TAG_EDIT);
-    surface_button(window, ACCESSIBLE_SURFACE_TAG_APPLY);
-    expect_native_body(window, &before);
-    require(SendMessageW(body, EM_REDO, 0, 0), "unchanged tag apply preserves native Redo");
-    pump(window);
-    tags_expect_text(window, tags_added);
-    require(SendMessageW(body, EM_UNDO, 0, 0), "restore original source before VIEW save");
-    pump(window);
+    tags_edit_unchanged(window, fixture, body);
 }
 
 static void tags_view_refusal(struct folio_window *_Nonnull window,
                               struct native_fixture *_Nonnull fixture)
 {
     tags_open(window, ACCESSIBLE_TAG_EDIT);
-    tags_add(window);
+    tags_settle(window, fixture->state);
+    tags_type(window, L"新規 😀");
     HANDLE locked = lock_native_note(fixture);
     begin_history_failure(window);
-    surface_button(window, ACCESSIBLE_SURFACE_TAG_APPLY);
+    favorite_key(window, VK_RETURN);
+    pump(window);
     end_history_failure();
     require(CloseHandle(locked), "release dedicated tag save lock");
+    require(!IsWindowVisible(folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT)),
+            "a refused save does not bring the attach surface back");
     require(failure.closed == 1 && folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT,
             "VIEW tag save refusal reports once and retains the changed editor");
     tags_expect_text(window, tags_added);
@@ -12592,11 +12677,15 @@ static void tags_view_save(struct folio_window *_Nonnull window,
             "VIEW hides supported front matter while showing the body");
     tags_view_refusal(window, fixture);
     tags_open(window, ACCESSIBLE_TAG_EDIT);
-    tags_add(window);
-    surface_button(window, ACCESSIBLE_SURFACE_TAG_APPLY);
+    tags_attach(window, fixture);
     require(folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW,
-            "VIEW tag application returns after common save");
+            "VIEW tag attach returns after common save");
     tags_expect_saved(fixture, tags_saved);
+    struct accessible_view entry = header_part(window, ACCESSIBLE_TAG_EDIT);
+    require(tags_attach_ready(window) &&
+                wcscmp((const wchar_t *)entry.name, L"タグ 3 個を編集…") == 0,
+            "after a VIEW attach the surface is open again and the header carries three tags");
+    tags_close(window);
 }
 
 /* #1333: a control without visible bounds failed once and never again (body_discovery_96,
@@ -12679,30 +12768,106 @@ static void tags_surfaces_told_apart(struct folio_window *_Nonnull window,
                                                   L"絞り込んでいない"});
 }
 
+/* #1469: the row "attach as a new tag" appears for a typed name no tag has. Down past the last
+ * row reaches it, Up returns, and the first Escape clears the name and returns to the field. */
+static void tags_new_row(struct folio_window *_Nonnull window, HWND input)
+{
+    struct accessible_view offer =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_TAG_ADD);
+    require(wcsstr((const wchar_t *)offer.name, L"未確定") != nullptr,
+            "the row that attaches a new tag carries the typed name");
+    require(offer.bounds.top >= tags_view(window, ACCESSIBLE_SURFACE_LIST, 0).bounds.bottom &&
+                offer.bounds.bottom <= tags_view(window, ACCESSIBLE_SURFACE, 0).bounds.bottom,
+            "the new-tag row sits under the tag rows, inside the surface");
+    /* The note's own tags stay listed above (#1352), so Down passes them first. */
+    struct accessible_item focus = {0};
+    for (size_t press = 0; press < 8 && focus.kind != ACCESSIBLE_SURFACE_BUTTON; ++press)
+    {
+        favorite_key(window, VK_DOWN);
+        (void)folio_window_accessible_focus(window, ACCESSIBLE_WINDOW, &focus);
+    }
+    require(focus.kind == ACCESSIBLE_SURFACE_BUTTON && focus.slot == ACCESSIBLE_SURFACE_TAG_ADD,
+            "Down past the last row reaches the new-tag row");
+    favorite_key(window, VK_UP);
+    require(folio_window_accessible_focus(window, ACCESSIBLE_WINDOW, &focus) == S_OK &&
+                focus.kind == ACCESSIBLE_SURFACE_TOGGLE,
+            "Up from the new-tag row returns to the rows");
+    favorite_key(window, VK_ESCAPE);
+    require(IsWindowVisible(input) && GetWindowTextLengthW(input) == 0,
+            "the first Escape clears the typed name and keeps the surface");
+    require(GetFocus() == input, "clearing the name returns to the field");
+    struct accessible_item gone = {.kind = ACCESSIBLE_SURFACE_BUTTON,
+                                   .slot = ACCESSIBLE_SURFACE_TAG_ADD,
+                                   .revision = folio_window_accessible_surface_revision(window)};
+    struct accessible_view view = {0};
+    require(FAILED(folio_window_accessible_read(window, &gone, &view)) || view.offscreen,
+            "an empty field offers no new-tag row");
+}
+
+/* The first row whose tag the note does not carry (the fixture's other notes carry one). */
+static size_t tags_free_row(struct folio_window *_Nonnull window, wchar_t *_Nonnull name)
+{
+    for (size_t slot = 0; slot < 8; ++slot)
+    {
+        struct accessible_view row = tags_view(window, ACCESSIBLE_SURFACE_TOGGLE, slot);
+        if (!row.selected)
+        {
+            wcscpy_s(name, 64, (const wchar_t *)row.name);
+            return slot;
+        }
+    }
+    require(false, "the catalog has a tag this note does not carry");
+    return 0;
+}
+
+/* Space on a focused row attaches or detaches at once. slot is the row's place in the list. */
+static void tags_space_row(struct folio_window *_Nonnull window,
+                           struct native_fixture *_Nonnull fixture, size_t slot)
+{
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT));
+    favorite_key(window, VK_TAB);
+    for (size_t step = 0; step < slot; ++step)
+        favorite_key(window, VK_DOWN);
+    struct accessible_item focus = {0};
+    require(folio_window_accessible_focus(window, ACCESSIBLE_WINDOW, &focus) == S_OK &&
+                focus.kind == ACCESSIBLE_SURFACE_TOGGLE && focus.slot == slot,
+            "Tab and Down reach the tag row");
+    favorite_key(window, VK_SPACE);
+    pump(window);
+    tags_settle(window, fixture->state);
+    require(tags_attach_ready(window), "Space on a row applies at once and reopens the surface");
+}
+
 static void tags_keyboard(struct folio_window *_Nonnull window,
                           struct native_fixture *_Nonnull fixture)
 {
     tags_open(window, ACCESSIBLE_TAG_EDIT);
     tags_settle(window, fixture->state);
     HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
-    SetFocus(input);
+    tags_type(window, L"未確定");
     SendMessageW(input, WM_IME_STARTCOMPOSITION, 0, 0);
     favorite_key(window, VK_RETURN);
     favorite_key(window, VK_ESCAPE);
-    require(IsWindowVisible(input) && GetFocus() == input, "synthetic IME owns Enter and Escape");
+    require(IsWindowVisible(input) && GetFocus() == input && GetWindowTextLengthW(input) != 0,
+            "synthetic IME owns Enter and Escape");
+    tags_expect_saved(fixture, tags_saved);
     SendMessageW(input, WM_IME_ENDCOMPOSITION, 0, 0);
-    favorite_key(window, VK_TAB);
-    struct accessible_item focus = {0};
-    require(folio_window_accessible_focus(window, ACCESSIBLE_WINDOW, &focus) == S_OK &&
-                focus.kind == ACCESSIBLE_SURFACE_TOGGLE,
-            "Tab reaches a tag checkbox");
-    struct accessible_view before = tags_view(window, focus.kind, focus.slot);
-    favorite_key(window, VK_SPACE);
-    struct accessible_view after = tags_view(window, focus.kind, focus.slot);
-    require(after.selected != before.selected, "Space toggles only the focused tag checkbox");
+    tags_new_row(window, input);
+    wchar_t name[64] = {0};
+    size_t slot = tags_free_row(window, name);
+    tags_space_row(window, fixture, slot);
+    struct accessible_view attached =
+        tags_view(window, ACCESSIBLE_SURFACE_TOGGLE, tags_row(window, name).slot);
+    require(attached.selected && folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW &&
+                note_tags_count(folio_state_edit_tags(fixture->state)) == 4,
+            "Space attaches the focused tag and returns to VIEW");
+    require(!tags_saved_is(fixture, tags_saved), "the attach from VIEW is saved at once");
+    tags_space_row(window, fixture, tags_row(window, name).slot);
+    require(!tags_view(window, ACCESSIBLE_SURFACE_TOGGLE, tags_row(window, name).slot).selected,
+            "Space on the attached row detaches it");
     favorite_key(window, VK_ESCAPE);
     require(!IsWindowVisible(input) && folio_state_edit_tags(fixture->state) == nullptr,
-            "Escape outside IME cancels the staged session");
+            "Escape on an empty field closes the surface and ends the session");
     tags_expect_saved(fixture, tags_saved);
 }
 
@@ -12734,33 +12899,39 @@ static struct accessible_view tags_footer_before(struct folio_window *_Nonnull w
     return view;
 }
 
+/* #1469: the attach surface has no action buttons: the field, then the rows, then the guidance,
+ * all inside the surface. floor is the surface's bottom edge. */
 static void tags_regions(struct folio_window *_Nonnull window,
                          const struct accessible_view *_Nonnull footer)
 {
     struct accessible_view input = tags_view(window, ACCESSIBLE_COMMAND_INPUT, 0);
     struct accessible_view list = tags_view(window, ACCESSIBLE_SURFACE_LIST, 0);
-    struct accessible_view button =
-        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_TAG_APPLY);
-    require(input.bounds.bottom <= list.bounds.top && list.bounds.bottom <= button.bounds.top &&
+    LONG floor = tags_view(window, ACCESSIBLE_SURFACE, 0).bounds.bottom;
+    require(input.bounds.bottom <= list.bounds.top && list.bounds.bottom <= floor &&
                 list.bounds.bottom > list.bounds.top,
-            "input, a usable tag row and action buttons do not overlap");
+            "input and a usable tag row do not overlap and stay inside the surface");
     if (!footer->offscreen)
-        require(list.bounds.bottom <= footer->bounds.top &&
-                    footer->bounds.bottom <= button.bounds.top,
-                "a visible footer fits between tag rows and action buttons");
+        require(list.bounds.bottom <= footer->bounds.top && footer->bounds.bottom <= floor,
+                "a visible footer fits under the tag rows, inside the surface");
     require(list.checklist && !list.selection_required, "tag list exposes independent toggles");
+    struct accessible_item apply = {.kind = ACCESSIBLE_SURFACE_BUTTON,
+                                    .slot = ACCESSIBLE_SURFACE_TAG_APPLY,
+                                    .revision = folio_window_accessible_surface_revision(window)};
+    struct accessible_view view = {0};
+    require(FAILED(folio_window_accessible_read(window, &apply, &view)) || view.offscreen,
+            "the attach surface has no Apply button");
 }
 
-/* #1347: an input error is shown right under the field (a gap of 4 under the drawn box, which is\n
- * * a little outside the edit control UIA reports), above a usable tag row, not in the footer with
- * the guidance. Its status element is the band the error is drawn in. */
+/* #1347: an input error is shown right under the field (a gap of 4 under the drawn box, which
+ * is\n
+ * * a little outside the edit control UIA reports), above a usable tag row, not in the footer
+ * with the guidance. Its status element is the band the error is drawn in. */
 static void tags_field_error_placed(struct folio_window *_Nonnull window,
                                     const struct accessible_view *_Nonnull error_band)
 {
     struct accessible_view input = tags_view(window, ACCESSIBLE_COMMAND_INPUT, 0);
     struct accessible_view list = tags_view(window, ACCESSIBLE_SURFACE_LIST, 0);
-    struct accessible_view button =
-        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_TAG_APPLY);
+    LONG floor = tags_view(window, ACCESSIBLE_SURFACE, 0).bounds.bottom;
     int dpi = (int)GetDpiForWindow(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
     printf("tag-field-error input=%ld error=%ld-%ld list=%ld-%ld\n", input.bounds.bottom,
            error_band->bounds.top, error_band->bounds.bottom, list.bounds.top, list.bounds.bottom);
@@ -12769,25 +12940,25 @@ static void tags_field_error_placed(struct folio_window *_Nonnull window,
                 error_band->bounds.bottom > error_band->bounds.top &&
                 error_band->bounds.bottom <= list.bounds.top,
             "an input error sits right under the field and above the tag rows");
-    require(list.bounds.bottom > list.bounds.top && list.bounds.bottom <= button.bounds.top,
-            "a usable tag row and the action buttons remain under an input error");
+    require(list.bounds.bottom > list.bounds.top && list.bounds.bottom <= floor,
+            "a usable tag row remains under an input error, inside the surface");
 }
 
 static void tags_geometry(struct folio_window *_Nonnull window, size_t index)
 {
     struct accessible_view footer = tags_footer_before(window);
     tags_regions(window, &footer);
-    surface_button(window, ACCESSIBLE_SURFACE_TAG_ADD);
+    /* A name no tag can have (U+FEFF): Enter reports it under the field. */
+    tags_type(window, L"a\xfeff");
+    favorite_key(window, VK_RETURN);
+    pump(window);
     struct accessible_view failure_text = tags_view(window, ACCESSIBLE_SURFACE_STATUS, 0);
-    require(failure_text.name[0] != 0, "empty tag input has an accessible failure reason");
+    require(failure_text.name[0] != 0, "an invalid tag name has an accessible failure reason");
     tags_field_error_placed(window, &failure_text);
     struct accessible_view list = tags_view(window, ACCESSIBLE_SURFACE_LIST, 0);
-    struct accessible_view button =
-        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_TAG_APPLY);
-    printf("tag geometry %zu: list=%ld footer=%ld failure=%ld button=%ld\n", index,
+    printf("tag geometry %zu: list=%ld footer=%ld failure=%ld\n", index,
            list.bounds.bottom - list.bounds.top, footer.bounds.bottom - footer.bounds.top,
-           failure_text.bounds.bottom - failure_text.bounds.top,
-           button.bounds.bottom - button.bounds.top);
+           failure_text.bounds.bottom - failure_text.bounds.top);
     char path[64];
     require(snprintf(path, sizeof path, "tags-error-%zu.bmp", index) > 0, "tag screenshot name");
     tags_capture(folio_window_accessible_window(window, ACCESSIBLE_WINDOW), path);
@@ -12861,7 +13032,7 @@ static void tags_filter_footer_whole(struct folio_window *_Nonnull window)
 static void tags_filter_geometry(struct folio_window *_Nonnull window,
                                  struct native_fixture *_Nonnull fixture, size_t at)
 {
-    surface_button(window, ACCESSIBLE_SURFACE_TAG_CANCEL);
+    tags_close(window);
     action(window, ACCESSIBLE_LAYOUT_DRAWER);
     HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
     require(SetWindowPos(root, nullptr, 20, 20, 320, 360, SWP_NOZORDER | SWP_NOACTIVATE),
@@ -13049,10 +13220,59 @@ static RECT tags_surface_rect(struct folio_window *_Nonnull window)
     return layer;
 }
 
+/* #1469: this note's tags opens where the note header's "+ Tag" button is, with its field over
+ * the button, and the window behind is not dimmed. Where no tag row is shown (a collapsed header)
+ * there is no button to stand at, so the same surface opens centred over a dimmed window. */
+static void tags_attach_place(struct folio_window *_Nonnull window,
+                              struct native_fixture *_Nonnull fixture)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    RECT client;
+    GetClientRect(root, &client);
+    RECT strip = header_part(window, ACCESSIBLE_TAG_EDIT).bounds;
+    MapWindowPoints(nullptr, root, (POINT *)&strip, 2);
+    tags_open(window, ACCESSIBLE_TAG_EDIT);
+    tags_settle(window, fixture->state);
+    RECT beside = tags_surface_rect(window);
+    RECT field = tags_view(window, ACCESSIBLE_COMMAND_INPUT, 0).bounds;
+    MapWindowPoints(nullptr, root, (POINT *)&field, 2);
+    LONG middle = (strip.top + strip.bottom) / 2;
+    printf("tag-attach strip=%ld..%ld,%ld..%ld field=%ld..%ld,%ld..%ld surface=%ld..%ld\n",
+           strip.left, strip.right, strip.top, strip.bottom, field.left, field.right, field.top,
+           field.bottom, beside.left, beside.right);
+    /* The tag row's element ends at the button's right edge; the button is under 96 DIP wide. */
+    int dpi = (int)GetDpiForWindow(root);
+    require(field.left < strip.right && strip.right - field.left <= MulDiv(96, dpi, 96) &&
+                field.top <= middle && field.bottom >= middle,
+            "the attach field stands over the header's tag button");
+    require(beside.left >= 0 && beside.right <= client.right && beside.bottom <= client.bottom,
+            "the attach surface is inside the window");
+    require(backdrop_opacity(window) == 1, "the window behind the attach surface is not dimmed");
+    pump(window);
+    require((HIWORD(GetQueueStatus(QS_PAINT | QS_POSTMESSAGE)) & (QS_PAINT | QS_POSTMESSAGE)) == 0,
+            "the open attach surface leaves nothing repainting or posting to itself");
+    tags_close(window);
+    /* A collapsed note header shows neither the tag row nor the operations menu: the palette
+     * is the way in. */
+    header_toggle(window);
+    palette_query(window, L"タグを編集", S_OK);
+    favorite_key(window, VK_RETURN);
+    pump(window);
+    tags_settle(window, fixture->state);
+    require(folio_state_edit_tags(fixture->state) != nullptr,
+            "the palette opens this note's tags while the note header is collapsed");
+    RECT centred = tags_surface_rect(window);
+    require(abs(centred.left + centred.right - client.right) <= 1 && backdrop_opacity(window) > 1,
+            "with no tag row shown, the attach surface opens centred over a dimmed window");
+    require(centred.left != beside.left, "the centred surface is not where the button was");
+    tags_close(window);
+    header_toggle(window);
+}
+
 /* #1200: with the left column and the note both shown, the tag filter opens beside the column,
  * not over it, and the window behind is not dimmed: the backdrop stays only to take the press
  * that closes the surface. With the note alone there is no column to stand beside, so it opens
- * centred over a dimmed window, as before. This note's tags still dims. */
+ * centred over a dimmed window, as before. */
 static void tags_filter_place(struct folio_window *_Nonnull window,
                               struct native_fixture *_Nonnull fixture)
 {
@@ -13095,15 +13315,13 @@ static void tags_filter_place(struct folio_window *_Nonnull window,
     native_key_input(window, '2', FCONTROL | FSHIFT);
     require(!IsWindowVisible(input) && folio_state_layout_mode(fixture->state) == FOLIO_LAYOUT_BOTH,
             "the surface is closed and both parts are shown again");
-    tags_open(window, ACCESSIBLE_TAG_EDIT);
-    tags_settle(window, fixture->state);
-    require(backdrop_opacity(window) > 1, "this note's tags still dims the window behind it");
-    surface_button(window, ACCESSIBLE_SURFACE_TAG_CANCEL);
+    tags_attach_place(window, fixture);
 }
 
 /* #1285: pressing outside a surface closes it when closing loses nothing (the tag filter, the
- * settings); a surface with Apply and Cancel (this note's tags) stays. Both the press and the
- * release must be on the backdrop: a release over the surface does not close it. */
+ * settings, and since #1469 this note's tags, whose every change is already in the note). Both
+ * the press and the release must be on the backdrop: a release over the surface does not close
+ * it. */
 static void tags_outside_press(struct folio_window *_Nonnull window,
                                struct native_fixture *_Nonnull fixture)
 {
@@ -13135,9 +13353,8 @@ static void tags_outside_press(struct folio_window *_Nonnull window,
     tags_open(window, ACCESSIBLE_TAG_EDIT);
     tags_settle(window, fixture->state);
     backdrop_click(window, outside, outside);
-    require(IsWindowVisible(input) && folio_state_edit_tags(fixture->state) != nullptr,
-            "pressing outside does not close this note's tags, which has Apply and Cancel");
-    surface_button(window, ACCESSIBLE_SURFACE_TAG_CANCEL);
+    require(!IsWindowVisible(input) && folio_state_edit_tags(fixture->state) == nullptr,
+            "pressing outside closes this note's tags: every change is already in the note");
 }
 
 /* #1292: one of the two search scopes, selected through UIA. */
@@ -13857,7 +14074,7 @@ static void note_tag_opens(struct folio_window *_Nonnull window,
     tags_settle(window, fixture->state);
     require(folio_state_edit_tags(fixture->state) != nullptr,
             "invoking an element of the tag row opens the tag editor");
-    surface_button(window, ACCESSIBLE_SURFACE_TAG_CANCEL);
+    tags_close(window);
     require(folio_state_edit_tags(fixture->state) == nullptr, "the tag editor closes again");
 }
 
@@ -14139,7 +14356,7 @@ static void note_tag_elements(struct folio_window *_Nonnull window,
     tags_settle(window, fixture->state);
     require(folio_state_edit_tags(fixture->state) != nullptr,
             "a press on a label opens the tag editor");
-    surface_button(window, ACCESSIBLE_SURFACE_TAG_CANCEL);
+    tags_close(window);
     note_tag_other_note(window, fixture, items);
     note_tag_collapsed(window);
     note_tag_fold(window, fixture);
@@ -14180,6 +14397,7 @@ static void run_tags_case(struct native_fixture *_Nonnull fixture)
     pump(window);
     note_tag_labels(window);
     note_tag_elements(window, fixture);
+    tags_attach_waits(window, fixture);
     tags_edit_roundtrip(window, fixture);
     tags_view_save(window, fixture);
     tags_surfaces_told_apart(window, fixture);
