@@ -837,6 +837,10 @@ constexpr int base_history_preview_sign = 18;
 constexpr size_t history_preview_capacity = 512;
 constexpr int base_settings_height = 440;
 constexpr int base_theme_height = 560;
+/* 左の欄のそばに開く絞り込みの面（#1200）。幅は 3 つのボタンの行が収まる幅。 */
+constexpr int base_filter_popover_width = 360;
+constexpr int base_filter_popover_height = 480;
+constexpr int base_filter_popover_gap = 8;
 constexpr int base_theme_row_height = 32;
 constexpr int base_theme_choice_height = 32;
 constexpr int base_settings_padding = 16;
@@ -2233,10 +2237,40 @@ static RECT settings_close_rect(const struct folio_window *_Nonnull self)
     return surface_frame_rect(self, UI_PART_SURFACE_CLOSE);
 }
 
+/* 絞り込みの面を、左の欄のすぐ右に、暗幕を掛けずに開くか（#1200・ADR 0135 の決定 2）。左の欄と
+ * ノートの両方が出ているときだけ。片方だけの表示（ノートだけ・一覧だけ）では、そばに置く場所が
+ * 無いので、これまでどおり中央に暗幕つきで開く。 */
+static bool filter_popover(const struct folio_window *_Nonnull self)
+{
+    struct folio_regions regions = regions_for(self);
+    return self->command_surface == COMMAND_SURFACE_TAG_FILTER && !IsRectEmpty(&regions.drawer) &&
+           !IsRectEmpty(&regions.pane);
+}
+
+/* 左の欄の右の端から始め、窓に収まらなければ左へ寄せる。高さは、下の端までで足りる分だけ。 */
+static RECT filter_popover_rect(const struct folio_window *_Nonnull self)
+{
+    RECT client;
+    GetClientRect(self->handle, &client);
+    struct folio_regions regions = regions_for(self);
+    UINT dpi = GetDpiForWindow(self->handle);
+    int edge = scale(base_filter_popover_gap, dpi);
+    int width = scale(base_filter_popover_width, dpi);
+    int height = scale(base_filter_popover_height, dpi);
+    int top = regions.drawer.top + edge;
+    width = width < client.right - 2 * edge ? width : client.right - 2 * edge;
+    height = height < client.bottom - top - edge ? height : client.bottom - top - edge;
+    int left = regions.pane.left + edge;
+    left = left + width > client.right - edge ? client.right - edge - width : left;
+    return (RECT){left, top, left + width, top + (height > 0 ? height : 0)};
+}
+
 static RECT command_surface_rect(const struct folio_window *_Nonnull self)
 {
     if (self->command_surface == COMMAND_SURFACE_MENU)
         return menu_rect(self);
+    if (filter_popover(self))
+        return filter_popover_rect(self);
 
     switch (self->command_surface)
     {
@@ -2721,7 +2755,7 @@ static HRGN _Nullable settings_backdrop_region(const struct folio_window *_Nonnu
 {
     RECT client;
     GetClientRect(self->handle, &client);
-    RECT card = settings_dialog_rect(self);
+    RECT card = command_surface_rect(self);
     HRGN _Nullable region =
         CreateRectRgn(0, scale(base_common_header_height, GetDpiForWindow(self->handle)),
                       client.right, client.bottom);
@@ -2757,6 +2791,47 @@ static bool set_settings_backdrop_region(const struct folio_window *_Nonnull sel
     return true; /* 成功後のregionはOSが所有する。 */
 }
 
+/* OS の対話の幕は、面の穴を開けず、上の共通の帯より下の全部。 */
+static bool set_native_backdrop_region(const struct folio_window *_Nonnull self)
+{
+    RECT client;
+    GetClientRect(self->handle, &client);
+    HRGN region = CreateRectRgn(0, scale(base_common_header_height, GetDpiForWindow(self->handle)),
+                                client.right, client.bottom);
+    if (region == nullptr)
+        return false;
+    if (!SetWindowRgn(self->settings_backdrop, region, TRUE))
+    {
+        DeleteObject(region);
+        return false;
+    }
+    return true; /* 成功後のregionはOSが所有する。 */
+}
+
+/* 暗幕の濃さ。左の欄のそばに開く絞り込みの面は、暗くしない: 幕は外の押下を受けるためだけに
+ * 残し（押すと閉じる・下の窓へは通さない）、見えない濃さ（255 分の 1）にする。0 にすると、
+ * 押下が幕を素通りする。OS の対話の幕は、いつもの濃さ。 */
+static BYTE backdrop_alpha(const struct folio_window *_Nonnull self)
+{
+    if (self->native_modal_depth == 0 && filter_popover(self))
+        return 1;
+    return self->palette.dialog_backdrop_alpha;
+}
+
+/* 濃さは、違うときだけ付け直す。並べ直すたびに同じ値を付け直す形では、OS の対話を開く道
+ * （貼り付けの確認など）で実窓の試験が止まった（#1200 の 1 段目で実測。付け直しが幕の描き直しを
+ * 呼び、並べ直しが繰り返されたと見ている）。 */
+static bool tune_backdrop_alpha(const struct folio_window *_Nonnull self)
+{
+    BYTE wanted = backdrop_alpha(self);
+    BYTE now = 0;
+    DWORD flags = 0;
+    if (GetLayeredWindowAttributes(self->settings_backdrop, nullptr, &now, &flags) &&
+        (flags & LWA_ALPHA) != 0 && now == wanted)
+        return true;
+    return SetLayeredWindowAttributes(self->settings_backdrop, 0, wanted, LWA_ALPHA) != 0;
+}
+
 static bool arrange_settings_backdrop(const struct folio_window *_Nonnull self)
 {
     if (self->settings_backdrop == nullptr)
@@ -2765,25 +2840,14 @@ static bool arrange_settings_backdrop(const struct folio_window *_Nonnull self)
     }
     bool native = self->native_modal_depth > 0;
     bool visible = native || framed_surface(self);
-    if (native)
-    {
-        RECT client;
-        GetClientRect(self->handle, &client);
-        HRGN region =
-            CreateRectRgn(0, scale(base_common_header_height, GetDpiForWindow(self->handle)),
-                          client.right, client.bottom);
-        if (region == nullptr)
-            return false;
-        if (!SetWindowRgn(self->settings_backdrop, region, TRUE))
-        {
-            DeleteObject(region);
-            return false;
-        }
-    }
+    if (native && !set_native_backdrop_region(self))
+        return false;
     if (!native && visible && !set_settings_backdrop_region(self))
     {
         return false;
     }
+    if (visible && !tune_backdrop_alpha(self))
+        return false;
     RECT client;
     GetClientRect(self->handle, &client);
     return SetWindowPos(self->settings_backdrop, HWND_TOP, 0, 0, client.right, client.bottom,
@@ -11882,8 +11946,7 @@ static void recolor_window(struct folio_window *_Nonnull self)
     self->palette = folio_palette_from(folio_state_palette(self->state));
     if (self->settings_backdrop != nullptr)
     {
-        SetLayeredWindowAttributes(self->settings_backdrop, 0, self->palette.dialog_backdrop_alpha,
-                                   LWA_ALPHA);
+        SetLayeredWindowAttributes(self->settings_backdrop, 0, backdrop_alpha(self), LWA_ALPHA);
         InvalidateRect(self->settings_backdrop, nullptr, TRUE);
     }
     refresh_tooltip_style(self);
