@@ -13030,6 +13030,77 @@ static void backdrop_click(struct folio_window *_Nonnull window, POINT down, POI
     pump(window);
 }
 
+static BYTE backdrop_opacity(struct folio_window *_Nonnull window)
+{
+    BYTE alpha = 0;
+    DWORD flags = 0;
+    require(GetLayeredWindowAttributes(backdrop_window(window), nullptr, &alpha, &flags) &&
+                (flags & LWA_ALPHA) != 0,
+            "the backdrop has one opacity");
+    return alpha;
+}
+
+/* The open surface's rectangle in the main window's client area. */
+static RECT tags_surface_rect(struct folio_window *_Nonnull window)
+{
+    RECT layer = tags_view(window, ACCESSIBLE_SURFACE, 0).bounds;
+    MapWindowPoints(nullptr, folio_window_accessible_window(window, ACCESSIBLE_WINDOW),
+                    (POINT *)&layer, 2);
+    return layer;
+}
+
+/* #1200: with the left column and the note both shown, the tag filter opens beside the column,
+ * not over it, and the window behind is not dimmed: the backdrop stays only to take the press
+ * that closes the surface. With the note alone there is no column to stand beside, so it opens
+ * centred over a dimmed window, as before. This note's tags still dims. */
+static void tags_filter_place(struct folio_window *_Nonnull window,
+                              struct native_fixture *_Nonnull fixture)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    RECT column;
+    RECT client;
+    GetWindowRect(folio_window_accessible_window(window, ACCESSIBLE_DRAWER), &column);
+    MapWindowPoints(nullptr, root, (POINT *)&column, 2);
+    GetClientRect(root, &client);
+    POINT outside = {client.right - 6, client.bottom - 6};
+    tags_open(window, ACCESSIBLE_TAG_FILTER);
+    tags_settle(window, fixture->state);
+    RECT beside = tags_surface_rect(window);
+    require(beside.left >= column.right && beside.right <= client.right &&
+                beside.top >= column.top && beside.bottom <= client.bottom,
+            "the tag filter opens beside the left column, inside the window");
+    require(beside.left - column.right <= 32 && beside.top - column.top <= 32,
+            "the tag filter starts right at the column's edge, near its top");
+    require(backdrop_opacity(window) == 1, "the window behind the tag filter is not dimmed");
+    pump(window);
+    require((HIWORD(GetQueueStatus(QS_PAINT | QS_POSTMESSAGE)) & (QS_PAINT | QS_POSTMESSAGE)) == 0,
+            "the open tag filter leaves nothing repainting or posting to itself");
+    backdrop_click(window, outside, outside);
+    require(!IsWindowVisible(input), "a press outside still closes the tag filter");
+    native_key_input(window, '3', FCONTROL | FSHIFT);
+    require(folio_state_layout_mode(fixture->state) == FOLIO_LAYOUT_NOTE,
+            "the note alone is shown");
+    invoke_operation(window, FOLIO_COMMAND_FILTER_TAGS);
+    pump(window);
+    tags_settle(window, fixture->state);
+    RECT centred = tags_surface_rect(window);
+    GetClientRect(root, &client);
+    require(abs(centred.left + centred.right - client.right) <= 1 && backdrop_opacity(window) > 1,
+            "with the note alone, the tag filter opens centred over a dimmed window");
+    require(beside.right - beside.left < centred.right - centred.left,
+            "the surface beside the column is narrower than the centred one");
+    backdrop_click(window, (POINT){client.right - 6, client.bottom - 6},
+                   (POINT){client.right - 6, client.bottom - 6});
+    native_key_input(window, '2', FCONTROL | FSHIFT);
+    require(!IsWindowVisible(input) && folio_state_layout_mode(fixture->state) == FOLIO_LAYOUT_BOTH,
+            "the surface is closed and both parts are shown again");
+    tags_open(window, ACCESSIBLE_TAG_EDIT);
+    tags_settle(window, fixture->state);
+    require(backdrop_opacity(window) > 1, "this note's tags still dims the window behind it");
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_CANCEL);
+}
+
 /* #1285: pressing outside a surface closes it when closing loses nothing (the tag filter, the
  * settings); a surface with Apply and Cancel (this note's tags) stays. Both the press and the
  * release must be on the backdrop: a release over the surface does not close it. */
@@ -13597,6 +13668,7 @@ static void tags_filter_roundtrip(struct folio_window *_Nonnull window,
                                   struct native_fixture *_Nonnull fixture)
 {
     tags_outside_press(window, fixture);
+    tags_filter_place(window, fixture);
     tags_filter_done(window, fixture);
     tags_open(window, ACCESSIBLE_TAG_FILTER);
     tags_settle(window, fixture->state);
