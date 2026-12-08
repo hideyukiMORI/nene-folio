@@ -3,16 +3,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-struct visit_slot
-{
-    char category[visit_trail_name_limit + 1];
-    char note[visit_trail_name_limit + 1];
-    size_t line;
-};
-
+/* 件は、同じ番号の 3 つの並びで持つ（名前は中に写す）。 */
 struct visit_trail
 {
-    struct visit_slot slots[visit_trail_limit];
+    char categories[visit_trail_limit][visit_trail_name_limit + 1];
+    char notes[visit_trail_limit][visit_trail_name_limit + 1];
+    size_t lines[visit_trail_limit];
     size_t count;
     size_t position;
 };
@@ -32,24 +28,26 @@ static bool valid_name(const char *_Nonnull name)
     return length > 0 && length <= visit_trail_name_limit;
 }
 
-static bool same_note(const struct visit_slot *_Nonnull slot,
+static bool same_note(const struct visit_trail *_Nonnull trail, size_t at,
                       const struct visit_place *_Nonnull place)
 {
-    return strcmp(slot->category, place->category) == 0 && strcmp(slot->note, place->note) == 0;
+    return strcmp(trail->categories[at], place->category) == 0 &&
+           strcmp(trail->notes[at], place->note) == 0;
 }
 
-static bool same_slot(const struct visit_slot *_Nonnull left,
-                      const struct visit_slot *_Nonnull right)
+static bool same_slot(const struct visit_trail *_Nonnull trail, size_t left, size_t right)
 {
-    return left->line == right->line && strcmp(left->category, right->category) == 0 &&
-           strcmp(left->note, right->note) == 0;
+    return trail->lines[left] == trail->lines[right] &&
+           strcmp(trail->categories[left], trail->categories[right]) == 0 &&
+           strcmp(trail->notes[left], trail->notes[right]) == 0;
 }
 
-static void fill(struct visit_slot *_Nonnull slot, const char *_Nonnull category,
-                 const char *_Nonnull note)
+/* from 番目の件を to 番目へ写す。 */
+static void move_slot(struct visit_trail *_Nonnull trail, size_t to, size_t from)
 {
-    memcpy(slot->category, category, strlen(category) + 1);
-    memcpy(slot->note, note, strlen(note) + 1);
+    memcpy(trail->categories[to], trail->categories[from], sizeof trail->categories[to]);
+    memcpy(trail->notes[to], trail->notes[from], sizeof trail->notes[to]);
+    trail->lines[to] = trail->lines[from];
 }
 
 enum visit_trail_outcome visit_trail_visit(struct visit_trail *_Nonnull trail,
@@ -59,20 +57,21 @@ enum visit_trail_outcome visit_trail_visit(struct visit_trail *_Nonnull trail,
         return VISIT_TRAIL_INVALID;
     if (trail->count > 0)
     {
-        const struct visit_slot *_Nonnull here = &trail->slots[trail->position];
-        if (here->line == place->line && same_note(here, place))
+        if (trail->lines[trail->position] == place->line &&
+            same_note(trail, trail->position, place))
             return VISIT_TRAIL_ACCEPTED;
         trail->count = trail->position + 1;
     }
     if (trail->count == visit_trail_limit)
     {
-        memmove(&trail->slots[0], &trail->slots[1],
-                (visit_trail_limit - 1) * sizeof trail->slots[0]);
+        for (size_t at = 1; at < visit_trail_limit; ++at)
+            move_slot(trail, at - 1, at);
         trail->count -= 1;
     }
-    struct visit_slot *_Nonnull slot = &trail->slots[trail->count];
-    fill(slot, place->category, place->note);
-    slot->line = place->line;
+    size_t at = trail->count;
+    memcpy(trail->categories[at], place->category, strlen(place->category) + 1);
+    memcpy(trail->notes[at], place->note, strlen(place->note) + 1);
+    trail->lines[at] = place->line;
     trail->position = trail->count++;
     return VISIT_TRAIL_ACCEPTED;
 }
@@ -80,7 +79,7 @@ enum visit_trail_outcome visit_trail_visit(struct visit_trail *_Nonnull trail,
 void visit_trail_mark(struct visit_trail *_Nonnull trail, size_t line)
 {
     if (trail->count > 0 && line > 0)
-        trail->slots[trail->position].line = line;
+        trail->lines[trail->position] = line;
 }
 
 size_t visit_trail_count(const struct visit_trail *_Nonnull trail)
@@ -98,8 +97,9 @@ bool visit_trail_at(const struct visit_trail *_Nonnull trail, size_t index,
 {
     if (index >= trail->count)
         return false;
-    const struct visit_slot *_Nonnull slot = &trail->slots[index];
-    *out = (struct visit_place){.category = slot->category, .note = slot->note, .line = slot->line};
+    *out = (struct visit_place){.category = trail->categories[index],
+                                .note = trail->notes[index],
+                                .line = trail->lines[index]};
     return true;
 }
 
@@ -143,9 +143,9 @@ static void compact(struct visit_trail *_Nonnull trail, const bool *_Nonnull kee
     size_t position = 0;
     for (size_t at = 0; at < trail->count; ++at)
     {
-        bool merged = kept > 0 && same_slot(&trail->slots[kept - 1], &trail->slots[at]);
+        bool merged = kept > 0 && same_slot(trail, kept - 1, at);
         if (keep[at] && !merged)
-            trail->slots[kept++] = trail->slots[at];
+            move_slot(trail, kept++, at);
         if (at <= trail->position && kept > 0)
             position = kept - 1;
     }
@@ -157,14 +157,17 @@ void visit_trail_retarget(struct visit_trail *_Nonnull trail,
                           const struct visit_place *_Nonnull from,
                           const struct visit_place *_Nonnull to)
 {
-    bool keep[visit_trail_limit];
+    bool keep[visit_trail_limit] = {false};
     bool fits = valid_name(to->category) && valid_name(to->note);
     for (size_t at = 0; at < trail->count; ++at)
     {
-        bool hit = same_note(&trail->slots[at], from);
+        bool hit = same_note(trail, at, from);
         keep[at] = !hit || fits;
         if (hit && fits)
-            fill(&trail->slots[at], to->category, to->note);
+        {
+            memcpy(trail->categories[at], to->category, strlen(to->category) + 1);
+            memcpy(trail->notes[at], to->note, strlen(to->note) + 1);
+        }
     }
     compact(trail, keep);
 }
@@ -172,23 +175,23 @@ void visit_trail_retarget(struct visit_trail *_Nonnull trail,
 void visit_trail_recategorize(struct visit_trail *_Nonnull trail, const char *_Nonnull from,
                               const char *_Nonnull to)
 {
-    bool keep[visit_trail_limit];
+    bool keep[visit_trail_limit] = {false};
     bool fits = valid_name(to);
     for (size_t at = 0; at < trail->count; ++at)
     {
-        bool hit = strcmp(trail->slots[at].category, from) == 0;
+        bool hit = strcmp(trail->categories[at], from) == 0;
         keep[at] = !hit || fits;
         if (hit && fits)
-            memcpy(trail->slots[at].category, to, strlen(to) + 1);
+            memcpy(trail->categories[at], to, strlen(to) + 1);
     }
     compact(trail, keep);
 }
 
 void visit_trail_forget(struct visit_trail *_Nonnull trail, const struct visit_place *_Nonnull note)
 {
-    bool keep[visit_trail_limit];
+    bool keep[visit_trail_limit] = {false};
     for (size_t at = 0; at < trail->count; ++at)
-        keep[at] = !same_note(&trail->slots[at], note);
+        keep[at] = !same_note(trail, at, note);
     compact(trail, keep);
 }
 
