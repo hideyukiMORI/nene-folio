@@ -153,6 +153,26 @@ static bool copy_selected(struct tag_candidates *_Nonnull candidates,
     return true;
 }
 
+/* 先頭に残した件（#1352）の後ろを、使っているノートの数の多い順に並べ直す（#1465・ADR 0135 の
+ * 決定 5）。同じ数は、写した順（目録の名前の順。目録に無い選択中の名前は 0 で末尾）のまま。
+ * 選んだかどうかでは並べ替えない: 選ぶたびに行が飛ぶ。 */
+static void order_by_usage(struct tag_candidates *_Nonnull candidates)
+{
+    for (size_t at = candidates->pinned + 1; at < candidates->count; ++at)
+    {
+        struct note_tag *_Nonnull name = candidates->names[at];
+        size_t usage = candidates->uses[at];
+        size_t slot = at;
+        for (; slot > candidates->pinned && candidates->uses[slot - 1] < usage; --slot)
+        {
+            candidates->names[slot] = candidates->names[slot - 1];
+            candidates->uses[slot] = candidates->uses[slot - 1];
+        }
+        candidates->names[slot] = name;
+        candidates->uses[slot] = usage;
+    }
+}
+
 static bool reserve(struct tag_candidates *_Nonnull candidates,
                     const struct tag_candidates_source *_Nonnull source)
 {
@@ -176,6 +196,7 @@ tag_candidates_prepare(struct tag_candidates *_Nonnull candidates,
         tag_candidates_invalidate(candidates);
         return CANDIDATE_OUT_OF_MEMORY;
     }
+    order_by_usage(candidates);
     candidates->revision = source->revision;
     candidates->valid = true;
     return CANDIDATE_CREATED;
