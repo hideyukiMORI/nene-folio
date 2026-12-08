@@ -1,6 +1,7 @@
 /* #1417 / ADR 0132: ブックマークの一覧（中核）。 */
 #include "bookmark_list.h"
 #include "bookmark_place.h"
+#include "bookmark_view.h"
 #include "json_writer.h"
 #include "unit_tests.h"
 
@@ -318,8 +319,151 @@ static void verify_place_resolve(void)
             "the comparison ignores surrounding blanks");
 }
 
+/* 外した件を元の場所へ戻す。番号が末尾を越えていれば末尾。 */
+static void verify_insert(void)
+{
+    struct bookmark_list *list = parsed(two_bookmarks);
+    struct bookmark_entry third = {"仕事", "議事録", 40, "次回"};
+    struct bookmark_list *front = nullptr;
+    require(bookmark_list_inserted(list, 0, &third, &front) == BOOKMARK_LIST_ACCEPTED &&
+                bookmark_list_count(front) == 3 && bookmark_list_count(list) == 2,
+            "inserting makes a new list");
+    expect_entry(front, 0, &third);
+    expect_entry(front, 2, &(struct bookmark_entry){"個人", "買い物", 3, ""});
+    struct bookmark_list *middle = nullptr;
+    require(bookmark_list_inserted(list, 1, &third, &middle) == BOOKMARK_LIST_ACCEPTED,
+            "inserting in the middle");
+    expect_entry(middle, 1, &third);
+    expect_entry(middle, 2, &(struct bookmark_entry){"個人", "買い物", 3, ""});
+    struct bookmark_list *last = nullptr;
+    require(bookmark_list_inserted(list, 99, &third, &last) == BOOKMARK_LIST_ACCEPTED,
+            "a place past the end is the end");
+    expect_entry(last, 2, &third);
+    struct bookmark_list *same = nullptr;
+    require(bookmark_list_inserted(last, 0, &third, &same) == BOOKMARK_LIST_DUPLICATE &&
+                same == nullptr,
+            "inserting keeps one bookmark per place");
+    bookmark_list_destroy(last);
+    bookmark_list_destroy(middle);
+    bookmark_list_destroy(front);
+    bookmark_list_destroy(list);
+}
+
+static void expect_label(const char *_Nonnull text, const char *_Nonnull expected, bool heading)
+{
+    bool found = !heading;
+    size_t at = bookmark_place_label(text, &found);
+    require(strcmp(text + at, expected) == 0, text);
+    require(found == heading, expected);
+}
+
+/* 一覧に見せる字は、頭の Markdown の印を落とす。印だけの行は、そのまま見せる。 */
+static void verify_label(void)
+{
+    expect_label("## 来週", "来週", true);
+    expect_label("###### 深い", "深い", true);
+    expect_label("####### 七つ", "####### 七つ", false);
+    expect_label("#タグ", "#タグ", false);
+    expect_label("- 箇条書き", "箇条書き", false);
+    expect_label("* 星", "星", false);
+    expect_label("+ 足す", "足す", false);
+    expect_label("> 引用", "引用", false);
+    expect_label("12. 番号", "番号", false);
+    expect_label("12.5 は数", "12.5 は数", false);
+    expect_label("- [ ] やること", "やること", false);
+    expect_label("- [x] 済んだ", "済んだ", false);
+    expect_label("-ハイフン", "-ハイフン", false);
+    expect_label("```mermaid", "mermaid", false);
+    expect_label("```", "```", false);
+    expect_label("- ", "- ", false);
+    expect_label("##  ", "##  ", false);
+    expect_label("ふつうの行", "ふつうの行", false);
+    expect_label("", "", false);
+}
+
+static void expect_row(const struct bookmark_view *_Nonnull view, size_t row, bool heading,
+                       size_t index)
+{
+    struct bookmark_view_row found = {.heading = !heading, .index = 99};
+    require(bookmark_view_at(view, row, &found), "the row is there");
+    require(found.heading == heading && found.index == index, "the row is the expected one");
+}
+
+static const char *const five_bookmarks =
+    "{\"version\": 1, \"bookmarks\": ["
+    "{\"category\": \"Work\", \"note\": \"minutes\", \"line\": 12, \"text\": \"## Decisions\"},"
+    "{\"category\": \"Home\", \"note\": \"shopping\", \"line\": 3, \"text\": \"牛乳\"},"
+    "{\"category\": \"Work\", \"note\": \"minutes\", \"line\": 4, \"text\": \"- agenda\"},"
+    "{\"category\": \"Home\", \"note\": \"minutes\", \"line\": 1, \"text\": \"# 家の会議\"},"
+    "{\"category\": \"Work\", \"note\": \"minutes\", \"line\": 7, \"text\": \"\"}]}";
+
+/* 並びは、ノートごと（初めて出た順）・行番号の順。見出しの行がノートの頭に入る。 */
+static void verify_view_groups(void)
+{
+    struct bookmark_list *list = parsed(five_bookmarks);
+    struct bookmark_view *view = nullptr;
+    require(bookmark_view_create(list, "", &view) == BOOKMARK_LIST_ACCEPTED && view != nullptr,
+            "a view of everything");
+    require(bookmark_view_count(view) == 8 && bookmark_view_entries(view) == 5,
+            "three notes and five bookmarks");
+    expect_row(view, 0, true, 0);
+    expect_row(view, 1, false, 2);
+    expect_row(view, 2, false, 4);
+    expect_row(view, 3, false, 0);
+    expect_row(view, 4, true, 1);
+    expect_row(view, 5, false, 1);
+    expect_row(view, 6, true, 3); /* 同じ名前でも、カテゴリが違えば別のノート */
+    expect_row(view, 7, false, 3);
+    struct bookmark_view_row beyond = {.heading = false, .index = 99};
+    size_t row = 99;
+    require(!bookmark_view_at(view, 8, &beyond) && beyond.index == 99, "a closed end");
+    require(bookmark_view_row_of(view, 0, &row) && row == 3 &&
+                bookmark_view_row_of(view, 3, &row) && row == 7 &&
+                !bookmark_view_row_of(view, 9, &row) && row == 7,
+            "a bookmark is found by its number, a heading never is");
+    bookmark_view_destroy(view);
+    bookmark_list_destroy(list);
+}
+
+/* 絞り込みは、行の字・ノートの名前・カテゴリの名前を見る。ASCII の大小は区別しない。 */
+static void verify_view_filter(void)
+{
+    struct bookmark_list *list = parsed(five_bookmarks);
+    struct bookmark_view *view = nullptr;
+    require(bookmark_view_create(list, "AGENDA", &view) == BOOKMARK_LIST_ACCEPTED &&
+                bookmark_view_count(view) == 2 && bookmark_view_entries(view) == 1,
+            "the line text, whatever the case");
+    expect_row(view, 0, true, 2);
+    expect_row(view, 1, false, 2);
+    bookmark_view_destroy(view);
+    require(bookmark_view_create(list, "home", &view) == BOOKMARK_LIST_ACCEPTED &&
+                bookmark_view_count(view) == 4 && bookmark_view_entries(view) == 2,
+            "the category name");
+    expect_row(view, 1, false, 1);
+    expect_row(view, 3, false, 3);
+    bookmark_view_destroy(view);
+    require(bookmark_view_create(list, "minutes", &view) == BOOKMARK_LIST_ACCEPTED &&
+                bookmark_view_entries(view) == 4,
+            "the note name");
+    bookmark_view_destroy(view);
+    require(bookmark_view_create(list, "牛乳", &view) == BOOKMARK_LIST_ACCEPTED &&
+                bookmark_view_entries(view) == 1,
+            "text outside ASCII is matched as written");
+    bookmark_view_destroy(view);
+    require(bookmark_view_create(list, "nothing like this", &view) == BOOKMARK_LIST_ACCEPTED &&
+                bookmark_view_count(view) == 0 && bookmark_view_entries(view) == 0,
+            "nothing matches");
+    bookmark_view_destroy(view);
+    bookmark_view_destroy(nullptr);
+    bookmark_list_destroy(list);
+}
+
 void run_bookmark_tests(void)
 {
+    verify_insert();
+    verify_label();
+    verify_view_groups();
+    verify_view_filter();
     verify_place_text();
     verify_place_resolve();
     verify_parse();

@@ -25,7 +25,10 @@ enum command_surface_mode : unsigned char
     COMMAND_SURFACE_TAG_MANAGE,
     COMMAND_SURFACE_DISCOVERY,
     /* #941: ノートの移動先のカテゴリを選ぶ。テーマの選択と同じ枠（検索 EDIT と絞り込んだ行） */
-    COMMAND_SURFACE_MOVE
+    COMMAND_SURFACE_MOVE,
+    /* #1425: ブックマークの一覧＋プレビュー。履歴の面と同じ並び（左に一覧・右にプレビュー）で、
+     * EDIT を持たない（ADR 0132） */
+    COMMAND_SURFACE_BOOKMARKS
 };
 
 #endif

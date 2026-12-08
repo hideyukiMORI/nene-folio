@@ -1615,6 +1615,165 @@ static void toggle_bookmark_roundtrip(struct folio_window *_Nonnull window,
             "the same command undoes it and leaves the note as it was");
 }
 
+/* 面の状態の行（読み上げ）が、いまの言語の id の文言か（ADR 0132 の決定 20）。 */
+static bool bookmark_status_reads(struct folio_window *_Nonnull window,
+                                  const struct folio_state *_Nonnull state, enum ui_text id,
+                                  RECT *_Nonnull bounds)
+{
+    struct accessible_item item = {.kind = ACCESSIBLE_SURFACE_STATUS,
+                                   .revision = folio_window_accessible_surface_revision(window)};
+    struct accessible_view view;
+    wchar_t expected[512];
+    require(MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                                ui_text_line(id, folio_state_language(state)), -1, expected,
+                                512) > 1,
+            "the status wording converts");
+    if (folio_window_accessible_read(window, &item, &view) != S_OK)
+        return false;
+    *bounds = view.bounds;
+    return wcscmp(view.name, expected) == 0 && !view.offscreen;
+}
+
+static void bookmark_type(struct folio_window *_Nonnull window, const char *_Nonnull text)
+{
+    for (; *text != '\0'; ++text)
+    {
+        PostMessageW(GetFocus(), WM_CHAR, (WPARAM)(unsigned char)*text, 0);
+        pump(window);
+    }
+}
+
+/* 一覧に entry と同じ場所の件があるか。 */
+static bool bookmark_listed(const struct folio_state *_Nonnull state, const char *_Nonnull category,
+                            const char *_Nonnull note, size_t line)
+{
+    for (size_t at = 0; at < folio_state_bookmark_count(state); ++at)
+    {
+        struct bookmark_entry entry = {.category = "", .note = "", .line = 0, .text = ""};
+        if (folio_state_bookmark_at(state, at, &entry) && entry.line == line &&
+            strcmp(entry.category, category) == 0 && strcmp(entry.note, note) == 0)
+            return true;
+    }
+    return false;
+}
+
+/* 決定 18: 字は絞り込みの欄へ入り、打つたびに並びが作り直る。合う件が無ければ状態の行が理由を言い、
+ * 字があるあいだの Delete は印を外さない。字を消すと全部に戻る。この試験のノートの印は、
+ * 付けたときの行の字に「Current」を含む。 */
+static void filter_bookmarks(struct folio_window *_Nonnull window,
+                             struct folio_state *_Nonnull state, size_t count)
+{
+    invoke_operation(window, FOLIO_COMMAND_BOOKMARKS);
+    pump(window);
+    size_t rows = folio_state_bookmark_row_count(state);
+    struct bookmark_view_row head = {.heading = false, .index = 0};
+    require(folio_state_bookmark_shown(state) == count && rows > count &&
+                folio_state_bookmark_row(state, 0, &head) && head.heading,
+            "the list opens with every bookmark under its note's heading row");
+    bookmark_type(window, "curr");
+    size_t matched = folio_state_bookmark_shown(state);
+    require(matched >= 1 && matched <= count && folio_state_bookmark_row_count(state) > matched,
+            "typing narrows the rows without regard to ASCII case");
+    bookmark_type(window, "zq");
+    RECT bounds = {0};
+    require(folio_state_bookmark_shown(state) == 0 && folio_state_bookmark_row_count(state) == 0 &&
+                bookmark_status_reads(window, state, UI_TEXT_BOOKMARK_NO_MATCH, &bounds),
+            "a query nothing matches leaves no row and the status says why");
+    history_key(window, VK_DELETE);
+    require(folio_state_bookmark_count(state) == count && !folio_state_bookmark_removed(state),
+            "Delete edits the field while it has text");
+    for (size_t back = 0; back < 6; ++back)
+        history_key(window, VK_BACK);
+    require(folio_state_bookmark_shown(state) == count &&
+                folio_state_bookmark_row_count(state) == rows,
+            "an emptied field lists every bookmark again");
+}
+
+/* 決定 17・19: ↑ は見出しの行へ行かない。Delete は選んでいる件を外しても面を閉じず、状態の行
+ * （押せる 1 行）を押すと元の場所へ戻る。面は filter_bookmarks が開いたまま。 */
+static void remove_and_restore_bookmark(struct folio_window *_Nonnull window,
+                                        struct folio_state *_Nonnull state, size_t count)
+{
+    struct bookmark_view_row first = {.heading = true, .index = 0};
+    struct bookmark_entry entry = {.category = "", .note = "", .line = 0, .text = ""};
+    require(folio_state_bookmark_row(state, 1, &first) && !first.heading &&
+                folio_state_bookmark_at(state, first.index, &entry),
+            "the first selectable row is under the first heading");
+    char category[256], note[256];
+    require(strlen(entry.category) < sizeof category && strlen(entry.note) < sizeof note,
+            "the names fit the test's copies");
+    memcpy(category, entry.category, strlen(entry.category) + 1);
+    memcpy(note, entry.note, strlen(entry.note) + 1);
+    size_t line = entry.line;
+    history_key(window,
+                VK_UP); /* 見出しの行へは行かない。行っていれば、次の Delete は何も外さない */
+    history_key(window, VK_DELETE);
+    RECT bounds = {0};
+    require(folio_state_bookmark_count(state) + 1 == count &&
+                !bookmark_listed(state, category, note, line) &&
+                folio_state_bookmark_removed(state) &&
+                bookmark_status_reads(window, state, UI_TEXT_BOOKMARK_UNDO, &bounds),
+            "Delete removes the first row's bookmark, keeps the list and offers the undo");
+    HWND layer = folio_window_accessible_window(window, ACCESSIBLE_SURFACE);
+    require(layer != nullptr && !IsRectEmpty(&bounds), "the undo line has a place to press");
+    MapWindowPoints(nullptr, layer, (POINT *)&bounds, 2);
+    LPARAM point = MAKELPARAM((bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2);
+    SendMessageW(layer, WM_LBUTTONDOWN, MK_LBUTTON, point);
+    SendMessageW(layer, WM_LBUTTONUP, 0, point);
+    pump(window);
+    struct bookmark_entry back = {.category = "", .note = "", .line = 0, .text = ""};
+    require(folio_state_bookmark_count(state) == count && !folio_state_bookmark_removed(state) &&
+                folio_state_bookmark_at(state, first.index, &back) && back.line == line &&
+                strcmp(back.note, note) == 0 && folio_state_bookmark_shown(state) == count,
+            "pressing the undo line puts the bookmark back where it was");
+}
+
+/* #1425 / ADR 0132: ブックマークの一覧の面。開くと選んでいる印のプレビューを持ち、Tab と
+ * PgUp / PgDn は何も変えず、Enter は指す先を開いて面を閉じ、Delete は選んでいる印を外す。
+ * 件数は、前の実行が残した印があっても通るよう、前後の差で確かめる。 */
+static void browse_bookmarks(struct folio_window *_Nonnull window,
+                             struct native_fixture *_Nonnull fixture)
+{
+    struct folio_state *state = fixture->state;
+    size_t before = folio_state_bookmark_count(state);
+    invoke_operation(window, FOLIO_COMMAND_TOGGLE_BOOKMARK);
+    pump(window);
+    if (folio_state_bookmark_count(state) < before)
+    {
+        invoke_operation(window, FOLIO_COMMAND_TOGGLE_BOOKMARK); /* 残っていた印だった。付け直す */
+        pump(window);
+    }
+    size_t count = folio_state_bookmark_count(state);
+    require(count >= 1, "a bookmark to list");
+    invoke_operation(window, FOLIO_COMMAND_BOOKMARKS);
+    pump(window);
+    history_key(window, VK_TAB);
+    history_key(window, VK_NEXT);
+    history_key(window, VK_PRIOR);
+    history_key(window, VK_DOWN);
+    history_key(window, VK_UP);
+    require(folio_state_bookmark_count(state) == count,
+            "moving in the list and the preview changes no bookmark");
+    history_key(window, VK_END); /* 面に無い鍵は何もしない */
+    history_key(window, VK_RETURN);
+    require(folio_state_bookmark_preview_count(state) == 0 &&
+                folio_state_document_kind(state) == FOLIO_DOCUMENT_NAMED &&
+                folio_state_bookmark_count(state) == count,
+            "Enter opens the place and closes the list");
+    filter_bookmarks(window, state, count);
+    remove_and_restore_bookmark(window, state, count);
+    history_key(window, VK_DELETE);
+    require(folio_state_bookmark_count(state) + 1 == count && folio_state_bookmark_removed(state),
+            "Delete removes the selected one and keeps the list open");
+    history_key(window, VK_ESCAPE);
+    require(folio_state_bookmark_preview_count(state) == 0 &&
+                folio_state_bookmark_row_count(state) == 0 &&
+                !folio_state_bookmark_removed(state) &&
+                folio_state_bookmark_count(state) + 1 == count &&
+                folio_state_pane_mode(state) == PANE_MODE_VIEW,
+            "Esc drops the rows and the removed one, and the note is as it was");
+}
+
 /* #649: 通常の履歴採用は未保存の編集で、VIEW/EDITのどちらからもUndo一回で戻せる。 */
 static void run_history_case(struct native_fixture *_Nonnull fixture)
 {
@@ -1632,6 +1791,8 @@ static void run_history_case(struct native_fixture *_Nonnull fixture)
     preview_history(window, fixture->state);
     verify_history_unchanged(fixture, &snapshot);
     toggle_bookmark_roundtrip(window, fixture);
+    verify_history_unchanged(fixture, &snapshot);
+    browse_bookmarks(window, fixture);
     verify_history_unchanged(fixture, &snapshot);
     adopt_history(window, fixture->state, 1, history_oldest);
     expect_editor(window, fixture->state, L"- Oldest 履歴 🌸", FOLIO_NOTE_CHANGED);
@@ -5174,6 +5335,9 @@ static void run_format_case(struct native_fixture *_Nonnull fixture)
     for (size_t at = 0; at < sizeof ordinary / sizeof ordinary[0]; ++at)
     {
         unchanged &= observe_format_key(window, fixture, ordinary[at], FCONTROL);
+        /* Ctrl+B は、前の実行が残したブックマークがあると一覧の面を開く（#1425）。開いたら閉じる */
+        if (folio_state_bookmark_row_count(fixture->state) != 0)
+            history_key(window, VK_ESCAPE);
         invoke_operation(window, FOLIO_COMMAND_DISCARD_EDITS);
         pump(window);
     }

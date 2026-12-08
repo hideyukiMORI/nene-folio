@@ -65,6 +65,8 @@ enum folio_command : unsigned char
     FOLIO_COMMAND_EXPAND_ALL,
     /* #1417: いまの行のブックマークを付け外しする（ADR 0132）。 */
     FOLIO_COMMAND_TOGGLE_BOOKMARK,
+    /* #1425: ブックマークの一覧＋プレビューの面を開く（ADR 0132）。 */
+    FOLIO_COMMAND_BOOKMARKS,
 
 };
 

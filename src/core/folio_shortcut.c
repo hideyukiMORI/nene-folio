@@ -38,6 +38,9 @@ static const struct folio_shortcut bindings[] = {
     /* #1417: the bookmark on the caret's line. Ctrl+B alone is kept for the list of bookmarks. */
     {FOLIO_SHORTCUT_ACTION_COMMAND, FOLIO_COMMAND_TOGGLE_BOOKMARK, FOLIO_SHORTCUT_KEY_B,
      FOLIO_SHORTCUT_MOD_CONTROL_SHIFT, FOLIO_SHORTCUT_HACCEL, UI_TEXT_KEY_BOOKMARK},
+    /* #1425: the list of bookmarks, with a preview of the place each one points at. */
+    {FOLIO_SHORTCUT_ACTION_COMMAND, FOLIO_COMMAND_BOOKMARKS, FOLIO_SHORTCUT_KEY_B,
+     FOLIO_SHORTCUT_MOD_CONTROL, FOLIO_SHORTCUT_HACCEL, UI_TEXT_KEY_BOOKMARKS},
     /* #1388: fold or unfold every category in the list, from anywhere. */
     {FOLIO_SHORTCUT_ACTION_COMMAND, FOLIO_COMMAND_COLLAPSE_ALL, FOLIO_SHORTCUT_KEY_LEFT_BRACKET,
      FOLIO_SHORTCUT_MOD_CONTROL_SHIFT, FOLIO_SHORTCUT_HACCEL, UI_TEXT_KEY_COLLAPSE_ALL},

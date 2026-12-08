@@ -81,7 +81,7 @@ nenefolio_target(nenefolio_core core STATIC
   src/core/caret_glide.c
   src/core/line_diff.c
   src/core/bookmark_list.c
-  src/core/bookmark_place.c
+  src/core/bookmark_place.c src/core/bookmark_view.c
   src/core/caret_sparks.c
   src/core/jump_label.c
   src/core/view_motion.c src/core/key_guide.c src/core/note_name.c src/core/rename_plan.c src/core/rename_journal.c
