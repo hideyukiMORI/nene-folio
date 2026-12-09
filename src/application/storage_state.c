@@ -12,6 +12,7 @@ struct storage_state
     struct startup_settings *_Nullable next;
     enum storage_phase phase;
     enum storage_outcome notice;
+    struct window_placement window; /* #891 */
 };
 
 static const struct storage_path *_Nonnull effective(
@@ -60,17 +61,47 @@ static void destroy_prepared(struct storage_path *_Nullable path,
     free(state);
 }
 
+/* 起動設定を読み、この起動が使う場所を写す。起動と、場所だけを引く窓口が共有する（ARC-001）。
+ * READY（設定あり）か ABSENT（設定なし）で settings と path を渡す。path が nullptr なら記憶不足。
+ * ほかの結果では何も渡さない。 */
+static enum storage_outcome read_configured(const struct storage_port *_Nonnull port,
+                                            struct startup_settings *_Nullable *_Nonnull settings,
+                                            struct storage_path *_Nullable *_Nonnull path)
+{
+    enum storage_outcome loaded = port->read(port->adapter, settings);
+    if (loaded != STORAGE_READY && loaded != STORAGE_ABSENT)
+        return loaded;
+    if (storage_path_copy(effective(port, *settings), path) != STORAGE_PATH_READY)
+        *path = nullptr;
+    return loaded;
+}
+
+enum storage_outcome
+storage_state_configured_directory(const struct storage_port *_Nonnull port,
+                                   struct storage_path *_Nullable *_Nonnull out)
+{
+    struct startup_settings *_Nullable settings = nullptr;
+    struct storage_path *_Nullable path = nullptr;
+    enum storage_outcome loaded = read_configured(port, &settings, &path);
+    startup_settings_destroy(settings);
+    if (loaded != STORAGE_READY && loaded != STORAGE_ABSENT)
+        return loaded;
+    if (path == nullptr)
+        return STORAGE_OUT_OF_MEMORY;
+    *out = path;
+    return STORAGE_READY;
+}
+
 enum storage_outcome storage_state_create(const struct storage_port *_Nonnull port,
                                           struct storage_state *_Nullable *_Nonnull out)
 {
     struct startup_settings *_Nullable settings = nullptr;
-    enum storage_outcome loaded = port->read(port->adapter, &settings);
+    struct storage_path *_Nullable path = nullptr;
+    enum storage_outcome loaded = read_configured(port, &settings, &path);
     if (loaded != STORAGE_READY && loaded != STORAGE_ABSENT)
         return loaded;
-    struct storage_path *_Nullable path = nullptr;
-    enum storage_path_outcome copied = storage_path_copy(effective(port, settings), &path);
     struct storage_state *_Nullable state = malloc(sizeof *state);
-    if (copied != STORAGE_PATH_READY || state == nullptr)
+    if (path == nullptr || state == nullptr)
     {
         destroy_prepared(path, settings, state);
         return STORAGE_OUT_OF_MEMORY;
@@ -80,7 +111,9 @@ enum storage_outcome storage_state_create(const struct storage_port *_Nonnull po
         .current = path,
         .next = settings,
         .phase = loaded == STORAGE_ABSENT ? absent_phase(port->distribution) : STORAGE_ACTIVE,
-        .notice = STORAGE_READY};
+        .notice = STORAGE_READY,
+        .window = window_placement_default()};
+    port->read_window(port->adapter, &state->window);
     enum storage_outcome checked = initial_check(state);
     if (checked != STORAGE_READY)
     {
@@ -201,6 +234,57 @@ const char *_Nonnull storage_state_failure_line(enum storage_outcome outcome,
                                                 enum folio_language language)
 {
     return ui_text_line(failure_lines[outcome], language);
+}
+
+struct window_placement storage_state_window(const struct storage_state *_Nonnull state)
+{
+    return state->window;
+}
+
+static enum storage_outcome store_window(struct storage_state *_Nonnull state,
+                                         struct window_placement next)
+{
+    enum storage_outcome stored = state->port.store_window(state->port.adapter, &next);
+    if (stored == STORAGE_READY)
+        state->window = next;
+    return stored;
+}
+
+enum storage_outcome storage_state_set_window_restore(struct storage_state *_Nonnull state,
+                                                      bool restore)
+{
+    struct window_placement next = state->window;
+    next.restore = restore;
+    return store_window(state, next);
+}
+
+enum storage_outcome storage_state_record_window(struct storage_state *_Nonnull state,
+                                                 const struct window_placement *_Nonnull recorded)
+{
+    if (!state->window.restore)
+        return STORAGE_READY;
+    struct window_placement next = *recorded;
+    next.restore = true;
+    next.placed = true;
+    return store_window(state, next);
+}
+
+void storage_state_read_last_note(const struct storage_state *_Nonnull state,
+                                  struct open_request *_Nullable *_Nonnull out)
+{
+    state->port.read_last_note(state->port.adapter, out);
+}
+
+enum storage_outcome storage_state_record_last_note(struct storage_state *_Nonnull state,
+                                                    const char *_Nonnull category,
+                                                    const char *_Nonnull note)
+{
+    return state->port.store_last_note(state->port.adapter, category, note);
+}
+
+enum storage_outcome storage_state_forget_last_note(struct storage_state *_Nonnull state)
+{
+    return state->port.clear_last_note(state->port.adapter);
 }
 
 void storage_state_destroy(struct storage_state *_Nullable state)

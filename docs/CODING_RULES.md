@@ -113,6 +113,8 @@ C に例外は無い。検証エラー・見つからない・拒否・非互換
 
 閾値を満たすためだけに意味のある処理を割るのは目的に反する。超える必要があるときは**測定可能な理由**を添えて ADR にする。
 
+OS の型が引数の数を決めているコールバック（`eng/conformance-rules.json` の `abiCallbacks.types` にある型）の定義だけは、引数の数を上限の外にする。定義の直前に `// ABI: <型名>` と `// NOLINTNEXTLINE(readability-function-size)` を置き、型名を同じファイルのコードで使う（署名をコンパイラに照合させる）。行数とネストは別名の検査 `google-readability-function-size` が守る（[ADR 0124](adr/0124-os-typed-callback-parameters.md)）。
+
 - 機械強制: **planned**
 
 ---
@@ -127,6 +129,11 @@ UI と application の状態遷移は単一の UI スレッドで行う。背景
 新語と初回本文準備後の一致計算は、同じidle継続で一回65536比較workまで進め、完成後だけ採用する（ADR0073）。
 確定した集合の保存/改名後の修復は、同じcore engineとentry解決helperを同期で完了する。別matcherを持たない。
 比較workは実時間上限ではなく、語変換・初期集計・確保・lookup・同期UI等の費用は残る（ADR0024/0068/0073・FR-032）。
+名前検索も同じ65536 work/idleを使い、部分列scalar比較と順位projectionを計上する。
+tag条件が無い名前検索は全本文を先読みせず、preview対象だけを同じcorpus readerで読む。
+corpusのput/remove前には依存buildを破棄し、完成済みfilter/catalogも条件を保持して再構築する（ADR0094）。
+本文modeは同じmatcherのPOSITION phaseで、最初の一致までの原文位置を一scalar/改行一組ずつworkへ計上する。
+sessionの最初の非空本文要求かtag準備で一巡を始め、語/mode変更では再読しない。更新失効は一巡の開始権も破棄する（ADR0095）。
 入れ子のmessage pumpは作らない。
 画像のI/O・WIC復号/縮小に限り、adapterが単一workerを所有する（#520・ADR0085）。
 合成8192×8192 PNGの同期縮小125msを根拠とし、UI/application/core状態・HWND/TOMは渡さない。
@@ -150,7 +157,7 @@ WinHTTPのOS callbackはadapter内の通信完了通知だけを渡す。通信�
 <!-- 言語で封じられる（Rust forbid）なら「台帳を持たない」と書き、封じられないなら waiver 台帳（CNF）で補う。
      どちらにせよ理由と規則 ID を必須にする。 -->
 
-抑制には**直前行の `// Waiver: WVR-NNNN`** と有効な waiver 台帳の項目が両方そろっているときにだけ書ける。
+抑制には**直前行の `// Waiver: WVR-NNNN`** と有効な waiver 台帳の項目が両方そろっているときにだけ書ける。例外は C-012 の OS の型のコールバックの `// ABI: <型名>` だけ（[ADR 0124](adr/0124-os-typed-callback-parameters.md)）。
 ファイル単位・ディレクトリ単位の抑制、静的解析の除外設定、lint の baseline は禁止。
 
 - 機械強制: **planned** → CNF-003 / CNF-004
@@ -168,6 +175,9 @@ C はメモリ安全を言語で保証しない。本リポジトリでは次を
 - 確保と解放は同じモジュールの対になる関数で行う（`x_create` / `x_destroy`）。`free` を呼ぶのは `destroy` だけ
 - 単体テストは常に AddressSanitizer と UndefinedBehaviorSanitizer 付きでビルドし、`-fno-sanitize-recover` で必ず落とす
 - JSON と Markdown の読み取りは境界で長さを受け取り、`strcpy` / `sprintf` 系の長さを持たない関数を呼ばない
+- 製品コード（`src/`）で、収まらないとエラーを返さずプロセスを終了させる CRT の関数（`strcpy_s`・`strcat_s`・`wcscpy_s`・`swprintf_s` など）を呼ばない。
+  切り詰めを頼める関数（`wcsncpy_s`・`_snwprintf_s` など）は `_TRUNCATE` を渡す形でだけ使う。文は core の `bounded_text_copy` / `bounded_text_append`、
+  道は長さを確かめてから写す（#1129 / #1131 / #1133。CNF-013 が字句で拒否する）
 - Markdownの借用行queryはbyte offsetとprefixのvisual columnを区別する。部分消費tabの残余paddingは0〜3列とし、
   実際の消費箇所でもbyte範囲・空白・加算を確認する。原文全体の第2文字列へ展開しない（ADR0071）
 
@@ -179,7 +189,7 @@ Debug executableのCRT interceptorは正典`eng/targets.cmake`のhotpatch用padd
 正典CMakeと測定経路の両方で確認する。未検出や別原因の終了を検出成功とせず、全CRTの網羅とは主張しない。
 未完成objectを公開destroyへ渡さず、factoryが持つlocalだけを同moduleの構築用destroyで片付ける。
 
-- 機械強制: **planned** → VLA は `-Werror=vla`（K2-vla-werror。`-Wvla` だけでは C23 で通る＝K2-vla-plain-hole）。`strcpy` 等は clang-tidy `clang-analyzer-security.insecureAPI.*`。ASan / UBSan / nullability は Debug 構成の全 target と単体テストに結線済みで、確保失敗の経路は測定ビルドの注入で全部走る（2026-09-09・ADR 0004）。「確保と解放の対」はレビュー事項なので全体としては planned
+- 機械強制: **planned** → VLA は `-Werror=vla`（K2-vla-werror。`-Wvla` だけでは C23 で通る＝K2-vla-plain-hole）。`strcpy` 等は clang-tidy `clang-analyzer-security.insecureAPI.*`。収まらないとプロセスを終了させる `_s` の関数は CNF-013（active）。ASan / UBSan / nullability は Debug 構成の全 target と単体テストに結線済みで、確保失敗の経路は測定ビルドの注入で全部走る（2026-09-09・ADR 0004）。「確保と解放の対」はレビュー事項なので全体としては planned
 
 ### C-017 — ウィンドウ手続きは意図を渡し、描画は表示値を写す
 

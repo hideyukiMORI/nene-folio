@@ -66,10 +66,31 @@ tests/win32（専用desktopと専用portable dataの検証合成ルート）
 
 ### `src/core`
 
+`note_text`が不変の`note_metadata`を所有する。front matterの読取・表示開始位置・GUIの変更範囲は
+同じparserから導く。`note_tag`の名前factoryと`note_tags`の集合を手入力/GUI/絞り込みで共有し、
+同じbyte patch生成/再検証から、`note_metadata_edit`は既存`replace_edit`へ一つのUTF-16置換を返し、
+全体管理は完成した`note_text`を受け取る。未知のメタデータや本文を再構築しない（ADR0092/0093）。
+保存済み候補は`tag_catalog`が不変の集合と使用数へ集計する。現在の台帳にあるcorpusの解析結果だけを借り、
+完成値は名前を複製して所有する。別タグ台帳やファイル読込経路を作らない。
+`tag_edit_snapshot`は正規化済み本文と複製した宛先名を所有する不変値。applicationがstaged集合と
+ともに面の寿命で所有し、適用前の照合と文書変更時の取消を管理する。
+全体管理の一件変更も元本文/完成本文/宛先名を持つ不変値とし、可変な準備・適用の進捗は
+既存`folio_state`だけが所有する。共通corpusの新しい読込、期待本文付きの共通保存、公開成功直後の採用を使う。
+
 意味の正本を持つ。値型・閉じた選択肢・拒否理由と結果型。ドロワーのレイアウト（どの行が何ピクセルに見えるか・ヒットテスト・
 ドロップ先・スクロール上限）、カテゴリと索引の json 読み書き、md → RTF のサブセット変換を**純関数**として持つ。
 全文検索は`index_filter_build`だけに非公開の継続状態を認め、有限workの同一matcherから不変の`index_filter`を作る（ADR0073）。
+名前検索も同じbuildのscopeと18順位bucketを使う。全一致番号は台帳順のまま、上位200の順位projectionだけを別順にする。
+`note_excerpt`は同じnote_textから原文先頭または最初の一致周辺80行/16KiB以内と行位置を所有する不変値で、本文cacheや保存経路を増やさない（ADR0094/0095）。
+`note_identity`は検証済みのカテゴリ名と台帳stemの不変な所有copyで、保存prompt後の宛先再解決と検索候補の保持に共有する（ADR0094）。
+本文modeの最初の一致位置は同じbuildの有限POSITION phaseで完成させ、同じ不変結果へ保存する。
+`note_source`のscalar/改行単位をタグ編集と位置/抜粋が共有し、`note_excerpt`は一致周辺80行/16KiBも同じ生成経路で所有する。
+`discovery_target`は宛先・原文snapshot・位置を保存prompt越しに保持する不変な確定要求であり、第二の可変本文cacheではない（ADR0095）。
 step自体を純関数とは呼ばず、同じ構築状態・入力・work列から同じ結果になる決定性を守る。
+`note_ledger`は手動順・星とその安定した優先順を所有し、`drawer_source`は検索/星の可視条件と展開を共有する。
+`folio_settings`の優先表示設定と`folio_state`の実行中の星scopeを入力し、台帳の順序自体は変えない（ADR0090）。
+設定の`motion`（版7から）と`note_header`（版8から・#1264）と、キャレットの3つ（版9から・#1414）も同じ不変設定のparser/writerで保持する。OSの動作可否は`appearance_motion`の三値を
+既存snapshotで渡し、applicationが保存選択・観測結果・コントラストから実効値を一度だけ判定する（ADR0096）。
 テーマの固定ID/名前/UI・RTF配色は `folio_theme` の一表、systemを含む名前の解析・解決は `folio_theme_choice` が持つ（ADR0049）。
 `note_file_times`はadapterが得たローカルの作成・更新日時を検証した不変の表示値で、時計やファイルを読まない（ADR0087）。
 Markdown生成物は`markdown_rtf`、leafと段落spanは`markdown_blocks`、順序付きquote/list pathとitem連番・未表示の印は
@@ -79,10 +100,12 @@ fenceの言語・aliases・字句規則は`code_language`、ブロック内の�
 同じ`markdown_blocks`の行入力とRTF出力へ合流する。info先頭語の借用queryは色分けと言語ラベルで共有し、
 ラベルも同じコード面の通常テキストとして生成する。配色は既存の`folio_theme`表だけに置く（ADR0086）。
 `web_uri`がWeb起動対象の条件を所有し、`markdown_web_link`は既存字句処理でdestinationを展開して同じfactoryへ渡す（ADR0079）。
+`product_link`は製品の公式リンクの閉じた集合と絶対https URLの唯一の表で、applicationが同じ`web_uri`検証と`web_link`ポートへ渡す（ADR0097）。
 `note_archive`は検証済み本文のsnapshotから、UTF-8名・固定日時・CRC32を持つZIP32 STOREを純粋に生成する（ADR0082）。
 同じparserの`markdown_images`が画像参照と原文destination範囲を収集する。`markdown_destination`の展開をリンクと共有し、
 `markdown_image_copy`は出力コピーの該当範囲だけを変更する。`archive_assets`の画像bytesも同じZIP writerへ渡す（ADR0085）。
 `markdown_media`は同じ走査で画像参照とMermaid原文の表示slotを所有し、画像の書き出しcollectionを分離して保つ。
+通常のコードブロックのコピー用原文も同じownerが別の番号で持ち、`code_copy_target`が見出し行のリンク宛先の書式と解釈を一つにする。閲覧RTFは書体名と文言の言語を`markdown_rtf_locale`で、配色と高コントラストかどうかを実効の`theme_palette`で受ける。操作の札は既存の色表の対を使い、色を足さない（ADR0098）。
 `mermaid_diagram`が種類を判定し、`mermaid_flow` / `mermaid_sequence`が一時的なcollectorから不変`diagram_model`を作る。
 実文字計測の`diagram_metrics`を受け、`diagram_layout`からflow/sequenceの有界な配置を一回生成し、
 不変`diagram_scene`を返す。`diagram_ranks`の循環除去・順位付け、`diagram_geometry`の向き変換を共有する（ADR0089）。
@@ -97,6 +120,7 @@ UI 状態・ファイル・現在時刻を持たない。実行時依存の許�
 振る舞いの調整を持つ。ポートの宣言・状態の所有者（`folio_state`）・意図を受ける reducer・表示値の生成・結果型。
 Win32・永続化・ファイル・ネットワークを知らない。
 Webリンク起動は`folio_state`の意図から`web_link_port`へ渡し、合成rootが必須portを明示する（ADR0079）。
+コードブロックのコピーは`folio_state_copy_code`が現在の描画のslotを検証し、UTF-8の原文を`clipboard_port`へ1回渡す（ADR0098）。
 取り込み/書き出しも`folio_state`が所有し、`transfer_port`で外部ファイルを扱う。取り込みは既存create_note/台帳同期、
 単票書き出しは既存copied_text、ZIPは保存済み本文の読込とcore archiveへ渡す（ADR0082）。
 画像の要求/取消/結果は必須`image_port`へ渡し、`image_export`が同じ解析情報とportでZIP素材を揃える。
@@ -120,7 +144,10 @@ coreの`storage_path`と`startup_settings`がpath検証と版1のcodecを持ち�
 `data/` の走査・`*.md` と `*.json` の読み書き・UTF-8 と UTF-16 の変換はここだけが行う。OS のテーマ（レジストリ）を読む `appearance_adapter` もここ。
 `storage_adapter`は配布形式/Known Folder/起動設定を扱い、`persistence_adapter`は確定rootを明示的に受ける。
 両者の`.nenefolio.lock`取得は`data_lock`、native path変換は`storage_native_path`へ集約する（ADR0077）。
+dataフォルダの変更の通知は`data_watch`が持ち、合成ルートの入口の待ちがそれを待つ（背景スレッドは無い。ADR0119）。
+`data/.requests/`の依頼のファイルの一覧・読み・削除は`request_file`が持ち、保存先のアダプタのポートから呼ぶ（ADR0119の決定6）。
 `web_link_adapter`だけが検証済みURIをShellExecuteExWへ渡し、COM初期化/解放とOS失敗を扱う（ADR0079）。
+`clipboard_adapter`だけがOSのクリップボードを書く。UTF-16・CRLFへ変換し、所有者の表示しない窓と確保した領域の所有を閉じる（ADR0098）。
 `transfer_adapter`は外部Markdownの読込と検証済み本文/ZIPの新規公開だけを扱い、`file_bytes`の原子的な公開へ合流する（ADR0082）。
 `image_adapter`だけが画像workerと有界cacheを所有する。通常ファイルのreadは`image_file`、HTTPSは`image_download`、
 PNG/JPEGのWIC復号/縮小は`image_decode`へ閉じる。WinHTTP callbackは通知だけを渡す（ADR0085）。
@@ -130,6 +157,14 @@ PNG/JPEGのWIC復号/縮小は`image_decode`へ閉じる。WinHTTP callbackは�
 
 ### `src/ui/win32`
 
+名前検索も既存command surface/menu/paletteへ接続し、`discovery_text`はapplicationの表示値を
+3言語catalogへ投影する。readonly native previewは`note_excerpt`だけを表示し、元のnote_paneとは別の
+表示先にする。原文の再読込/検索/保存をUIで実装せず、Openは共通の文書切替へ渡す。
+検索の演出は`folio_window`所有のframeと単一timerで、既存command layerの装飾線だけを描く。
+時計を読まず、実update clipを同じbuffered paintへ渡す。検索pending中のtickはtimerを一度止め、
+既存idleが一単位進んだ後だけ再armして、第二の検索driverを作らない（ADR0096）。
+本文modeも同じ面・RadioButton/SelectionItemとpreviewを使い、採用本文との照合後だけ既存EDITのnative選択へ渡す（ADR0094/0095）。
+
 `note_minimap`はRichEdit表示行の最大256sample・画像最大256矩形と構築進捗を持つ。主窓の120ms timerと
 入力優先のidleで16件ずつ更新し、完成像だけ描く。`note_pane_geometry`は同じnative範囲から文書pixel座標を導く。
 本文・位置はRichEditが所有し、`note_pane_scroll_pixels`から同じ全高/可視高の上限でnative scrollへ渡す。同一geometryとpaletteを
@@ -137,6 +172,7 @@ PNG/JPEGのWIC復号/縮小は`image_decode`へ閉じる。WinHTTP callbackは�
 
 application が作った値を描き、操作を意図として渡す（ARC-011）。可変性の隔離区画（ARC-005）。
 `note_pane_links`はnative書式由来のhidden/visible位置対応とクリック状態をpane寿命内で所有する。
+`note_pane_code_button`はコードブロックのコピーの札へ、描画のたびに絵と文言のボタンを重ねる。位置は持たず`note_pane_links`から引く（ADR0098 第3版）。
 `note_pane_images`は同じRichEditのhidden markerと画像blobを対応させ、画面近傍の要求順と幅変更時の再配置を扱う。
 画像差替えは既存の選択/scroll/Undo/dirty保持境界で行い、表幅は`note_pane_table`のnative row queryを使う（ADR0085）。
 TOMのリンク先をapplicationへ渡し、検索/選択とnative表配置の座標を混同しない（ADR0079）。

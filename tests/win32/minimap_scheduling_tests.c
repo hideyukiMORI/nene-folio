@@ -2,16 +2,19 @@
 #include "accessible_request.h"
 #include "accessible_view.h"
 #include "appearance_adapter.h"
+#include "clipboard_adapter.h"
 #include "folio_state.h"
 #include "folio_window.h"
 #include "font_bundle.h"
 #include "image_adapter.h"
 #include "note_ledger.h"
+#include "note_store_request.h"
 #include "note_text.h"
 #include "persistence_adapter.h"
 #include "regex_adapter.h"
 #include "storage_adapter.h"
 #include "storage_state.h"
+#include "test_window_file.h"
 #include "transfer_adapter.h"
 #include "web_link_adapter.h"
 #include <richedit.h>
@@ -27,6 +30,7 @@ struct native_fixture
     struct persistence_adapter *_Nullable files;
     struct appearance_adapter *_Nullable appearance;
     struct regex_adapter *_Nullable regex;
+    struct clipboard_adapter *_Nullable clipboard_adapter;
     struct image_adapter *_Nullable images;
     struct font_bundle *_Nullable fonts;
     struct folio_state *_Nullable state;
@@ -62,8 +66,8 @@ static void seed_notes(struct persistence_port disk)
         struct note_text *_Nullable body = nullptr;
         require(note_text_create(source, lines[index] * 3, &body) == NOTE_TEXT_ACCEPTED,
                 "fixture text");
-        require(disk.write_note(disk.adapter, "schedule", names[index], body) == PERSISTENCE_STORED,
-                "fixture note");
+        const struct note_store_request request = {"schedule", names[index], body, nullptr, false};
+        require(disk.store_note(disk.adapter, &request) == NOTE_STORE_STORED, "fixture note");
         note_text_destroy(body);
     }
     /* Native directory enumeration is unordered; select slots from an explicit fixture ledger. */
@@ -84,6 +88,7 @@ static void create_fixture(struct native_fixture *_Nonnull fixture)
     require(regex_adapter_create(&fixture->regex) == REGEX_ADAPTER_CREATED, "regex adapter");
     require(font_bundle_register(&fixture->fonts) == FONT_BUNDLE_READY, "bundled fonts");
     struct storage_port storage = storage_adapter_port(fixture->storage);
+    test_window_file_attach(&storage); /* #894: in memory, never on disk */
     require(storage_state_create(&storage, &fixture->location) == STORAGE_READY,
             "portable storage");
     require(persistence_adapter_create(storage_state_directory(fixture->location),
@@ -94,6 +99,9 @@ static void create_fixture(struct native_fixture *_Nonnull fixture)
     struct appearance_port appearance = appearance_adapter_port(fixture->appearance);
     struct regex_port regex = regex_adapter_port(fixture->regex);
     struct web_link_port web = web_link_adapter_port();
+    require(clipboard_adapter_create(&fixture->clipboard_adapter) == CLIPBOARD_ADAPTER_CREATED,
+            "clipboard adapter");
+    struct clipboard_port clipboard = clipboard_adapter_port(fixture->clipboard_adapter);
     struct transfer_port transfer = transfer_adapter_port();
     require(image_adapter_create(storage_state_directory(fixture->location), &fixture->images) ==
                 IMAGE_READY,
@@ -103,6 +111,7 @@ static void create_fixture(struct native_fixture *_Nonnull fixture)
                                 .appearance = &appearance,
                                 .regex = &regex,
                                 .web_link = &web,
+                                .clipboard = &clipboard,
                                 .transfer = &transfer,
                                 .images = &images};
     require(folio_state_create(&ports, &fixture->state) == FOLIO_STATE_READY, "application state");
@@ -120,6 +129,7 @@ static void destroy_fixture(struct native_fixture *_Nonnull fixture)
     image_adapter_destroy(fixture->images);
     font_bundle_destroy(fixture->fonts);
     regex_adapter_destroy(fixture->regex);
+    clipboard_adapter_destroy(fixture->clipboard_adapter);
     appearance_adapter_destroy(fixture->appearance);
     persistence_adapter_destroy(fixture->files);
     storage_state_destroy(fixture->location);
@@ -171,13 +181,16 @@ static void action(struct folio_window *_Nonnull window, enum accessible_kind ki
     pump_without_timers(window);
 }
 
-static void select_note(struct folio_window *_Nonnull window, size_t note)
+/* A row of the index is named by the rows' revision, as the product names it. The window's
+ * revision (the index revision) watches for any change of the index and also moves when the
+ * layout alone changes, so it is not the value that names a row. */
+static void select_note(struct folio_window *_Nonnull window,
+                        const struct folio_state *_Nonnull state, size_t note)
 {
-    struct accessible_request request = {
-        .item = {.kind = ACCESSIBLE_NOTE,
-                 .ref = {.category = 0, .note = note},
-                 .revision = folio_window_accessible_revision(window)},
-        .action = ACCESSIBLE_ACTION_SELECT};
+    struct accessible_request request = {.item = {.kind = ACCESSIBLE_NOTE,
+                                                  .ref = {.category = 0, .note = note},
+                                                  .revision = folio_state_row_revision(state)},
+                                         .action = ACCESSIBLE_ACTION_SELECT};
     require(folio_window_accessible_action(window, &request) == S_OK, "select note through UI");
     if (!folio_window_idle_work_ready(window))
         fprintf(stderr, "selected note %zu has no pending idle work\n", note);
@@ -227,11 +240,12 @@ static void finish(struct folio_window *_Nonnull window, HWND body)
     require(total == expected && slices == (expected + 15) / 16, "one complete bounded snapshot");
 }
 
-static void verify_switches(struct folio_window *_Nonnull window, HWND body)
+static void verify_switches(struct folio_window *_Nonnull window,
+                            const struct folio_state *_Nonnull state, HWND body)
 {
-    select_note(window, 0);
+    select_note(window, state, 0);
     finish(window, body);
-    select_note(window, 1);
+    select_note(window, state, 1);
     require(SendMessageW(body, EM_GETLINECOUNT, 0, 0) >= 256,
             "fixture has at least 256 native display lines without relying on wrapping");
     size_t first = step(window);
@@ -239,25 +253,25 @@ static void verify_switches(struct folio_window *_Nonnull window, HWND body)
         fprintf(stderr, "long document lines=%lld samples=%zu\n",
                 (long long)SendMessageW(body, EM_GETLINECOUNT, 0, 0), first);
     require(first == 16, "long document begins in one slice");
-    select_note(window, 0);
+    select_note(window, state, 0);
     finish(window, body);
-    select_note(window, 1);
+    select_note(window, state, 1);
     fail_sample = true;
     require(step(window) == 1 && !folio_window_idle_work_ready(window),
             "native sample failure ends work");
     fail_sample = false;
-    select_note(window, 0);
+    select_note(window, state, 0);
     finish(window, body);
-    select_note(window, 1);
+    select_note(window, state, 1);
     finish(window, body);
 }
 
 static void verify_shared_idle(struct folio_window *_Nonnull window,
                                struct folio_state *_Nonnull state, HWND body)
 {
-    select_note(window, 0);
+    select_note(window, state, 0);
     finish(window, body);
-    select_note(window, 1);
+    select_note(window, state, 1);
     HWND filter = folio_window_accessible_window(window, ACCESSIBLE_FILTER);
     require(filter != nullptr && SetWindowTextW(filter, L"x"), "start real index input");
     pump_without_timers(window);
@@ -284,7 +298,7 @@ static void verify_shared_idle(struct folio_window *_Nonnull window,
             "both shared tasks finish with one bounded snapshot");
     require(SetWindowTextW(filter, L""), "clear completed filter");
     pump_without_timers(window);
-    select_note(window, 0);
+    select_note(window, state, 0);
     finish(window, body);
 }
 
@@ -292,7 +306,7 @@ static void verify_idle_cancel(struct folio_window *_Nonnull window,
                                struct folio_state *_Nonnull state, HWND root, HWND body)
 {
     HWND filter = folio_window_accessible_window(window, ACCESSIBLE_FILTER);
-    select_note(window, 1);
+    select_note(window, state, 1);
     require(SetWindowTextW(filter, L"x") && folio_state_index_filter_pending(state),
             "start another index request");
     require(SetWindowTextW(filter, L"") && !folio_state_index_filter_pending(state),
@@ -308,15 +322,16 @@ static void verify_idle_cancel(struct folio_window *_Nonnull window,
             "index finishes while the minimap is hidden");
     require(SetWindowTextW(filter, L""), "clear hidden filter");
     layout_key(window, root, '2');
-    select_note(window, 0);
+    select_note(window, state, 0);
     finish(window, body);
-    select_note(window, 1);
+    select_note(window, state, 1);
     finish(window, body);
 }
 
-static void verify_guards(struct folio_window *_Nonnull window, HWND root, HWND body)
+static void verify_guards(struct folio_window *_Nonnull window,
+                          const struct folio_state *_Nonnull state, HWND root, HWND body)
 {
-    select_note(window, 0);
+    select_note(window, state, 0);
     SendMessageW(root, WM_ENTERMENULOOP, 0, 0);
     require(!folio_window_idle_work_ready(window) && step(window) == 0, "native menu pauses work");
     SendMessageW(root, WM_EXITMENULOOP, 0, 0);
@@ -335,11 +350,12 @@ static void verify_guards(struct folio_window *_Nonnull window, HWND root, HWND 
     require(!folio_window_idle_work_ready(window), "hidden pane has no work");
     layout_key(window, root, '2');
     require(!folio_window_idle_work_ready(window), "layout restore retains settle delay");
-    select_note(window, 1);
+    select_note(window, state, 1);
     finish(window, body);
 }
 
-static void verify_edit(struct folio_window *_Nonnull window, HWND root, HWND body)
+static void verify_edit(struct folio_window *_Nonnull window,
+                        const struct folio_state *_Nonnull state, HWND root, HWND body)
 {
     action(window, ACCESSIBLE_EDIT);
     require(folio_window_idle_work_ready(window), "edit document is immediately ready");
@@ -367,9 +383,9 @@ static void verify_edit(struct folio_window *_Nonnull window, HWND root, HWND bo
     require(SendMessageW(body, EM_UNDO, 0, 0) != 0, "native undo works");
     pump_without_timers(window);
     require(!folio_window_idle_work_ready(window), "second change restarts input delay");
-    select_note(window, 0);
+    select_note(window, state, 0);
     finish(window, body);
-    select_note(window, 1);
+    select_note(window, state, 1);
     finish(window, body);
     SetWindowPos(root, nullptr, 0, 0, 1000, 750, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     pump_without_timers(window);
@@ -438,11 +454,11 @@ int main(void)
     pump_without_timers(window);
     original_body = (WNDPROC)SetWindowLongPtrW(body, GWLP_WNDPROC, (LONG_PTR)observe_body);
     require(original_body != nullptr, "observe actual sample queries");
-    verify_switches(window, body);
+    verify_switches(window, fixture.state, body);
     verify_shared_idle(window, fixture.state, body);
     verify_idle_cancel(window, fixture.state, root, body);
-    verify_guards(window, root, body);
-    verify_edit(window, root, body);
+    verify_guards(window, fixture.state, root, body);
+    verify_edit(window, fixture.state, root, body);
     verify_minimap_coordinates(window, root, body);
     SetWindowLongPtrW(body, GWLP_WNDPROC, (LONG_PTR)original_body);
     folio_window_destroy(window);

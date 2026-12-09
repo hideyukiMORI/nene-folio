@@ -30,8 +30,11 @@ static void load(struct note_pane *_Nonnull pane, const char *_Nonnull source, e
     require(note_text_create(source, strlen(source), &text) == NOTE_TEXT_ACCEPTED, "source");
     enum markdown_rtf_outcome result =
         mode == PANE_MODE_VIEW
-            ? markdown_rtf_create(text, rtf_palette_for(FOLIO_THEME_LIGHT), "Yu Gothic UI", &rtf)
-            : markdown_rtf_plain(text, rtf_palette_for(FOLIO_THEME_LIGHT), "Yu Gothic UI", &rtf);
+            ? markdown_rtf_create(text, folio_theme_palette(FOLIO_THEME_LIGHT),
+                                  (struct markdown_rtf_locale){"Yu Gothic UI", FOLIO_LANGUAGE_JA},
+                                  &rtf)
+            : markdown_rtf_plain(text, folio_theme_palette(FOLIO_THEME_LIGHT), "Yu Gothic UI",
+                                 &rtf);
     require(result == MARKDOWN_RTF_CONVERTED, "canonical render");
     require(note_pane_load(pane, markdown_rtf_text(rtf), markdown_rtf_length(rtf), mode) ==
                 NOTE_PANE_LOAD_READY,
@@ -124,7 +127,7 @@ static void resizing(struct note_pane *_Nonnull pane)
     SendMessageW(window, EM_SETSEL, (WPARAM)link, link + 1);
     struct utf8_text *_Nullable target = nullptr;
     require(note_pane_link_selection(pane, &target) == NOTE_PANE_LINK_READY &&
-                strcmp(utf8_text_bytes(target), "https://example.com/two") == 0,
+                strcmp(utf8_text_bytes(target), "HTTPS://example.com/two") == 0,
             "link target retained");
     utf8_text_destroy(target);
     MoveWindow(window, 0, 0, 300, 600, FALSE);
@@ -276,11 +279,12 @@ static void table_image(struct note_pane *_Nonnull pane, const struct image_bitm
             "table image native geometry follows cell width");
     minimap(pane);
 }
-static void settle_wheel(void)
+/* Runs the message loop for a while (in 100 ns units). */
+static void pump_for(LONGLONG interval)
 {
     HANDLE timer = CreateWaitableTimerW(nullptr, TRUE, nullptr);
     require(timer != nullptr, "wheel completion timer");
-    LARGE_INTEGER due = {.QuadPart = -4000000};
+    LARGE_INTEGER due = {.QuadPart = -interval};
     require(SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE), "relative wheel interval");
     DWORD result = WAIT_FAILED;
     for (unsigned batch = 0; batch < 1000; ++batch)
@@ -301,6 +305,24 @@ static LONG scroll_y(HWND window)
     POINT point = {0};
     SendMessageW(window, EM_GETSCROLLPOS, 0, (LPARAM)&point);
     return point.y;
+}
+
+/* #1374: the glide counts its time from its first timer turn, which comes late on a busy machine
+ * (the required CI once read 7 of 60 pixels after a fixed 0.4 s). Wait until the position has
+ * not moved in two turns of 0.2 s in a row, at most 5 s. */
+static void settle_wheel(HWND window)
+{
+    pump_for(4000000);
+    unsigned still = 0;
+    for (unsigned round = 0; round < 23; ++round)
+    {
+        LONG before = scroll_y(window);
+        pump_for(2000000);
+        still = scroll_y(window) == before ? still + 1 : 0;
+        if (still == 2)
+            return;
+    }
+    require(false, "the wheel glide comes to rest within 5 seconds");
 }
 
 static void wheel_geometry(struct note_pane *_Nonnull pane,
@@ -331,7 +353,7 @@ static void wheel_geometry(struct note_pane *_Nonnull pane,
     {
         note_pane_scroll_pixels(pane, start);
         note_pane_scroll_wheel(pane, -WHEEL_DELTA);
-        settle_wheel();
+        settle_wheel(window);
         LONG distance = scroll_y(window) - start;
         printf("wheel start=%d distance=%ld expected=%lld\n", start, distance, expected);
         require(llabs(distance - expected) <= 1, "same wheel amount before inside and after image");
@@ -341,7 +363,7 @@ static void wheel_geometry(struct note_pane *_Nonnull pane,
     note_pane_scroll_pixels(pane, INT_MAX);
     require(scroll_y(window) == note_pane_geometry_limit(view), "bottom does not scroll to blank");
     note_pane_scroll_wheel(pane, -WHEEL_DELTA);
-    settle_wheel();
+    settle_wheel(window);
     require(scroll_y(window) == note_pane_geometry_limit(view), "wheel stops at real bottom");
     note_pane_scroll_pixels(pane, -1);
     require(scroll_y(window) == 0, "negative target clamps to top");
@@ -420,7 +442,7 @@ static void image_anchor(struct note_pane *_Nonnull pane, const struct image_bit
     note_pane_scroll_wheel(pane, -WHEEL_DELTA);
     require(note_pane_insert_image(pane, 0, image) == IMAGE_READY,
             "image replacement while wheel is active");
-    settle_wheel();
+    settle_wheel(window);
     UINT lines = 0;
     require(SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0), "wheel lines");
     require(lines == 0 || scroll_y(window) > 100, "image arrival retains active wheel movement");
@@ -432,6 +454,20 @@ static void image_anchor(struct note_pane *_Nonnull pane, const struct image_bit
                 SendMessageW(window, EM_GETMODIFY, 0, 0) == dirty &&
                 SendMessageW(window, EM_CANUNDO, 0, 0) == undo,
             "pixel scroll and image arrival preserve text dirty and Undo");
+}
+
+/* #863: an image reference is a native image like `![alt](...)`; its definition is not shown. */
+static void reference_image(struct note_pane *_Nonnull pane,
+                            const struct image_bitmap *_Nonnull image)
+{
+    HWND window = note_pane_handle(pane);
+    load(pane, "before ![shot][pic] after\n\n[pic]: images/a.png \"title\"\n", PANE_MODE_VIEW);
+    require(note_pane_insert_image(pane, 0, image) == IMAGE_READY,
+            "a reference image takes the native image slot");
+    wchar_t text[512];
+    GetWindowTextW(window, text, 512);
+    require(wcsstr(text, L"[pic]") == nullptr && wcsstr(text, L"images/a.png") == nullptr,
+            "neither the reference nor its definition is shown as text");
 }
 
 static void image_only(struct note_pane *_Nonnull pane, const struct image_bitmap *_Nonnull image)
@@ -558,6 +594,7 @@ int main(void)
     image_map_geometry(pane);
     image_anchor(pane, image);
     image_only(pane, image);
+    reference_image(pane, image);
     geometry_boundaries(pane, image);
     image_bitmap_destroy(image);
     note_pane_destroy(pane);

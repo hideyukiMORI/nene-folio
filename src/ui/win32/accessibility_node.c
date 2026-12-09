@@ -42,15 +42,22 @@ static bool has_invoke(enum accessible_kind kind)
     return kind == ACCESSIBLE_SETTINGS || accessible_item_shell(kind) ||
            accessible_item_menu(kind) || kind == ACCESSIBLE_NEW_NOTE ||
            kind == ACCESSIBLE_NEW_CATEGORY || kind == ACCESSIBLE_NOTE || kind == ACCESSIBLE_SAVE ||
-           kind == ACCESSIBLE_HELP || kind == ACCESSIBLE_FIND ||
-           kind == ACCESSIBLE_SURFACE_CHOICE || kind == ACCESSIBLE_SURFACE_BUTTON;
+           kind == ACCESSIBLE_NOTE_HEADER || kind == ACCESSIBLE_GO_BACK ||
+           kind == ACCESSIBLE_GO_FORWARD || kind == ACCESSIBLE_HELP || kind == ACCESSIBLE_FIND ||
+           kind == ACCESSIBLE_TAG_EDIT || kind == ACCESSIBLE_TAG_FILTER ||
+           kind == ACCESSIBLE_FILTER_CLEAR || kind == ACCESSIBLE_FILTER_TAG ||
+           kind == ACCESSIBLE_FILTER_MORE || kind == ACCESSIBLE_SURFACE_CHOICE ||
+           kind == ACCESSIBLE_SURFACE_BUTTON || kind == ACCESSIBLE_OUTLINE_ITEM ||
+           kind == ACCESSIBLE_NOTE_TAG || kind == ACCESSIBLE_NOTE_TAG_MORE ||
+           kind == ACCESSIBLE_GUIDE_NEW_NOTE;
 }
 
 static bool has_selection(enum accessible_kind kind)
 {
     return kind == ACCESSIBLE_TREE || kind == ACCESSIBLE_LAYOUT_GROUP ||
            kind == ACCESSIBLE_MODE_GROUP || kind == ACCESSIBLE_SURFACE_LIST ||
-           kind == ACCESSIBLE_SURFACE_TABS;
+           kind == ACCESSIBLE_SURFACE_TABS || kind == ACCESSIBLE_OUTLINE ||
+           kind == ACCESSIBLE_FILTER_MATCH_GROUP || kind == ACCESSIBLE_SEARCH_SCOPE_GROUP;
 }
 
 static bool has_selection_item(enum accessible_kind kind)
@@ -59,7 +66,16 @@ static bool has_selection_item(enum accessible_kind kind)
            kind == ACCESSIBLE_LAYOUT_BOTH || kind == ACCESSIBLE_LAYOUT_NOTE ||
            kind == ACCESSIBLE_VIEW || kind == ACCESSIBLE_EDIT ||
            kind == ACCESSIBLE_SURFACE_CHOICE || kind == ACCESSIBLE_SURFACE_LANGUAGE ||
-           kind == ACCESSIBLE_SURFACE_TAB;
+           kind == ACCESSIBLE_SURFACE_TAB || kind == ACCESSIBLE_OUTLINE_ITEM ||
+           kind == ACCESSIBLE_FILTER_MATCH_ALL || kind == ACCESSIBLE_FILTER_MATCH_ANY ||
+           kind == ACCESSIBLE_SEARCH_SCOPE_ALL || kind == ACCESSIBLE_SEARCH_SCOPE_FILTERED;
+}
+
+/* Toggle: 面の切り替え、ノートの星、左の欄のお気に入りの札（#1199）。 */
+static bool has_toggle(enum accessible_kind kind)
+{
+    return kind == ACCESSIBLE_SURFACE_TOGGLE || kind == ACCESSIBLE_NOTE ||
+           kind == ACCESSIBLE_FILTER_FAVORITES;
 }
 
 static bool has_scroll(enum accessible_kind kind)
@@ -278,6 +294,16 @@ static HRESULT STDMETHODCALLTYPE simple_options(IRawElementProviderSimple *_Nonn
     return S_OK;
 }
 
+static bool supports_selection(struct accessibility_node *_Nonnull node)
+{
+    if (!has_selection(node->item.kind))
+        return false;
+    if (node->item.kind != ACCESSIBLE_SURFACE_LIST)
+        return true;
+    struct accessible_view view = {0};
+    return SUCCEEDED(read_view(node, &view)) && !view.checklist;
+}
+
 static IUnknown *_Nullable pattern_for(struct accessibility_node *_Nonnull node, PATTERNID id)
 {
     enum accessible_kind kind = node->item.kind;
@@ -288,12 +314,12 @@ static IUnknown *_Nullable pattern_for(struct accessibility_node *_Nonnull node,
         bool supported;
     } patterns[] = {
         {UIA_InvokePatternId, (IUnknown *)&node->invoke, has_invoke(kind)},
-        {UIA_SelectionPatternId, (IUnknown *)&node->selection, has_selection(kind)},
+        {UIA_SelectionPatternId, (IUnknown *)&node->selection, supports_selection(node)},
         {UIA_SelectionItemPatternId, (IUnknown *)&node->selection_item, has_selection_item(kind)},
         {UIA_ExpandCollapsePatternId, (IUnknown *)&node->expand, has_expand(kind)},
         {UIA_ScrollPatternId, (IUnknown *)&node->scroll, has_scroll(kind)},
         {UIA_ScrollItemPatternId, (IUnknown *)&node->scroll_item, has_scroll_item(node->item)},
-        {UIA_TogglePatternId, (IUnknown *)&node->toggle, kind == ACCESSIBLE_SURFACE_TOGGLE},
+        {UIA_TogglePatternId, (IUnknown *)&node->toggle, has_toggle(kind)},
         {UIA_RangeValuePatternId, (IUnknown *)&node->range,
          (kind == ACCESSIBLE_SPLITTER || kind == ACCESSIBLE_MINIMAP)}};
     for (size_t index = 0; index < sizeof patterns / sizeof patterns[0]; ++index)
@@ -330,6 +356,8 @@ static const CONTROLTYPEID control_types[] = {
     [ACCESSIBLE_DRAWER] = UIA_GroupControlTypeId,
     [ACCESSIBLE_SPLITTER] = UIA_SliderControlTypeId,
     [ACCESSIBLE_MINIMAP] = UIA_SliderControlTypeId,
+    [ACCESSIBLE_OUTLINE] = UIA_ListControlTypeId,
+    [ACCESSIBLE_OUTLINE_ITEM] = UIA_ListItemControlTypeId,
     [ACCESSIBLE_HEADER] = UIA_ToolBarControlTypeId,
     [ACCESSIBLE_LAYOUT_GROUP] = UIA_GroupControlTypeId,
     [ACCESSIBLE_LAYOUT_DRAWER] = UIA_RadioButtonControlTypeId,
@@ -346,12 +374,32 @@ static const CONTROLTYPEID control_types[] = {
     [ACCESSIBLE_ACTION_GROUP] = UIA_GroupControlTypeId,
     [ACCESSIBLE_VIEW] = UIA_RadioButtonControlTypeId,
     [ACCESSIBLE_EDIT] = UIA_RadioButtonControlTypeId,
+    [ACCESSIBLE_NOTE_HEADER] = UIA_ButtonControlTypeId,
+    [ACCESSIBLE_GO_BACK] = UIA_ButtonControlTypeId,
+    [ACCESSIBLE_GO_FORWARD] = UIA_ButtonControlTypeId,
     [ACCESSIBLE_MENU] = UIA_ButtonControlTypeId,
+    [ACCESSIBLE_NOTE_TAG_GROUP] = UIA_GroupControlTypeId,
+    [ACCESSIBLE_NOTE_TAG] = UIA_ButtonControlTypeId,
+    [ACCESSIBLE_NOTE_TAG_MORE] = UIA_ButtonControlTypeId,
+    [ACCESSIBLE_TAG_EDIT] = UIA_ButtonControlTypeId,
+    [ACCESSIBLE_TAG_FILTER] = UIA_ButtonControlTypeId,
+    [ACCESSIBLE_INDEX_COUNT] = UIA_TextControlTypeId,
     [ACCESSIBLE_SAVE] = UIA_ButtonControlTypeId,
     [ACCESSIBLE_HELP] = UIA_ButtonControlTypeId,
     [ACCESSIBLE_FIND] = UIA_ButtonControlTypeId,
     [ACCESSIBLE_NEW_NOTE] = UIA_ButtonControlTypeId,
     [ACCESSIBLE_NEW_CATEGORY] = UIA_ButtonControlTypeId,
+    [ACCESSIBLE_FILTER_GROUP] = UIA_GroupControlTypeId,
+    [ACCESSIBLE_FILTER_FAVORITES] = UIA_ButtonControlTypeId,
+    [ACCESSIBLE_FILTER_CLEAR] = UIA_ButtonControlTypeId,
+    [ACCESSIBLE_FILTER_TAG] = UIA_ButtonControlTypeId,
+    [ACCESSIBLE_FILTER_MORE] = UIA_ButtonControlTypeId,
+    [ACCESSIBLE_FILTER_MATCH_GROUP] = UIA_GroupControlTypeId,
+    [ACCESSIBLE_FILTER_MATCH_ALL] = UIA_RadioButtonControlTypeId,
+    [ACCESSIBLE_FILTER_MATCH_ANY] = UIA_RadioButtonControlTypeId,
+    [ACCESSIBLE_SEARCH_SCOPE_GROUP] = UIA_GroupControlTypeId,
+    [ACCESSIBLE_SEARCH_SCOPE_ALL] = UIA_RadioButtonControlTypeId,
+    [ACCESSIBLE_SEARCH_SCOPE_FILTERED] = UIA_RadioButtonControlTypeId,
     [ACCESSIBLE_TREE] = UIA_TreeControlTypeId,
     [ACCESSIBLE_CATEGORY] = UIA_TreeItemControlTypeId,
     [ACCESSIBLE_NOTE] = UIA_TreeItemControlTypeId,
@@ -359,6 +407,7 @@ static const CONTROLTYPEID control_types[] = {
     [ACCESSIBLE_BODY] = UIA_DocumentControlTypeId,
     [ACCESSIBLE_NOTICE] = UIA_StatusBarControlTypeId,
     [ACCESSIBLE_GUIDE] = UIA_TextControlTypeId,
+    [ACCESSIBLE_GUIDE_NEW_NOTE] = UIA_ButtonControlTypeId,
     [ACCESSIBLE_SURFACE] = UIA_PaneControlTypeId,
     [ACCESSIBLE_SURFACE_TABS] = UIA_GroupControlTypeId,
     [ACCESSIBLE_SURFACE_TAB] = UIA_RadioButtonControlTypeId,
@@ -373,6 +422,7 @@ static const CONTROLTYPEID control_types[] = {
     [ACCESSIBLE_COMMAND_INPUT] = UIA_EditControlTypeId,
     [ACCESSIBLE_REPLACE_PATTERN] = UIA_EditControlTypeId,
     [ACCESSIBLE_REPLACE_TEXT] = UIA_EditControlTypeId,
+    [ACCESSIBLE_DISCOVERY_PREVIEW] = UIA_EditControlTypeId,
 };
 
 static void boolean_value(VARIANT *_Nonnull out, bool value)
@@ -434,6 +484,12 @@ static bool property_position(const struct accessible_view *_Nonnull view, PROPE
     {
         out->vt = VT_I4;
         out->lVal = id == UIA_PositionInSetPropertyId ? view->position : view->set_size;
+        return true;
+    }
+    if (id == UIA_LevelPropertyId && view->level > 0)
+    {
+        out->vt = VT_I4;
+        out->lVal = view->level;
         return true;
     }
     return false;
@@ -798,6 +854,16 @@ static HRESULT STDMETHODCALLTYPE selection_required(ISelectionProvider *_Nonnull
     return result;
 }
 
+/* 左の欄の 2 択（タグの条件 #1249・検索の範囲 #1292）の群。どちらでもなければ、主窓の表示の群。 */
+static enum accessible_kind drawer_choice_group(enum accessible_kind kind)
+{
+    if (kind == ACCESSIBLE_FILTER_MATCH_ALL || kind == ACCESSIBLE_FILTER_MATCH_ANY)
+        return ACCESSIBLE_FILTER_MATCH_GROUP;
+    if (kind == ACCESSIBLE_SEARCH_SCOPE_ALL || kind == ACCESSIBLE_SEARCH_SCOPE_FILTERED)
+        return ACCESSIBLE_SEARCH_SCOPE_GROUP;
+    return ACCESSIBLE_LAYOUT_GROUP;
+}
+
 static struct accessible_item selection_container(struct accessible_item item)
 {
     if (accessible_item_surface(item))
@@ -806,12 +872,14 @@ static struct accessible_item selection_container(struct accessible_item item)
                                                     : ACCESSIBLE_SURFACE_LIST,
                                         .revision = item.revision};
     enum accessible_kind kind = item.kind;
+    if (kind == ACCESSIBLE_OUTLINE_ITEM)
+        return (struct accessible_item){.kind = ACCESSIBLE_OUTLINE};
     if (kind == ACCESSIBLE_VIEW || kind == ACCESSIBLE_EDIT)
     {
         return (struct accessible_item){.kind = ACCESSIBLE_MODE_GROUP};
     }
     return (struct accessible_item){.kind = kind == ACCESSIBLE_NOTE ? ACCESSIBLE_TREE
-                                                                    : ACCESSIBLE_LAYOUT_GROUP};
+                                                                    : drawer_choice_group(kind)};
 }
 
 static HRESULT STDMETHODCALLTYPE selection_item_select(ISelectionItemProvider *_Nonnull self)
@@ -1202,16 +1270,23 @@ static ULONG STDMETHODCALLTYPE toggle_release(IToggleProvider *_Nonnull self)
 
 static HRESULT STDMETHODCALLTYPE toggle_run(IToggleProvider *_Nonnull self)
 {
-    return perform(toggle_owner(self), ACCESSIBLE_ACTION_SELECT);
+    struct accessibility_node *node = toggle_owner(self);
+    if (node->item.kind == ACCESSIBLE_FILTER_FAVORITES)
+        return perform(node, ACCESSIBLE_ACTION_INVOKE); /* 札はコマンドと同じ 1 本の道 */
+    return perform(node, node->item.kind == ACCESSIBLE_NOTE ? ACCESSIBLE_ACTION_TOGGLE_FAVORITE
+                                                            : ACCESSIBLE_ACTION_SELECT);
 }
 
 static HRESULT STDMETHODCALLTYPE toggle_get(IToggleProvider *_Nonnull self,
                                             enum ToggleState *_Nonnull out)
 {
     struct accessible_view view = {0};
-    HRESULT result = read_view(toggle_owner(self), &view);
+    struct accessibility_node *node = toggle_owner(self);
+    HRESULT result = read_view(node, &view);
     if (SUCCEEDED(result))
-        *out = view.selected ? ToggleState_On : ToggleState_Off;
+        *out = (node->item.kind == ACCESSIBLE_NOTE ? view.favorite : view.selected)
+                   ? ToggleState_On
+                   : ToggleState_Off;
     return result;
 }
 
@@ -1439,6 +1514,8 @@ void accessibility_node_notify(struct accessibility_node *_Nonnull node,
 
 void accessibility_node_selection_changed(struct accessibility_node *_Nonnull node)
 {
+    if (!supports_selection(node) && !has_selection_item(node->item.kind))
+        return;
     EVENTID event = has_selection(node->item.kind) ? UIA_Selection_InvalidatedEventId
                                                    : UIA_SelectionItem_ElementSelectedEventId;
     (void)UiaRaiseAutomationEvent(&node->simple, event);
@@ -1569,26 +1646,33 @@ static void raise_expand(struct accessibility_node *_Nonnull node,
         &node->simple, UIA_ExpandCollapseExpandCollapseStatePropertyId, old_value, new_value);
 }
 
+static void raise_toggle(struct accessibility_node *_Nonnull node,
+                         const struct accessible_view *_Nonnull before,
+                         const struct accessible_view *_Nonnull after)
+{
+    bool before_toggle = node->item.kind == ACCESSIBLE_NOTE ? before->favorite : before->selected;
+    bool after_toggle = node->item.kind == ACCESSIBLE_NOTE ? after->favorite : after->selected;
+    if (has_toggle(node->item.kind) && before_toggle != after_toggle)
+    {
+        VARIANT old_value = {.vt = VT_I4, .lVal = before_toggle ? ToggleState_On : ToggleState_Off};
+        VARIANT new_value = {.vt = VT_I4, .lVal = after_toggle ? ToggleState_On : ToggleState_Off};
+        (void)UiaRaiseAutomationPropertyChangedEvent(&node->simple, UIA_ToggleToggleStatePropertyId,
+                                                     old_value, new_value);
+    }
+}
+
 static void raise_patterns(struct accessibility_node *_Nonnull node,
                            const struct accessible_view *_Nonnull before,
                            const struct accessible_view *_Nonnull after)
 {
     raise_expand(node, before, after);
-    if (node->item.kind == ACCESSIBLE_SURFACE_TOGGLE && before->selected != after->selected)
-    {
-        VARIANT old_value = {.vt = VT_I4,
-                             .lVal = before->selected ? ToggleState_On : ToggleState_Off};
-        VARIANT new_value = {.vt = VT_I4,
-                             .lVal = after->selected ? ToggleState_On : ToggleState_Off};
-        (void)UiaRaiseAutomationPropertyChangedEvent(&node->simple, UIA_ToggleToggleStatePropertyId,
-                                                     old_value, new_value);
-    }
+    raise_toggle(node, before, after);
     if (has_selection_item(node->item.kind))
     {
         raise_boolean(node, UIA_SelectionItemIsSelectedPropertyId, before->selected,
                       after->selected);
     }
-    if (has_selection(node->item.kind))
+    if (has_selection(node->item.kind) && !after->checklist)
     {
         raise_boolean(node, UIA_SelectionIsSelectionRequiredPropertyId, before->selection_required,
                       after->selection_required);

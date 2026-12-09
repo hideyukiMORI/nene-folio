@@ -50,6 +50,30 @@ static const struct
     {18.0f, 22.0f}, {16.0f, 22.0f}, {16.0f, 18.0f}, {12.0f, 18.0f}, {12.0f, 16.0f}, {16.0f, 16.0f},
 };
 
+/* 荷札（#1316）。ノートの上部の荷札と同じ向き（左が尖る）。穴は Alternate で抜く。 */
+static const struct
+{
+    float x;
+    float y;
+} tag_label_points[] = {
+    {9.0f, 5.0f}, {22.0f, 5.0f}, {22.0f, 19.0f}, {9.0f, 19.0f}, {2.0f, 12.0f},
+};
+constexpr float tag_label_hole_left = 7.0f;
+constexpr float tag_label_hole_top = 10.0f;
+constexpr float tag_label_hole_size = 4.0f;
+
+/* # の 4 本の棒（#1316。左の欄の札の「# 名前」と同じ印）。重なりは Winding で塗りつぶす。 */
+static const struct
+{
+    float x;
+    float y;
+} tag_hash_points[4][4] = {
+    {{9.5f, 3.0f}, {11.5f, 3.0f}, {9.5f, 21.0f}, {7.5f, 21.0f}},
+    {{15.5f, 3.0f}, {17.5f, 3.0f}, {15.5f, 21.0f}, {13.5f, 21.0f}},
+    {{4.0f, 8.0f}, {21.0f, 8.0f}, {21.0f, 10.0f}, {4.0f, 10.0f}},
+    {{3.0f, 14.0f}, {20.0f, 14.0f}, {20.0f, 16.0f}, {3.0f, 16.0f}},
+};
+
 /* 写しの規則 (1): <path> の M/L/l は絶対座標の点列にして、続く 2 点ごとに線を足し、
  * z は図形を閉じる（最後の点から最初の点への線は GDI+ が引く）。
  * 閉じる: M8.1 6.7L12 10.6l3.9-3.9 1.4 1.4-3.9 3.9 3.9 3.9-1.4 1.4-3.9-3.9-3.9 3.9-1.4-1.4
@@ -148,8 +172,9 @@ static const struct
     float height;
     float radius;
 } round_rects[] = {
-    /* 折畳の横棒 <rect x="6" y="11" width="12" height="2" rx="1"/>。
-     * 高さ 2 単位なので箱が 20px 未満だと塗りが灰色になる（決定 6 で箱を 24px に揃えた）。 */
+    /* ＋ の横棒 <rect x="6" y="11" width="12" height="2" rx="1"/>。いまは ICON_PAINT_ADD だけが
+     * 使う（折畳の印は三角になった・ADR0122）。高さ 2 単位なので箱が 20px 未満だと塗りが
+     * 灰色になる。 */
     [round_rect_fold_bar] = {6.0f, 11.0f, 12.0f, 2.0f, 1.0f},
     /* + の縦棒 <rect x="11" y="6" width="2" height="12" rx="1"/>。横棒と重ねるので Winding。 */
     [round_rect_fold_stem] = {11.0f, 6.0f, 2.0f, 12.0f, 1.0f},
@@ -186,6 +211,38 @@ static int add_new_note_path(struct GpPath *_Nonnull path)
                                                        new_note_plus_points[index + 1].y));
     }
     return first_failure(status, GdipClosePathFigure(path));
+}
+
+static int add_tag_label_path(struct GpPath *_Nonnull path)
+{
+    constexpr size_t count = sizeof tag_label_points / sizeof tag_label_points[0];
+    int status = gdiplus_ok;
+    for (size_t index = 0; index + 1 < count; ++index)
+    {
+        status = first_failure(
+            status, GdipAddPathLine(path, tag_label_points[index].x, tag_label_points[index].y,
+                                    tag_label_points[index + 1].x, tag_label_points[index + 1].y));
+    }
+    status = first_failure(status, GdipClosePathFigure(path));
+    return first_failure(status, GdipAddPathEllipse(path, tag_label_hole_left, tag_label_hole_top,
+                                                    tag_label_hole_size, tag_label_hole_size));
+}
+
+static int add_tag_hash_path(struct GpPath *_Nonnull path)
+{
+    int status = gdiplus_ok;
+    for (size_t bar = 0; bar < sizeof tag_hash_points / sizeof tag_hash_points[0]; ++bar)
+    {
+        for (size_t index = 0; index + 1 < 4; ++index)
+        {
+            status = first_failure(status, GdipAddPathLine(path, tag_hash_points[bar][index].x,
+                                                           tag_hash_points[bar][index].y,
+                                                           tag_hash_points[bar][index + 1].x,
+                                                           tag_hash_points[bar][index + 1].y));
+        }
+        status = first_failure(status, GdipClosePathFigure(path));
+    }
+    return status;
 }
 
 /* 点の表を線でつないで閉じる。表は 2 つとも絶対座標なので畳み直さない。 */
@@ -288,6 +345,41 @@ static int add_polygon(struct GpPath *_Nonnull path, const float *_Nonnull point
     return first_failure(status, GdipClosePathFigure(path));
 }
 
+/* カテゴリ行の左の畳む印（#1199・ADR0122）。開いているときは下向き、畳んでいるときは右向きの
+ * 三角。画面案の SVG の写しではなく、ここで決めた形。右向きは、下向きを (12, 12) のまわりに
+ * 90°回したもの。 */
+static const float fold_open[] = {6.0f, 9.0f, 18.0f, 9.0f, 12.0f, 16.0f};
+static const float fold_closed[] = {9.0f, 6.0f, 16.0f, 12.0f, 9.0f, 18.0f};
+/* しおり（#1426）。模式図の 10×14 の形（上の 2 つの角・下の 2 つの角・その間の切れ込み）を 1.2
+ * 倍して、 升目の中央に置いたもの。 */
+static const float bookmark_ribbon[] = {6.0f,  3.6f,  18.0f, 3.6f, 18.0f,
+                                        20.4f, 12.0f, 15.6f, 6.0f, 20.4f};
+
+/* コピー（ADR0098）。設計の16単位の線画（前の紙の輪郭と、後ろの紙のL字）を1.5倍して、線幅2.1の
+ * 面へ畳んだ。前の紙は外周と内周で、内周は Alternate で抜ける。後ろの紙のL字は重ならない。 */
+static const float copy_front_outer[] = {7.2f, 7.2f, 21.3f, 7.2f, 21.3f, 21.3f, 7.2f, 21.3f};
+static const float copy_front_inner[] = {9.3f, 9.3f, 19.2f, 9.3f, 19.2f, 19.2f, 9.3f, 19.2f};
+static const float copy_back[] = {2.7f,  2.7f,  16.8f, 2.7f,  16.8f, 5.25f, 14.7f,
+                                  5.25f, 14.7f, 4.8f,  4.8f,  4.8f,  4.8f,  14.7f,
+                                  5.25f, 14.7f, 5.25f, 16.8f, 2.7f,  16.8f};
+
+static int add_copy_path(struct GpPath *_Nonnull path)
+{
+    int status = add_polygon(path, copy_front_outer, sizeof copy_front_outer / sizeof(float));
+    status = first_failure(
+        status, add_polygon(path, copy_front_inner, sizeof copy_front_inner / sizeof(float)));
+    return first_failure(status, add_polygon(path, copy_back, sizeof copy_back / sizeof(float)));
+}
+
+/* チェック。設計の折れ線 (3,8.5)-(6.2,11.5)-(13,4.5) を1.5倍し、線幅2.7の面へ畳んだ。 */
+static const float check_points[] = {3.6f,  13.7f, 9.3f, 19.1f, 20.5f, 7.7f,
+                                     18.5f, 5.8f,  9.3f, 15.4f, 5.4f,  11.8f};
+
+static int add_check_path(struct GpPath *_Nonnull path)
+{
+    return add_polygon(path, check_points, sizeof check_points / sizeof(float));
+}
+
 /* 保存は外形と 2 つの穴。穴は Alternate で抜ける。 */
 static int add_save_path(struct GpPath *_Nonnull path)
 {
@@ -372,11 +464,50 @@ static int add_layout_path(struct GpPath *_Nonnull path, enum icon_paint_kind ki
     return first_failure(status, add_polygon(path, pane, sizeof pane / sizeof pane[0]));
 }
 
+static int add_star_path(struct GpPath *_Nonnull path, enum icon_paint_kind kind)
+{
+    static const float outer[] = {12.0f, 2.0f,  15.0f, 8.4f,  22.0f, 9.3f, 16.8f,
+                                  14.2f, 18.1f, 21.0f, 12.0f, 17.6f, 5.9f, 21.0f,
+                                  7.2f,  14.2f, 2.0f,  9.3f,  9.0f,  8.4f};
+    static const float inner[] = {12.0f, 6.6f,  13.7f, 10.2f, 17.8f, 10.8f, 14.8f,
+                                  13.6f, 15.5f, 17.4f, 12.0f, 15.5f, 8.5f,  17.4f,
+                                  9.2f,  13.6f, 6.2f,  10.8f, 10.3f, 10.2f};
+    int status = add_polygon(path, outer, sizeof outer / sizeof outer[0]);
+    if (kind == ICON_PAINT_STAR_OUTLINE)
+        status = first_failure(status, add_polygon(path, inner, sizeof inner / sizeof inner[0]));
+    return status;
+}
+
+/* 左向き・右向きの矢印（#1447）。太さ 2 の軸と、45° の矢じり。右向きは左右を返した形。 */
+static int add_arrow_path(struct GpPath *_Nonnull path, bool left)
+{
+    static const float back[] = {4.0f,  12.0f, 11.0f, 5.0f,  12.4f, 6.4f, 7.8f,
+                                 11.0f, 20.0f, 11.0f, 20.0f, 13.0f, 7.8f, 13.0f,
+                                 12.4f, 17.6f, 11.0f, 19.0f, 4.0f,  12.0f};
+    static const float ahead[] = {20.0f, 12.0f, 13.0f, 5.0f,  11.6f, 6.4f,  16.2f,
+                                  11.0f, 4.0f,  11.0f, 4.0f,  13.0f, 16.2f, 13.0f,
+                                  11.6f, 17.6f, 13.0f, 19.0f, 20.0f, 12.0f};
+    return add_polygon(path, left ? back : ahead, sizeof back / sizeof back[0]);
+}
+
+/* 上向き・下向きの山形（#1264）。MENU の山形（太さ 2・45°）を、箱の上下の中央へ置いた形。 */
+static int add_chevron_path(struct GpPath *_Nonnull path, bool up)
+{
+    static const float down[] = {6.0f, 10.0f, 12.0f, 16.0f, 18.0f, 10.0f, 16.0f,
+                                 8.0f, 12.0f, 12.0f, 8.0f,  8.0f,  6.0f,  10.0f};
+    static const float rise[] = {6.0f,  14.0f, 12.0f, 8.0f, 18.0f, 14.0f, 16.0f,
+                                 16.0f, 12.0f, 12.0f, 8.0f, 16.0f, 6.0f,  14.0f};
+    return add_polygon(path, up ? rise : down, sizeof down / sizeof down[0]);
+}
+
 /* 形ごとに割る（全値の switch・default は書かない・C-002）。 */
 static int build_path(struct GpPath *_Nonnull path, enum icon_paint_kind kind)
 {
     switch (kind)
     {
+    case ICON_PAINT_STAR:
+    case ICON_PAINT_STAR_OUTLINE:
+        return add_star_path(path, kind);
     case ICON_PAINT_MINIMIZE:
         return add_minimize_path(path);
     case ICON_PAINT_MAXIMIZE:
@@ -392,8 +523,9 @@ static int build_path(struct GpPath *_Nonnull path, enum icon_paint_kind kind)
     case ICON_PAINT_SETTINGS:
         return add_settings_path(path);
     case ICON_PAINT_FOLD_COLLAPSE:
-        return add_round_rect(path, round_rect_fold_bar);
+        return add_polygon(path, fold_open, sizeof fold_open / sizeof(float));
     case ICON_PAINT_FOLD_EXPAND:
+        return add_polygon(path, fold_closed, sizeof fold_closed / sizeof(float));
     case ICON_PAINT_ADD:
         return add_plus_path(path);
     case ICON_PAINT_NEW_NOTE:
@@ -410,6 +542,24 @@ static int build_path(struct GpPath *_Nonnull path, enum icon_paint_kind kind)
         return add_menu_path(path);
     case ICON_PAINT_HELP:
         return add_help_path(path);
+    case ICON_PAINT_COPY:
+        return add_copy_path(path);
+    case ICON_PAINT_CHECK:
+        return add_check_path(path);
+    case ICON_PAINT_CHEVRON_UP:
+        return add_chevron_path(path, true);
+    case ICON_PAINT_CHEVRON_DOWN:
+        return add_chevron_path(path, false);
+    case ICON_PAINT_ARROW_LEFT:
+        return add_arrow_path(path, true);
+    case ICON_PAINT_ARROW_RIGHT:
+        return add_arrow_path(path, false);
+    case ICON_PAINT_TAG_LABEL:
+        return add_tag_label_path(path);
+    case ICON_PAINT_TAG_HASH:
+        return add_tag_hash_path(path);
+    case ICON_PAINT_BOOKMARK:
+        return add_polygon(path, bookmark_ribbon, sizeof bookmark_ribbon / sizeof(float));
     }
     return gdiplus_ok;
 }
@@ -426,7 +576,15 @@ static int fill_mode_for(enum icon_paint_kind kind)
     case ICON_PAINT_NEW_NOTE:
     case ICON_PAINT_SELECTION:
     case ICON_PAINT_MENU:
+    case ICON_PAINT_CHEVRON_UP:
+    case ICON_PAINT_CHEVRON_DOWN:
+    case ICON_PAINT_ARROW_LEFT:
+    case ICON_PAINT_ARROW_RIGHT:
+    case ICON_PAINT_TAG_HASH:
+    case ICON_PAINT_BOOKMARK:
         return gdiplus_fill_winding;
+    case ICON_PAINT_STAR:
+    case ICON_PAINT_STAR_OUTLINE:
     case ICON_PAINT_MINIMIZE:
     case ICON_PAINT_MAXIMIZE:
     case ICON_PAINT_RESTORE:
@@ -438,6 +596,9 @@ static int fill_mode_for(enum icon_paint_kind kind)
     case ICON_PAINT_SAVE:
     case ICON_PAINT_SEARCH:
     case ICON_PAINT_HELP:
+    case ICON_PAINT_COPY:
+    case ICON_PAINT_CHECK:
+    case ICON_PAINT_TAG_LABEL:
         return gdiplus_fill_alternate;
     }
     return gdiplus_fill_winding;

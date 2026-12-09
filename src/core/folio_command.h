@@ -47,6 +47,30 @@ enum folio_command : unsigned char
     FOLIO_COMMAND_EXPORT_CATEGORY,
     FOLIO_COMMAND_EXPORT_ALL,
     FOLIO_COMMAND_TOGGLE_MINIMAP,
+    FOLIO_COMMAND_TOGGLE_FAVORITE,
+    FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY,
+    FOLIO_COMMAND_TOGGLE_FAVORITES_FIRST,
+    FOLIO_COMMAND_EDIT_TAGS,
+    FOLIO_COMMAND_FILTER_TAGS,
+    FOLIO_COMMAND_MANAGE_TAGS,
+    FOLIO_COMMAND_DISCOVER_NOTES,
+    /* #941: 開いているノートを別のカテゴリへ移す。移動先は面で選ぶ。 */
+    FOLIO_COMMAND_MOVE_NOTE,
+    /* #975 / ADR0114: 閲覧表示の横の「見出し」の欄を開く・閉じる。 */
+    FOLIO_COMMAND_TOGGLE_OUTLINE,
+    /* #1264: ノートの上部（題・タグ・道具の行）を畳む・戻す。設定に覚える。 */
+    FOLIO_COMMAND_TOGGLE_NOTE_HEADER,
+    /* #1388: 左の欄のカテゴリを、すべて畳む・すべて開く。開いているノートは変えない。 */
+    FOLIO_COMMAND_COLLAPSE_ALL,
+    FOLIO_COMMAND_EXPAND_ALL,
+    /* #1417: いまの行のブックマークを付け外しする（ADR 0132）。 */
+    FOLIO_COMMAND_TOGGLE_BOOKMARK,
+    /* #1425: ブックマークの一覧＋プレビューの面を開く（ADR 0132）。 */
+    FOLIO_COMMAND_BOOKMARKS,
+    /* #1447: 前に見ていた所へ戻る・戻った所から進む（ADR 0134）。 */
+    FOLIO_COMMAND_GO_BACK,
+    FOLIO_COMMAND_GO_FORWARD,
+
 };
 
 [[nodiscard]] size_t folio_command_count(void);

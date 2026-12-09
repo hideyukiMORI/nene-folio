@@ -3,6 +3,7 @@
 #include "markdown_autolink.h"
 #include "markdown_character_reference.h"
 #include "markdown_containers.h"
+#include "markdown_destination.h"
 #include "markdown_inline_tokens.h"
 #include "markdown_line.h"
 #include "markdown_media.h"
@@ -29,11 +30,13 @@
     "44090000b793b8fce98c622c0000000049454e44ae426082} "
 
 static const char header[] =
-    "{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0\\fnil Noto Sans JP;}{\\f1\\fmodern Consolas;}}"
+    "{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0\\fnil Noto Sans JP;}{\\f1\\fmodern\\fprq1 IBM Plex Mono;}}"
     "{\\colortbl;\\red36\\green19\\blue24;\\red44\\green0\\blue30;\\red106\\green96\\blue92;"
     "\\red178\\green60\\blue18;\\red237\\green225\\blue232;\\red44\\green0\\blue30;"
     "\\red198\\green152\\blue236;\\red164\\green217\\blue163;"
-    "\\red154\\green165\\blue181;\\red240\\green198\\blue125;}"
+    "\\red154\\green165\\blue181;\\red240\\green198\\blue125;\\red255\\green255\\blue255;}"
+    "{\\stylesheet{\\s0 Normal;}{\\s1 heading 1;}{\\s2 heading 2;}{\\s3 heading 3;}"
+    "{\\s4 heading 4;}{\\s5 heading 5;}{\\s6 heading 6;}}"
     "\\f0\\fs22\\cf1";
 
 /* markdown を変換し、文書の頭と末尾を除いた本体が expected と同じか。 */
@@ -42,8 +45,10 @@ static void expect_body(const char *_Nonnull markdown, const char *_Nonnull expe
     struct note_text *text = nullptr;
     require(note_text_create(markdown, strlen(markdown), &text) == NOTE_TEXT_ACCEPTED, markdown);
     struct markdown_rtf *rtf = nullptr;
-    require(markdown_rtf_create(text, rtf_palette_for(FOLIO_THEME_LIGHT),
-                                ui_font_face(FOLIO_LANGUAGE_JA), &rtf) == MARKDOWN_RTF_CONVERTED,
+    require(markdown_rtf_create(
+                text, folio_theme_palette(FOLIO_THEME_LIGHT),
+                (struct markdown_rtf_locale){ui_font_face(FOLIO_LANGUAGE_JA), FOLIO_LANGUAGE_JA},
+                &rtf) == MARKDOWN_RTF_CONVERTED,
             "convert");
     const char *whole = markdown_rtf_text(rtf);
     size_t length = markdown_rtf_length(rtf);
@@ -89,18 +94,95 @@ static void verify_unicode(void)
         "\\pard\\sa80\\sl240\\slmult1\\cf1 {\\f1\\fs20\\cf4 \\{\xEF\xBF\xBD\\}\\\\}\\par\n");
 }
 
+/* The closing run of `#`: it goes when a space or a tab comes before it, or when it is all
+ * there is; otherwise it is text (CommonMark 4.2). */
+static void verify_heading_closers(void)
+{
+    expect_body("# title ##", "\\pard\\s1\\sb200\\sa80\\b\\cf2\\fs44 title\\b0\\cf1\\fs22\\par\n");
+    expect_body("# title #", "\\pard\\s1\\sb200\\sa80\\b\\cf2\\fs44 title\\b0\\cf1\\fs22\\par\n");
+    expect_body("# title   ###   ",
+                "\\pard\\s1\\sb200\\sa80\\b\\cf2\\fs44 title\\b0\\cf1\\fs22\\par\n");
+    expect_body("# title\t##", "\\pard\\s1\\sb200\\sa80\\b\\cf2\\fs44 title\\b0\\cf1\\fs22\\par\n");
+    expect_body("# title \t##\t",
+                "\\pard\\s1\\sb200\\sa80\\b\\cf2\\fs44 title\\b0\\cf1\\fs22\\par\n");
+    expect_body("# title#", "\\pard\\s1\\sb200\\sa80\\b\\cf2\\fs44 title#\\b0\\cf1\\fs22\\par\n");
+    expect_body("# title ## x",
+                "\\pard\\s1\\sb200\\sa80\\b\\cf2\\fs44 title ## x\\b0\\cf1\\fs22\\par\n");
+    expect_body("# title \\#",
+                "\\pard\\s1\\sb200\\sa80\\b\\cf2\\fs44 title #\\b0\\cf1\\fs22\\par\n");
+    expect_body("# #title", "\\pard\\s1\\sb200\\sa80\\b\\cf2\\fs44 #title\\b0\\cf1\\fs22\\par\n");
+    expect_body("## ##", "\\pard\\s2\\sb200\\sa80\\b\\cf2\\fs34 \\b0\\cf1\\fs22\\par\n");
+    expect_body("# #", "\\pard\\s1\\sb200\\sa80\\b\\cf2\\fs44 \\b0\\cf1\\fs22\\par\n");
+    expect_body("## ##  ", "\\pard\\s2\\sb200\\sa80\\b\\cf2\\fs34 \\b0\\cf1\\fs22\\par\n");
+    /* From the independent review: an escaped hash before the run, only the last run goes,
+     * several blanks after the opener, a run longer or shorter than the opener, CRLF. */
+    expect_body("## foo #\\##",
+                "\\pard\\s2\\sb200\\sa80\\b\\cf2\\fs34 foo ###\\b0\\cf1\\fs22\\par\n");
+    expect_body("### foo \\###",
+                "\\pard\\s3\\sb200\\sa80\\b\\cf2\\fs28 foo ###\\b0\\cf1\\fs22\\par\n");
+    expect_body("# a ## ##", "\\pard\\s1\\sb200\\sa80\\b\\cf2\\fs44 a ##\\b0\\cf1\\fs22\\par\n");
+    expect_body("#   ###", "\\pard\\s1\\sb200\\sa80\\b\\cf2\\fs44 \\b0\\cf1\\fs22\\par\n");
+    expect_body("#\t#", "\\pard\\s1\\sb200\\sa80\\b\\cf2\\fs44 \\b0\\cf1\\fs22\\par\n");
+    expect_body("# \t", "\\pard\\s1\\sb200\\sa80\\b\\cf2\\fs44 \\b0\\cf1\\fs22\\par\n");
+    expect_body("# title#  ", "\\pard\\s1\\sb200\\sa80\\b\\cf2\\fs44 title#\\b0\\cf1\\fs22\\par\n");
+    expect_body("# title ##################################",
+                "\\pard\\s1\\sb200\\sa80\\b\\cf2\\fs44 title\\b0\\cf1\\fs22\\par\n");
+    expect_body("##### foo ##", "\\pard\\s5\\sb160\\sa60\\b0\\cf2\\fs22 foo\\b0\\cf1\\fs22\\par\n");
+    expect_body("# title ##\r\n",
+                "\\pard\\s1\\sb200\\sa80\\b\\cf2\\fs44 title\\b0\\cf1\\fs22\\par\n");
+}
+
+/* A line of one to six `#` and nothing else is an empty heading; a `#` run followed by a
+ * letter or a digit, or longer than six, is text (CommonMark 4.2, ADR 0121). */
+static void verify_hash_only_headings(void)
+{
+    expect_body("#", "\\pard\\s1\\sb200\\sa80\\b\\cf2\\fs44 \\b0\\cf1\\fs22\\par\n");
+    expect_body("##", "\\pard\\s2\\sb200\\sa80\\b\\cf2\\fs34 \\b0\\cf1\\fs22\\par\n");
+    expect_body("######", "\\pard\\s6\\sb160\\sa60\\b0\\cf2\\fs22 \\b0\\cf1\\fs22\\par\n");
+    expect_body("   ###", "\\pard\\s3\\sb200\\sa80\\b\\cf2\\fs28 \\b0\\cf1\\fs22\\par\n");
+    expect_body("#######", "\\pard\\sa80\\sl240\\slmult1\\cf1 #######\\par\n");
+    expect_body("#5 bolt", "\\pard\\sa80\\sl240\\slmult1\\cf1 #5 bolt\\par\n");
+    expect_body("#hashtag", "\\pard\\sa80\\sl240\\slmult1\\cf1 #hashtag\\par\n");
+    expect_body(
+        "text\n#\nmore",
+        "\\pard\\sa80\\sl240\\slmult1\\cf1 text\\par\n\\pard\\s1\\sb200\\sa80\\b\\cf2\\fs44 "
+        "\\b0\\cf1\\fs22\\par\n\\pard\\sa80\\sl240\\slmult1\\cf1 more\\par\n");
+    /* From the independent review: line endings and trailing blanks, four spaces of indent
+     * (indented code since #1192, CommonMark 4.4; a paragraph before), and what the line now
+     * ends: it is no setext heading's text, and it closes a quote and a list instead of
+     * continuing their paragraph. */
+    expect_body("#\n", "\\pard\\s1\\sb200\\sa80\\b\\cf2\\fs44 \\b0\\cf1\\fs22\\par\n");
+    expect_body("#\r\n", "\\pard\\s1\\sb200\\sa80\\b\\cf2\\fs44 \\b0\\cf1\\fs22\\par\n");
+    expect_body("#   ", "\\pard\\s1\\sb200\\sa80\\b\\cf2\\fs44 \\b0\\cf1\\fs22\\par\n");
+    expect_body("#\t", "\\pard\\s1\\sb200\\sa80\\b\\cf2\\fs44 \\b0\\cf1\\fs22\\par\n");
+    expect_body("    #",
+                "{\\f1\\fs20\\cf5\\highlight6\\pard\\li180\\ri180\\sb120\\sa0\\sl240\\slmult1 "
+                "#\\sa120\\par\n}");
+    expect_body("#\n===", "\\pard\\s1\\sb200\\sa80\\b\\cf2\\fs44 "
+                          "\\b0\\cf1\\fs22\\par\n\\pard\\sa80\\sl240\\slmult1\\cf1 ===\\par\n");
+    expect_body("> text\n#",
+                "\\pard\\li480\\sa80\\sl240\\slmult1\\cf3 "
+                "text\\cf1\\par\n\\pard\\s1\\sb200\\sa80\\b\\cf2\\fs44 \\b0\\cf1\\fs22\\par\n");
+    expect_body(
+        "- item\n#",
+        "\\pard\\li440\\fi-220\\tx440\\sa40\\sl240\\slmult1\\cf1 {\\f0\\fs22\\cf1\\b0\\highlight0 "
+        "\\bullet\\tab }item\\par\n\\pard\\s1\\sb200\\sa80\\b\\cf2\\fs44 \\b0\\cf1\\fs22\\par\n");
+}
+
 static void verify_headings(void)
 {
-    expect_body("# Title", "\\pard\\sb200\\sa80\\b\\cf2\\fs44 Title\\b0\\cf1\\fs22\\par\n");
-    expect_body("## Sub", "\\pard\\sb200\\sa80\\b\\cf2\\fs34 Sub\\b0\\cf1\\fs22\\par\n");
-    expect_body("### Third", "\\pard\\sb200\\sa80\\b\\cf2\\fs28 Third\\b0\\cf1\\fs22\\par\n");
-    expect_body("#### Four", "\\pard\\sb160\\sa60\\b0\\cf2\\fs22 Four\\b0\\cf1\\fs22\\par\n");
-    expect_body("##### Five", "\\pard\\sb160\\sa60\\b0\\cf2\\fs22 Five\\b0\\cf1\\fs22\\par\n");
-    expect_body("###### Six", "\\pard\\sb160\\sa60\\b0\\cf2\\fs22 Six\\b0\\cf1\\fs22\\par\n");
+    verify_hash_only_headings();
+    verify_heading_closers();
+    expect_body("# Title", "\\pard\\s1\\sb200\\sa80\\b\\cf2\\fs44 Title\\b0\\cf1\\fs22\\par\n");
+    expect_body("## Sub", "\\pard\\s2\\sb200\\sa80\\b\\cf2\\fs34 Sub\\b0\\cf1\\fs22\\par\n");
+    expect_body("### Third", "\\pard\\s3\\sb200\\sa80\\b\\cf2\\fs28 Third\\b0\\cf1\\fs22\\par\n");
+    expect_body("#### Four", "\\pard\\s4\\sb160\\sa60\\b0\\cf2\\fs22 Four\\b0\\cf1\\fs22\\par\n");
+    expect_body("##### Five", "\\pard\\s5\\sb160\\sa60\\b0\\cf2\\fs22 Five\\b0\\cf1\\fs22\\par\n");
+    expect_body("###### Six", "\\pard\\s6\\sb160\\sa60\\b0\\cf2\\fs22 Six\\b0\\cf1\\fs22\\par\n");
     expect_body("####### Seven", "\\pard\\sa80\\sl240\\slmult1\\cf1 ####### Seven\\par\n");
     expect_body("#NoSpace", "\\pard\\sa80\\sl240\\slmult1\\cf1 #NoSpace\\par\n");
-    expect_body("##", "\\pard\\sa80\\sl240\\slmult1\\cf1 ##\\par\n");
-    expect_body("# *Em*", "\\pard\\sb200\\sa80\\b\\cf2\\fs44 {\\i Em}\\b0\\cf1\\fs22\\par\n");
+    expect_body("# *Em*", "\\pard\\s1\\sb200\\sa80\\b\\cf2\\fs44 {\\i "
+                          "Em}\\b0\\cf1\\fs22\\par\n");
 }
 
 static void verify_emphasis(void)
@@ -119,32 +201,81 @@ static void verify_emphasis(void)
     expect_body("a\rb", "\\pard\\sa80\\sl240\\slmult1\\cf1 a b\\par\n");
 }
 
+/* Edges of the inline grammar, each as CommonMark defines it . */
+static void verify_inline_edges(void)
+{
+    /* A delimiter run next to punctuation opens only after a space or more punctuation. */
+    expect_body("a.*(b)*", "\\pard\\sa80\\sl240\\slmult1\\cf1 a.{\\i (b)}\\par\n");
+    expect_body("a*(b)*", "\\pard\\sa80\\sl240\\slmult1\\cf1 a*(b)*\\par\n");
+    expect_body("*(a)*", "\\pard\\sa80\\sl240\\slmult1\\cf1 {\\i (a)}\\par\n");
+    /* The inner run of the other width stays text. */
+    expect_body("**a*b**", "\\pard\\sa80\\sl240\\slmult1\\cf1 {\\b a*b}\\par\n");
+    expect_body("*a**b*", "\\pard\\sa80\\sl240\\slmult1\\cf1 {\\i a**b}\\par\n");
+    /* An even number of backslashes leaves the delimiter alone; an odd number escapes it. */
+    expect_body("\\\\*a*", "\\pard\\sa80\\sl240\\slmult1\\cf1 \\\\{\\i a}\\par\n");
+    expect_body("\\\\\\*a*", "\\pard\\sa80\\sl240\\slmult1\\cf1 \\\\*a*\\par\n");
+    /* A destination in angle brackets may hold a space, never another `<`. */
+    expect_body("[a](<b c>)", "\\pard\\sa80\\sl240\\slmult1\\cf1 {\\cf4\\ul a\\ul0}\\par\n");
+    expect_body("[a](<b<c>)", "\\pard\\sa80\\sl240\\slmult1\\cf1 [a](<b<c>)\\par\n");
+    /* A title is quoted or parenthesized, closed, and the last thing before the `)`. */
+    expect_body("[a](b \"t\")", "\\pard\\sa80\\sl240\\slmult1\\cf1 {\\cf4\\ul a\\ul0}\\par\n");
+    expect_body("[a](b 't')", "\\pard\\sa80\\sl240\\slmult1\\cf1 {\\cf4\\ul a\\ul0}\\par\n");
+    expect_body("[a](b (t))", "\\pard\\sa80\\sl240\\slmult1\\cf1 {\\cf4\\ul a\\ul0}\\par\n");
+    expect_body("[a](b \"t\\\"u\")", "\\pard\\sa80\\sl240\\slmult1\\cf1 {\\cf4\\ul a\\ul0}\\par\n");
+    expect_body("[a](b \"t\" x)", "\\pard\\sa80\\sl240\\slmult1\\cf1 [a](b \"t\" x)\\par\n");
+    expect_body("[a](b \"t)", "\\pard\\sa80\\sl240\\slmult1\\cf1 [a](b \"t)\\par\n");
+    expect_body("[a](b  )", "\\pard\\sa80\\sl240\\slmult1\\cf1 {\\cf4\\ul a\\ul0}\\par\n");
+    expect_body("[a]( b)", "\\pard\\sa80\\sl240\\slmult1\\cf1 {\\cf4\\ul a\\ul0}\\par\n");
+    /* An escaped `)` does not close the destination. */
+    expect_body("[a](b\\)", "\\pard\\sa80\\sl240\\slmult1\\cf1 [a](b)\\par\n");
+    /* A code span loses one space at each end only when it has one at both and is not all spaces.
+     */
+    expect_body("`` ` ``", "\\pard\\sa80\\sl240\\slmult1\\cf1 {\\f1\\fs20\\cf4 `}\\par\n");
+    expect_body("` a `", "\\pard\\sa80\\sl240\\slmult1\\cf1 {\\f1\\fs20\\cf4 a}\\par\n");
+    expect_body("` a`", "\\pard\\sa80\\sl240\\slmult1\\cf1 {\\f1\\fs20\\cf4  a}\\par\n");
+    expect_body("`  `", "\\pard\\sa80\\sl240\\slmult1\\cf1 {\\f1\\fs20\\cf4   }\\par\n");
+}
+
+/* コードブロックの見出し行に置くコピーの操作（ADR0098）。slot はノート内の通し番号。 */
+#define CODE_OPEN "{\\f1\\fs20\\cf5\\highlight6"
+/* #1205: the uncoloured row between two code blocks with nothing shown between them. */
+#define CODE_PART "{\\pard\\sb0\\sa0\\sl-120\\slmult0\\fs2\\highlight0\\par}\n"
+#define CODE_HEAD "\\pard\\li180\\ri180\\sb120\\sa80\\sl240\\slmult1 "
+#define CODE_HEAD_RIGHT "\\pard\\qr\\li180\\ri0\\sb40\\sa60\\sl-260\\slmult0 "
+#define CODE_FIRST "\\pard\\li180\\ri180\\sb100\\sa0\\sl240\\slmult1 "
+#define CODE_LINE "\\pard\\li180\\ri180\\sb0\\sa0\\sl240\\slmult1 "
+#define CODE_COPY_OPEN "{\\field{\\*\\fldinst{HYPERLINK \"nenefolio-code:"
+#define CODE_COPY_CLOSE                                                                            \
+    "\"}}{\\fldrslt{\\f0\\fs18\\cf9\\ul0 "                                                         \
+    "\\~\\~\\~\\~\\~\\~\\~\\~\\~\\~\\~\\~\xE3\x82\xB3\xE3\x83\x94\xE3\x83\xBC\\~\\~\\~\\~}}}"
+
 static void verify_code(void)
 {
     expect_body("use `x_y` here", "\\pard\\sa80\\sl240\\slmult1\\cf1 use "
                                   "{\\f1\\fs20\\cf4 x_y} here\\par\n");
     expect_body("`unclosed", "\\pard\\sa80\\sl240\\slmult1\\cf1 `unclosed\\par\n");
+    /* 言語の無いブロックも見出し行を持ち、最初のコード行は見出し行に続く段落になる。 */
+    expect_body("```\nint a;\n\n  b\n```\nafter", CODE_OPEN CODE_HEAD_RIGHT CODE_COPY_OPEN
+                "0" CODE_COPY_CLOSE "\\par\n" CODE_FIRST "int a;\\par\n" CODE_LINE
+                "\\par\n" CODE_LINE "  b\\sa120\\par\n}"
+                "\\pard\\sa80\\sl240\\slmult1\\cf1 after\\par\n");
+    expect_body("```c\n*raw*\n", CODE_OPEN CODE_HEAD_RIGHT
+                "{\\f0\\fs18\\cf9 c}{\\f0\\fs18\\cf9 \\u8195?}" CODE_COPY_OPEN "0" CODE_COPY_CLOSE
+                "\\par\n" CODE_FIRST "*raw*\\sa120\\par\n}");
     expect_body(
-        "```\nint a;\n\n  b\n```\nafter",
-        "{\\f1\\fs20\\cf5\\highlight6\\pard\\li180\\ri180\\sb120\\sa0\\sl240\\slmult1 int a;\\par\n"
-        "\\pard\\li180\\ri180\\sb0\\sa0\\sl240\\slmult1 \\par\n"
-        "\\pard\\li180\\ri180\\sb0\\sa0\\sl240\\slmult1   b\\sa120\\par\n}"
-        "\\pard\\sa80\\sl240\\slmult1\\cf1 after\\par\n");
-    expect_body("```c\n*raw*\n", "{\\f1\\fs20\\cf5\\highlight6\\pard\\li180\\ri180\\sb120"
-                                 "\\sa80\\sl240\\slmult1 {\\f0\\fs18\\cf9 c}\\par\n"
-                                 "\\pard\\li180\\ri180\\sb0\\sa0\\sl240\\slmult1 *raw*"
-                                 "\\sa120\\par\n}");
-    expect_body("text\n```\ncode\n```", "\\pard\\sa80\\sl240\\slmult1\\cf1 text\\par\n"
-                                        "{\\f1\\fs20\\cf5\\highlight6\\pard\\li180\\ri180\\sb120\\s"
-                                        "a0\\sl240\\slmult1 code\\sa120\\par\n}");
+        "text\n```\ncode\n```",
+        "\\pard\\sa80\\sl240\\slmult1\\cf1 text\\par\n" CODE_OPEN CODE_HEAD_RIGHT CODE_COPY_OPEN
+        "0" CODE_COPY_CLOSE "\\par\n" CODE_FIRST "code\\sa120\\par\n}");
+    /* コピーする文字の無いブロックは従来のまま（操作も見出し行も足さない）。 */
     expect_body("```\n```", "{\\f1\\fs20\\cf5\\highlight6}");
     expect_body("```", "{\\f1\\fs20\\cf5\\highlight6}");
     expect_body("```\n\n```", "{\\f1\\fs20\\cf5\\highlight6\\pard\\li180\\ri180\\sb120\\sa0\\sl240"
                               "\\slmult1 \\sa120\\par\n}");
-    expect_body("```\na\n```\n```\nb\n```", "{\\f1\\fs20\\cf5\\highlight6\\pard\\li180\\ri180\\sb12"
-                                            "0\\sa0\\sl240\\slmult1 a\\sa120\\par\n}"
-                                            "{\\f1\\fs20\\cf5\\highlight6\\pard\\li180\\ri180\\sb12"
-                                            "0\\sa0\\sl240\\slmult1 b\\sa120\\par\n}");
+    expect_body("```c\n```", CODE_OPEN CODE_HEAD "{\\f0\\fs18\\cf9 c}\\sa120\\par\n}");
+    expect_body("```\na\n```\n```\nb\n```", CODE_OPEN CODE_HEAD_RIGHT CODE_COPY_OPEN
+                "0" CODE_COPY_CLOSE "\\par\n" CODE_FIRST
+                "a\\sa120\\par\n}" CODE_OPEN CODE_PART CODE_HEAD_RIGHT CODE_COPY_OPEN
+                "1" CODE_COPY_CLOSE "\\par\n" CODE_FIRST "b\\sa120\\par\n}");
 }
 
 static void verify_lists_quotes_links(void)
@@ -170,7 +301,7 @@ static void verify_lists_quotes_links(void)
                 "\\pard\\li480\\sa80\\sl240\\slmult1\\cf3 quoted bare\\cf1\\par\n");
     expect_body("see [docs](https://x.example/) now",
                 "\\pard\\sa80\\sl240\\slmult1\\cf1 see "
-                "{\\field{\\*\\fldinst{HYPERLINK \"https://x.example/\"}}"
+                "{\\field{\\*\\fldinst{HYPERLINK \"HTTPS://x.example/\"}}"
                 "{\\fldrslt{{\\cf4\\ul docs\\ul0}}}}{\\v  } now\\par\n");
     expect_body("[no url]", "\\pard\\sa80\\sl240\\slmult1\\cf1 [no url]\\par\n");
     expect_body("[open](", "\\pard\\sa80\\sl240\\slmult1\\cf1 [open](\\par\n");
@@ -193,14 +324,14 @@ static void verify_note_text(void)
     note_text_destroy(text);
     note_text_destroy(nullptr);
     struct markdown_rtf *rtf = nullptr;
-    require(markdown_rtf_empty(rtf_palette_for(FOLIO_THEME_LIGHT), ui_font_face(FOLIO_LANGUAGE_JA),
-                               &rtf) == MARKDOWN_RTF_CONVERTED &&
+    require(markdown_rtf_empty(folio_theme_palette(FOLIO_THEME_LIGHT),
+                               ui_font_face(FOLIO_LANGUAGE_JA), &rtf) == MARKDOWN_RTF_CONVERTED &&
                 markdown_rtf_length(rtf) == strlen(header) + 1 &&
                 same_text(markdown_rtf_text(rtf) + strlen(header), "}"),
             "empty document");
     markdown_rtf_destroy(rtf);
-    require(markdown_rtf_empty(rtf_palette_for(FOLIO_THEME_DARK), ui_font_face(FOLIO_LANGUAGE_JA),
-                               &rtf) == MARKDOWN_RTF_CONVERTED &&
+    require(markdown_rtf_empty(folio_theme_palette(FOLIO_THEME_DARK),
+                               ui_font_face(FOLIO_LANGUAGE_JA), &rtf) == MARKDOWN_RTF_CONVERTED &&
                 strstr(markdown_rtf_text(rtf), "\\red239\\green228\\blue234;") != nullptr,
             "dark palette in the color table");
     markdown_rtf_destroy(rtf);
@@ -229,8 +360,7 @@ static void verify_text_buffer(void)
     text_buffer_destroy(nullptr);
 }
 
-/* fonttbl の \\f0 は引数で受けた face で、コードの \\f1 は Consolas のまま（ADR 0032 の決定 5）。
- */
+/* fonttbl の \\f0 は引数で受けた face で、コードの \\f1 は同梱の等幅の face（#1223）。 */
 static void expect_face(enum folio_language language)
 {
     const char *face = ui_font_face(language);
@@ -238,12 +368,12 @@ static void expect_face(enum folio_language language)
     int written = snprintf(wanted, sizeof wanted, "{\\f0\\fnil %s;}", face);
     require(written > 0 && (size_t)written < sizeof wanted, "the fonttbl entry fits");
     struct markdown_rtf *rtf = nullptr;
-    require(markdown_rtf_empty(rtf_palette_for(FOLIO_THEME_LIGHT), face, &rtf) ==
+    require(markdown_rtf_empty(folio_theme_palette(FOLIO_THEME_LIGHT), face, &rtf) ==
                 MARKDOWN_RTF_CONVERTED,
             "the empty document is built with the face");
     require(strstr(markdown_rtf_text(rtf), wanted) != nullptr, "the face is in the fonttbl");
-    require(strstr(markdown_rtf_text(rtf), "{\\f1\\fmodern Consolas;}") != nullptr,
-            "the code font stays Consolas");
+    require(strstr(markdown_rtf_text(rtf), "{\\f1\\fmodern\\fprq1 IBM Plex Mono;}") != nullptr,
+            "the code font is the bundled monospace face");
     markdown_rtf_destroy(rtf);
 }
 
@@ -256,8 +386,9 @@ static void verify_fonttbl(void)
     struct note_text *text = nullptr;
     require(note_text_create("abc", 3, &text) == NOTE_TEXT_ACCEPTED, "note");
     struct markdown_rtf *rtf = nullptr;
-    require(markdown_rtf_create(text, rtf_palette_for(FOLIO_THEME_DARK),
-                                ui_font_face(FOLIO_LANGUAGE_ZH_HANS),
+    require(markdown_rtf_create(text, folio_theme_palette(FOLIO_THEME_DARK),
+                                (struct markdown_rtf_locale){ui_font_face(FOLIO_LANGUAGE_ZH_HANS),
+                                                             FOLIO_LANGUAGE_ZH_HANS},
                                 &rtf) == MARKDOWN_RTF_CONVERTED,
             "a document with a body is built with the face too");
     note_text_destroy(text);
@@ -275,7 +406,7 @@ static void expect_plain(const char *_Nonnull input, size_t input_length,
     struct note_text *text = nullptr;
     require(note_text_create(input, input_length, &text) == NOTE_TEXT_ACCEPTED, "plain note");
     struct markdown_rtf *rtf = nullptr;
-    require(markdown_rtf_plain(text, rtf_palette_for(FOLIO_THEME_LIGHT),
+    require(markdown_rtf_plain(text, folio_theme_palette(FOLIO_THEME_LIGHT),
                                ui_font_face(FOLIO_LANGUAGE_JA), &rtf) == MARKDOWN_RTF_CONVERTED,
             "plain convert");
     const char *whole = markdown_rtf_text(rtf);
@@ -325,13 +456,13 @@ static void verify_plain(void)
     /* 空の本文は頭 + \par + }。頭は閲覧の空の文書と同じバイト列で始まる。 */
     expect_plain("", 0, "\\par }");
     struct markdown_rtf *view = nullptr;
-    require(markdown_rtf_empty(rtf_palette_for(FOLIO_THEME_LIGHT), ui_font_face(FOLIO_LANGUAGE_JA),
-                               &view) == MARKDOWN_RTF_CONVERTED,
+    require(markdown_rtf_empty(folio_theme_palette(FOLIO_THEME_LIGHT),
+                               ui_font_face(FOLIO_LANGUAGE_JA), &view) == MARKDOWN_RTF_CONVERTED,
             "empty view");
     struct note_text *text = nullptr;
     require(note_text_create("", 0, &text) == NOTE_TEXT_ACCEPTED, "empty plain note");
     struct markdown_rtf *plain = nullptr;
-    require(markdown_rtf_plain(text, rtf_palette_for(FOLIO_THEME_LIGHT),
+    require(markdown_rtf_plain(text, folio_theme_palette(FOLIO_THEME_LIGHT),
                                ui_font_face(FOLIO_LANGUAGE_JA), &plain) == MARKDOWN_RTF_CONVERTED,
             "empty plain");
     size_t shared = markdown_rtf_length(view) - 1;
@@ -347,8 +478,9 @@ static struct markdown_rtf *_Nonnull convert_syntax(const char *_Nonnull source)
     struct note_text *text = nullptr;
     require(note_text_create(source, strlen(source), &text) == NOTE_TEXT_ACCEPTED, "syntax source");
     struct markdown_rtf *rtf = nullptr;
-    require(markdown_rtf_create(text, rtf_palette_for(FOLIO_THEME_LIGHT), "Noto Sans JP", &rtf) ==
-                MARKDOWN_RTF_CONVERTED,
+    require(markdown_rtf_create(text, folio_theme_palette(FOLIO_THEME_LIGHT),
+                                (struct markdown_rtf_locale){"Noto Sans JP", FOLIO_LANGUAGE_JA},
+                                &rtf) == MARKDOWN_RTF_CONVERTED,
             "syntax conversion");
     note_text_destroy(text);
     return rtf;
@@ -526,7 +658,8 @@ static void verify_container_paths(void)
 static void verify_container_markers(void)
 {
     expect_fragment("7. > quote\n\n   continued\n1. next", "\\li920\\fi-700\\tx920", "");
-    expect_fragment("7. # heading\n1. next", "\\pard\\sb0\\sa80\\b\\cf2\\fs44\\li440", "\\sb200");
+    expect_fragment("7. # heading\n1. next", "\\pard\\s1\\sb0\\sa80\\b\\cf2\\fs44\\li440",
+                    "\\sb200");
     expect_fragment("7. ~~~\n   code\n   ~~~\n1. next", "7.\\tab }\\par\n{\\f1", "1.\\tab }next");
     expect_fragment("7. ~~~\n   ~~~\n1. next", "{\\f1\\fs20\\cf5\\highlight6}", "\\li620");
     expect_fragment("7. >\n1. next", "7.\\tab }\\par\n", "1.\\tab }next");
@@ -758,7 +891,7 @@ static void verify_table_query_rejections(void)
     struct markdown_media *images = nullptr;
     require(markdown_media_create(header_line.bytes, &images) == IMAGE_READY,
             "direct image collector");
-    struct markdown_render render = {.text = out, .media = images};
+    struct markdown_render render = {.text = out, .media = images, .half_points = 22};
     struct markdown_line delimiter = markdown_line_read("-- | --", 7, 0);
     struct markdown_line invalid = {.bytes = "x", .length = 1, .content = 2};
     require(markdown_table_columns(invalid) == 0 && !markdown_table_delimiter(invalid) &&
@@ -936,7 +1069,7 @@ static void verify_new_inline(void)
 
 void run_markdown_table_setext_tests(void)
 {
-    expect_body("a\\|b\n---", "\\pard\\sb200\\sa80\\b\\cf2\\fs34 a|b\\b0\\cf1\\fs22\\par\n");
+    expect_body("a\\|b\n---", "\\pard\\s2\\sb200\\sa80\\b\\cf2\\fs34 a|b\\b0\\cf1\\fs22\\par\n");
 }
 
 void run_markdown_table_bare_tests(void)
@@ -965,28 +1098,31 @@ static void verify_table_start_queries(void)
 static void verify_table_start_headings(void)
 {
     run_markdown_table_setext_tests();
-    expect_body("|head|\n---", "\\pard\\sb200\\sa80\\b\\cf2\\fs34 |head|\\b0\\cf1\\fs22\\par\n");
-    expect_body("head\n--", "\\pard\\sb200\\sa80\\b\\cf2\\fs34 head\\b0\\cf1\\fs22\\par\n");
-    expect_body("head\n-", "\\pard\\sb200\\sa80\\b\\cf2\\fs34 head\\b0\\cf1\\fs22\\par\n");
-    expect_body("head\n===", "\\pard\\sb200\\sa80\\b\\cf2\\fs44 head\\b0\\cf1\\fs22\\par\n");
-    expect_body("before\n|head|\n---",
-                "\\pard\\sb200\\sa80\\b\\cf2\\fs34 before |head|\\b0\\cf1\\fs22\\par\n");
+    expect_body("|head|\n---", "\\pard\\s2\\sb200\\sa80\\b\\cf2\\fs34 "
+                               "|head|\\b0\\cf1\\fs22\\par\n");
+    expect_body("head\n--", "\\pard\\s2\\sb200\\sa80\\b\\cf2\\fs34 head\\b0\\cf1\\fs22\\par\n");
+    expect_body("head\n-", "\\pard\\s2\\sb200\\sa80\\b\\cf2\\fs34 head\\b0\\cf1\\fs22\\par\n");
+    expect_body("head\n===", "\\pard\\s1\\sb200\\sa80\\b\\cf2\\fs44 head\\b0\\cf1\\fs22\\par\n");
+    expect_body("before\n|head|\n---", "\\pard\\s2\\sb200\\sa80\\b\\cf2\\fs34 before "
+                                       "|head|\\b0\\cf1\\fs22\\par\n");
     expect_body("before\n---\n|---|",
-                "\\pard\\sb200\\sa80\\b\\cf2\\fs34 before\\b0\\cf1\\fs22\\par\n"
+                "\\pard\\s2\\sb200\\sa80\\b\\cf2\\fs34 before\\b0\\cf1\\fs22\\par\n"
                 "\\pard\\sa80\\sl240\\slmult1\\cf1 |---|\\par\n");
     expect_body("before\n===\n|---|",
-                "\\pard\\sb200\\sa80\\b\\cf2\\fs44 before\\b0\\cf1\\fs22\\par\n"
+                "\\pard\\s1\\sb200\\sa80\\b\\cf2\\fs44 before\\b0\\cf1\\fs22\\par\n"
                 "\\pard\\sa80\\sl240\\slmult1\\cf1 |---|\\par\n");
     expect_fragment("===\n|---|", "{\\b ===}\\cell", "\\fs44");
 }
 
 static void verify_table_start_blocks(void)
 {
-    expect_body("# title|\n|---|", "\\pard\\sb200\\sa80\\b\\cf2\\fs44 title|\\b0\\cf1\\fs22\\par\n"
-                                   "\\pard\\sa80\\sl240\\slmult1\\cf1 |---|\\par\n");
+    expect_body("# title|\n|---|",
+                "\\pard\\s1\\sb200\\sa80\\b\\cf2\\fs44 title|\\b0\\cf1\\fs22\\par\n"
+                "\\pard\\sa80\\sl240\\slmult1\\cf1 |---|\\par\n");
     expect_body("~~~lang|\n|---|\n~~~\ntail",
-                "{\\f1\\fs20\\cf5\\highlight6\\pard\\li180\\ri180\\sb120\\sa80\\sl240\\slmult1 "
-                "{\\f0\\fs18\\cf9 lang|}\\par\n\\pard\\li180\\ri180\\sb0\\sa0\\sl240\\slmult1 "
+                "{\\f1\\fs20\\cf5\\highlight6\\pard\\qr\\li180\\ri0\\sb40\\sa60\\sl-260\\slmult0 "
+                "{\\f0\\fs18\\cf9 lang|}{\\f0\\fs18\\cf9 \\u8195?}" CODE_COPY_OPEN
+                "0" CODE_COPY_CLOSE "\\par\n\\pard\\li180\\ri180\\sb100\\sa0\\sl240\\slmult1 "
                 "|---|\\sa120\\par\n}\\pard\\sa80\\sl240\\slmult1\\cf1 tail\\par\n");
     expect_body("***\n|---|", "{\\pard\\sb0\\sa0\\sl-240\\slmult0\\fs2\\highlight0\\par}\n{"
                               "\\pard\\sb0\\sa0\\sl-20\\slmult0\\fs2\\highlight3\\par}\n{"
@@ -997,11 +1133,11 @@ static void verify_table_start_blocks(void)
 
 static void verify_table_start_containers(void)
 {
-    expect_body("> a\\|b\n> ---",
-                "\\pard\\sb200\\sa80\\b\\cf2\\fs34\\li480 a|b\\b0\\cf1\\fs22\\par\n");
-    expect_body("- a\\|b\n  ---",
-                "\\pard\\sb0\\sa80\\b\\cf2\\fs34\\li440\\fi-220\\tx440 "
-                "{\\f0\\fs22\\cf1\\b0\\highlight0 \\bullet\\tab }a|b\\b0\\cf1\\fs22\\par\n");
+    expect_body("> a\\|b\n> ---", "\\pard\\s2\\sb200\\sa80\\b\\cf2\\fs34\\li480 "
+                                  "a|b\\b0\\cf1\\fs22\\par\n");
+    expect_body("- a\\|b\n  ---", "\\pard\\s2\\sb0\\sa80\\b\\cf2\\fs34\\li440\\fi-220\\tx440 "
+                                  "{\\f0\\fs22\\cf1\\b0\\highlight0 \\bullet\\tab }"
+                                  "a|b\\b0\\cf1\\fs22\\par\n");
     expect_body("> quote\nlazy\\|text\n---",
                 "\\pard\\li480\\sa80\\sl240\\slmult1\\cf3 quote lazy|text\\cf1\\par\n"
                 "{\\pard\\sb0\\sa0\\sl-240\\slmult0\\fs2\\highlight0\\par}\n{\\pard\\sb0\\sa0\\sl-"
@@ -1130,7 +1266,7 @@ static size_t verify_render_allocation(const char *_Nonnull source)
     struct note_text *text = nullptr;
     require(note_text_create(source, strlen(source), &text) == NOTE_TEXT_ACCEPTED, "OOM source");
     struct markdown_rtf *sentinel = nullptr;
-    require(markdown_rtf_empty(rtf_palette_for(FOLIO_THEME_LIGHT), "Noto Sans JP", &sentinel) ==
+    require(markdown_rtf_empty(folio_theme_palette(FOLIO_THEME_LIGHT), "Noto Sans JP", &sentinel) ==
                 MARKDOWN_RTF_CONVERTED,
             "OOM sentinel");
     bool finished = false;
@@ -1139,8 +1275,9 @@ static size_t verify_render_allocation(const char *_Nonnull source)
     {
         allocation_probe_fail_at(fail);
         struct markdown_rtf *out = sentinel;
-        enum markdown_rtf_outcome result =
-            markdown_rtf_create(text, rtf_palette_for(FOLIO_THEME_LIGHT), "Noto Sans JP", &out);
+        enum markdown_rtf_outcome result = markdown_rtf_create(
+            text, folio_theme_palette(FOLIO_THEME_LIGHT),
+            (struct markdown_rtf_locale){"Noto Sans JP", FOLIO_LANGUAGE_JA}, &out);
         size_t calls = allocation_probe_calls();
         allocation_probe_fail_at(0);
         if (calls == 0)
@@ -1309,7 +1446,7 @@ static void verify_borrowed_input(void)
     require(text_buffer_create(&out) == TEXT_BUFFER_ACCEPTED, "invalid input output");
     struct markdown_media *images = nullptr;
     require(markdown_media_create(span.bytes, &images) == IMAGE_READY, "direct image collector");
-    struct markdown_render render = {.text = out, .media = images};
+    struct markdown_render render = {.text = out, .media = images, .half_points = 22};
     require(markdown_inline_tokens_render(render, view) == MARKDOWN_RTF_INVALID_INPUT &&
                 text_buffer_length(out) == 0,
             "inconsistent borrowed offsets are typed invalid input");
@@ -1377,7 +1514,7 @@ static void verify_table_format_limits(void)
     struct markdown_line delimiter = markdown_line_read("-- | --", 7, 0);
     struct markdown_media *images = nullptr;
     require(markdown_media_create(line.bytes, &images) == IMAGE_READY, "table image collector");
-    struct markdown_render render = {.text = out, .media = images};
+    struct markdown_render render = {.text = out, .media = images, .half_points = 22};
     struct markdown_table_format format = {.kind = MARKDOWN_ROW_KIND_HEADER, .indent_twips = 32768};
     require(markdown_table_row(render, line, delimiter, format) == MARKDOWN_RTF_INVALID_INPUT &&
                 text_buffer_length(out) == 0,
@@ -1528,7 +1665,7 @@ static void expect_inline_view(struct markdown_view view, const char *_Nonnull e
     struct markdown_media *images = nullptr;
     require(markdown_media_create(view.spans[0].bytes, &images) == IMAGE_READY,
             "direct image collector");
-    struct markdown_render render = {.text = out, .media = images};
+    struct markdown_render render = {.text = out, .media = images, .half_points = 22};
     require(markdown_inline_tokens_render(render, view) == MARKDOWN_RTF_CONVERTED &&
                 text_buffer_finish(out) == TEXT_BUFFER_ACCEPTED,
             "direct inline render");
@@ -1558,7 +1695,7 @@ static void verify_plain_emission_allocation(const char *_Nonnull source)
 {
     struct note_text *text = nullptr;
     struct markdown_rtf *kept = nullptr;
-    struct rtf_palette palette = rtf_palette_for(FOLIO_THEME_LIGHT);
+    const struct theme_palette *palette = folio_theme_palette(FOLIO_THEME_LIGHT);
     require(note_text_create(source, strlen(source), &text) == NOTE_TEXT_ACCEPTED &&
                 markdown_rtf_empty(palette, ui_font_face(FOLIO_LANGUAGE_JA), &kept) ==
                     MARKDOWN_RTF_CONVERTED,
@@ -1867,7 +2004,7 @@ static void verify_inline_storage_guards(void)
     struct markdown_view view = {.spans = &span, .count = 0, .length = 0};
     struct markdown_media *images = nullptr;
     require(markdown_media_create(span.bytes, &images) == IMAGE_READY, "direct image collector");
-    struct markdown_render render = {.text = out, .media = images};
+    struct markdown_render render = {.text = out, .media = images, .half_points = 22};
     allocation_probe_fail_at(0);
     require(markdown_inline_tokens_render(render, view) == MARKDOWN_RTF_CONVERTED,
             "empty view does not require token storage");
@@ -1908,7 +2045,7 @@ static bool verify_inline_literal_storage(size_t length, const char *_Nonnull la
     struct markdown_view view = {.spans = &span, .count = 1, .length = length};
     struct markdown_media *images = nullptr;
     require(markdown_media_create(span.bytes, &images) == IMAGE_READY, "direct image collector");
-    struct markdown_render render = {.text = out, .media = images};
+    struct markdown_render render = {.text = out, .media = images, .half_points = 22};
     allocation_probe_fail_at(0);
     enum markdown_rtf_outcome rendered = markdown_inline_tokens_render(render, view);
     size_t calls = allocation_probe_calls();
@@ -1985,7 +2122,7 @@ static size_t verify_inline_metadata_allocation(void)
         text_buffer_append_text(out, "kept");
         struct markdown_media *images = nullptr;
         require(markdown_media_create(source, &images) == IMAGE_READY, "direct image collector");
-        struct markdown_render render = {.text = out, .media = images};
+        struct markdown_render render = {.text = out, .media = images, .half_points = 22};
         allocation_probe_fail_at(fail);
         enum markdown_rtf_outcome result = markdown_inline_tokens_render(render, view);
         size_t calls = allocation_probe_calls();
@@ -2056,9 +2193,25 @@ static void verify_autolink_rendering(void)
                                     "<x@host->",
                                     "<x@host.>",
                                     "<x@y_>",
-                                    "https://example.com"};
+                                    "xhttps://example.com",
+                                    "name@example.com"};
     for (size_t index = 0; index < sizeof rejected / sizeof rejected[0]; ++index)
         expect_fragment(rejected[index], "\\cf1 ", "\\ul ");
+    /* ADR0099 replaced ADR0079's "bare URLs stay plain": the same field as <URL>. */
+    expect_fragment("https://example.com", "{\\cf4\\ul https://example.com\\ul0}}}}{\\v  }",
+                    "<https");
+}
+
+/* #853: inline code keeps the body's 20:22 ratio to the text around it. */
+static void verify_heading_code_size(void)
+{
+    expect_fragment("# a `b`", "{\\f1\\fs40\\cf4 b}", "\\fs20\\cf4 b");
+    expect_fragment("## a `b`", "{\\f1\\fs31\\cf4 b}", "\\fs20\\cf4 b");
+    expect_fragment("### a `b`", "{\\f1\\fs25\\cf4 b}", "\\fs20\\cf4 b");
+    expect_fragment("#### a `b`", "{\\f1\\fs20\\cf4 b}", "\\fs40");
+    expect_fragment("a `b`\n===", "{\\f1\\fs40\\cf4 b}", "\\fs20\\cf4 b");
+    expect_fragment("a `b`\n\n| `c` |\n| -- |", "{\\f1\\fs20\\cf4 c}", "\\fs40");
+    expect_fragment("a `b`", "{\\f1\\fs20\\cf4 b}", "\\fs40");
 }
 
 static void verify_character_references(void)
@@ -2138,12 +2291,374 @@ static void verify_rule_spacing(void)
     expect_fragment("## Heading\n\nordinary", "\\sb200\\sa80", "\\sb240");
 }
 
+/* The destination of a link or an image, read on its own: what the part between the parentheses
+ * means. `expected` is the decoded destination, or null when the text is no destination. */
+static void expect_destination(const char *_Nonnull source, const char *_Nullable expected)
+{
+    struct markdown_span span = {.bytes = source, .length = strlen(source), .offset = 0};
+    struct markdown_view view = {.spans = &span, .count = 1, .length = span.length};
+    struct markdown_destination *_Nullable value = nullptr;
+    enum image_outcome outcome =
+        markdown_destination_create(view, (struct note_search_span){0, span.length}, &value);
+    if (expected == nullptr)
+    {
+        if (outcome != IMAGE_UNSUPPORTED || value != nullptr)
+            printf("destination accepted: [%s]\n", source);
+        require(outcome == IMAGE_UNSUPPORTED && value == nullptr, "text that is no destination");
+        return;
+    }
+    bool same = outcome == IMAGE_READY && value != nullptr &&
+                markdown_destination_length(value) == strlen(expected) &&
+                strcmp(markdown_destination_bytes(value), expected) == 0;
+    if (!same)
+        printf("destination [%s]: expected [%s], got [%s]\n", source, expected,
+               value != nullptr ? markdown_destination_bytes(value) : "(none)");
+    require(same, "the decoded destination");
+    markdown_destination_destroy(value);
+}
+
+static void verify_destination_shapes(void)
+{
+    expect_destination("images/a.png", "images/a.png");
+    expect_destination("  \t\r\nimages/a.png \n", "images/a.png");
+    expect_destination("<images/my photo.png>", "images/my photo.png");
+    expect_destination(" <a b> ", "a b");
+    expect_destination("<a\\>b>", "a>b");
+    expect_destination("<a b", nullptr);
+    expect_destination("<>", nullptr);
+    expect_destination("   ", nullptr);
+    expect_destination("a.png \"title\"", "a.png");
+    expect_destination("a.png 'title'", "a.png");
+    expect_destination("a.png (title)", "a.png");
+    expect_destination("a.png\t\"a (b) c\"  ", "a.png");
+    expect_destination("<a b> \"title\"", "a b");
+    expect_destination("a.png title", nullptr);
+    expect_destination("a.png \"title", nullptr);
+    expect_destination("a.png \"title'", nullptr);
+    expect_destination("a.png (title", nullptr);
+    expect_destination("a.png \"", nullptr);
+    expect_destination("<a b>\"title\"", nullptr);
+    expect_destination("<a b>x", nullptr);
+    /* A backslash does not escape a space (#1158): the destination ends there, and what follows
+     * has to be a title. Inside angle brackets a space needs no escape at all. */
+    expect_destination("a\\ b", nullptr);
+    expect_destination("a\\ \"t\"", "a\\");
+    expect_destination("a\\\tb", nullptr);
+    expect_destination("<a\\ b>", "a\\ b");
+}
+
+static void verify_destination_decoding(void)
+{
+    expect_destination("a\\)b", "a)b");
+    expect_destination("a\\!b\\/c\\:d\\@e\\[f\\`g\\{h\\~i", "a!b/c:d@e[f`g{h~i");
+    expect_destination("a\\zb\\0c\\Zd",
+                       "a\\zb\\0c\\Zd"); /* letters and digits keep the backslash */
+    expect_destination("a\\", "a\\");
+    expect_destination("a&amp;b", "a&b");
+    expect_destination("&#x41;&#66;", "AB");
+    expect_destination("a&bogus;b&", "a&bogus;b&");
+    expect_destination("caf\xC3\xA9.png", "caf\xC3\xA9.png");
+    /* A span that ends inside a character reference: the reference is not read past the span. */
+    const char cut[] = "a&amp;";
+    struct markdown_span span = {.bytes = cut, .length = sizeof cut - 1, .offset = 0};
+    struct markdown_view view = {.spans = &span, .count = 1, .length = span.length};
+    struct markdown_destination *_Nullable value = nullptr;
+    require(markdown_destination_create(view, (struct note_search_span){0, 4}, &value) ==
+                    IMAGE_READY &&
+                value != nullptr && strcmp(markdown_destination_bytes(value), "a&am") == 0,
+            "a reference cut by the end of the span stays as it is written");
+    markdown_destination_destroy(value);
+    value = nullptr;
+    require(markdown_destination_create(view, (struct note_search_span){1, 1}, &value) ==
+                    IMAGE_UNSUPPORTED &&
+                markdown_destination_create(view, (struct note_search_span){0, 7}, &value) ==
+                    IMAGE_UNSUPPORTED &&
+                value == nullptr,
+            "an empty span and one past the text are no destination");
+    const char angled[] = " <a b> 'x'";
+    span = (struct markdown_span){.bytes = angled, .length = sizeof angled - 1, .offset = 0};
+    view = (struct markdown_view){.spans = &span, .count = 1, .length = span.length};
+    require(markdown_destination_create(view, (struct note_search_span){0, span.length}, &value) ==
+                    IMAGE_READY &&
+                value != nullptr && markdown_destination_span(value).start == 2 &&
+                markdown_destination_span(value).end == 5,
+            "the span of the destination is the part inside the angle brackets");
+    markdown_destination_destroy(value);
+}
+
+/* Every allocation fails once: the destination is either whole or absent. */
+static void verify_destination_allocations(void)
+{
+    const char source[] = "<images/a&amp;b.png> \"t\"";
+    struct markdown_span span = {.bytes = source, .length = sizeof source - 1, .offset = 0};
+    struct markdown_view view = {.spans = &span, .count = 1, .length = span.length};
+    size_t allocations = 0;
+    for (size_t nth = 0; nth <= allocations; ++nth)
+    {
+        struct markdown_destination *_Nullable value = nullptr;
+        allocation_probe_fail_at(nth);
+        enum image_outcome outcome =
+            markdown_destination_create(view, (struct note_search_span){0, span.length}, &value);
+        if (nth == 0)
+            allocations = allocation_probe_calls();
+        allocation_probe_fail_at(0);
+        require(nth == 0 ? outcome == IMAGE_READY && value != nullptr &&
+                               strcmp(markdown_destination_bytes(value), "images/a&b.png") == 0
+                         : outcome == IMAGE_OUT_OF_MEMORY && value == nullptr,
+                "a failed allocation leaves no partial destination");
+        markdown_destination_destroy(value);
+    }
+}
+
+/* #1192: indented code (CommonMark 0.31.2, 4.4). It looks like a fence with no language and has
+ * no header line: no label, no colours, no Copy. */
+#define CODE_TOP "\\pard\\li180\\ri180\\sb120\\sa0\\sl240\\slmult1 "
+#define CODE_END "\\sa120\\par\n}"
+#define PLAIN "\\pard\\sa80\\sl240\\slmult1\\cf1 "
+#define ITEM_MARK(mark)                                                                            \
+    "\\pard\\li440\\fi-220\\tx440\\sa40\\sl240\\slmult1\\cf1 "                                     \
+    "{\\f0\\fs22\\cf1\\b0\\highlight0 " mark "\\tab }"
+#define ITEM_CODE_TOP "\\pard\\li620\\ri180\\sb120\\sa0\\sl240\\slmult1 "
+#define ITEM_CODE_LINE "\\pard\\li620\\ri180\\sb0\\sa0\\sl240\\slmult1 "
+#define QUOTE_CODE_TOP "\\pard\\li660\\ri180\\sb120\\sa0\\sl240\\slmult1 "
+#define QUOTE_CODE_LINE "\\pard\\li660\\ri180\\sb0\\sa0\\sl240\\slmult1 "
+
+/* The specification's examples 107 to 118, in their order. */
+static void verify_indented_code_examples(void)
+{
+    expect_body("    a simple\n      indented code block",
+                CODE_OPEN CODE_TOP "a simple\\par\n" CODE_LINE "  indented code block" CODE_END);
+    /* 108, 109: in a list item the four columns count from the item's body, so these are the
+     * item's second paragraph and a nested list. */
+    expect_body(
+        "  - foo\n\n    bar",
+        ITEM_MARK("\\bullet") "foo\\par\n\\pard\\li440\\sa40\\sl240\\slmult1\\cf1 bar\\par\n");
+    expect_body("1.  foo\n\n    - bar",
+                ITEM_MARK("1.") "foo\\par\n"
+                                "\\pard\\li880\\fi-220\\tx880\\sa40\\sl240\\slmult1\\cf1 "
+                                "{\\f0\\fs22\\cf1\\b0\\highlight0 \\bullet\\tab }bar\\par\n");
+    expect_body("    <a/>\n    *hi*\n\n    - one",
+                CODE_OPEN CODE_TOP "<a/>\\par\n" CODE_LINE "*hi*\\par\n" CODE_LINE
+                                   "\\par\n" CODE_LINE "- one" CODE_END);
+    expect_body("    chunk1\n\n    chunk2\n  \n \n \n    chunk3", CODE_OPEN CODE_TOP
+                "chunk1\\par\n" CODE_LINE "\\par\n" CODE_LINE "chunk2\\par\n" CODE_LINE
+                "\\par\n" CODE_LINE "\\par\n" CODE_LINE "\\par\n" CODE_LINE "chunk3" CODE_END);
+    expect_body("    chunk1\n      \n      chunk2", CODE_OPEN CODE_TOP
+                "chunk1\\par\n" CODE_LINE "  \\par\n" CODE_LINE "  chunk2" CODE_END);
+    expect_body("Foo\n    bar", PLAIN "Foo bar\\par\n");
+    expect_body("    foo\nbar", CODE_OPEN CODE_TOP "foo" CODE_END PLAIN "bar\\par\n");
+    static const char gap[] = "{\\pard\\sb0\\sa0\\sl-240\\slmult0\\fs2\\highlight0\\par}\n";
+    char expected[1024];
+    int written = snprintf(expected, sizeof expected, "%s%s%s%s%s%s%s",
+                           "\\pard\\s1\\sb200\\sa80\\b\\cf2\\fs44 Heading\\b0\\cf1\\fs22\\par\n",
+                           CODE_OPEN CODE_TOP "foo" CODE_END,
+                           "\\pard\\s2\\sb200\\sa80\\b\\cf2\\fs34 Heading\\b0\\cf1\\fs22\\par\n",
+                           CODE_OPEN CODE_TOP "foo" CODE_END, gap,
+                           "{\\pard\\sb0\\sa0\\sl-20\\slmult0\\fs2\\highlight3\\par}\n", gap);
+    require(written > 0 && (size_t)written < sizeof expected, "example 115 fits");
+    expect_body("# Heading\n    foo\nHeading\n------\n    foo\n----", expected);
+    expect_body("        foo\n    bar",
+                CODE_OPEN CODE_TOP "    foo\\par\n" CODE_LINE "bar" CODE_END);
+    expect_body("\n    \n    foo\n    \n", CODE_OPEN CODE_TOP "foo" CODE_END);
+    expect_body("    foo  ", CODE_OPEN CODE_TOP "foo  " CODE_END);
+}
+
+/* In a list item and in a quote, the columns count from the body; the code's left edge is the
+ * container's. A marker that waits is written on a line of its own, as before a fence. */
+static void verify_indented_code_containers(void)
+{
+    expect_body("- a\n\n      code\n\n      more\n  b",
+                ITEM_MARK("\\bullet") "a\\par\n" CODE_OPEN ITEM_CODE_TOP
+                                      "code\\par\n" ITEM_CODE_LINE "\\par\n" ITEM_CODE_LINE
+                                      "more" CODE_END
+                                      "\\pard\\li440\\sa40\\sl240\\slmult1\\cf1 b\\par\n");
+    /* Five columns after the marker: the body starts one column after it (CommonMark 5.2). */
+    expect_body("-     code\n- next",
+                "\\pard\\li440\\fi-220\\tx440\\sb0\\sa0\\sl240\\slmult1 "
+                "{\\f0\\fs22\\cf1\\b0\\highlight0 \\bullet\\tab }\\par\n" CODE_OPEN ITEM_CODE_TOP
+                "code" CODE_END ITEM_MARK("\\bullet") "next\\par\n");
+    /* An example of 5.2: code, the item's paragraph, code again. */
+    expect_body("1.     indented code\n\n   paragraph\n\n       more code",
+                "\\pard\\li440\\fi-220\\tx440\\sb0\\sa0\\sl240\\slmult1 "
+                "{\\f0\\fs22\\cf1\\b0\\highlight0 1.\\tab }\\par\n" CODE_OPEN ITEM_CODE_TOP
+                "indented code" CODE_END
+                "\\pard\\li440\\sa40\\sl240\\slmult1\\cf1 paragraph\\par\n" CODE_OPEN ITEM_CODE_TOP
+                "more code" CODE_END);
+    /* A line under an item's paragraph is more of the paragraph however far it is indented. */
+    expect_body("- a\n      b", ITEM_MARK("\\bullet") "a b\\par\n");
+    expect_body(">     code\n>\n>     more\n> text", CODE_OPEN QUOTE_CODE_TOP
+                "code\\par\n" QUOTE_CODE_LINE "\\par\n" QUOTE_CODE_LINE "more" CODE_END
+                "\\pard\\li480\\sa80\\sl240\\slmult1\\cf3 text\\cf1\\par\n");
+    /* An example of 5.1: code has no lazy continuation; the second line is a block of its own. */
+    expect_body(">     foo\n    bar", CODE_OPEN QUOTE_CODE_TOP
+                "foo" CODE_END CODE_OPEN CODE_PART CODE_TOP "bar" CODE_END);
+    /* A blank line that is not the quote's ends the code with the quote. */
+    expect_body(">     a\n\n>     b", CODE_OPEN QUOTE_CODE_TOP
+                "a" CODE_END CODE_OPEN CODE_PART QUOTE_CODE_TOP "b" CODE_END);
+}
+
+/* The content is as written: nothing in it starts a block or is read as inline syntax. */
+static void verify_indented_code_content(void)
+{
+    expect_body(
+        "    # h\n    - x\n    > q\n    ```\n    ---\n    | a |\n    | - |", CODE_OPEN CODE_TOP
+        "# h\\par\n" CODE_LINE "- x\\par\n" CODE_LINE "> q\\par\n" CODE_LINE "```\\par\n" CODE_LINE
+        "---\\par\n" CODE_LINE "| a |\\par\n" CODE_LINE "| - |" CODE_END);
+    expect_body(
+        "    *e* **b** `c` \\* &amp; [l](https://example.com/) <https://example.com/>",
+        CODE_OPEN CODE_TOP
+        "*e* **b** `c` \\\\* &amp; [l](https://example.com/) <https://example.com/>" CODE_END);
+    /* A definition is indented three columns at most: this one is code, and defines nothing. */
+    expect_body("    [a]: https://example.com/\n\n[a]",
+                CODE_OPEN CODE_TOP "[a]: https://example.com/" CODE_END PLAIN "[a]\\par\n");
+    /* Not yet as CommonMark has it (#1192, ADR 0121): a definition right after the code, with no
+     * blank line between, is not read as one. The scan for definitions does not follow lists and
+     * quotes, and telling code from a paragraph's indented line needs that. With a blank line
+     * between, it is a definition. */
+    expect_body("    code\n[a]: /u\n\n[a]",
+                CODE_OPEN CODE_TOP "code" CODE_END PLAIN "[a]: /u\\par\n" PLAIN "[a]\\par\n");
+    expect_body("    code\n\n[a]: /u\n\n[a]",
+                CODE_OPEN CODE_TOP "code" CODE_END PLAIN "{\\cf4\\ul a\\ul0}\\par\n");
+    /* From the independent review: the paragraph of a list item, then a footnote's definition.
+     * The lines stay where they are written; nothing moves into the footnote. */
+    expect_body("- a\n\n    b\n[^n]: note\n\n    more text",
+                "\\pard\\li440\\fi-220\\tx440\\sa40\\sl240\\slmult1\\cf1 "
+                "{\\f0\\fs22\\cf1\\b0\\highlight0 \\bullet\\tab }a\\par\n"
+                "\\pard\\li440\\sa40\\sl240\\slmult1\\cf1 b [^n]: note\\par\n"
+                "\\pard\\li440\\sa40\\sl240\\slmult1\\cf1 more text\\par\n");
+    /* Code ends where another block begins, with no blank line between. */
+    expect_body("    code\n# h", CODE_OPEN CODE_TOP
+                "code" CODE_END "\\pard\\s1\\sb200\\sa80\\b\\cf2\\fs44 h\\b0\\cf1\\fs22\\par\n");
+    /* One to three columns of indent end the code as well as none does. */
+    expect_body("    code\n   three", CODE_OPEN CODE_TOP "code" CODE_END PLAIN "three\\par\n");
+    expect_body("    code\n one", CODE_OPEN CODE_TOP "code" CODE_END PLAIN "one\\par\n");
+    /* A quote's code does not go on past the quote: the blank line of the quote is not kept for
+     * a code line that is outside it. Two blocks, each with its own left edge. */
+    expect_fragment(">     a\n>\n    b",
+                    "\\li660\\ri180\\sb120\\sa0\\sl240\\slmult1 a\\sa120\\par\n"
+                    "}" CODE_OPEN CODE_PART "\\pard\\li180\\ri180\\sb120\\sa0\\sl240\\slmult1 "
+                    "b\\sa120\\par\n",
+                    "");
+    /* Under a paragraph the indented line is more of the paragraph, and the next line too. */
+    expect_body("text\n    more\n[a]: /u\n\n[a]",
+                PLAIN "text more [a]: /u\\par\n" PLAIN "[a]\\par\n");
+    /* #878 comes first: right after a footnote, indented lines are the footnote's. */
+    expect_fragment("a[^x]\n\n[^x]: first\n    second\n\n    third", "first second\\line third",
+                    "\\highlight6");
+    /* A term's description is indented three columns at most (#971); under a term the line is
+     * more of the term's paragraph, and after a blank line it is code. */
+    expect_body("term\n    : text", PLAIN "term : text\\par\n");
+    expect_body("term\n\n    : text", PLAIN "term\\par\n" CODE_OPEN CODE_TOP ": text" CODE_END);
+}
+
+/* Tabs stop at every fourth column; line endings; the end of the note; the blocks around. */
+static void verify_indented_code_edges(void)
+{
+    expect_body("\tcode\n  \tsecond\n\t\tthird\n     fourth",
+                CODE_OPEN CODE_TOP "code\\par\n" CODE_LINE "second\\par\n" CODE_LINE
+                                   "\tthird\\par\n" CODE_LINE " fourth" CODE_END);
+    /* Examples 5 to 7: a tab that is partly the container's leaves its other columns as spaces. */
+    expect_body("- foo\n\n\t\tbar",
+                ITEM_MARK("\\bullet") "foo\\par\n" CODE_OPEN ITEM_CODE_TOP "  bar" CODE_END);
+    expect_body(">\t\tfoo", CODE_OPEN QUOTE_CODE_TOP "  foo" CODE_END);
+    expect_body("-\t\tfoo",
+                "\\pard\\li440\\fi-220\\tx440\\sb0\\sa0\\sl240\\slmult1 "
+                "{\\f0\\fs22\\cf1\\b0\\highlight0 \\bullet\\tab }\\par\n" CODE_OPEN ITEM_CODE_TOP
+                "  foo" CODE_END);
+    expect_body("    a\r\n\r\n    b\r\nc\r\n", CODE_OPEN CODE_TOP
+                "a\\par\n" CODE_LINE "\\par\n" CODE_LINE "b" CODE_END PLAIN "c\\par\n");
+    expect_body("    a\r\r    b\r",
+                CODE_OPEN CODE_TOP "a\\par\n" CODE_LINE "\\par\n" CODE_LINE "b" CODE_END);
+    expect_body("    code", CODE_OPEN CODE_TOP "code" CODE_END);
+    expect_body("    code\n", CODE_OPEN CODE_TOP "code" CODE_END);
+    expect_body("    code\n\n\n", CODE_OPEN CODE_TOP "code" CODE_END);
+    /* The blank lines after the code are not in it; three columns are no code. */
+    expect_body("    code\n\n\n   text", CODE_OPEN CODE_TOP "code" CODE_END PLAIN "text\\par\n");
+    expect_body("   text", PLAIN "text\\par\n");
+    /* No copy slot is taken: the fence after the indented code is still the note's first. */
+    expect_body("    a\n\n```\nb\n```",
+                CODE_OPEN CODE_TOP "a" CODE_END CODE_OPEN CODE_PART CODE_HEAD_RIGHT CODE_COPY_OPEN
+                                   "0" CODE_COPY_CLOSE "\\par\n" CODE_FIRST "b" CODE_END);
+    /* A fence is opened three columns in at most, and closed the same: inside one, an indented
+     * line is its content and keeps its indent; an indented fence line is code. */
+    expect_body("```\n    a\n    ```\n```", CODE_OPEN CODE_HEAD_RIGHT CODE_COPY_OPEN
+                "0" CODE_COPY_CLOSE "\\par\n" CODE_FIRST "    a\\par\n" CODE_LINE
+                "    ```" CODE_END);
+    expect_body("    ```\n    a", CODE_OPEN CODE_TOP "```\\par\n" CODE_LINE "a" CODE_END);
+}
+
+/* #1205: two code blocks with nothing shown between them are parted by an uncoloured row, or
+ * the highlight in their spacing would make them one box. The row is the second block's first
+ * paragraph: before its header line, or before its first line when it has none. */
+#define FENCE_A CODE_HEAD_RIGHT CODE_COPY_OPEN "0" CODE_COPY_CLOSE "\\par\n" CODE_FIRST "a" CODE_END
+static void verify_adjacent_code(void)
+{
+    /* A fence then indented code (the note hide saw), and the other way round. */
+    expect_body("```\na\n```\n\n    b",
+                CODE_OPEN FENCE_A CODE_OPEN CODE_PART CODE_TOP "b" CODE_END);
+    expect_body("    b\n```c\n```", CODE_OPEN CODE_TOP "b" CODE_END CODE_OPEN CODE_PART CODE_HEAD
+                                                       "{\\f0\\fs18\\cf9 c}\\sa120\\par\n}");
+    /* A fence with lines and no header line (its only line is blank): before the first line. */
+    expect_body("    b\n```\n\n```",
+                CODE_OPEN CODE_TOP "b" CODE_END CODE_OPEN CODE_PART CODE_TOP "\\sa120\\par\n}");
+    /* Indented code goes on over blank lines, so two of them meet only across what shows
+     * nothing: a link reference definition, an empty fence. */
+    expect_body("    a\n\n    b",
+                CODE_OPEN CODE_TOP "a\\par\n" CODE_LINE "\\par\n" CODE_LINE "b" CODE_END);
+    expect_body("    a\n\n[r]: https://example.com\n\n    b",
+                CODE_OPEN CODE_TOP "a" CODE_END CODE_OPEN CODE_PART CODE_TOP "b" CODE_END);
+    /* An empty fence shows nothing and writes no row; the blocks around it still meet, once. */
+    expect_body("    a\n```\n```\n\n    b", CODE_OPEN CODE_TOP
+                "a" CODE_END CODE_OPEN "}" CODE_OPEN CODE_PART CODE_TOP "b" CODE_END);
+    expect_body("    a\n```\n```\n```\n```\n\n    b", CODE_OPEN CODE_TOP
+                "a" CODE_END CODE_OPEN "}" CODE_OPEN "}" CODE_OPEN CODE_PART CODE_TOP "b" CODE_END);
+    expect_body("```\n```\n\n    b", CODE_OPEN "}" CODE_OPEN CODE_TOP "b" CODE_END);
+    /* The first block of the note, and a block after anything shown, have no row. */
+    expect_body("    a\n\ntext\n\n    b", CODE_OPEN CODE_TOP
+                "a" CODE_END PLAIN "text\\par\n" CODE_OPEN CODE_TOP "b" CODE_END);
+    expect_body("    a\n```\n```\ntext\n\n    b", CODE_OPEN CODE_TOP
+                "a" CODE_END CODE_OPEN "}" PLAIN "text\\par\n" CODE_OPEN CODE_TOP "b" CODE_END);
+    /* In a list item: the item's code blocks meet; a new item's marker line is between. */
+    expect_body(
+        "- x\n\n  ```\n  a\n  ```\n\n      b",
+        ITEM_MARK("\\bullet") "x\\par\n" CODE_OPEN
+                              "\\pard\\qr\\li620\\ri0\\sb40\\sa60\\sl-260\\slmult0 " CODE_COPY_OPEN
+                              "0" CODE_COPY_CLOSE "\\par\n"
+                              "\\pard\\li620\\ri180\\sb100\\sa0\\sl240\\slmult1 a" CODE_END
+                                  CODE_OPEN CODE_PART ITEM_CODE_TOP "b" CODE_END);
+    expect_body("-     a\n-     b",
+                "\\pard\\li440\\fi-220\\tx440\\sb0\\sa0\\sl240\\slmult1 "
+                "{\\f0\\fs22\\cf1\\b0\\highlight0 \\bullet\\tab }\\par\n" CODE_OPEN ITEM_CODE_TOP
+                "a" CODE_END "\\pard\\li440\\fi-220\\tx440\\sb0\\sa0\\sl240\\slmult1 "
+                "{\\f0\\fs22\\cf1\\b0\\highlight0 \\bullet\\tab }\\par\n" CODE_OPEN ITEM_CODE_TOP
+                "b" CODE_END);
+    /* A fence that shows its label only is a block too; fences in one quote meet. */
+    expect_body(
+        "```c\n```\n```\nb\n```", CODE_OPEN CODE_HEAD
+        "{\\f0\\fs18\\cf9 c}\\sa120\\par\n}" CODE_OPEN CODE_PART CODE_HEAD_RIGHT CODE_COPY_OPEN
+        "0" CODE_COPY_CLOSE "\\par\n" CODE_FIRST "b" CODE_END);
+    expect_fragment("> ```\n> a\n> ```\n> ```\n> b\n> ```", "a" CODE_END CODE_OPEN CODE_PART, "");
+    /* A diagram is not shaded: no row before it or after it. An empty fence left open at the
+     * note's end writes none. */
+    expect_fragment("```\na\n```\n```mermaid\ngraph LR\n```\n```\nb\n```", "b" CODE_END, CODE_PART);
+    expect_body("    a\n```", CODE_OPEN CODE_TOP "a" CODE_END CODE_OPEN "}");
+}
+
 void run_markdown_tests(void)
 {
+    verify_adjacent_code();
+    verify_indented_code_examples();
+    verify_indented_code_containers();
+    verify_indented_code_content();
+    verify_indented_code_edges();
+    verify_destination_shapes();
+    verify_destination_decoding();
+    verify_destination_allocations();
     verify_view_partitions();
     verify_numeric_emission();
     verify_emission_boundaries();
     verify_autolink_rendering();
+    verify_heading_code_size();
     verify_character_references();
     verify_light_inline_bounds();
     verify_rule_spacing();
@@ -2179,6 +2694,7 @@ void run_markdown_tests(void)
     verify_unicode();
     verify_headings();
     verify_emphasis();
+    verify_inline_edges();
     verify_code();
     verify_lists_quotes_links();
     verify_note_text();

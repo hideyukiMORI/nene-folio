@@ -15,6 +15,20 @@ static const struct
     size_t aliases;
     const char *_Nonnull names[alias_limit];
 } catalog[] = {
+    [FOLIO_COMMAND_DISCOVER_NOTES] = {FOLIO_COMMAND_DISCOVER_NOTES,
+                                      UI_TEXT_COMMAND_DISCOVER_NOTES,
+                                      0,
+                                      {"", ""}},
+    [FOLIO_COMMAND_MOVE_NOTE] = {FOLIO_COMMAND_MOVE_NOTE, UI_TEXT_COMMAND_MOVE_NOTE, 0, {"", ""}},
+    [FOLIO_COMMAND_MANAGE_TAGS] = {FOLIO_COMMAND_MANAGE_TAGS,
+                                   UI_TEXT_COMMAND_MANAGE_TAGS,
+                                   0,
+                                   {"", ""}},
+    [FOLIO_COMMAND_EDIT_TAGS] = {FOLIO_COMMAND_EDIT_TAGS, UI_TEXT_COMMAND_EDIT_TAGS, 0, {"", ""}},
+    [FOLIO_COMMAND_FILTER_TAGS] = {FOLIO_COMMAND_FILTER_TAGS,
+                                   UI_TEXT_COMMAND_FILTER_TAGS,
+                                   0,
+                                   {"", ""}},
     [FOLIO_COMMAND_IMPORT] = {FOLIO_COMMAND_IMPORT, UI_TEXT_COMMAND_IMPORT, 0, {"", ""}},
     [FOLIO_COMMAND_EXPORT_NOTE] = {FOLIO_COMMAND_EXPORT_NOTE,
                                    UI_TEXT_COMMAND_EXPORT_NOTE,
@@ -49,10 +63,38 @@ static const struct
     [FOLIO_COMMAND_FIND] = {FOLIO_COMMAND_FIND, UI_TEXT_COMMAND_FIND, 0, {"", ""}},
     /* 語を要る Ex の文法（ADR 0026 の決定 8）。パレットとメニューには出ない。 */
     [FOLIO_COMMAND_SET] = {FOLIO_COMMAND_SET, UI_TEXT_COMMAND_SET, 2, {"set", "se"}},
+    [FOLIO_COMMAND_TOGGLE_FAVORITE] = {FOLIO_COMMAND_TOGGLE_FAVORITE,
+                                       UI_TEXT_COMMAND_TOGGLE_FAVORITE,
+                                       1,
+                                       {"favorite", ""}},
+    [FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY] = {FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY,
+                                             UI_TEXT_COMMAND_TOGGLE_FAVORITES_ONLY,
+                                             1,
+                                             {"favorites", ""}},
+    [FOLIO_COMMAND_TOGGLE_FAVORITES_FIRST] = {FOLIO_COMMAND_TOGGLE_FAVORITES_FIRST,
+                                              UI_TEXT_COMMAND_TOGGLE_FAVORITES_FIRST,
+                                              1,
+                                              {"favoritesfirst", ""}},
     [FOLIO_COMMAND_TOGGLE_MINIMAP] = {FOLIO_COMMAND_TOGGLE_MINIMAP,
                                       UI_TEXT_COMMAND_TOGGLE_MINIMAP,
                                       0,
                                       {"", ""}},
+    [FOLIO_COMMAND_TOGGLE_OUTLINE] = {FOLIO_COMMAND_TOGGLE_OUTLINE,
+                                      UI_TEXT_COMMAND_TOGGLE_OUTLINE,
+                                      0,
+                                      {"", ""}},
+    [FOLIO_COMMAND_TOGGLE_NOTE_HEADER] = {FOLIO_COMMAND_TOGGLE_NOTE_HEADER,
+                                          UI_TEXT_COMMAND_TOGGLE_NOTE_HEADER,
+                                          0,
+                                          {"", ""}},
+    [FOLIO_COMMAND_COLLAPSE_ALL] = {FOLIO_COMMAND_COLLAPSE_ALL,
+                                    UI_TEXT_COMMAND_COLLAPSE_ALL,
+                                    0,
+                                    {"", ""}},
+    [FOLIO_COMMAND_EXPAND_ALL] = {FOLIO_COMMAND_EXPAND_ALL,
+                                  UI_TEXT_COMMAND_EXPAND_ALL,
+                                  0,
+                                  {"", ""}},
     [FOLIO_COMMAND_TOGGLE_NUMBER] = {FOLIO_COMMAND_TOGGLE_NUMBER,
                                      UI_TEXT_COMMAND_TOGGLE_NUMBER,
                                      0,
@@ -105,6 +147,19 @@ static const struct
                                    UI_TEXT_COMMAND_LAYOUT_NOTE,
                                    1,
                                    {"noteonly", ""}},
+    [FOLIO_COMMAND_TOGGLE_BOOKMARK] = {FOLIO_COMMAND_TOGGLE_BOOKMARK,
+                                       UI_TEXT_COMMAND_TOGGLE_BOOKMARK,
+                                       1,
+                                       {"bookmark", ""}},
+    [FOLIO_COMMAND_BOOKMARKS] = {FOLIO_COMMAND_BOOKMARKS,
+                                 UI_TEXT_COMMAND_BOOKMARKS,
+                                 1,
+                                 {"bookmarks", ""}},
+    [FOLIO_COMMAND_GO_BACK] = {FOLIO_COMMAND_GO_BACK, UI_TEXT_COMMAND_GO_BACK, 1, {"back", ""}},
+    [FOLIO_COMMAND_GO_FORWARD] = {FOLIO_COMMAND_GO_FORWARD,
+                                  UI_TEXT_COMMAND_GO_FORWARD,
+                                  1,
+                                  {"forward", ""}},
 
 };
 
@@ -143,6 +198,16 @@ static enum folio_argument_kind argument_kind(enum folio_command command)
     case FOLIO_COMMAND_SUBSTITUTE:
         return FOLIO_ARGUMENT_SUBSTITUTE;
     case FOLIO_COMMAND_IMPORT:
+    case FOLIO_COMMAND_EDIT_TAGS:
+    case FOLIO_COMMAND_FILTER_TAGS:
+    case FOLIO_COMMAND_MANAGE_TAGS:
+    case FOLIO_COMMAND_DISCOVER_NOTES:
+    case FOLIO_COMMAND_MOVE_NOTE:
+    case FOLIO_COMMAND_COLLAPSE_ALL:
+    case FOLIO_COMMAND_BOOKMARKS:
+    case FOLIO_COMMAND_GO_BACK:
+    case FOLIO_COMMAND_GO_FORWARD:
+    case FOLIO_COMMAND_EXPAND_ALL:
     case FOLIO_COMMAND_EXPORT_NOTE:
     case FOLIO_COMMAND_EXPORT_CATEGORY:
     case FOLIO_COMMAND_EXPORT_ALL:
@@ -154,7 +219,13 @@ static enum folio_argument_kind argument_kind(enum folio_command command)
     case FOLIO_COMMAND_VIEW:
     case FOLIO_COMMAND_NEW:
     case FOLIO_COMMAND_FIND:
+    case FOLIO_COMMAND_TOGGLE_FAVORITE:
+    case FOLIO_COMMAND_TOGGLE_BOOKMARK:
+    case FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY:
+    case FOLIO_COMMAND_TOGGLE_FAVORITES_FIRST:
     case FOLIO_COMMAND_TOGGLE_MINIMAP:
+    case FOLIO_COMMAND_TOGGLE_OUTLINE:
+    case FOLIO_COMMAND_TOGGLE_NOTE_HEADER:
     case FOLIO_COMMAND_TOGGLE_NUMBER:
     case FOLIO_COMMAND_REPLACE:
     case FOLIO_COMMAND_SETTINGS:
@@ -178,6 +249,16 @@ bool folio_command_listed(enum folio_command command)
     case FOLIO_COMMAND_SUBSTITUTE:
         return false;
     case FOLIO_COMMAND_SAVE:
+    case FOLIO_COMMAND_EDIT_TAGS:
+    case FOLIO_COMMAND_FILTER_TAGS:
+    case FOLIO_COMMAND_MANAGE_TAGS:
+    case FOLIO_COMMAND_DISCOVER_NOTES:
+    case FOLIO_COMMAND_MOVE_NOTE:
+    case FOLIO_COMMAND_COLLAPSE_ALL:
+    case FOLIO_COMMAND_BOOKMARKS:
+    case FOLIO_COMMAND_GO_BACK:
+    case FOLIO_COMMAND_GO_FORWARD:
+    case FOLIO_COMMAND_EXPAND_ALL:
     case FOLIO_COMMAND_IMPORT:
     case FOLIO_COMMAND_EXPORT_NOTE:
     case FOLIO_COMMAND_EXPORT_CATEGORY:
@@ -192,7 +273,13 @@ bool folio_command_listed(enum folio_command command)
     case FOLIO_COMMAND_SAVE_AS:
     case FOLIO_COMMAND_RENAME:
     case FOLIO_COMMAND_FIND:
+    case FOLIO_COMMAND_TOGGLE_FAVORITE:
+    case FOLIO_COMMAND_TOGGLE_BOOKMARK:
+    case FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY:
+    case FOLIO_COMMAND_TOGGLE_FAVORITES_FIRST:
     case FOLIO_COMMAND_TOGGLE_MINIMAP:
+    case FOLIO_COMMAND_TOGGLE_OUTLINE:
+    case FOLIO_COMMAND_TOGGLE_NOTE_HEADER:
     case FOLIO_COMMAND_TOGGLE_NUMBER:
     case FOLIO_COMMAND_REPLACE:
     case FOLIO_COMMAND_SETTINGS:
@@ -541,8 +628,20 @@ enum folio_command_scope folio_command_scope(enum folio_command command)
     case FOLIO_COMMAND_HELP:
     case FOLIO_COMMAND_SET:
     case FOLIO_COMMAND_SETTINGS:
+    case FOLIO_COMMAND_FILTER_TAGS:
+    case FOLIO_COMMAND_MANAGE_TAGS:
+    case FOLIO_COMMAND_DISCOVER_NOTES:
+    case FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY:
+    case FOLIO_COMMAND_TOGGLE_FAVORITES_FIRST:
     case FOLIO_COMMAND_TOGGLE_MINIMAP:
+    case FOLIO_COMMAND_TOGGLE_OUTLINE:
+    case FOLIO_COMMAND_TOGGLE_NOTE_HEADER:
     case FOLIO_COMMAND_TOGGLE_NUMBER:
+    case FOLIO_COMMAND_COLLAPSE_ALL:
+    case FOLIO_COMMAND_BOOKMARKS:
+    case FOLIO_COMMAND_GO_BACK:
+    case FOLIO_COMMAND_GO_FORWARD:
+    case FOLIO_COMMAND_EXPAND_ALL:
         return FOLIO_COMMAND_SCOPE_APP;
     case FOLIO_COMMAND_IMPORT:
     case FOLIO_COMMAND_EXPORT_CATEGORY:
@@ -554,6 +653,9 @@ enum folio_command_scope folio_command_scope(enum folio_command command)
     case FOLIO_COMMAND_LAYOUT_BOTH:
     case FOLIO_COMMAND_LAYOUT_NOTE:
         return FOLIO_COMMAND_SCOPE_LAYOUT;
+    case FOLIO_COMMAND_TOGGLE_FAVORITE:
+    case FOLIO_COMMAND_TOGGLE_BOOKMARK:
+    case FOLIO_COMMAND_EDIT_TAGS:
     case FOLIO_COMMAND_EXPORT_NOTE:
     case FOLIO_COMMAND_SAVE:
     case FOLIO_COMMAND_EDIT:
@@ -567,6 +669,7 @@ enum folio_command_scope folio_command_scope(enum folio_command command)
     case FOLIO_COMMAND_DISCARD_EDITS:
     case FOLIO_COMMAND_HISTORY:
     case FOLIO_COMMAND_TRASH_NOTE:
+    case FOLIO_COMMAND_MOVE_NOTE:
         return FOLIO_COMMAND_SCOPE_NOTE;
     }
     return FOLIO_COMMAND_SCOPE_NOTE;
@@ -584,7 +687,10 @@ bool folio_command_needs_input(enum folio_command command)
            command == FOLIO_COMMAND_EXPORT_CATEGORY || command == FOLIO_COMMAND_EXPORT_ALL ||
            command == FOLIO_COMMAND_SAVE_AS || command == FOLIO_COMMAND_RENAME ||
            command == FOLIO_COMMAND_REPLACE || command == FOLIO_COMMAND_HISTORY ||
-           command == FOLIO_COMMAND_NEW_CATEGORY || command == FOLIO_COMMAND_RENAME_CATEGORY;
+           command == FOLIO_COMMAND_EDIT_TAGS || command == FOLIO_COMMAND_FILTER_TAGS ||
+           command == FOLIO_COMMAND_MANAGE_TAGS || command == FOLIO_COMMAND_DISCOVER_NOTES ||
+           command == FOLIO_COMMAND_MOVE_NOTE || command == FOLIO_COMMAND_NEW_CATEGORY ||
+           command == FOLIO_COMMAND_RENAME_CATEGORY;
 }
 
 enum ui_text_format_outcome folio_command_caption(enum folio_command command,

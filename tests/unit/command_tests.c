@@ -3,8 +3,11 @@
 #include "folio_language.h"
 #include "folio_menu_action.h"
 #include "folio_shortcut.h"
+#include "jump_label.h"
 #include "key_guide.h"
+#include "line_place.h"
 #include "unit_tests.h"
+#include "view_motion.h"
 
 #include <string.h>
 
@@ -17,8 +20,62 @@ static void expect_command(const char *_Nonnull text, enum folio_command expecte
             description);
 }
 
+static bool listed_in(enum folio_command command, const enum folio_command *_Nonnull set,
+                      size_t count)
+{
+    for (size_t at = 0; at < count; ++at)
+        if (set[at] == command)
+            return true;
+    return false;
+}
+
+/* Which commands ask before they destroy something, and which open a surface for more input
+ * (the ellipsis in a menu): exactly these, over the whole catalog. */
+static void verify_command_kinds(void)
+{
+    static const enum folio_command destructive[] = {
+        FOLIO_COMMAND_DISCARD_EDITS, FOLIO_COMMAND_TRASH_NOTE, FOLIO_COMMAND_DELETE_CATEGORY,
+        FOLIO_COMMAND_FORCE_QUIT};
+    static const enum folio_command asking[] = {
+        FOLIO_COMMAND_IMPORT,      FOLIO_COMMAND_EXPORT_NOTE,  FOLIO_COMMAND_EXPORT_CATEGORY,
+        FOLIO_COMMAND_EXPORT_ALL,  FOLIO_COMMAND_SAVE_AS,      FOLIO_COMMAND_RENAME,
+        FOLIO_COMMAND_REPLACE,     FOLIO_COMMAND_HISTORY,      FOLIO_COMMAND_EDIT_TAGS,
+        FOLIO_COMMAND_FILTER_TAGS, FOLIO_COMMAND_MANAGE_TAGS,  FOLIO_COMMAND_DISCOVER_NOTES,
+        FOLIO_COMMAND_MOVE_NOTE,   FOLIO_COMMAND_NEW_CATEGORY, FOLIO_COMMAND_RENAME_CATEGORY};
+    for (size_t index = 0; index < folio_command_count(); ++index)
+    {
+        enum folio_command command = folio_command_at(index);
+        require(
+            folio_command_destructive(command) ==
+                    listed_in(command, destructive, sizeof destructive / sizeof destructive[0]) &&
+                folio_command_needs_input(command) ==
+                    listed_in(command, asking, sizeof asking / sizeof asking[0]),
+            "a command destroys or asks for more exactly when the catalog says so");
+    }
+}
+
+/* Any ASCII white space around a command is dropped; `%s` is the substitute command only when no
+ * letter or digit follows it. */
+static void verify_command_edges(void)
+{
+    expect_command("  w\r\n", FOLIO_COMMAND_SAVE, "spaces, a carriage return and a line feed");
+    expect_command("\fw\v", FOLIO_COMMAND_SAVE, "a form feed and a vertical tab");
+    expect_command("\tw\t", FOLIO_COMMAND_SAVE, "tabs");
+    expect_command("%s/a/b/", FOLIO_COMMAND_SUBSTITUTE, "a delimiter after %s");
+    static const char *const refused[] = {"%sx/a/b/", "%s9/a/b/", "%sZ", "%", "s/a/b/", "trash x"};
+    for (size_t index = 0; index < sizeof refused / sizeof refused[0]; ++index)
+    {
+        enum folio_command command = FOLIO_COMMAND_HELP;
+        size_t argument = 0;
+        require(!folio_command_parse(refused[index], strlen(refused[index]), &command, &argument),
+                refused[index]);
+    }
+}
+
 static void verify_aliases(void)
 {
+    verify_command_kinds();
+    verify_command_edges();
     expect_command("w", FOLIO_COMMAND_SAVE, "w");
     expect_command(":write", FOLIO_COMMAND_SAVE, ":write");
     expect_command(" q ", FOLIO_COMMAND_QUIT, "trim q");
@@ -195,7 +252,7 @@ static void verify_listed(void)
                                   FOLIO_LANGUAGE_JA),
             "the palette finds the toggle by label");
     /* パレットの箱の高さはlisted数で決まり、Ex専用の2操作は数えない（補正9）。 */
-    require(folio_command_listed_count() == 28, "twenty-eight operations are offered on a surface");
+    require(folio_command_listed_count() == 44, "forty-four operations are offered on a surface");
     require(folio_command_listed_count() == folio_command_count() - 2,
             "exactly the two unlisted Ex grammars are left out");
     require(folio_command_alias_count(FOLIO_COMMAND_REPLACE) == 0 &&
@@ -361,43 +418,61 @@ static void verify_rejections(void)
     }
 }
 
+/* カタログの並び（列挙の順）。関数の行数の上限に収めるため、表は外に置く。 */
+static const enum folio_command catalog_order[] = {FOLIO_COMMAND_SAVE,
+                                                   FOLIO_COMMAND_QUIT,
+                                                   FOLIO_COMMAND_SAVE_QUIT,
+                                                   FOLIO_COMMAND_FORCE_QUIT,
+                                                   FOLIO_COMMAND_HELP,
+                                                   FOLIO_COMMAND_EDIT,
+                                                   FOLIO_COMMAND_VIEW,
+                                                   FOLIO_COMMAND_NEW,
+                                                   FOLIO_COMMAND_SAVE_AS,
+                                                   FOLIO_COMMAND_RENAME,
+                                                   FOLIO_COMMAND_FIND,
+                                                   FOLIO_COMMAND_SET,
+                                                   FOLIO_COMMAND_TOGGLE_NUMBER,
+                                                   FOLIO_COMMAND_REPLACE,
+                                                   FOLIO_COMMAND_SUBSTITUTE,
+                                                   FOLIO_COMMAND_SETTINGS,
+                                                   FOLIO_COMMAND_DISCARD_EDITS,
+                                                   FOLIO_COMMAND_HISTORY,
+                                                   FOLIO_COMMAND_NEW_CATEGORY,
+                                                   FOLIO_COMMAND_TRASH_NOTE,
+                                                   FOLIO_COMMAND_DELETE_CATEGORY,
+                                                   FOLIO_COMMAND_RENAME_CATEGORY,
+                                                   FOLIO_COMMAND_LAYOUT_DRAWER,
+                                                   FOLIO_COMMAND_LAYOUT_BOTH,
+                                                   FOLIO_COMMAND_LAYOUT_NOTE,
+                                                   FOLIO_COMMAND_IMPORT,
+                                                   FOLIO_COMMAND_EXPORT_NOTE,
+                                                   FOLIO_COMMAND_EXPORT_CATEGORY,
+                                                   FOLIO_COMMAND_EXPORT_ALL,
+                                                   FOLIO_COMMAND_TOGGLE_MINIMAP,
+                                                   FOLIO_COMMAND_TOGGLE_FAVORITE,
+                                                   FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY,
+                                                   FOLIO_COMMAND_TOGGLE_FAVORITES_FIRST,
+                                                   FOLIO_COMMAND_EDIT_TAGS,
+                                                   FOLIO_COMMAND_FILTER_TAGS,
+                                                   FOLIO_COMMAND_MANAGE_TAGS,
+                                                   FOLIO_COMMAND_DISCOVER_NOTES,
+                                                   FOLIO_COMMAND_MOVE_NOTE,
+                                                   FOLIO_COMMAND_TOGGLE_OUTLINE,
+                                                   FOLIO_COMMAND_TOGGLE_NOTE_HEADER,
+                                                   FOLIO_COMMAND_COLLAPSE_ALL,
+                                                   FOLIO_COMMAND_EXPAND_ALL,
+                                                   FOLIO_COMMAND_TOGGLE_BOOKMARK,
+                                                   FOLIO_COMMAND_BOOKMARKS,
+                                                   FOLIO_COMMAND_GO_BACK,
+                                                   FOLIO_COMMAND_GO_FORWARD};
+
 static void verify_catalog(void)
 {
-    require(folio_command_count() == 30, "only implemented commands are registered");
-    const enum folio_command expected[] = {FOLIO_COMMAND_SAVE,
-                                           FOLIO_COMMAND_QUIT,
-                                           FOLIO_COMMAND_SAVE_QUIT,
-                                           FOLIO_COMMAND_FORCE_QUIT,
-                                           FOLIO_COMMAND_HELP,
-                                           FOLIO_COMMAND_EDIT,
-                                           FOLIO_COMMAND_VIEW,
-                                           FOLIO_COMMAND_NEW,
-                                           FOLIO_COMMAND_SAVE_AS,
-                                           FOLIO_COMMAND_RENAME,
-                                           FOLIO_COMMAND_FIND,
-                                           FOLIO_COMMAND_SET,
-                                           FOLIO_COMMAND_TOGGLE_NUMBER,
-                                           FOLIO_COMMAND_REPLACE,
-                                           FOLIO_COMMAND_SUBSTITUTE,
-                                           FOLIO_COMMAND_SETTINGS,
-                                           FOLIO_COMMAND_DISCARD_EDITS,
-                                           FOLIO_COMMAND_HISTORY,
-                                           FOLIO_COMMAND_NEW_CATEGORY,
-                                           FOLIO_COMMAND_TRASH_NOTE,
-                                           FOLIO_COMMAND_DELETE_CATEGORY,
-                                           FOLIO_COMMAND_RENAME_CATEGORY,
-                                           FOLIO_COMMAND_LAYOUT_DRAWER,
-                                           FOLIO_COMMAND_LAYOUT_BOTH,
-                                           FOLIO_COMMAND_LAYOUT_NOTE,
-                                           FOLIO_COMMAND_IMPORT,
-                                           FOLIO_COMMAND_EXPORT_NOTE,
-                                           FOLIO_COMMAND_EXPORT_CATEGORY,
-                                           FOLIO_COMMAND_EXPORT_ALL,
-                                           FOLIO_COMMAND_TOGGLE_MINIMAP};
+    require(folio_command_count() == 46, "only implemented commands are registered");
     for (size_t index = 0; index < folio_command_count(); ++index)
     {
         enum folio_command command = folio_command_at(index);
-        require(command == expected[index], "catalog order is stable");
+        require(command == catalog_order[index], "catalog order is stable");
         require(strlen(folio_command_label(command, FOLIO_LANGUAGE_JA)) > 0,
                 "palette label comes from catalog");
         for (size_t alias = 0; alias < folio_command_alias_count(command); ++alias)
@@ -442,6 +517,11 @@ static void verify_catalog_matches(void)
 static void verify_ascii_fold(void)
 {
     require(ascii_fold_byte('A') == 'a' && ascii_fold_byte('Z') == 'z', "upper folds to lower");
+    require(ascii_fold_contains("Schedule 予定", "SCHED", 5) &&
+                ascii_fold_contains("Schedule 予定", "予定", strlen("予定")) &&
+                ascii_fold_contains("Schedule", "", 0) && !ascii_fold_contains("Sch", "Sched", 5) &&
+                !ascii_fold_contains("Schedule", "x", 1),
+            "contains ignores ASCII case only; an empty query matches; a longer query does not");
     require(ascii_fold_byte('a') == 'a' && ascii_fold_byte('0') == '0' &&
                 ascii_fold_byte('@') == '@' && ascii_fold_byte('[') == '[',
             "the neighbours of the letters are untouched");
@@ -542,8 +622,194 @@ static void verify_key_guide_language(enum folio_language language)
 
 static void verify_menu_captions(void);
 
+/* #1409 / ADR 0126: 閲覧の本文の移動の鍵。1 打・数・2 打・取り消し・移動でない鍵。 */
+static enum view_motion_kind typed(struct view_motion_keys *_Nonnull keys,
+                                   const char *_Nonnull text, unsigned *_Nonnull count)
+{
+    enum view_motion_kind kind = VIEW_MOTION_NONE;
+    for (size_t index = 0; text[index] != '\0'; ++index)
+        kind = view_motion_feed(keys, (unsigned char)text[index], count);
+    return kind;
+}
+
+static void verify_view_motion_singles(void)
+{
+    static const struct
+    {
+        const char *text;
+        enum view_motion_kind kind;
+    } cases[] = {{"h", VIEW_MOTION_LEFT},
+                 {"j", VIEW_MOTION_DOWN},
+                 {"k", VIEW_MOTION_UP},
+                 {"l", VIEW_MOTION_RIGHT},
+                 {"w", VIEW_MOTION_WORD_NEXT},
+                 {"b", VIEW_MOTION_WORD_PREVIOUS},
+                 {"0", VIEW_MOTION_LINE_START},
+                 {"^", VIEW_MOTION_LINE_START},
+                 {"$", VIEW_MOTION_LINE_END},
+                 {"G", VIEW_MOTION_DOCUMENT_END},
+                 {"gg", VIEW_MOTION_DOCUMENT_START},
+                 {"d", VIEW_MOTION_HALF_PAGE_DOWN},
+                 {"\x04", VIEW_MOTION_HALF_PAGE_DOWN},
+                 {"u", VIEW_MOTION_HALF_PAGE_UP},
+                 {"\x15", VIEW_MOTION_HALF_PAGE_UP},
+                 {"H", VIEW_MOTION_SCREEN_TOP},
+                 {"M", VIEW_MOTION_SCREEN_MIDDLE},
+                 {"L", VIEW_MOTION_SCREEN_BOTTOM},
+                 {"zt", VIEW_MOTION_CARET_TO_TOP},
+                 {"zz", VIEW_MOTION_CARET_TO_MIDDLE},
+                 {"zb", VIEW_MOTION_CARET_TO_BOTTOM},
+                 {"{", VIEW_MOTION_PARAGRAPH_PREVIOUS},
+                 {"}", VIEW_MOTION_PARAGRAPH_NEXT}};
+    for (size_t index = 0; index < sizeof cases / sizeof cases[0]; ++index)
+    {
+        struct view_motion_keys keys = {0};
+        unsigned count = 0;
+        require(typed(&keys, cases[index].text, &count) == cases[index].kind && count == 1 &&
+                    keys.count == 0 && keys.prefix == VIEW_MOTION_PREFIX_NONE,
+                "each motion key decides its motion once and leaves nothing pending");
+    }
+}
+
+static void verify_view_motion_sequences(void)
+{
+    struct view_motion_keys keys = {0};
+    unsigned count = 0;
+    require(typed(&keys, "1", &count) == VIEW_MOTION_CONSUMED &&
+                typed(&keys, "0", &count) == VIEW_MOTION_CONSUMED && keys.count == 10 &&
+                typed(&keys, "j", &count) == VIEW_MOTION_DOWN && count == 10 && keys.count == 0,
+            "a number comes first; 0 after a digit is a digit, not the line start");
+    require(typed(&keys, "99999", &count) == VIEW_MOTION_CONSUMED &&
+                keys.count == view_motion_count_limit &&
+                typed(&keys, "k", &count) == VIEW_MOTION_UP && count == view_motion_count_limit,
+            "the number stops at its limit");
+    require(typed(&keys, "g", &count) == VIEW_MOTION_CONSUMED &&
+                keys.prefix == VIEW_MOTION_PREFIX_G &&
+                typed(&keys, "j", &count) == VIEW_MOTION_CONSUMED &&
+                keys.prefix == VIEW_MOTION_PREFIX_NONE,
+            "a wrong second key is swallowed with the first");
+    require(typed(&keys, "zi", &count) == VIEW_MOTION_CONSUMED &&
+                typed(&keys, "i", &count) == VIEW_MOTION_NONE,
+            "zi does not reach the edit key; a plain i does");
+    require(typed(&keys, "3", &count) == VIEW_MOTION_CONSUMED &&
+                typed(&keys, ":", &count) == VIEW_MOTION_NONE && keys.count == 0 &&
+                typed(&keys, "j", &count) == VIEW_MOTION_DOWN && count == 1,
+            "a number before a key that is no motion is dropped");
+    require(typed(&keys, "n", &count) == VIEW_MOTION_NONE &&
+                typed(&keys, "/", &count) == VIEW_MOTION_NONE &&
+                typed(&keys, "\x1b", &count) == VIEW_MOTION_NONE,
+            "the search keys and Esc are not motions");
+    require(typed(&keys, "5gg", &count) == VIEW_MOTION_LINE_NUMBER && count == 5 &&
+                typed(&keys, "12G", &count) == VIEW_MOTION_LINE_NUMBER && count == 12 &&
+                typed(&keys, "G", &count) == VIEW_MOTION_DOCUMENT_END &&
+                typed(&keys, "gg", &count) == VIEW_MOTION_DOCUMENT_START && keys.count == 0 &&
+                typed(&keys, "3zt", &count) == VIEW_MOTION_CARET_TO_TOP && count == 3 &&
+                keys.count == 0,
+            "the number is reported with every motion; the pane ignores it where it means nothing");
+    require(typed(&keys, "5", &count) == VIEW_MOTION_CONSUMED, "a pending number");
+    view_motion_reset(&keys);
+    require(keys.count == 0 && typed(&keys, "l", &count) == VIEW_MOTION_RIGHT && count == 1,
+            "reset forgets the number");
+}
+
+/* #1410 / ADR 0127: 行番号で移動する先。 */
+static bool parsed_line(const char *_Nonnull text, size_t *_Nonnull line)
+{
+    return line_place_parse(text, strlen(text), line);
+}
+
+static void verify_line_place_parse(void)
+{
+    size_t line = 77;
+    require(parsed_line(":12", &line) && line == 12 && parsed_line("12", &line) && line == 12 &&
+                parsed_line(" : 7 ", &line) && line == 7,
+            "a number alone is a line, with or without the colon and spaces");
+    require(parsed_line(":0", &line) && line == 1 && parsed_line(":$", &line) &&
+                line == line_place_last && parsed_line(":99999999999999999999", &line) &&
+                line == line_place_limit,
+            "0 is the first line, $ the last, and a huge number stops at the limit");
+    line = 77;
+    require(!parsed_line(":", &line) && !parsed_line("", &line) && !parsed_line(":12a", &line) &&
+                !parsed_line(":s/a/b/", &line) && !parsed_line(":$$", &line) &&
+                !parsed_line(":1 2", &line) && !parsed_line(":-1", &line) && line == 77,
+            "anything else is not a line and leaves the output alone");
+}
+
+static void verify_line_place_span(void)
+{
+    static const char source[] = "one\r\n\ntwo\nlast\n";
+    size_t length = sizeof source - 1;
+    struct note_byte_span span = {9, 9};
+    require(line_place_span(source, length, 1, &span) == 1 && span.start == 0 && span.end == 3,
+            "the first line stops before its CR");
+    require(line_place_span(source, length, 2, &span) == 2 && span.start == 5 && span.end == 5,
+            "an empty line is an empty span");
+    require(line_place_span(source, length, 3, &span) == 3 && span.start == 6 && span.end == 9,
+            "the third line");
+    require(line_place_span(source, length, 4, &span) == 4 && span.start == 10 && span.end == 14 &&
+                line_place_span(source, length, 5, &span) == 4 &&
+                line_place_span(source, length, line_place_last, &span) == 4 && span.start == 10,
+            "past the end is the last line; the final newline starts no line");
+    require(line_place_span("", 0, 3, &span) == 1 && span.start == 0 && span.end == 0 &&
+                line_place_span("x", 1, 1, &span) == 1 && span.end == 1,
+            "an empty source has one empty line");
+}
+
+/* #1411 / ADR 0128: 札の字の割り当て。 */
+static void verify_jump_labels_short(void)
+{
+    char text[jump_label_longest + 1] = {0};
+    size_t index = 99;
+    require(jump_label_width(0) == 0 && jump_label_width(1) == 1 && jump_label_width(26) == 1 &&
+                jump_label_width(27) == 2,
+            "one letter up to 26 places, two beyond");
+    jump_label_text(5, 0, text);
+    require(strcmp(text, "a") == 0, "the first label is on the home row");
+    jump_label_text(26, 25, text);
+    require(strcmp(text, "m") == 0, "the 26th label is the last letter");
+    require(jump_label_find(5, "d", 1, &index) == JUMP_LABEL_EXACT && index == 2,
+            "a typed letter finds its place");
+    index = 99;
+    require(jump_label_find(5, "h", 1, &index) == JUMP_LABEL_NONE &&
+                jump_label_find(5, "1", 1, &index) == JUMP_LABEL_NONE &&
+                jump_label_find(5, "", 0, &index) == JUMP_LABEL_NONE &&
+                jump_label_find(5, "aa", 2, &index) == JUMP_LABEL_NONE &&
+                jump_label_find(0, "a", 1, &index) == JUMP_LABEL_NONE && index == 99,
+            "a letter past the count, a non-letter, nothing and too much find nothing");
+}
+
+static void verify_jump_labels_long(void)
+{
+    char text[jump_label_longest + 1] = {0};
+    size_t index = 99;
+    jump_label_text(30, 0, text);
+    require(strcmp(text, "aa") == 0, "with more than 26 places every label has two letters");
+    jump_label_text(30, 27, text);
+    require(strcmp(text, "ss") == 0, "the 28th label");
+    require(jump_label_find(30, "a", 1, &index) == JUMP_LABEL_PARTIAL &&
+                jump_label_find(30, "s", 1, &index) == JUMP_LABEL_PARTIAL && index == 99,
+            "the first letter of a two-letter label is not a place yet");
+    require(jump_label_find(30, "ss", 2, &index) == JUMP_LABEL_EXACT && index == 27 &&
+                jump_label_find(30, "sf", 2, &index) == JUMP_LABEL_EXACT && index == 29,
+            "two letters find the place");
+    index = 99;
+    require(jump_label_find(30, "sg", 2, &index) == JUMP_LABEL_NONE &&
+                jump_label_find(30, "d", 1, &index) == JUMP_LABEL_NONE &&
+                jump_label_find(30, "a1", 2, &index) == JUMP_LABEL_NONE && index == 99,
+            "labels past the count do not exist");
+    require(jump_label_find(jump_label_capacity + 50, "mm", 2, &index) == JUMP_LABEL_EXACT &&
+                index == jump_label_capacity - 1,
+            "places past the capacity have no label; the last label is mm");
+}
+
 void run_command_tests(void)
 {
+    verify_jump_labels_short();
+    verify_jump_labels_long();
+    verify_line_place_parse();
+    verify_line_place_span();
+    verify_view_motion_singles();
+    verify_view_motion_sequences();
     verify_menu_catalog();
     verify_layout_commands();
     verify_aliases();
@@ -591,19 +857,103 @@ static void verify_layout_menu(void)
     }
 }
 
+/* #883: the note body's menu: its operations in order, captions and the keys the body answers. */
+static void verify_text_menu(void)
+{
+    const enum folio_text_edit edits[] = {FOLIO_TEXT_EDIT_UNDO, FOLIO_TEXT_EDIT_CUT,
+                                          FOLIO_TEXT_EDIT_COPY, FOLIO_TEXT_EDIT_PASTE,
+                                          FOLIO_TEXT_EDIT_SELECT_ALL};
+    const char *const keys[] = {"Ctrl+Z", "Ctrl+X", "Ctrl+C", "Ctrl+V", "Ctrl+A"};
+    const char *const english[] = {"Undo", "Cut", "Copy", "Paste", "Select all"};
+    for (size_t at = 0; at < 5; ++at)
+    {
+        const struct folio_menu_action *action = folio_menu_action_at(FOLIO_MENU_TEXT_EDIT, at);
+        char text[256];
+        require(folio_menu_action_kind(action) == FOLIO_MENU_ACTION_TEXT &&
+                    folio_menu_action_text_edit(action) == edits[at],
+                "editing offers the body's operations in order");
+        require(folio_menu_action_caption(action, FOLIO_LANGUAGE_EN, text, sizeof text) ==
+                        UI_TEXT_FORMAT_READY &&
+                    same_text(text, english[at]),
+                "each operation has its own caption");
+        for (size_t language = 0; language < folio_language_count; ++language)
+            require(folio_menu_action_hint(action, (enum folio_language)language, text,
+                                           sizeof text) == UI_TEXT_FORMAT_READY &&
+                        same_text(text, keys[at]),
+                    "the hint is the key the body already answers to");
+    }
+    const struct folio_menu_action *copy = folio_menu_action_at(FOLIO_MENU_TEXT_VIEW, 0);
+    const struct folio_menu_action *markdown = folio_menu_action_at(FOLIO_MENU_TEXT_VIEW, 1);
+    const struct folio_menu_action *here = folio_menu_action_at(FOLIO_MENU_TEXT_VIEW, 2);
+    const struct folio_menu_action *all = folio_menu_action_at(FOLIO_MENU_TEXT_VIEW, 3);
+    require(folio_menu_action_text_edit(copy) == FOLIO_TEXT_EDIT_COPY &&
+                folio_menu_action_text_edit(markdown) == FOLIO_TEXT_EDIT_COPY_MARKDOWN &&
+                folio_menu_action_text_edit(here) == FOLIO_TEXT_EDIT_EDIT_HERE &&
+                folio_menu_action_text_edit(all) == FOLIO_TEXT_EDIT_SELECT_ALL &&
+                folio_menu_action_group(copy) == folio_menu_action_group(markdown) &&
+                folio_menu_action_group(markdown) != folio_menu_action_group(here) &&
+                folio_menu_action_group(here) != folio_menu_action_group(all),
+            "viewing offers Copy, Copy as Markdown | Edit here | Select all (#1012)");
+    require(folio_menu_action_text_edit(folio_menu_action_at(FOLIO_MENU_NOTE, 0)) ==
+                FOLIO_TEXT_EDIT_NONE,
+            "other menus carry no text operation");
+    /* #900: on a link the link's own actions come first; they have no key of their own. */
+    const enum folio_text_edit linked[] = {FOLIO_TEXT_EDIT_OPEN_LINK, FOLIO_TEXT_EDIT_COPY_LINK,
+                                           FOLIO_TEXT_EDIT_COPY,      FOLIO_TEXT_EDIT_COPY_MARKDOWN,
+                                           FOLIO_TEXT_EDIT_EDIT_HERE, FOLIO_TEXT_EDIT_SELECT_ALL};
+    const char *const names[] = {"Open link",        "Copy link", "Copy",
+                                 "Copy as Markdown", "Edit here", "Select all"};
+    const bool keyed[] = {false, false, true, false, false, true};
+    for (size_t at = 0; at < 6; ++at)
+    {
+        const struct folio_menu_action *action = folio_menu_action_at(FOLIO_MENU_TEXT_LINK, at);
+        char text[256];
+        require(folio_menu_action_text_edit(action) == linked[at] &&
+                    folio_menu_action_caption(action, FOLIO_LANGUAGE_EN, text, sizeof text) ==
+                        UI_TEXT_FORMAT_READY &&
+                    same_text(text, names[at]),
+                "the link menu's actions in order");
+        require(folio_menu_action_hint(action, FOLIO_LANGUAGE_EN, text, sizeof text) ==
+                        UI_TEXT_FORMAT_READY &&
+                    keyed[at] == (strstr(text, "Ctrl+") != nullptr),
+                "the link actions show the menu's access key, the others their real key");
+    }
+}
+
+/* 「操作」のメニューの並び。 */
+static const enum folio_command operation_commands[] = {FOLIO_COMMAND_SAVE_AS,
+                                                        FOLIO_COMMAND_RENAME,
+                                                        FOLIO_COMMAND_VIEW,
+                                                        FOLIO_COMMAND_REPLACE,
+                                                        FOLIO_COMMAND_HISTORY,
+                                                        FOLIO_COMMAND_EDIT_TAGS,
+                                                        FOLIO_COMMAND_FILTER_TAGS,
+                                                        FOLIO_COMMAND_MANAGE_TAGS,
+                                                        FOLIO_COMMAND_DISCOVER_NOTES,
+                                                        FOLIO_COMMAND_TOGGLE_FAVORITE,
+                                                        FOLIO_COMMAND_TOGGLE_BOOKMARK,
+                                                        FOLIO_COMMAND_BOOKMARKS,
+                                                        FOLIO_COMMAND_GO_BACK,
+                                                        FOLIO_COMMAND_GO_FORWARD,
+                                                        FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY,
+                                                        FOLIO_COMMAND_TOGGLE_FAVORITES_FIRST,
+                                                        FOLIO_COMMAND_TOGGLE_MINIMAP,
+                                                        FOLIO_COMMAND_TOGGLE_OUTLINE,
+                                                        FOLIO_COMMAND_TOGGLE_NOTE_HEADER,
+                                                        FOLIO_COMMAND_IMPORT,
+                                                        FOLIO_COMMAND_EXPORT_NOTE,
+                                                        FOLIO_COMMAND_EXPORT_CATEGORY,
+                                                        FOLIO_COMMAND_EXPORT_ALL,
+                                                        FOLIO_COMMAND_DISCARD_EDITS,
+                                                        FOLIO_COMMAND_TRASH_NOTE};
+
 static void verify_menu_catalog(void)
 {
-    const enum folio_command commands[] = {
-        FOLIO_COMMAND_SAVE_AS,    FOLIO_COMMAND_RENAME,        FOLIO_COMMAND_VIEW,
-        FOLIO_COMMAND_REPLACE,    FOLIO_COMMAND_HISTORY,       FOLIO_COMMAND_TOGGLE_MINIMAP,
-        FOLIO_COMMAND_IMPORT,     FOLIO_COMMAND_EXPORT_NOTE,   FOLIO_COMMAND_EXPORT_CATEGORY,
-        FOLIO_COMMAND_EXPORT_ALL, FOLIO_COMMAND_DISCARD_EDITS, FOLIO_COMMAND_TRASH_NOTE};
-    const size_t counts[] = {[FOLIO_MENU_OPERATIONS] = 12,
-                             [FOLIO_MENU_LAYOUT] = 3,
-                             [FOLIO_MENU_CATEGORY] = 7,
-                             [FOLIO_MENU_NOTE] = 2,
-                             [FOLIO_MENU_EMPTY] = 1};
-    require(folio_command_count() == 30, "stable command IDs and count");
+    const size_t counts[] = {
+        [FOLIO_MENU_OPERATIONS] = 25, [FOLIO_MENU_LAYOUT] = 3,   [FOLIO_MENU_CATEGORY] = 7,
+        [FOLIO_MENU_NOTE] = 4,        [FOLIO_MENU_EMPTY] = 1,    [FOLIO_MENU_TEXT_EDIT] = 5,
+        [FOLIO_MENU_TEXT_VIEW] = 4,   [FOLIO_MENU_TEXT_LINK] = 6};
+    require(folio_command_count() == 46, "stable command IDs and count");
     for (size_t context = 0; context < sizeof counts / sizeof counts[0]; ++context)
     {
         require(folio_menu_action_count((enum folio_menu_context)context) == counts[context],
@@ -613,7 +963,7 @@ static void verify_menu_catalog(void)
             const struct folio_menu_action *action =
                 folio_menu_action_at((enum folio_menu_context)context, at);
             if (context == FOLIO_MENU_OPERATIONS)
-                require(folio_menu_action_command(action) == commands[at],
+                require(folio_menu_action_command(action) == operation_commands[at],
                         "note and transfer commands in intended order");
             for (size_t other = at + 1; other < counts[context]; ++other)
                 require(folio_menu_action_access_key(action) !=
@@ -631,6 +981,7 @@ static void verify_menu_catalog(void)
     require(folio_command_destructive(FOLIO_COMMAND_TRASH_NOTE),
             "trash is destructive independently of additional input");
     verify_layout_menu();
+    verify_text_menu();
     verify_menu_shortcuts();
     verify_menu_captions();
 }
@@ -677,6 +1028,9 @@ static void verify_menu_captions(void)
             "save shortcut unchanged");
     require(same_text(folio_shortcut_command_hint(FOLIO_COMMAND_RENAME, FOLIO_LANGUAGE_EN), "F2"),
             "rename shortcut unchanged");
+    require(
+        same_text(folio_shortcut_command_hint(FOLIO_COMMAND_SETTINGS, FOLIO_LANGUAGE_JA), "Ctrl+,"),
+        "#1392: settings opens with Ctrl+comma");
     require(same_text(folio_shortcut_command_hint(FOLIO_COMMAND_VIEW, FOLIO_LANGUAGE_JA), ""),
             "one-way view does not misrepresent the mode toggle as a direct shortcut");
     for (size_t language = 0; language < folio_language_count; ++language)

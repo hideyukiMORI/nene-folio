@@ -93,6 +93,74 @@ def generic_name(name: str, suffixes: list[str]) -> bool:
     return any(folded.endswith(suffix) for suffix in suffixes)
 
 
+def call_arguments(code: str, at: int) -> str:
+    """The text between the parenthesis at code[at] and its partner; code has strings masked."""
+    depth = 0
+    for index in range(at, len(code)):
+        if code[index] == "(":
+            depth += 1
+        elif code[index] == ")":
+            depth -= 1
+            if depth == 0:
+                return code[at + 1:index]
+    return code[at + 1:]
+
+
+def aborting_call_checks(path: str, code: str, settings: dict) -> list[Finding]:
+    """No CRT call that ends the process when the destination is too small (CNF-013).
+
+    The forbidden names have no truncating form, so the name itself is refused. The truncating
+    names are allowed only as a call whose arguments carry the marker that asks for truncation.
+    """
+    findings = []
+    forbidden, truncating = set(settings["forbidden"]), set(settings["truncating"])
+    marker = r"\b" + re.escape(settings["marker"]) + r"\b"
+    for match in re.finditer(r"\b[A-Za-z_]\w*\b", code):
+        name = match[0]
+        if name not in forbidden and name not in truncating:
+            continue
+        number = code.count("\n", 0, match.start()) + 1
+        if name in forbidden:
+            findings.append(Finding("CNF-013", path, f"line {number}: {name} ends the process when the destination is too small"))
+            continue
+        call = re.match(r"\s*\(", code[match.end():])
+        if not call or not re.search(marker, call_arguments(code, match.end() + call.end() - 1)):
+            findings.append(Finding("CNF-013", path, f"line {number}: {name} needs {settings['marker']} among its arguments"))
+    return findings
+
+
+def abi_suppression_valid(type_name: str, comment: str, code: str, rules: dict) -> bool:
+    """ADR 0124: an OS-typed callback may drop only the size check; the alias check keeps its line and nesting limits.
+
+    The type must be listed and used as an identifier in the file's code, so the compiler checks the
+    function's signature against the OS type (a typed variable or a vtable initialised with the function).
+    """
+    settings = rules["abiCallbacks"]
+    exact = re.fullmatch(r"//\s*NOLINTNEXTLINE\(" + re.escape(settings["check"]) + r"\)\s*", comment)
+    used = re.search(r"\b" + re.escape(type_name) + r"\b", code)
+    return type_name in settings["types"] and bool(exact) and bool(used)
+
+
+def tidy_alias_checks(root: Path, rules: dict) -> list[Finding]:
+    """ADR 0124: the alias check enforces the primary's line and nesting limits and no parameter limit."""
+    settings = rules["abiCallbacks"]
+    path = root / ".clang-tidy"
+    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    checks = re.search(r"^Checks:\s*'([^']*)'", text, re.M)
+    options = dict(re.findall(r"^\s+([\w.-]+):\s*'?([^'\n]*?)'?\s*$", text, re.M))
+    primary, alias = settings["check"], settings["alias"]
+    problems = []
+    if not checks or alias not in checks[1].split(","):
+        problems.append(f"{alias} is not enabled")
+    for name in settings["keptOptions"]:
+        expected = options.get(f"{primary}.{name}")
+        if expected is None or options.get(f"{alias}.{name}") != expected:
+            problems.append(f"{alias}.{name} must equal {primary}.{name}")
+    if options.get(f"{alias}.ParameterThreshold") != "none":
+        problems.append(f"{alias}.ParameterThreshold must be none")
+    return [Finding("CNF-003", ".clang-tidy", problem) for problem in problems]
+
+
 def source_checks(path: str, text: str, rules: dict, waivers: dict) -> list[Finding]:
     findings = []
     code = c_code(text.replace("\\\n", ""))
@@ -114,6 +182,8 @@ def source_checks(path: str, text: str, rules: dict, waivers: dict) -> list[Find
             for function in external_functions(code):
                 if not function.startswith(stem + "_"):
                     findings.append(Finding("CNF-002", path, f"external function {function} lacks the {stem}_ prefix"))
+    if path.startswith(tuple(rules["abortingCalls"]["roots"])):
+        findings.extend(aborting_call_checks(path, c_code(text), rules["abortingCalls"]))
     if not path.startswith("src/adapters/win32/"):
         identifiers = set(re.findall(r"\b[A-Za-z_]\w*\b", code))
         banned = identifiers.intersection(rules["nondeterministicNames"])
@@ -133,6 +203,11 @@ def source_checks(path: str, text: str, rules: dict, waivers: dict) -> list[Find
             findings.append(Finding("CNF-003", path, f"line {number}: broad suppression is forbidden"))
         if rules["lineSuppressionToken"] in comment:
             previous = raw_lines[number - 2] if number > 1 else ""
+            abi = re.fullmatch(r"\s*// ABI: (\w+)\s*", previous)
+            if abi:
+                if not abi_suppression_valid(abi[1], comment, code, rules):
+                    findings.append(Finding("CNF-003", path, f"line {number}: ABI suppression must name a listed callback type used in this file and suppress only {rules['abiCallbacks']['check']}"))
+                continue
             match = re.fullmatch(r"\s*// Waiver: (WVR-\d{4})\s*", previous)
             waiver = waivers.get(match[1]) if match else None
             if not waiver or not re.search(rules["lineSuppressionPattern"], line) or waiver["scope"].split("#")[0] != path:
@@ -541,6 +616,7 @@ def check(root: Path, today: datetime.date, build_dir: Path | None = None) -> li
     findings, waivers = waiver_checks(root, paths, today)
     findings.extend(document_checks(root, paths, rules))
     findings.extend(configuration_checks(root, paths, rules))
+    findings.extend(tidy_alias_checks(root, rules))
     findings.extend(architecture_checks(root, paths, build_dir))
     findings.extend(line_table_checks(root, rules))
     findings.extend(text_catalog_checks(root, paths, rules))

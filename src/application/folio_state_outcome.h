@@ -14,11 +14,25 @@ enum folio_state_outcome : unsigned char
 
     FOLIO_STATE_WEB_LINK_REJECTED,
     FOLIO_STATE_WEB_LINK_UNAVAILABLE,
-    FOLIO_STATE_DATA_UNREADABLE,  /* data/ の走査や台帳の読み込みが失敗した */
-    FOLIO_STATE_LEDGER_MALFORMED, /* 台帳が版 1 の形ではない。既定値へは落とさない（FR-015） */
-    FOLIO_STATE_STORE_FAILED,     /* 台帳を書き戻せなかった。表示上の状態は変えていない */
-    FOLIO_STATE_NO_SUCH_CATEGORY, /* 索引に無いカテゴリへの意図 */
-    FOLIO_STATE_NO_SUCH_NOTE,     /* 索引に無いノートへの意図 */
+    /* 現在の閲覧表示に無いコードブロックへのコピー。クリップボードには触れていない（ADR0098） */
+    FOLIO_STATE_CODE_COPY_REJECTED,
+    /* #1012 / ADR0116: the reading view and its source map disagree, or the place has no source
+     * line (or the note cannot be edited). Nothing was changed or copied. */
+    FOLIO_STATE_SOURCE_UNMAPPED,
+    /* #1069 / ADR0117: the list was read again before a ledger write and the note or category
+     * this operation is about is no longer there. The list is the fresh one; nothing was
+     * written. */
+    FOLIO_STATE_LEDGER_CHANGED_OUTSIDE,
+    /* Not a failure: the list was read again, differed, and the operation went through on the
+     * fresh one. Only ever a notice (folio_state_ledger_outcome), never an intent's result. */
+    FOLIO_STATE_LEDGER_REFRESHED,
+    FOLIO_STATE_CLIPBOARD_BUSY,        /* ほかのプログラムがクリップボードを開いている */
+    FOLIO_STATE_CLIPBOARD_UNAVAILABLE, /* クリップボードへ書けなかった。本文も選択も変えていない */
+    FOLIO_STATE_DATA_UNREADABLE,       /* data/ の走査や台帳の読み込みが失敗した */
+    FOLIO_STATE_LEDGER_MALFORMED,      /* 台帳が版 1 の形ではない。既定値へは落とさない（FR-015） */
+    FOLIO_STATE_STORE_FAILED,          /* 台帳を書き戻せなかった。表示上の状態は変えていない */
+    FOLIO_STATE_NO_SUCH_CATEGORY,      /* 索引に無いカテゴリへの意図 */
+    FOLIO_STATE_NO_SUCH_NOTE,          /* 索引に無いノートへの意図 */
     FOLIO_STATE_NOTE_UNREADABLE,  /* ノートが無い・読めない・UTF-8 ではない。表示は変えていない */
     FOLIO_STATE_NOTHING_SELECTED, /* ノートを選ばずに編集へ入ろうとした */
     FOLIO_STATE_NOT_EDITING,      /* 閲覧中に保存の意図が来た */
@@ -55,9 +69,12 @@ enum folio_state_outcome : unsigned char
     FOLIO_STATE_RENAME_HALTED,
     /* 検索の語が壊れている。語も絞り込みも前のまま（ADR 0023 の決定 3・ADR 0024 の決定 2） */
     FOLIO_STATE_SEARCH_MALFORMED,
+    FOLIO_STATE_DISCOVERY_QUERY_LIMIT,
+    FOLIO_STATE_DISCOVERY_QUERY_INVALID,
     /* 絞り込み中に断る操作（並び替え・開閉など）が来た。台帳もファイルも表示も変えていない
      * （ADR 0024 の決定 4・ADR 0039 の決定 6） */
     FOLIO_STATE_FILTERED,
+    FOLIO_STATE_MOVE_ROLLBACK_PENDING, /* md移動失敗。移動先の先行台帳の戻しも未完了 */
     /* 設定が版 1 の形ではない・読めない。既定値で起動し、このセッションは設定を変えず、
      * 人が直すか消すまで上書きもしない（ADR 0025 の決定 6） */
     FOLIO_STATE_SETTINGS_UNREADABLE,
@@ -89,6 +106,11 @@ enum folio_state_outcome : unsigned char
     FOLIO_STATE_REPLACE_STALE,
     /* 置換の anchor の start が end より後ろ。公開契約の違反なので黙って直さず拒む */
     FOLIO_STATE_REPLACE_BAD_SPAN,
+    FOLIO_STATE_TAG_INVALID,
+    FOLIO_STATE_TAG_LIMIT,
+    FOLIO_STATE_TAGS_UNAVAILABLE,
+    FOLIO_STATE_TAGS_STALE,
+    FOLIO_STATE_NOTE_SOURCE_CHANGED,
     FOLIO_STATE_OUT_OF_MEMORY,
     FOLIO_STATE_NAME_REQUIRED,
     FOLIO_STATE_INVALID_NAME,
@@ -100,6 +122,10 @@ enum folio_state_outcome : unsigned char
     FOLIO_STATE_HISTORY_EMPTY,
     /* 選んだ版は読めない（無い・UTF-8 でない・読めない）。何も変えていない（決定 9） */
     FOLIO_STATE_HISTORY_UNREADABLE,
+    /* data/bookmarks.json が読めない形。上書きしないよう、ブックマークは変えない（ADR 0132） */
+    FOLIO_STATE_BOOKMARKS_UNREADABLE,
+    /* ブックマークが上限の件数ある。何も変えていない（ADR 0132 の決定 3） */
+    FOLIO_STATE_BOOKMARKS_FULL,
     /* カテゴリ名が空か、カテゴリ名の規則に合わない。何も変えていない（ADR 0039 の補正 1） */
     FOLIO_STATE_CATEGORY_NAME_INVALID,
     /* 同じ名前のカテゴリがある（大小文字だけ違う名前を含む）。何も変えていない（補正 1） */

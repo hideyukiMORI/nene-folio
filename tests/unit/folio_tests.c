@@ -88,6 +88,14 @@ static bool run_document_settings_target_tests(const char *_Nonnull argument)
 
 static bool run_minimap_target_tests(const char *_Nonnull argument)
 {
+    if (strcmp(argument, "--motion") == 0)
+    {
+        run_settings_tests();
+        run_motion_state_tests();
+        run_ui_text_tests();
+        printf("motion settings, OS observation and failure boundary tests passed\n");
+        return true;
+    }
     if (strcmp(argument, "--settings-codecs") == 0)
     {
         run_json_tests();
@@ -492,6 +500,14 @@ static bool run_surface_target_tests(const char *_Nonnull argument)
 
 static bool run_web_link_target_tests(const char *_Nonnull argument)
 {
+    if (strcmp(argument, "--code-copy") == 0)
+    {
+        run_code_copy_tests();
+        run_web_link_tests();
+        run_markdown_suite();
+        run_ui_text_tests();
+        return true;
+    }
     if (strcmp(argument, "--web-links") != 0)
         return false;
     run_web_link_tests();
@@ -525,6 +541,74 @@ static bool run_status_target_tests(const char *_Nonnull argument)
     run_theme_tests();
     run_ui_text_tests();
     printf("status time, palette and text tests passed\n");
+    return true;
+}
+
+static bool run_favorites_target_tests(const char *_Nonnull argument)
+{
+    if (strcmp(argument, "--favorites-oom") == 0)
+    {
+        run_favorite_allocation_tests();
+        printf("favorites allocation tests passed\n");
+        return true;
+    }
+    if (strcmp(argument, "--favorites") == 0)
+    {
+        run_ledger_tests();
+        run_settings_tests();
+        run_layout_tests();
+        run_filter_tests();
+        run_rename_tests();
+        run_favorite_state_tests();
+        run_command_tests();
+        run_ui_text_tests();
+        printf("favorites ledger, order, settings, move failures and presentation tests passed\n");
+        return true;
+    }
+    return false;
+}
+
+static bool run_tag_target_tests(const char *_Nonnull argument)
+{
+    if (strcmp(argument, "--body-discovery") == 0)
+    {
+        run_body_discovery_tests();
+        run_body_discovery_state_tests();
+        run_ui_text_tests();
+        printf("body discovery positions and windows passed\n");
+        return true;
+    }
+    if (strcmp(argument, "--discovery") == 0)
+    {
+        run_discovery_tests();
+        run_discovery_state_tests();
+        run_ui_text_tests();
+        printf("name discovery ranking and source excerpts passed\n");
+        return true;
+    }
+    if (strcmp(argument, "--tag-management") == 0)
+    {
+        run_tag_management_tests();
+        run_tag_management_state_tests();
+        run_ui_text_tests();
+        printf("tag management patches and checked-save boundaries passed\n");
+        return true;
+    }
+    if (strcmp(argument, "--tags-oom") == 0)
+    {
+        run_tag_allocation_tests();
+        run_tag_filter_allocation_tests();
+        printf("tag metadata and edit allocation failures passed\n");
+        return true;
+    }
+    if (strcmp(argument, "--tags") != 0)
+        return false;
+    run_tag_tests();
+    run_tag_filter_state_tests();
+    run_tag_transfer_tests();
+    run_command_tests();
+    run_ui_text_tests();
+    printf("tag names, source parsing, editing and rendering tests passed\n");
     return true;
 }
 
@@ -579,7 +663,8 @@ static bool run_selected_tests(const char *_Nonnull argument)
         printf("nullable allocation, preview ownership, BOM and template tests passed\n");
         return true;
     }
-    return (run_minimap_target_tests(argument) || run_transfer_target_tests(argument) ||
+    return (run_tag_target_tests(argument) || run_favorites_target_tests(argument) ||
+            run_minimap_target_tests(argument) || run_transfer_target_tests(argument) ||
             run_web_link_target_tests(argument) || run_text_validation_target_tests(argument) ||
             run_note_search_target_tests(argument) || run_surface_target_tests(argument) ||
             run_menu_target_tests(argument) || run_size_overflow_target_tests(argument) ||
@@ -588,11 +673,33 @@ static bool run_selected_tests(const char *_Nonnull argument)
             run_status_target_tests(argument) || run_save_target_tests(argument));
 }
 
+/* 中核の小さな部品と、それを使う状態の小さな試験。 */
+static void run_part_tests(void)
+{
+    run_caret_tests();
+    run_line_diff_tests();
+    run_history_compare_tests();
+    run_bookmark_tests();
+    run_bookmark_state_tests();
+    run_visit_trail_tests();
+    run_line_index_tests();
+}
+
 static void run_full_suite(void)
 {
+    run_part_tests();
+    run_tag_tests();
+    run_tag_management_tests();
+    run_discovery_tests();
+    run_body_discovery_tests();
+    run_discovery_state_tests();
+    run_body_discovery_state_tests();
+    run_tag_management_state_tests();
+    run_tag_filter_state_tests();
     run_image_tests();
     run_transfer_tests();
     run_web_link_tests();
+    run_code_copy_tests();
     run_storage_tests();
     run_storage_state_tests();
     run_text_tests();
@@ -621,9 +728,10 @@ static void run_full_suite(void)
     run_filter_tests();
     run_settings_tests();
     run_theme_tests();
-    run_line_index_tests();
+    run_motion_state_tests();
     run_replace_tests();
     run_state_tests();
+    run_favorite_state_tests();
     run_status_tests();
     run_accessibility_state_tests();
     run_unsaved_departure_tests();

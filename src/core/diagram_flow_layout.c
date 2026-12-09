@@ -24,6 +24,9 @@ struct diagram_flow_layout
     size_t tracks[rank_limit + 1];
     size_t edge_level[diagram_link_limit];
     struct diagram_point labels[diagram_link_limit];
+    struct diagram_point starts[diagram_link_limit]; /* #916: centres of the texts at the ends */
+    struct diagram_point ends[diagram_link_limit];
+    int side_text[diagram_node_limit][2]; /* #918: widest end text on a node's upper/lower side */
     int direct_width[diagram_group_limit + 1];
     int band_width[diagram_group_limit + 1];
     int band_x[diagram_group_limit + 1];
@@ -103,21 +106,63 @@ static void emit(struct diagram_flow_layout *_Nonnull layout, struct diagram_pri
     if (layout->outcome == DIAGRAM_ACCEPTED)
         layout->outcome = diagram_scene_append(layout->scene, &primitive);
 }
+/* #888: an entity's box holds its name (the id) over its attributes (the label). */
+static struct diagram_size node_text(const struct diagram_flow_layout *_Nonnull layout,
+                                     struct diagram_node node)
+{
+    struct diagram_size text = diagram_metrics_at(layout->metrics, node.label, DIAGRAM_TEXT_BODY);
+    if (node.shape != DIAGRAM_ENTITY)
+        return text;
+    struct diagram_size name = diagram_metrics_at(layout->metrics, node.id, DIAGRAM_TEXT_BODY);
+    return (struct diagram_size){name.width > text.width ? name.width : text.width,
+                                 name.height + text.height};
+}
 static void measure_nodes(struct diagram_flow_layout *_Nonnull layout)
 {
     for (size_t index = 0; index < diagram_model_node_count(layout->model); ++index)
     {
         struct diagram_node node = diagram_model_node_at(layout->model, index);
         struct diagram_size size =
-            axis_size(layout, diagram_geometry_node(diagram_metrics_at(layout->metrics, node.label,
-                                                                       DIAGRAM_TEXT_BODY),
-                                                    node.shape));
+            axis_size(layout, diagram_geometry_node(node_text(layout, node), node.shape));
         layout->nodes[index] = (struct diagram_rect){.width = size.width, .height = size.height};
         size_t rank = diagram_ranks_at(layout->ranks, index);
         if (layout->row_height[rank] < size.height)
             layout->row_height[rank] = size.height;
         layout->order[index] = layout->position[index] = index;
     }
+}
+/* #916 / #918: a text beside a line's end. Across the flow it hangs past the node's middle, so
+ * the margin and the node's side remember its width. Along the flow it lies between the node
+ * and the place where a line may first turn: an ordinary line turns half a track into the gap,
+ * a line that goes round turns a third of the gap away, and the drawing's own edge is half a
+ * gap away. All three are made long enough for the text. */
+static bool end_below(const struct diagram_flow_layout *_Nonnull layout, struct diagram_link link,
+                      bool start)
+{
+    bool downwards =
+        diagram_ranks_at(layout->ranks, link.from) <= diagram_ranks_at(layout->ranks, link.to);
+    return downwards == start;
+}
+static void measure_end_text(struct diagram_flow_layout *_Nonnull layout, struct diagram_link link,
+                             bool start)
+{
+    /* An empty text still has a line's height, so "is there a text" is asked before the axes
+     * are swapped for a sideways flow. */
+    struct diagram_size drawn = diagram_metrics_at(
+        layout->metrics, start ? link.start_text : link.end_text, DIAGRAM_TEXT_CAPTION);
+    if (drawn.width == 0)
+        return;
+    struct diagram_size size = axis_size(layout, drawn);
+    int *_Nonnull side =
+        &layout->side_text[start ? link.from : link.to][end_below(layout, link, start) ? 1 : 0];
+    if (*side < size.width)
+        *side = size.width;
+    if (layout->margin < size.width + diagram_end_text_gap + diagram_outer_margin)
+        layout->margin = size.width + diagram_end_text_gap + diagram_outer_margin;
+    if (layout->gap < (size.height + diagram_end_text_gap) * 3)
+        layout->gap = (size.height + diagram_end_text_gap) * 3;
+    if (layout->label_unit < size.height * 2 - 16)
+        layout->label_unit = size.height * 2 - 16;
 }
 static void measure_edge_labels(struct diagram_flow_layout *_Nonnull layout)
 {
@@ -138,6 +183,8 @@ static void measure_edge_labels(struct diagram_flow_layout *_Nonnull layout)
             layout->label_unit = size.height + 16;
         if (layout->channel_width < size.width + 24)
             layout->channel_width = size.width + 24;
+        measure_end_text(layout, link, true);
+        measure_end_text(layout, link, false);
     }
 }
 static void measure_labels(struct diagram_flow_layout *_Nonnull layout)
@@ -374,18 +421,67 @@ static void emit_group_heading(struct diagram_flow_layout *_Nonnull layout, size
                                             .bounds = bounds,
                                             .text = group.label});
 }
+/* #876: the end ring holds the same dot as the start, centred. */
+static void emit_state_dot(struct diagram_flow_layout *_Nonnull layout, struct diagram_rect ring)
+{
+    int inset = (ring.width - diagram_state_dot) / 2;
+    emit(layout, (struct diagram_primitive){.kind = DIAGRAM_PRIMITIVE_SHAPE,
+                                            .shape = DIAGRAM_STATE_START,
+                                            .stroke = DIAGRAM_SOLID,
+                                            .ink = DIAGRAM_INK_ACCENT,
+                                            .fill = DIAGRAM_INK_ACCENT,
+                                            .bounds = {ring.x + inset, ring.y + inset,
+                                                       diagram_state_dot, diagram_state_dot},
+                                            .text = diagram_none});
+}
+
+/* #888: the name centred in its own band, a line under it, the attributes left-aligned below. */
+static void emit_entity(struct diagram_flow_layout *_Nonnull layout, struct diagram_node node,
+                        struct diagram_rect bounds)
+{
+    struct diagram_size name = diagram_metrics_at(layout->metrics, node.id, DIAGRAM_TEXT_BODY);
+    int band = name.height + diagram_node_padding_y * 2;
+    emit(layout, (struct diagram_primitive){.kind = DIAGRAM_PRIMITIVE_TEXT,
+                                            .ink = DIAGRAM_INK_TEXT,
+                                            .bounds = {bounds.x + (bounds.width - name.width) / 2,
+                                                       bounds.y + diagram_node_padding_y,
+                                                       name.width, name.height},
+                                            .text = node.id});
+    emit(layout, (struct diagram_primitive){.kind = DIAGRAM_PRIMITIVE_PATH,
+                                            .stroke = DIAGRAM_SOLID,
+                                            .ink = DIAGRAM_INK_ACCENT,
+                                            .points = {{bounds.x, bounds.y + band},
+                                                       {bounds.x + bounds.width, bounds.y + band}},
+                                            .count = 2,
+                                            .text = diagram_none});
+    emit(layout, (struct diagram_primitive){
+                     .kind = DIAGRAM_PRIMITIVE_TEXT,
+                     .ink = DIAGRAM_INK_TEXT,
+                     .alignment = DIAGRAM_TEXT_LEFT,
+                     .text_inset = diagram_node_padding_x,
+                     .bounds = {bounds.x, bounds.y + band, bounds.width, bounds.height - band},
+                     .text = node.label});
+}
 static void emit_node(struct diagram_flow_layout *_Nonnull layout, size_t index)
 {
     struct diagram_node node = diagram_model_node_at(layout->model, index);
     struct diagram_rect bounds = physical(layout, layout->nodes[index]);
+    bool dot = node.shape == DIAGRAM_STATE_START;
     emit(layout, (struct diagram_primitive){.kind = DIAGRAM_PRIMITIVE_SHAPE,
                                             .shape = node.shape,
                                             .stroke = DIAGRAM_SOLID,
                                             .ink = DIAGRAM_INK_ACCENT,
-                                            .fill = DIAGRAM_INK_NODE,
+                                            .fill = dot ? DIAGRAM_INK_ACCENT : DIAGRAM_INK_NODE,
                                             .radius = diagram_node_radius,
                                             .bounds = bounds,
                                             .text = diagram_none});
+    if (node.shape == DIAGRAM_STATE_END)
+        emit_state_dot(layout, bounds);
+    if (node.shape == DIAGRAM_ENTITY)
+    {
+        emit_entity(layout, node, bounds);
+        return;
+    }
     struct diagram_size size = diagram_metrics_at(layout->metrics, node.label, DIAGRAM_TEXT_BODY);
     bounds = diagram_geometry_label(bounds, size, node.shape);
     emit(layout, (struct diagram_primitive){.kind = DIAGRAM_PRIMITIVE_TEXT,
@@ -433,9 +529,11 @@ static void reserve_tracks(struct diagram_flow_layout *_Nonnull layout)
             layout->row_gap[rank] = required;
     }
 }
-static void channel_path(struct diagram_flow_layout *_Nonnull layout, struct diagram_link link,
+static int marker_shift(const struct diagram_flow_layout *_Nonnull layout, size_t edge, bool start);
+static void channel_path(struct diagram_flow_layout *_Nonnull layout, size_t edge,
                          struct diagram_primitive *_Nonnull path)
 {
+    struct diagram_link link = diagram_model_link_at(layout->model, edge);
     struct diagram_rect from = layout->nodes[link.from];
     struct diagram_rect to = layout->nodes[link.to];
     int outside = layout->content_width + layout->channel_width / 2 +
@@ -450,13 +548,103 @@ static void channel_path(struct diagram_flow_layout *_Nonnull layout, struct dia
                     (forward ? layout->row_height[from_rank] + layout->gap / 3 : -layout->gap / 3);
     int end_gap = layout->row_y[to_rank] +
                   (forward ? -layout->gap / 3 : layout->row_height[to_rank] + layout->gap / 3);
-    path->points[0] = (struct diagram_point){from.x + from.width / 2, start_y};
+    path->points[0] =
+        (struct diagram_point){from.x + from.width / 2 + marker_shift(layout, edge, true), start_y};
     path->points[1] = (struct diagram_point){path->points[0].x, start_gap};
     path->points[2] = (struct diagram_point){outside, start_gap};
     path->points[3] = (struct diagram_point){outside, end_gap};
-    path->points[4] = (struct diagram_point){to.x + to.width / 2, end_gap};
+    path->points[4] =
+        (struct diagram_point){to.x + to.width / 2 + marker_shift(layout, edge, false), end_gap};
     path->points[5] = (struct diagram_point){path->points[4].x, end_y};
     path->count = 6;
+}
+/* #890: the UML markers (triangle, diamonds) are as wide as an arrowhead and differ in meaning,
+ * so the ones that share a node's edge sit side by side instead of on top of each other. */
+static bool uml_marker(enum diagram_arrow arrow)
+{
+    switch (arrow)
+    {
+    case DIAGRAM_ARROW_NONE:
+    case DIAGRAM_ARROW_CLOSED:
+    case DIAGRAM_ARROW_OPEN:
+    case DIAGRAM_ARROW_CIRCLE:
+    case DIAGRAM_ARROW_CROSS:
+        return false;
+    case DIAGRAM_ARROW_HOLLOW:
+    case DIAGRAM_ARROW_DIAMOND:
+    case DIAGRAM_ARROW_DIAMOND_FILLED:
+    case DIAGRAM_ARROW_ER_ONE:
+    case DIAGRAM_ARROW_ER_ZERO_ONE:
+    case DIAGRAM_ARROW_ER_MANY:
+    case DIAGRAM_ARROW_ER_ZERO_MANY:
+        return true; /* #898: the ER cardinalities are read at the entity's edge too */
+    }
+    return false;
+}
+/* #916 / #918: on a node's side where any end carries a text, every end gets its own place,
+ * like the UML markers: a line left in the middle would run through a neighbour's text, and two
+ * lines sharing a point would put their texts on top of each other. Lines that go round count
+ * too. A side is the node's lower or upper edge in the flow's direction. */
+static bool spread_end(const struct diagram_flow_layout *_Nonnull layout, struct diagram_link link,
+                       bool start)
+{
+    size_t node = start ? link.from : link.to;
+    return uml_marker(start ? link.start : link.end) ||
+           layout->side_text[node][end_below(layout, link, start) ? 1 : 0] != 0;
+}
+/* A node's side as one number: twice the node, plus one for the lower edge. */
+static size_t end_side(const struct diagram_flow_layout *_Nonnull layout, struct diagram_link link,
+                       bool start)
+{
+    return (start ? link.from : link.to) * 2 + (end_below(layout, link, start) ? 1 : 0);
+}
+/* How many of a line's two ends take a place on that side. */
+static int ends_on_side(const struct diagram_flow_layout *_Nonnull layout, size_t edge, size_t side)
+{
+    struct diagram_link link = diagram_model_link_at(layout->model, edge);
+    int count = 0;
+    if (end_side(layout, link, true) == side && spread_end(layout, link, true))
+        ++count;
+    if (end_side(layout, link, false) == side && spread_end(layout, link, false))
+        ++count;
+    return count;
+}
+static int marker_shift(const struct diagram_flow_layout *_Nonnull layout, size_t edge, bool start)
+{
+    struct diagram_link link = diagram_model_link_at(layout->model, edge);
+    size_t side = end_side(layout, link, start);
+    if (!spread_end(layout, link, start))
+        return 0;
+    int before = 0;
+    int count = 0;
+    for (size_t other = 0; other < diagram_model_link_count(layout->model); ++other)
+    {
+        int here = ends_on_side(layout, other, side);
+        before += other < edge ? here : 0;
+        count += here;
+    }
+    int step = diagram_arrow_size * 2 + 4 + layout->side_text[side / 2][side % 2];
+    int room = layout->nodes[side / 2].width - diagram_node_padding_x * 2;
+    if (count > 1 && step * (count - 1) > room)
+        step = room / (count - 1);
+    return (2 * before - (count - 1)) * step / 2;
+}
+/* #918: a narrow class cannot hold its lines apart, so a node is made wide enough for the
+ * ends on each side that carries a text. Sides with markers only keep the old squeeze. */
+static void widen_for_ends(struct diagram_flow_layout *_Nonnull layout)
+{
+    for (size_t side = 0; side < diagram_model_node_count(layout->model) * 2; ++side)
+    {
+        if (layout->side_text[side / 2][side % 2] == 0)
+            continue;
+        int count = 0;
+        for (size_t edge = 0; edge < diagram_model_link_count(layout->model); ++edge)
+            count += ends_on_side(layout, edge, side);
+        int step = diagram_arrow_size * 2 + 4 + layout->side_text[side / 2][side % 2];
+        int needed = step * (count - 1) + diagram_node_padding_x * 2;
+        if (layout->nodes[side / 2].width < needed)
+            layout->nodes[side / 2].width = needed;
+    }
 }
 static void forward_path(const struct diagram_flow_layout *_Nonnull layout, size_t edge,
                          struct diagram_primitive *_Nonnull path)
@@ -467,9 +655,11 @@ static void forward_path(const struct diagram_flow_layout *_Nonnull layout, size
     size_t rank = diagram_ranks_at(layout->ranks, link.from);
     int middle = layout->row_y[rank] + layout->row_height[rank] + 16 +
                  (int)layout->edge_level[edge] * layout->label_unit + layout->label_unit / 2;
-    path->points[0] = (struct diagram_point){from.x + from.width / 2, from.y + from.height};
+    path->points[0] = (struct diagram_point){
+        from.x + from.width / 2 + marker_shift(layout, edge, true), from.y + from.height};
     path->points[1] = (struct diagram_point){path->points[0].x, middle};
-    path->points[2] = (struct diagram_point){to.x + to.width / 2, middle};
+    path->points[2] =
+        (struct diagram_point){to.x + to.width / 2 + marker_shift(layout, edge, false), middle};
     path->points[3] = (struct diagram_point){path->points[2].x, to.y};
     path->count = 4;
 }
@@ -478,6 +668,19 @@ static struct diagram_point attach(const struct diagram_flow_layout *_Nonnull la
 {
     return diagram_geometry_attachment(physical(layout, layout->nodes[node]),
                                        diagram_model_node_at(layout->model, node).shape, point);
+}
+/* #916: where the text beside an end goes: next to the line's first stretch (which always runs
+ * along the flow), clear of the marker, on the side the cross axis grows towards. */
+static struct diagram_point end_text_centre(const struct diagram_flow_layout *_Nonnull layout,
+                                            size_t text, struct diagram_point end,
+                                            struct diagram_point next)
+{
+    struct diagram_size size =
+        axis_size(layout, diagram_metrics_at(layout->metrics, text, DIAGRAM_TEXT_CAPTION));
+    int along = next.y > end.y ? 1 : -1;
+    struct diagram_point centre = {end.x + diagram_end_text_gap + size.width / 2,
+                                   end.y + along * (diagram_end_text_gap / 2 + size.height / 2)};
+    return diagram_geometry_point(centre, layout->direction, layout->extent);
 }
 static void emit_link(struct diagram_flow_layout *_Nonnull layout, size_t index)
 {
@@ -491,13 +694,17 @@ static void emit_link(struct diagram_flow_layout *_Nonnull layout, size_t index)
                                      .ink = DIAGRAM_INK_TEXT,
                                      .text = diagram_none};
     if (channel_needed(layout, link, index))
-        channel_path(layout, link, &path);
+        channel_path(layout, index, &path);
     else
         forward_path(layout, index, &path);
     size_t segment = path.count == 6 ? 2 : 1;
     struct diagram_point label = {(path.points[segment].x + path.points[segment + 1].x) / 2,
                                   (path.points[segment].y + path.points[segment + 1].y) / 2};
     layout->labels[index] = diagram_geometry_point(label, layout->direction, layout->extent);
+    layout->starts[index] =
+        end_text_centre(layout, link.start_text, path.points[0], path.points[1]);
+    layout->ends[index] = end_text_centre(layout, link.end_text, path.points[path.count - 1],
+                                          path.points[path.count - 2]);
     if (link.stroke == DIAGRAM_INVISIBLE)
         return;
     for (size_t point = 0; point < path.count; ++point)
@@ -526,6 +733,28 @@ static void emit_link_label(struct diagram_flow_layout *_Nonnull layout, size_t 
                                                size.width + diagram_edge_padding_x * 2,
                                                size.height + diagram_edge_padding_y * 2}});
 }
+static void emit_end_text(struct diagram_flow_layout *_Nonnull layout, size_t text,
+                          struct diagram_point centre)
+{
+    struct diagram_size size = diagram_metrics_at(layout->metrics, text, DIAGRAM_TEXT_CAPTION);
+    if (size.width == 0)
+        return;
+    emit(layout, (struct diagram_primitive){.kind = DIAGRAM_PRIMITIVE_TEXT,
+                                            .ink = DIAGRAM_INK_TEXT,
+                                            .role = DIAGRAM_TEXT_CAPTION,
+                                            .text = text,
+                                            .bounds = {centre.x - size.width / 2,
+                                                       centre.y - size.height / 2, size.width,
+                                                       size.height}});
+}
+static void emit_end_texts(struct diagram_flow_layout *_Nonnull layout, size_t index)
+{
+    struct diagram_link link = diagram_model_link_at(layout->model, index);
+    if (link.stroke == DIAGRAM_INVISIBLE)
+        return;
+    emit_end_text(layout, link.start_text, layout->starts[index]);
+    emit_end_text(layout, link.end_text, layout->ends[index]);
+}
 static void reserve_channels(struct diagram_flow_layout *_Nonnull layout)
 {
     size_t count = 0;
@@ -552,6 +781,8 @@ static void emit_scene(struct diagram_flow_layout *_Nonnull layout)
         emit_link(layout, link);
     for (size_t link = 0; link < diagram_model_link_count(layout->model); ++link)
         emit_link_label(layout, link);
+    for (size_t link = 0; link < diagram_model_link_count(layout->model); ++link)
+        emit_end_texts(layout, link);
     for (size_t group = 0; group < diagram_model_group_count(layout->model); ++group)
         emit_group_heading(layout, group);
     for (size_t node = 0; node < diagram_model_node_count(layout->model); ++node)
@@ -561,6 +792,7 @@ static enum diagram_outcome construct(struct diagram_flow_layout *_Nonnull layou
 {
     measure_nodes(layout);
     measure_labels(layout);
+    widen_for_ends(layout);
     for (size_t sweep = 0; sweep < 6; ++sweep)
     {
         neighbor_scores(layout, sweep);

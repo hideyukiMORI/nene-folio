@@ -78,6 +78,27 @@ class SourceChecks(unittest.TestCase):
         waivers = {"WVR-0001": {"scope": "src/core/other.h#other", "rule": "C-003"}}
         self.assertIn("CNF-003", self.ids("// Waiver: WVR-0001\n// NOLINTNEXTLINE(check)", waivers=waivers))
 
+    ABI_SOURCE = ("// ABI: WINHTTP_STATUS_CALLBACK\n// NOLINTNEXTLINE(readability-function-size)\n"
+                  "static void callback(int a, int b, int c, int d, int e) {}\n"
+                  "WINHTTP_STATUS_CALLBACK typed = callback;\n")
+
+    def test_cnf003_abi_positive(self):
+        self.assertNotIn("CNF-003", self.ids(self.ABI_SOURCE, "src/adapters/win32/image_download.c"))
+
+    def test_cnf003_abi_unlisted_type(self):
+        source = self.ABI_SOURCE.replace("WINHTTP_STATUS_CALLBACK", "folio_callback")
+        self.assertIn("CNF-003", self.ids(source, "src/adapters/win32/image_download.c"))
+
+    def test_cnf003_abi_type_unused_in_code(self):
+        source = self.ABI_SOURCE.replace("WINHTTP_STATUS_CALLBACK typed = callback;\n", "/* WINHTTP_STATUS_CALLBACK */\n")
+        self.assertIn("CNF-003", self.ids(source, "src/adapters/win32/image_download.c"))
+
+    def test_cnf003_abi_other_checks(self):
+        for check in ["readability-function-size,readability-function-cognitive-complexity", "readability-function-cognitive-complexity", "readability-function-size.extra"]:
+            with self.subTest(check=check):
+                source = self.ABI_SOURCE.replace("NOLINTNEXTLINE(readability-function-size)", f"NOLINTNEXTLINE({check})")
+                self.assertIn("CNF-003", self.ids(source, "src/adapters/win32/image_download.c"))
+
     def test_arc007_negative(self):
         for path in ["src/core/note_id.c", "tests/build/probe.c", "src/ui/win32/drawer.c"]:
             with self.subTest(path=path):
@@ -97,6 +118,53 @@ class SourceChecks(unittest.TestCase):
     def test_arc003_adapter_positive(self):
         self.assertNotIn("ARC-003", self.ids("#include <windows.h>", "src/adapters/win32/file_store.c"))
 
+    def details(self, source, path="src/ui/win32/note_pane.c"):
+        return [f.detail for f in cnf.source_checks(path, source, RULES, {}) if f.rule == "CNF-013"]
+
+    def test_cnf013_forbidden_names(self):
+        for name in RULES["abortingCalls"]["forbidden"]:
+            with self.subTest(name=name):
+                found = self.details(f"static void fill(char *out)\n{{\n    (void){name}(out, 4, \"x\");\n}}\n")
+                self.assertEqual(1, len(found))
+                self.assertIn("line 3", found[0])
+
+    def test_cnf013_forbidden_name_without_a_call(self):
+        """An alias or a function pointer reaches the same function, so the bare name is refused too."""
+        self.assertTrue(self.details("#define copy_text strcpy_s\n"))
+
+    def test_cnf013_truncating_call_needs_the_marker(self):
+        for name in RULES["abortingCalls"]["truncating"]:
+            with self.subTest(name=name):
+                self.assertTrue(self.details(f"static void fill(wchar_t *out, const wchar_t *in)\n{{\n    (void){name}(out, 4, in, 3);\n}}\n"))
+                self.assertEqual([], self.details(f"static void fill(wchar_t *out, const wchar_t *in)\n{{\n    (void){name}(out, 4, in, _TRUNCATE);\n}}\n"))
+
+    def test_cnf013_marker_must_sit_inside_the_call(self):
+        source = "static void fill(wchar_t *out, const wchar_t *in)\n{\n    (void)wcsncpy_s(out, measure(4), in, 3);\n    use(_TRUNCATE);\n}\n"
+        self.assertTrue(self.details(source))
+
+    def test_cnf013_marker_in_a_nested_argument_and_across_lines(self):
+        source = "static void fill(wchar_t *out)\n{\n    (void)_snwprintf_s(out, count(out),\n                       _TRUNCATE, L\"%zu\", size(1));\n}\n"
+        self.assertEqual([], self.details(source))
+
+    def test_cnf013_truncating_name_without_a_call(self):
+        self.assertTrue(self.details("static void *const copy = wcsncpy_s;\n"))
+
+    def test_cnf013_comments_and_strings_are_out_of_scope(self):
+        self.assertEqual([], self.details('/* strcpy_s は使わない */\nstatic const char note[] = "swprintf_s";\n// wcscpy_s\n'))
+
+    def test_cnf013_longer_names_are_not_the_forbidden_ones(self):
+        self.assertEqual([], self.details("static int my_strcpy_s_count(void)\n{\n    return bounded_text_copy_s1();\n}\n"))
+
+    def test_cnf013_tests_are_out_of_scope(self):
+        self.assertEqual([], self.details("static void fill(char *out)\n{\n    (void)strcpy_s(out, 4, \"x\");\n}\n", "tests/unit/text_tests.c"))
+
+    def test_cnf013_repository_has_no_aborting_call(self):
+        found = []
+        for path in cnf.inventory(ROOT):
+            if path.suffix in RULES["cExtensions"]:
+                found += self.details((ROOT / path).read_text(encoding="utf-8"), path.as_posix())
+        self.assertEqual([], found)
+
 
 class RepositoryChecks(unittest.TestCase):
     def setUp(self):
@@ -111,6 +179,38 @@ class RepositoryChecks(unittest.TestCase):
 
     def paths(self):
         return [p.relative_to(self.root) for p in self.root.rglob("*") if p.is_file()]
+
+    TIDY = ("Checks: '-*,readability-function-size,google-readability-function-size'\n"
+            "CheckOptions:\n"
+            "  readability-function-size.LineThreshold: 60\n"
+            "  readability-function-size.NestingThreshold: 3\n"
+            "  readability-function-size.ParameterThreshold: 4\n"
+            "  google-readability-function-size.LineThreshold: 60\n"
+            "  google-readability-function-size.NestingThreshold: 3\n"
+            "  google-readability-function-size.ParameterThreshold: none\n")
+
+    def test_tidy_alias_positive(self):
+        self.write(".clang-tidy", self.TIDY)
+        self.assertEqual([], cnf.tidy_alias_checks(self.root, RULES))
+
+    def test_tidy_alias_repository(self):
+        self.assertEqual([], cnf.tidy_alias_checks(ROOT, RULES))
+
+    def test_tidy_alias_negative(self):
+        cases = {
+            "missing alias": self.TIDY.replace(",google-readability-function-size'", "'"),
+            "other line limit": self.TIDY.replace("google-readability-function-size.LineThreshold: 60", "google-readability-function-size.LineThreshold: 200"),
+            "no nesting limit": self.TIDY.replace("  google-readability-function-size.NestingThreshold: 3\n", ""),
+            "parameter limit": self.TIDY.replace("ParameterThreshold: none", "ParameterThreshold: 9"),
+            "no file": None,
+        }
+        for name, text in cases.items():
+            with self.subTest(case=name):
+                (self.root / ".clang-tidy").unlink(missing_ok=True)
+                if text is not None:
+                    self.write(".clang-tidy", text)
+                self.assertTrue(cnf.tidy_alias_checks(self.root, RULES))
+                self.assertEqual({"CNF-003"}, {f.rule for f in cnf.tidy_alias_checks(self.root, RULES)})
 
     def seed_waiver(self, expires="2026-09-10"):
         self.write("src/core/note_id.h", "struct note_id;")

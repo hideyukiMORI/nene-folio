@@ -15,27 +15,9 @@ struct drawer_layout
     size_t *_Nullable notes;       /* カテゴリごとの台帳のノート数（折り畳んでいても持つ） */
     int bottom;                    /* 最後に置いた行の下端（内部の座標） */
     int scroll;                    /* 丸めたスクロール量。表示座標は内部の座標からこれを引く */
+    bool favorites_first;          /* ★のノートを先に並べたか。落とし先を同じ段に収めるのに要る */
     struct drawer_metrics metrics; /* 挿入線の位置と上限に要る */
 };
-
-/* 絞り込んでいるあいだは、見えるノートを持つカテゴリだけが行になる（ADR 0024 の決定 3）。 */
-static bool shown_category(const struct drawer_source *_Nonnull source, size_t category)
-{
-    return source->filter == nullptr || index_filter_category(source->filter, category);
-}
-
-/* 絞り込んでいるあいだは、一致したノートだけが行になる。 */
-static bool shown_note(const struct drawer_source *_Nonnull source, size_t category, size_t note)
-{
-    struct note_ref ref = {.category = category, .note = note};
-    return source->filter == nullptr || index_filter_note(source->filter, ref);
-}
-
-/* 絞り込んでいるあいだは台帳の expanded に関わらず展開して並べる。 */
-static bool shown_expanded(const struct drawer_source *_Nonnull source, size_t category)
-{
-    return source->filter != nullptr || category_ledger_expanded(source->categories, category);
-}
 
 /* 1 カテゴリぶんの行数と名前のバイト数（終端込み）を足す。 */
 static void measure_category(const struct drawer_source *_Nonnull source, size_t category,
@@ -43,14 +25,14 @@ static void measure_category(const struct drawer_source *_Nonnull source, size_t
 {
     *rows += 1;
     *bytes += strlen(category_ledger_name(source->categories, category)) + 1;
-    if (!shown_expanded(source, category))
+    if (!drawer_source_expanded(source, category))
     {
         return;
     }
     size_t notes_count = note_ledger_count(source->notes[category]);
     for (size_t note = 0; note < notes_count; ++note)
     {
-        if (shown_note(source, category, note))
+        if (drawer_source_shown_note(source, (struct note_ref){.category = category, .note = note}))
         {
             *rows += 1;
             *bytes += strlen(note_ledger_name(source->notes[category], note)) + 1;
@@ -65,7 +47,7 @@ static void measure(const struct drawer_source *_Nonnull source, size_t *_Nonnul
     size_t categories_count = category_ledger_count(source->categories);
     for (size_t category = 0; category < categories_count; ++category)
     {
-        if (shown_category(source, category))
+        if (drawer_source_shown_category(source, category))
         {
             measure_category(source, category, rows, bytes);
         }
@@ -99,9 +81,10 @@ static struct drawer_row category_row(const struct drawer_layout *_Nonnull layou
         .category = category,
         .note = 0,
         .ordinal = category + 1,
-        .expanded = shown_expanded(source, category),
+        .expanded = drawer_source_expanded(source, category),
         .selected = false,
         .cursor = false,
+        .favorite = false,
     };
     return row;
 }
@@ -133,14 +116,17 @@ static size_t fill_category(struct drawer_layout *_Nonnull layout,
         return offset;
     }
     size_t notes_count = note_ledger_count(source->notes[category]);
-    for (size_t note = 0; note < notes_count; ++note)
+    for (size_t position = 0; position < notes_count; ++position)
     {
-        if (!shown_note(source, category, note))
+        size_t note = note_ledger_ordered(source->notes[category], source->order, position);
+        if (!drawer_source_shown_note(source,
+                                      (struct note_ref){.category = category, .note = note}))
         {
             continue;
         }
         struct drawer_row line = note_row(layout, layout->metrics, row, note);
         line.text = note_ledger_name(source->notes[category], note);
+        line.favorite = note_ledger_favorite(source->notes[category], note);
         offset = place(layout, offset, line);
     }
     return offset;
@@ -154,7 +140,7 @@ static void fill(struct drawer_layout *_Nonnull layout, const struct drawer_sour
     for (size_t category = 0; category < categories_count; ++category)
     {
         layout->notes[category] = note_ledger_count(source->notes[category]);
-        if (shown_category(source, category))
+        if (drawer_source_shown_category(source, category))
         {
             offset = fill_category(layout, source, category, offset);
         }
@@ -183,6 +169,7 @@ enum drawer_layout_outcome drawer_layout_create(const struct drawer_source *_Non
         return DRAWER_LAYOUT_OUT_OF_MEMORY;
     }
     layout->metrics = metrics;
+    layout->favorites_first = source->order == NOTE_ORDER_FAVORITES_FIRST;
     fill(layout, source);
     *out = layout;
     return DRAWER_LAYOUT_CREATED;
@@ -390,10 +377,62 @@ static size_t chunk_at(const struct drawer_layout *_Nonnull layout, int y)
     return found;
 }
 
-/* 移動先の塊のノート行の中点で数える。自分のカテゴリなら掴んだ行のぶんだけ詰まる（ADR 0007）。 */
-static struct drop_target note_drop(const struct drawer_layout *_Nonnull layout,
-                                    struct drawer_row source, int y)
+/* 落とせる範囲（塊の中の表示の番号。lo 以上 hi 以下の線）。★を先に並べているときは、掴んだ
+ * ノートと同じ段（★どうし・★の無いどうし）の中だけ（#1382 / ADR 0090 の 2026-12-07 の補正）。
+ * ★を先に並べると★の行が塊の先頭に続くので、段の境目は★の行の数になる。 */
+static void drop_range(const struct drawer_layout *_Nonnull layout, size_t start, bool favorite,
+                       size_t range[_Nonnull static 2])
 {
+    size_t end = chunk_end(layout, start);
+    size_t stars = 0;
+    while (start + 1 + stars < end && layout->rows[start + 1 + stars].favorite)
+    {
+        stars += 1;
+    }
+    range[0] = 0;
+    range[1] = end - start - 1;
+    if (layout->favorites_first)
+    {
+        range[favorite ? 1 : 0] = stars;
+    }
+}
+
+/* 線の位置を、台帳の番号（そこへ差し込む、移動前の番号）へ直す。線のすぐ下のノートの前。
+ * 線が範囲の最後なら、範囲の最後のノートのすぐ後。範囲にノートが無ければ、★は先頭、★の無い
+ * ノートは末尾（どこへ入れても、見える並びは同じ）。 */
+static size_t drop_place(const struct drawer_layout *_Nonnull layout, size_t start,
+                         const size_t range[_Nonnull static 2], size_t position)
+{
+    if (position < range[1])
+    {
+        return layout->rows[start + 1 + position].note;
+    }
+    if (range[1] > range[0])
+    {
+        return layout->rows[start + range[1]].note + 1;
+    }
+    return range[1] == 0 ? 0 : layout->notes[layout->rows[start].category];
+}
+
+/* y より上に中点のあるノート行の数（塊の中の表示の番号）。 */
+static size_t rows_above(const struct drawer_layout *_Nonnull layout, size_t start, size_t end,
+                         int y)
+{
+    size_t position = 0;
+    for (size_t index = start + 1; index < end; ++index)
+    {
+        const struct drawer_row *_Nonnull row = &layout->rows[index];
+        position += row->top + row->height / 2 < y ? 1 : 0;
+    }
+    return position;
+}
+
+/* 移動先の塊のノート行の中点で数え、掴んだノートと同じ段の中に収める。自分のカテゴリなら
+ * 掴んだ行のぶんだけ詰まる（ADR 0007）。自分のすぐ上と下の線は「変わらない」。 */
+static struct drop_target note_drop(const struct drawer_layout *_Nonnull layout, size_t source_row,
+                                    int y)
+{
+    struct drawer_row source = layout->rows[source_row];
     size_t start = chunk_at(layout, y);
     size_t end = chunk_end(layout, start);
     struct drawer_row head = layout->rows[start];
@@ -405,39 +444,38 @@ static struct drop_target note_drop(const struct drawer_layout *_Nonnull layout,
         target.index = layout->notes[head.category];
         return target;
     }
-    size_t position = 0;
-    bool settled = false;
-    for (size_t index = start + 1; index < end; ++index)
+    size_t range[2] = {0, 0};
+    drop_range(layout, start, source.favorite, range);
+    size_t position = rows_above(layout, start, end, y);
+    position = position < range[0] ? range[0] : position;
+    position = position > range[1] ? range[1] : position;
+    const struct drawer_row *_Nonnull last = &layout->rows[end - 1];
+    target.line_y = start + 1 + position < end ? layout->rows[start + 1 + position].top
+                                               : last->top + last->height;
+    bool same = head.category == source.category;
+    size_t held =
+        source_row - start - 1; /* 掴んだ行の、塊の中の表示の番号（same のときだけ使う） */
+    if (same && (position == held || position == held + 1))
     {
-        const struct drawer_row *_Nonnull row = &layout->rows[index];
-        if (row->top + row->height / 2 < y)
-        {
-            position += 1;
-        }
-        else if (!settled)
-        {
-            settled = true;
-            target.line_y = row->top;
-        }
+        target.index = source.note;
+        return target;
     }
-    if (!settled)
-    {
-        target.line_y = layout->rows[end - 1].top + layout->rows[end - 1].height;
-    }
-    target.index = head.category == source.category ? moved_to(position, source.note) : position;
+    size_t place = drop_place(layout, start, range, position);
+    target.index = same ? moved_to(place, source.note) : place;
     return target;
 }
 
 /* 内部の座標で落とし先を決める。表示座標との往復は drawer_layout_drop 1 か所で行う。 */
-static struct drop_target inner_drop(const struct drawer_layout *_Nonnull layout,
-                                     struct drawer_row source, int y)
+static struct drop_target inner_drop(const struct drawer_layout *_Nonnull layout, size_t source_row,
+                                     int y)
 {
+    struct drawer_row source = layout->rows[source_row];
     switch (source.kind)
     {
     case DRAWER_ROW_CATEGORY:
         return category_drop(layout, source, y);
     case DRAWER_ROW_NOTE:
-        return note_drop(layout, source, y);
+        return note_drop(layout, source_row, y);
     }
     return category_drop(layout, source, y);
 }
@@ -445,7 +483,7 @@ static struct drop_target inner_drop(const struct drawer_layout *_Nonnull layout
 struct drop_target drawer_layout_drop(const struct drawer_layout *_Nonnull layout,
                                       size_t source_row, int y)
 {
-    struct drop_target target = inner_drop(layout, layout->rows[source_row], y + layout->scroll);
+    struct drop_target target = inner_drop(layout, source_row, y + layout->scroll);
     target.line_y -= layout->scroll;
     return target;
 }

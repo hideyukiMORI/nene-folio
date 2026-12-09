@@ -56,4 +56,21 @@ constexpr UINT folio_message_close_pending = WM_APP + 21;
 constexpr UINT folio_message_open_web_link = WM_APP + 22;
 /* 子のpointer表示が親の既存入力guardを同期で尋ねる。遮断中は非zero、状態は親だけが持つ。 */
 constexpr UINT folio_message_pointer_blocked = WM_APP + 23;
+/* drawerの選択群が主窓のkeyboard押下表示を同じ所有者へ問い合わせる。 */
+constexpr UINT folio_message_part_pressed = WM_APP + 24;
+/* #1071 / ADR0118: 主窓が持っている「開く」依頼のリンクを、メッセージの待ちの先頭で開く。受けた
+ * 所（WM_COPYDATA の中・起動の直後）では開かない: 送り手を待たせず、ほかの処理の途中に入らない。 */
+constexpr UINT folio_message_open_link = WM_APP + 25;
+/* #1062 / ADR0120: 本文の欄へファイルが落とされた。wParam は落とした点の本文の文字の位置、
+ * lParam は HDROP（送った側のもの。戻ってから送った側が放す）。主窓が取り込みの意図へ渡す。
+ * lParam が 0 なら、落とされたが並びを読めなかった（OLE の投下で、送り手のデータを取れない・
+ * 壊れている）: 主窓は取り込まず、「読めません」の 1 行だけを出す。
+ * 送るのは、欄の WM_DROPFILES（閲覧表示）と、RichEdit の OLE の投下（編集表示。#1195）。 */
+constexpr UINT folio_message_files_dropped = WM_APP + 26;
+/* 左の欄の固定帯の高さが変わった（絞り込みの札の行・#1199）。主窓が説明の矩形と focus を
+ * 合わせ直す。左の欄が描いた後に post する。 */
+constexpr UINT folio_message_drawer_band = WM_APP + 27;
+/* #1442 / ADR0133: 起動の直後に、前に閉じたときのノートを開く。窓ができた後の、メッセージの待ちの
+ * 先頭で開く（リンクと同じ理由）。 */
+constexpr UINT folio_message_reopen_last = WM_APP + 28;
 #endif

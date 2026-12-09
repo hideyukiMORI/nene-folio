@@ -1,22 +1,35 @@
 #include "allocation_probe.h"
 #include "appearance_port.h"
+#include "bookmark_list.h"
 #include "category_ledger.h"
 #include "category_name.h"
+#include "discovery_target.h"
 #include "drawer_layout.h"
 #include "folio_settings.h"
 #include "folio_state.h"
+#include "json_writer.h"
 #include "markdown_rtf.h"
 #include "name_list.h"
+#include "note_excerpt.h"
 #include "note_file_times.h"
+#include "note_identity.h"
 #include "note_ledger.h"
 #include "note_name.h"
+#include "note_store_request.h"
+#include "note_tag.h"
+#include "note_tags.h"
 #include "note_text.h"
+#include "open_place_kind.h"
+#include "open_request.h"
 #include "persisted_size_limit.h"
 #include "persistence_port.h"
 #include "regex_port.h"
 #include "rename_plan.h"
 #include "replace_edit.h"
 #include "rtf_palette.h"
+#include "tag_catalog.h"
+#include "tag_update.h"
+#include "text_buffer.h"
 #include "ui_font.h"
 #include "unit_tests.h"
 #include "web_link_port.h"
@@ -27,8 +40,37 @@
 #include <string.h>
 
 /* テスト用のポート実装。application が不完全型として知る persistence_adapter をここで定義する。 */
+/* One category's index.json as the fake holds it once it was written (#1069). */
+struct stored_index
+{
+    char category[64];
+    char text[512];
+};
+
+/* One category's folder as the fake holds it once a note was made, binned, moved or renamed
+ * there: the names its scan returns from then on (#1069, stage 4). */
+struct stored_folder
+{
+    char category[64];
+    char names[16][256]; /* a note name may be 252 bytes */
+    size_t count;
+    const char *_Nonnull const *_Nullable seed; /* the fixed list it was first filled from */
+    size_t seed_count;
+};
+
 struct persistence_adapter
 {
+    struct stored_index stored[8];
+    size_t stored_count;
+    struct stored_folder folders[8];
+    size_t folder_count;
+    /* #1069 stage 5: categories.json as last written (read back from then on) and the data
+     * folder's category folders once the product changed them, as on a real disk. */
+    char categories_store[1024];
+    bool categories_stored;
+    char category_folders[8][64];
+    size_t category_folder_count;
+    bool category_folders_owned;
     bool times_ready;
     const char *_Nullable updated_time;
     size_t times_reads;
@@ -76,22 +118,33 @@ struct persistence_adapter
     size_t trashes;
     char trashed_category[64];
     char trashed_note[256];
-    char created_category[64];          /* 最後に作るよう求められたカテゴリ名（複製） */
-    char written_body[256];             /* 最後に書かれた本文（終端付き） */
+    char created_category[64];               /* 最後に作るよう求められたカテゴリ名（複製） */
+    char written_body[256];                  /* 最後に書かれた本文（終端付き） */
+    const char *_Nullable request_bodies[4]; /* data/.requests の依頼のファイル（古い順） */
+    size_t request_count;
+    size_t requests_taken;
+    enum request_outcome request_outcome; /* NONE 以外なら、取り出しがこの結果になる */
+    bool request_endless;                 /* 依頼でないファイルが、取り出しても尽きない */
+    size_t saved_count;
+    char saved_categories[16][64];
+    char saved_notes[16][256];
+    char saved_bodies[16][256];
     const char *_Nullable written_note; /* 最後に書かれたノート名 */
     const char *_Nullable written_category;
-    char written_names[64]; /* 最後に書かれたカテゴリ台帳の名前（'/' 区切り） */
+    char written_names[512]; /* 最後に書かれたカテゴリ台帳の名前（'/' 区切り） */
     enum persistence_outcome ledger_write_outcome;
+    size_t written_favorite_count;
+    size_t move_favorite_count;
     size_t ledger_writes;                  /* write_note_ledger が呼ばれた回数 */
     const char *_Nullable ledger_category; /* 最後に索引を書かれたカテゴリ名 */
-    char ledger_order[64];                 /* 最後に書かれた索引の名前（'/' 区切り） */
+    char ledger_order[512];                /* 最後に書かれた索引の名前（'/' 区切り） */
     enum persistence_outcome move_outcome;
     size_t moves;                    /* move_note が呼ばれた回数 */
     const char *_Nullable move_from; /* 最後の移動元のカテゴリ名 */
     /* 最後に移されたノート名。名前は移動元の台帳が持っており、意図の中で捨てられるので複製する。 */
     char moved_note[64];
     const char *_Nullable move_to; /* 最後の移動先のカテゴリ名 */
-    char calls[256];               /* 呼び出しの順（'/' 区切り。move・<カテゴリ>・書いた名前） */
+    char calls[1024];              /* 呼び出しの順（'/' 区切り。move・<カテゴリ>・書いた名前） */
     enum rename_outcome rename_outcome;  /* apply_rename が返す結果 */
     enum rename_outcome recover_outcome; /* 起動時の recover_rename が返す結果 */
     size_t renames;                      /* apply_rename が呼ばれた回数 */
@@ -105,11 +158,20 @@ struct persistence_adapter
     size_t ledger_fail_at; /* この番号（1 始まり）の索引の書き戻しだけ失敗させる。0 なら使わない */
     /* data/settings.json（ADR 0025）。既定は「ファイルが無い」 */
     enum persistence_outcome settings_outcome;
+    /* data/bookmarks.json の偽物（#1417）。text が nullptr なら ABSENT。書かれた字面は written
+     * に残す */
+    const char *_Nullable bookmarks_text;
+    enum persistence_outcome bookmarks_write_outcome;
+    size_t bookmarks_writes;
+    char bookmarks_written[2048];
     const char *_Nonnull settings_text;
     size_t settings_reads;
     enum persistence_outcome settings_write_outcome;
     size_t settings_writes; /* write_settings が呼ばれた回数 */
     bool written_minimap;
+    bool written_motion;
+    bool written_note_header;
+    struct caret_effects written_caret;
     bool written_number;                   /* 最後に書かれた設定の number */
     enum folio_theme_choice written_theme; /* 最後に書かれた設定の theme */
     enum folio_language written_language;  /* 最後に書かれた設定の language */
@@ -120,7 +182,9 @@ struct persistence_adapter
      * history_outcomes が LOADED 以外の版は本文を見ずにその結果を返す */
     const char *_Nullable history[8];
     enum persistence_outcome history_outcomes[8];
-    size_t history_reads;                   /* read_history が呼ばれた回数 */
+    size_t history_reads; /* read_history が呼ばれた回数 */
+    /* 版の番号で引く、履歴のファイルの時刻（#1419）。nullptr の版は時刻を読めない */
+    const char *_Nullable history_moments[8];
     const char *_Nullable history_category; /* 最後に版を求められたカテゴリ名 */
     const char *_Nullable history_note;     /* 最後に版を求められたノート名 */
 };
@@ -177,7 +241,56 @@ static enum persistence_outcome fake_scan_categories(struct persistence_adapter 
     {
         return adapter->scan_outcome;
     }
-    return list_names(adapter->scanned_categories, adapter->scanned_category_count, out);
+    if (!adapter->category_folders_owned)
+        return list_names(adapter->scanned_categories, adapter->scanned_category_count, out);
+    const char *names[8] = {nullptr};
+    for (size_t at = 0; at < adapter->category_folder_count; ++at)
+        names[at] = adapter->category_folders[at];
+    return list_names(names, adapter->category_folder_count, out);
+}
+
+static void copy_name(char *_Nonnull out, size_t capacity, const char *_Nonnull name);
+
+/* From the product's first change to the category folders, the fake holds them (#1069). */
+static void own_category_folders(struct persistence_adapter *_Nonnull adapter)
+{
+    if (adapter->category_folders_owned)
+        return;
+    require(adapter->scanned_category_count <= 8, "category folders fit the fake");
+    for (size_t at = 0; at < adapter->scanned_category_count; ++at)
+        copy_name(adapter->category_folders[at], sizeof adapter->category_folders[at],
+                  adapter->scanned_categories[at]);
+    adapter->category_folder_count = adapter->scanned_category_count;
+    adapter->category_folders_owned = true;
+}
+
+static void category_folder_add(struct persistence_adapter *_Nonnull adapter,
+                                const char *_Nonnull category)
+{
+    own_category_folders(adapter);
+    for (size_t at = 0; at < adapter->category_folder_count; ++at)
+        if (strcmp(adapter->category_folders[at], category) == 0)
+            return;
+    require(adapter->category_folder_count < 8, "a new category folder fits the fake");
+    copy_name(adapter->category_folders[adapter->category_folder_count],
+              sizeof adapter->category_folders[0], category);
+    adapter->category_folder_count += 1;
+}
+
+static void category_folder_remove(struct persistence_adapter *_Nonnull adapter,
+                                   const char *_Nonnull category)
+{
+    own_category_folders(adapter);
+    for (size_t at = 0; at < adapter->category_folder_count; ++at)
+    {
+        if (strcmp(adapter->category_folders[at], category) != 0)
+            continue;
+        for (size_t next = at + 1; next < adapter->category_folder_count; ++next)
+            memcpy(adapter->category_folders[next - 1], adapter->category_folders[next],
+                   sizeof adapter->category_folders[0]);
+        adapter->category_folder_count -= 1;
+        return;
+    }
 }
 
 /* 別の索引を持たせたカテゴリか（別カテゴリへの移動を試すために要る）。 */
@@ -185,6 +298,92 @@ static bool is_alt(const struct persistence_adapter *_Nonnull adapter,
                    const char *_Nonnull category)
 {
     return adapter->alt_category != nullptr && strcmp(adapter->alt_category, category) == 0;
+}
+
+/* #1069 / ADR0117 (stage 4): a ledger is read again with its folder before it is written, so
+ * the fake's folders must hold what the product did to them, as real folders do. A category's
+ * folder starts as the fixed scan list and is the fake's own from its first change. */
+static struct stored_folder *_Nullable folder_slot(struct persistence_adapter *_Nonnull adapter,
+                                                   const char *_Nonnull category)
+{
+    for (size_t at = 0; at < adapter->folder_count; ++at)
+        if (strcmp(adapter->folders[at].category, category) == 0)
+            return &adapter->folders[at];
+    return nullptr;
+}
+
+static void folder_put(struct stored_folder *_Nonnull folder, const char *_Nonnull name)
+{
+    for (size_t at = 0; at < folder->count; ++at)
+        if (strcmp(folder->names[at], name) == 0)
+            return;
+    require(folder->count < sizeof folder->names / sizeof folder->names[0] &&
+                strlen(name) < sizeof folder->names[0],
+            "the fake's folder holds the name");
+    memcpy(folder->names[folder->count++], name, strlen(name) + 1);
+}
+
+static struct stored_folder *_Nonnull folder_of(struct persistence_adapter *_Nonnull adapter,
+                                                const char *_Nonnull category)
+{
+    struct stored_folder *slot = folder_slot(adapter, category);
+    if (slot != nullptr)
+        return slot;
+    require(adapter->folder_count < sizeof adapter->folders / sizeof adapter->folders[0] &&
+                strlen(category) < sizeof slot->category,
+            "the fake holds this category's folder");
+    slot = &adapter->folders[adapter->folder_count++];
+    memcpy(slot->category, category, strlen(category) + 1);
+    slot->count = 0;
+    bool alt = is_alt(adapter, category);
+    const char *_Nonnull const *_Nullable names =
+        alt ? adapter->alt_scanned : adapter->scanned_notes;
+    slot->seed = names;
+    slot->seed_count = adapter->scanned_note_count;
+    for (size_t at = 0;
+         names != nullptr && (alt || at < adapter->scanned_note_count) && names[at] != nullptr;
+         ++at)
+        folder_put(slot, names[at]);
+    return slot;
+}
+
+static bool folder_holds(const struct stored_folder *_Nonnull folder, const char *_Nonnull name)
+{
+    for (size_t at = 0; at < folder->count; ++at)
+        if (strcmp(folder->names[at], name) == 0)
+            return true;
+    return false;
+}
+
+/* A note is in the folder from now on: made by the product, or put there from outside by a test. */
+static void folder_add(struct persistence_adapter *_Nonnull adapter, const char *_Nonnull category,
+                       const char *_Nonnull name)
+{
+    folder_put(folder_of(adapter, category), name);
+}
+
+static void folder_remove(struct persistence_adapter *_Nonnull adapter,
+                          const char *_Nonnull category, const char *_Nonnull name)
+{
+    struct stored_folder *folder = folder_of(adapter, category);
+    for (size_t at = 0; at < folder->count; ++at)
+    {
+        if (strcmp(folder->names[at], name) != 0)
+            continue;
+        for (size_t next = at + 1; next < folder->count; ++next)
+            memcpy(folder->names[next - 1], folder->names[next], sizeof folder->names[0]);
+        folder->count -= 1;
+        return;
+    }
+}
+
+static enum persistence_outcome list_folder(const struct stored_folder *_Nonnull folder,
+                                            struct name_list *_Nullable *_Nonnull out)
+{
+    const char *names[sizeof folder->names / sizeof folder->names[0]];
+    for (size_t at = 0; at < folder->count; ++at)
+        names[at] = folder->names[at];
+    return list_names(names, folder->count, out);
 }
 
 static enum persistence_outcome fake_scan_notes(struct persistence_adapter *_Nonnull adapter,
@@ -195,6 +394,20 @@ static enum persistence_outcome fake_scan_notes(struct persistence_adapter *_Non
     if (adapter->notes_scan_outcome != PERSISTENCE_LOADED)
     {
         return adapter->notes_scan_outcome;
+    }
+    const struct stored_folder *folder = folder_slot(adapter, category);
+    if (folder != nullptr)
+    {
+        /* Once the fake holds a folder, the fixed lists no longer speak for it. A test that
+         * swaps them afterwards would be ignored without a word: it must use folder_add and
+         * folder_remove (review of #1069, stage 4). */
+        bool alt = is_alt(adapter, category);
+        require(folder->seed == nullptr ||
+                    (alt ? folder->seed == adapter->alt_scanned
+                         : folder->seed == adapter->scanned_notes &&
+                               folder->seed_count == adapter->scanned_note_count),
+                "a folder the fake holds is changed with folder_add / folder_remove");
+        return list_folder(folder, out);
     }
     if (!is_alt(adapter, category))
     {
@@ -217,14 +430,79 @@ fake_read_category_ledger(struct persistence_adapter *_Nonnull adapter,
     {
         return adapter->categories_outcome;
     }
-    enum category_ledger_outcome parsed =
-        category_ledger_parse(adapter->categories_text, strlen(adapter->categories_text), out);
+    const char *_Nonnull text =
+        adapter->categories_stored ? adapter->categories_store : adapter->categories_text;
+    enum category_ledger_outcome parsed = category_ledger_parse(text, strlen(text), out);
     if (parsed == CATEGORY_LEDGER_ACCEPTED)
     {
         return PERSISTENCE_LOADED;
     }
     return parsed == CATEGORY_LEDGER_OUT_OF_MEMORY ? PERSISTENCE_OUT_OF_MEMORY
                                                    : PERSISTENCE_MALFORMED;
+}
+
+/* #1069 / ADR0117: the fake keeps what was written. A ledger is read again before every write,
+ * so a write must be what the next read returns, as with real files. The text is put together
+ * by hand: no allocation of the fake's own, so the allocation sweeps count the product's only. */
+static struct stored_index *_Nullable stored_slot(struct persistence_adapter *_Nonnull adapter,
+                                                  const char *_Nonnull category)
+{
+    for (size_t at = 0; at < adapter->stored_count; ++at)
+        if (strcmp(adapter->stored[at].category, category) == 0)
+            return &adapter->stored[at];
+    return nullptr;
+}
+
+/* What index.json of `category` holds from now on: a write of the product's, or an edit from
+ * outside the app that a test makes. */
+static void store_index(struct persistence_adapter *_Nonnull adapter, const char *_Nonnull category,
+                        const char *_Nonnull text)
+{
+    struct stored_index *slot = stored_slot(adapter, category);
+    if (slot == nullptr)
+    {
+        require(adapter->stored_count < sizeof adapter->stored / sizeof adapter->stored[0] &&
+                    strlen(category) < sizeof slot->category,
+                "the fake holds this category's index");
+        slot = &adapter->stored[adapter->stored_count++];
+        memcpy(slot->category, category, strlen(category) + 1);
+    }
+    require(strlen(text) < sizeof slot->text, "the index text fits the fake");
+    memcpy(slot->text, text, strlen(text) + 1);
+}
+
+static void append_text(char *_Nonnull out, size_t capacity, const char *_Nonnull text)
+{
+    size_t used = strlen(out);
+    require(used + strlen(text) < capacity, "the index text fits the fake");
+    memcpy(out + used, text, strlen(text) + 1);
+}
+
+/* `"a", "b"`: every name, or only the starred ones. */
+static void append_names(char *_Nonnull out, size_t capacity,
+                         const struct note_ledger *_Nonnull ledger, bool starred)
+{
+    bool first = true;
+    for (size_t index = 0; index < note_ledger_count(ledger); ++index)
+    {
+        if (starred && !note_ledger_favorite(ledger, index))
+            continue;
+        append_text(out, capacity, first ? "\"" : ", \"");
+        append_text(out, capacity, note_ledger_name(ledger, index));
+        append_text(out, capacity, "\"");
+        first = false;
+    }
+}
+
+static void store_ledger(struct persistence_adapter *_Nonnull adapter,
+                         const char *_Nonnull category, const struct note_ledger *_Nonnull ledger)
+{
+    char text[sizeof adapter->stored[0].text] = "{\"version\": 2, \"notes\": [";
+    append_names(text, sizeof text, ledger, false);
+    append_text(text, sizeof text, "], \"favorites\": [");
+    append_names(text, sizeof text, ledger, true);
+    append_text(text, sizeof text, "]}");
+    store_index(adapter, category, text);
 }
 
 static enum persistence_outcome fake_read_note_ledger(struct persistence_adapter *_Nonnull adapter,
@@ -235,14 +513,42 @@ static enum persistence_outcome fake_read_note_ledger(struct persistence_adapter
     {
         return adapter->notes_outcome;
     }
-    const char *_Nonnull text =
+    const struct stored_index *slot = stored_slot(adapter, category);
+    if (slot != nullptr && slot->text[0] == '\0')
+    {
+        return PERSISTENCE_ABSENT;
+    }
+    const char *_Nonnull fixed =
         is_alt(adapter, category) ? adapter->alt_notes_text : adapter->notes_text;
+    const char *_Nonnull text = slot != nullptr ? slot->text : fixed;
     enum note_ledger_outcome parsed = note_ledger_parse(text, strlen(text), out);
     if (parsed == NOTE_LEDGER_ACCEPTED)
     {
         return PERSISTENCE_LOADED;
     }
     return parsed == NOTE_LEDGER_OUT_OF_MEMORY ? PERSISTENCE_OUT_OF_MEMORY : PERSISTENCE_MALFORMED;
+}
+
+/* categories.json as the real adapter writes it: what the next read returns (#1069 stage 5). */
+static void store_categories(struct persistence_adapter *_Nonnull adapter,
+                             const struct category_ledger *_Nonnull ledger)
+{
+    char text[sizeof adapter->categories_store] = "{\"version\": 1, \"categories\": [";
+    for (size_t index = 0; index < category_ledger_count(ledger); ++index)
+    {
+        char hex[rgb_color_hex_length + 1] = {0};
+        rgb_color_write_hex(category_ledger_color(ledger, index), hex);
+        append_text(text, sizeof text, index == 0 ? "{\"name\": \"" : ", {\"name\": \"");
+        append_text(text, sizeof text, category_ledger_name(ledger, index));
+        append_text(text, sizeof text, "\", \"color\": \"");
+        append_text(text, sizeof text, hex);
+        append_text(text, sizeof text,
+                    category_ledger_expanded(ledger, index) ? "\", \"expanded\": true}"
+                                                            : "\", \"expanded\": false}");
+    }
+    append_text(text, sizeof text, "]}");
+    memcpy(adapter->categories_store, text, strlen(text) + 1);
+    adapter->categories_stored = true;
 }
 
 static enum persistence_outcome
@@ -254,6 +560,7 @@ fake_write_category_ledger(struct persistence_adapter *_Nonnull adapter,
     {
         return adapter->write_outcome;
     }
+    store_categories(adapter, ledger);
     adapter->written_count = category_ledger_count(ledger);
     size_t position = 0;
     adapter->written_names[0] = '\0';
@@ -265,6 +572,18 @@ fake_write_category_ledger(struct persistence_adapter *_Nonnull adapter,
                     category_ledger_name(ledger, index));
     }
     return PERSISTENCE_STORED;
+}
+
+static const char *_Nonnull fake_note_body(const struct persistence_adapter *_Nonnull adapter,
+                                           const char *_Nonnull category, const char *_Nonnull note)
+{
+    for (size_t at = 0; at < adapter->saved_count; ++at)
+        if (strcmp(adapter->saved_categories[at], category) == 0 &&
+            strcmp(adapter->saved_notes[at], note) == 0)
+            return adapter->saved_bodies[at];
+    bool rare = adapter->rare_note != nullptr && adapter->rare_body != nullptr &&
+                strcmp(adapter->rare_note, note) == 0;
+    return rare ? adapter->rare_body : adapter->note_body;
 }
 
 static enum persistence_outcome fake_read_note(struct persistence_adapter *_Nonnull adapter,
@@ -285,9 +604,7 @@ static enum persistence_outcome fake_read_note(struct persistence_adapter *_Nonn
     {
         return adapter->note_outcome;
     }
-    bool rare = adapter->rare_note != nullptr && adapter->rare_body != nullptr &&
-                strcmp(adapter->rare_note, note) == 0;
-    const char *_Nonnull body = rare ? adapter->rare_body : adapter->note_body;
+    const char *_Nonnull body = fake_note_body(adapter, category, note);
     enum note_text_outcome accepted = note_text_create(body, strlen(body), out);
     if (accepted == NOTE_TEXT_ACCEPTED)
     {
@@ -335,6 +652,23 @@ static enum persistence_outcome fake_read_history(struct persistence_adapter *_N
     return accepted == NOTE_TEXT_OUT_OF_MEMORY ? PERSISTENCE_OUT_OF_MEMORY : PERSISTENCE_MALFORMED;
 }
 
+static void remember_published_note(struct persistence_adapter *_Nonnull adapter,
+                                    const char *_Nonnull category, const char *_Nonnull note,
+                                    const struct note_text *_Nonnull body)
+{
+    size_t at = 0;
+    while (at < adapter->saved_count && (strcmp(adapter->saved_categories[at], category) != 0 ||
+                                         strcmp(adapter->saved_notes[at], note) != 0))
+        ++at;
+    require(at < 16 && strlen(category) < 64 && strlen(note) < 256 && note_text_length(body) < 256,
+            "published fake row fits");
+    memcpy(adapter->saved_categories[at], category, strlen(category) + 1);
+    memcpy(adapter->saved_notes[at], note, strlen(note) + 1);
+    memcpy(adapter->saved_bodies[at], note_text_bytes(body), note_text_length(body) + 1);
+    if (at == adapter->saved_count)
+        adapter->saved_count += 1;
+}
+
 static enum persistence_outcome fake_write_note(struct persistence_adapter *_Nonnull adapter,
                                                 const char *_Nonnull category,
                                                 const char *_Nonnull note,
@@ -351,11 +685,59 @@ static enum persistence_outcome fake_write_note(struct persistence_adapter *_Non
     size_t length = note_text_length(body);
     require(length + 1 < sizeof adapter->written_body, "written body fits the fake");
     memcpy(adapter->written_body, note_text_bytes(body), length + 1);
+    remember_published_note(adapter, category, note, body);
     if (adapter->copy_fail_at > 0)
     {
         allocation_probe_fail_at(adapter->copy_fail_at);
     }
     return PERSISTENCE_STORED;
+}
+
+static enum note_store_outcome fake_publish_note(struct persistence_adapter *_Nonnull adapter,
+                                                 const struct note_store_request *_Nonnull request)
+{
+    enum persistence_outcome archived =
+        fake_archive_note(adapter, request->category, request->note);
+    if (archived != PERSISTENCE_STORED && archived != PERSISTENCE_ABSENT)
+        return archived == PERSISTENCE_OUT_OF_MEMORY ? NOTE_STORE_OUT_OF_MEMORY
+                                                     : NOTE_STORE_HISTORY_FAILED;
+    enum persistence_outcome written =
+        fake_write_note(adapter, request->category, request->note, request->body);
+    if (written == PERSISTENCE_STORED)
+        return NOTE_STORE_STORED;
+    return written == PERSISTENCE_OUT_OF_MEMORY ? NOTE_STORE_OUT_OF_MEMORY
+                                                : NOTE_STORE_WRITE_FAILED;
+}
+
+static enum note_store_outcome fake_store_note(struct persistence_adapter *_Nonnull adapter,
+                                               const struct note_store_request *_Nonnull request)
+{
+    if (request->expected == nullptr)
+        return fake_publish_note(adapter, request);
+    struct note_text *_Nullable current = nullptr;
+    /* The real adapter compares inside its one save entry: that is no read through the port. */
+    size_t reads = adapter->note_reads;
+    size_t old_reads = adapter->old_category_reads;
+    const char *_Nullable last = adapter->last_note;
+    enum persistence_outcome read =
+        fake_read_note(adapter, request->category, request->note, &current);
+    adapter->note_reads = reads;
+    adapter->old_category_reads = old_reads;
+    adapter->last_note = last;
+    if (read == PERSISTENCE_ABSENT)
+        return request->recreate ? fake_publish_note(adapter, request) : NOTE_STORE_SOURCE_CHANGED;
+    if (read == PERSISTENCE_OUT_OF_MEMORY)
+        return NOTE_STORE_OUT_OF_MEMORY;
+    /* As the real adapter: the ordinary save cannot keep the history of a file it cannot read. */
+    if (read != PERSISTENCE_LOADED)
+        return request->recreate ? NOTE_STORE_HISTORY_FAILED : NOTE_STORE_SOURCE_UNREADABLE;
+    bool same = note_text_equals(current, request->expected);
+    note_text_destroy(current);
+    if (!same)
+        return NOTE_STORE_SOURCE_CHANGED;
+    if (note_text_equals(request->expected, request->body))
+        return NOTE_STORE_UNCHANGED;
+    return fake_publish_note(adapter, request);
 }
 
 static enum trash_outcome fake_trash_note(struct persistence_adapter *_Nonnull adapter,
@@ -367,6 +749,8 @@ static enum trash_outcome fake_trash_note(struct persistence_adapter *_Nonnull a
     require(strlen(note) < sizeof adapter->trashed_note, "trashed note fits");
     memcpy(adapter->trashed_category, category, strlen(category) + 1);
     memcpy(adapter->trashed_note, note, strlen(note) + 1);
+    if (adapter->trash_outcome == TRASH_TRASHED || adapter->trash_outcome == TRASH_ABSENT)
+        folder_remove(adapter, category, note);
     return adapter->trash_outcome;
 }
 
@@ -377,6 +761,9 @@ fake_remove_category(struct persistence_adapter *_Nonnull adapter, const char *_
     record_call(adapter, "remove_category");
     require(strlen(category) < sizeof adapter->removed_category, "removed category fits");
     memcpy(adapter->removed_category, category, strlen(category) + 1);
+    if (adapter->category_remove_outcome == CATEGORY_REMOVE_REMOVED ||
+        adapter->category_remove_outcome == CATEGORY_REMOVE_ABSENT)
+        category_folder_remove(adapter, category);
     return adapter->category_remove_outcome;
 }
 
@@ -398,8 +785,14 @@ static enum persistence_outcome fake_create_note(struct persistence_adapter *_No
     {
         return adapter->create_outcome;
     }
+    if (folder_holds(folder_of(adapter, category), note))
+    {
+        return PERSISTENCE_NAME_TAKEN; /* as the real adapter: an existing file is not replaced */
+    }
     require(note_text_length(body) < sizeof adapter->written_body, "created body fits");
     memcpy(adapter->written_body, note_text_bytes(body), note_text_length(body) + 1);
+    folder_add(adapter, category, note);
+    remember_published_note(adapter, category, note, body); /* the file now holds this */
     if (adapter->copy_fail_at > 0)
     {
         allocation_probe_fail_at(adapter->copy_fail_at);
@@ -414,6 +807,15 @@ static enum persistence_outcome fake_create_category(struct persistence_adapter 
     record_call(adapter, "create_category");
     require(strlen(category) < sizeof adapter->created_category, "created category fits");
     memcpy(adapter->created_category, category, strlen(category) + 1);
+    if (adapter->category_create_outcome == PERSISTENCE_STORED)
+    {
+        /* A folder just made is empty and has no index, whatever the fixed lists say (#1069). */
+        category_folder_add(adapter, category);
+        struct stored_folder *made = folder_of(adapter, category);
+        made->count = 0;
+        made->seed = nullptr;
+        store_index(adapter, category, ""); /* no index.json yet: reads as ABSENT */
+    }
     return adapter->category_create_outcome;
 }
 
@@ -432,6 +834,7 @@ static enum persistence_outcome fake_write_note_ledger(struct persistence_adapte
     {
         return adapter->ledger_write_outcome;
     }
+    adapter->written_favorite_count = note_ledger_favorite_count(ledger);
     size_t position = 0;
     adapter->ledger_order[0] = '\0';
     size_t count = note_ledger_count(ledger);
@@ -441,6 +844,7 @@ static enum persistence_outcome fake_write_note_ledger(struct persistence_adapte
                     note_ledger_name(ledger, index));
         record_call(adapter, note_ledger_name(ledger, index));
     }
+    store_ledger(adapter, category, ledger);
     return PERSISTENCE_STORED;
 }
 
@@ -451,12 +855,22 @@ static enum persistence_outcome fake_move_note(struct persistence_adapter *_Nonn
                                                const char *_Nonnull to_category)
 {
     adapter->moves += 1;
+    adapter->move_favorite_count = adapter->written_favorite_count;
     adapter->move_from = from_category;
     size_t length = strlen(note);
     require(length + 1 < sizeof adapter->moved_note, "the moved name fits the fake");
     memcpy(adapter->moved_note, note, length + 1);
     adapter->move_to = to_category;
     record_call(adapter, "move");
+    if (adapter->move_outcome == PERSISTENCE_STORED)
+    {
+        if (folder_holds(folder_of(adapter, to_category), note))
+        {
+            return PERSISTENCE_UNWRITABLE; /* the real move does not replace a file either */
+        }
+        folder_remove(adapter, from_category, note);
+        folder_add(adapter, to_category, note);
+    }
     return adapter->move_outcome;
 }
 
@@ -465,6 +879,35 @@ static void copy_name(char *_Nonnull out, size_t capacity, const char *_Nonnull 
     size_t length = strlen(name);
     require(length + 1 < capacity, "the renamed name fits the fake");
     memcpy(out, name, length + 1);
+}
+
+/* A completed rename is in the fake's folders and indexes as in real ones: a note's file has
+ * its new name and its category's index is the plan's; a category's folder and index answer
+ * to the new name (#1069, stage 4). */
+static void rekey(char *_Nonnull key, size_t capacity, const struct rename_plan *_Nonnull plan)
+{
+    if (strcmp(key, rename_plan_from(plan)) == 0)
+        copy_name(key, capacity, rename_plan_to(plan));
+}
+
+static void complete_rename(struct persistence_adapter *_Nonnull adapter,
+                            const struct rename_plan *_Nonnull plan)
+{
+    if (rename_plan_kind(plan) == RENAME_KIND_NOTE)
+    {
+        folder_remove(adapter, rename_plan_category(plan), rename_plan_from(plan));
+        folder_add(adapter, rename_plan_category(plan), rename_plan_to(plan));
+        store_ledger(adapter, rename_plan_category(plan), rename_plan_note_ledger(plan));
+        return;
+    }
+    for (size_t at = 0; at < adapter->folder_count; ++at)
+        rekey(adapter->folders[at].category, sizeof adapter->folders[at].category, plan);
+    for (size_t at = 0; at < adapter->stored_count; ++at)
+        rekey(adapter->stored[at].category, sizeof adapter->stored[at].category, plan);
+    own_category_folders(adapter);
+    for (size_t at = 0; at < adapter->category_folder_count; ++at)
+        rekey(adapter->category_folders[at], sizeof adapter->category_folders[at], plan);
+    store_categories(adapter, rename_plan_category_ledger(plan));
 }
 
 /* 偽の改名。どの段階で止めるかは rename_outcome が決める（ADR 0022）。
@@ -496,6 +939,7 @@ static enum rename_outcome fake_apply_rename(struct persistence_adapter *_Nonnul
     if (adapter->rename_outcome == RENAME_COMPLETED)
     {
         adapter->journal_published = false;
+        complete_rename(adapter, plan);
     }
     return adapter->rename_outcome;
 }
@@ -539,7 +983,9 @@ static struct appearance_port looks_for(struct appearance_adapter *_Nonnull adap
 static struct regex_port finder;
 
 static const char *const scanned_categories[] = {"A", "B", "C"};
-static const char *const scanned_notes[] = {"two", "one", "three"};
+/* #1444: the fake's lists of names end with nullptr as well as carrying a count, so reading a
+ * list never depends on the count alone (the analyzer could not tell the two always agree). */
+static const char *const scanned_notes[] = {"two", "one", "three", nullptr};
 
 /* 偽のポートも実際に core の folio_settings を通す（確保点を踏ませるため）。 */
 static enum persistence_outcome fake_read_settings(struct persistence_adapter *_Nonnull adapter,
@@ -563,6 +1009,41 @@ static enum persistence_outcome fake_read_settings(struct persistence_adapter *_
     return PERSISTENCE_MALFORMED;
 }
 
+/* 偽のポートも core の bookmark_list を通す（確保点を踏ませるため）。 */
+static enum persistence_outcome fake_read_bookmarks(struct persistence_adapter *_Nonnull adapter,
+                                                    struct bookmark_list *_Nullable *_Nonnull out)
+{
+    if (adapter->bookmarks_text == nullptr)
+        return PERSISTENCE_ABSENT;
+    enum bookmark_list_outcome parsed =
+        bookmark_list_parse(adapter->bookmarks_text, strlen(adapter->bookmarks_text), out);
+    if (parsed == BOOKMARK_LIST_ACCEPTED)
+        return PERSISTENCE_LOADED;
+    return parsed == BOOKMARK_LIST_OUT_OF_MEMORY ? PERSISTENCE_OUT_OF_MEMORY
+                                                 : PERSISTENCE_MALFORMED;
+}
+
+static enum persistence_outcome fake_write_bookmarks(struct persistence_adapter *_Nonnull adapter,
+                                                     const struct bookmark_list *_Nonnull bookmarks)
+{
+    adapter->bookmarks_writes += 1;
+    if (adapter->bookmarks_write_outcome != PERSISTENCE_STORED)
+        return adapter->bookmarks_write_outcome;
+    struct json_writer *_Nullable writer = nullptr;
+    if (json_writer_create(&writer) != JSON_WRITER_ACCEPTED)
+        return PERSISTENCE_OUT_OF_MEMORY;
+    bookmark_list_write(bookmarks, writer);
+    enum json_writer_outcome finished = json_writer_finish(writer);
+    /* 字面は、入るぶんだけ残す（入らない長さなら空にする）。 */
+    adapter->bookmarks_written[0] = '\0';
+    if (finished == JSON_WRITER_ACCEPTED &&
+        json_writer_length(writer) < sizeof adapter->bookmarks_written)
+        memcpy(adapter->bookmarks_written, json_writer_text(writer),
+               json_writer_length(writer) + 1);
+    json_writer_destroy(writer);
+    return finished == JSON_WRITER_ACCEPTED ? PERSISTENCE_STORED : PERSISTENCE_OUT_OF_MEMORY;
+}
+
 static enum persistence_outcome fake_write_settings(struct persistence_adapter *_Nonnull adapter,
                                                     const struct folio_settings *_Nonnull settings)
 {
@@ -572,6 +1053,9 @@ static enum persistence_outcome fake_write_settings(struct persistence_adapter *
         return adapter->settings_write_outcome;
     }
     adapter->written_minimap = folio_settings_minimap(settings);
+    adapter->written_motion = folio_settings_motion(settings);
+    adapter->written_note_header = folio_settings_note_header(settings);
+    adapter->written_caret = folio_settings_caret(settings);
     adapter->written_number = folio_settings_number(settings);
     adapter->written_theme = folio_settings_theme(settings);
     adapter->written_language = folio_settings_language(settings);
@@ -583,6 +1067,10 @@ static enum persistence_outcome fake_write_settings(struct persistence_adapter *
 static void healthy_settings(struct persistence_adapter *_Nonnull adapter)
 {
     adapter->settings_outcome = PERSISTENCE_ABSENT;
+    adapter->bookmarks_text = nullptr;
+    adapter->bookmarks_write_outcome = PERSISTENCE_STORED;
+    adapter->bookmarks_writes = 0;
+    adapter->bookmarks_written[0] = '\0';
     adapter->settings_text = "{\"version\": 1, \"number\": true}";
     adapter->settings_reads = 0;
     adapter->settings_write_outcome = PERSISTENCE_STORED;
@@ -670,6 +1158,39 @@ fake_read_note_times(struct persistence_adapter *_Nonnull adapter, const char *_
                : PERSISTENCE_OUT_OF_MEMORY;
 }
 
+/* #1419: 履歴の版のファイルの時刻。history_moments に置いた版だけ読める。 */
+static enum persistence_outcome
+fake_read_history_times(struct persistence_adapter *_Nonnull adapter,
+                        const struct history_version *_Nonnull which,
+                        struct note_file_times *_Nullable *_Nonnull out)
+{
+    const char *_Nullable moment = adapter->history_moments[which->version];
+    if (moment == nullptr)
+        return PERSISTENCE_UNREADABLE;
+    return note_file_times_create(moment, moment, out) == NOTE_FILE_TIMES_ACCEPTED
+               ? PERSISTENCE_LOADED
+               : PERSISTENCE_OUT_OF_MEMORY;
+}
+
+/* The request files waiting in the fake folder, oldest first. With request_endless, a file
+ * that is no request is always there. */
+static enum request_outcome fake_take_open_request(struct persistence_adapter *_Nonnull adapter,
+                                                   char *_Nonnull buffer, size_t capacity,
+                                                   size_t *_Nonnull length)
+{
+    if (adapter->request_outcome != REQUEST_NONE)
+        return adapter->request_outcome;
+    if (!adapter->request_endless && adapter->requests_taken == adapter->request_count)
+        return REQUEST_NONE;
+    const char *body =
+        adapter->request_endless ? "{}" : adapter->request_bodies[adapter->requests_taken];
+    adapter->requests_taken += 1;
+    require(body != nullptr && strlen(body) <= capacity, "the fake request fits");
+    memcpy(buffer, body, strlen(body));
+    *length = strlen(body);
+    return REQUEST_TAKEN;
+}
+
 static struct persistence_port port_for(struct persistence_adapter *_Nonnull adapter)
 {
     struct persistence_port port = {
@@ -680,9 +1201,9 @@ static struct persistence_port port_for(struct persistence_adapter *_Nonnull ada
         .write_category_ledger = fake_write_category_ledger,
         .read_note = fake_read_note,
         .read_note_times = fake_read_note_times,
-        .archive_note = fake_archive_note,
+        .store_note = fake_store_note,
         .read_history = fake_read_history,
-        .write_note = fake_write_note,
+        .read_history_times = fake_read_history_times,
         .create_note = fake_create_note,
         .create_category = fake_create_category,
         .remove_category = fake_remove_category,
@@ -694,6 +1215,9 @@ static struct persistence_port port_for(struct persistence_adapter *_Nonnull ada
         .write_note_ledger = fake_write_note_ledger,
         .read_settings = fake_read_settings,
         .write_settings = fake_write_settings,
+        .read_bookmarks = fake_read_bookmarks,
+        .write_bookmarks = fake_write_bookmarks,
+        .take_open_request = fake_take_open_request,
     };
     return port;
 }
@@ -1045,6 +1569,1175 @@ static void verify_move_category(void)
     folio_state_destroy(state);
 }
 
+/* #1069 / ADR0117 stage 5: categories.json is read again with the data folder before it is
+ * written. A test edits categories.json (`outside_categories`) or the folders
+ * (`category_folder_add` / `_remove`) between intents, as a tool outside the app would. */
+static struct category_name *_Nonnull accepted_category_name(const char *_Nonnull text);
+
+static bool ledger_noticed(struct folio_state *_Nonnull state);
+
+static void outside_categories(struct persistence_adapter *_Nonnull adapter,
+                               const char *_Nonnull text)
+{
+    require(strlen(text) < sizeof adapter->categories_store, "outside categories fit the fake");
+    memcpy(adapter->categories_store, text, strlen(text) + 1);
+    adapter->categories_stored = true;
+}
+
+static void verify_category_refresh_adds(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_toggle_category(state, 0) == FOLIO_STATE_READY && !ledger_noticed(state),
+            "nothing changed outside: no notice");
+    category_folder_add(&adapter, "D");
+    require(folio_state_ledger_outcome(state, folio_state_toggle_category(state, 1)) ==
+                    FOLIO_STATE_LEDGER_REFRESHED &&
+                adapter.writes == 2 && same_text(adapter.written_names, "B/A/C/D") &&
+                adapter.written_expanded[1],
+            "A opens, and the category made outside is in the ledger written");
+    require(folio_state_category_count(state) == 4 &&
+                same_text(folio_state_category_name(state, 3), "D"),
+            "the category made outside is listed");
+    folio_state_destroy(state);
+}
+
+/* categories.json rewritten outside: the operation finds its category again by name. */
+static void verify_category_refresh_follows_names(void)
+{
+    char order[160] = {0};
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    outside_categories(&adapter, "{\"version\": 1, \"categories\": ["
+                                 "{\"name\": \"A\", \"color\": \"#222222\", \"expanded\": false},"
+                                 "{\"name\": \"C\", \"color\": \"#333333\", \"expanded\": true},"
+                                 "{\"name\": \"B\", \"color\": \"#111111\", \"expanded\": true}]}");
+    require(folio_state_toggle_category(state, 0) == FOLIO_STATE_READY &&
+                same_text(adapter.written_names, "A/C/B") && !adapter.written_expanded[2] &&
+                adapter.written_expanded[1],
+            "B (first in memory) is closed at its new place, the outside order stays");
+    row_order(state, order, sizeof order);
+    require(same_text(order, "A/C/one/two/three/B"), "the notes travel with their category");
+    require(folio_state_move_category(state, 2, 0) == FOLIO_STATE_READY &&
+                same_text(adapter.written_names, "B/A/C"),
+            "a move on the fresh order");
+    outside_categories(&adapter,
+                       "{\"version\": 1, \"categories\": ["
+                       "{\"name\": \"C\", \"color\": \"#333333\", \"expanded\": true},"
+                       "{\"name\": \"B\", \"color\": \"#111111\", \"expanded\": false},"
+                       "{\"name\": \"A\", \"color\": \"#222222\", \"expanded\": false}]}");
+    require(folio_state_move_category(state, 0, 2) == FOLIO_STATE_READY &&
+                same_text(adapter.written_names, "B/C/A"),
+            "B (first in memory) goes to C's place (last in memory), now first: both by name");
+    folio_state_destroy(state);
+}
+
+/* The category the operation is about was removed outside: refused, the list is the fresh one. */
+static void verify_category_refresh_refuses(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    category_folder_remove(&adapter, "C");
+    require(folio_state_recolor_category(state, 2, (struct rgb_color){1, 2, 3}) ==
+                    FOLIO_STATE_LEDGER_CHANGED_OUTSIDE &&
+                adapter.writes == 0 && folio_state_category_count(state) == 2,
+            "a colour for a category removed outside is refused, nothing is written");
+    require(folio_state_recolor_category(state, 1, (struct rgb_color){1, 2, 3}) ==
+                    FOLIO_STATE_READY &&
+                adapter.writes == 1 && same_text(adapter.written_names, "B/A"),
+            "the next colour works on the fresh list");
+    adapter.categories_outcome = PERSISTENCE_UNREADABLE;
+    require(folio_state_toggle_category(state, 0) == FOLIO_STATE_DATA_UNREADABLE &&
+                adapter.writes == 1,
+            "categories.json that cannot be read again is not overwritten from memory");
+    folio_state_destroy(state);
+}
+
+static void expect_cursor(const struct folio_state *_Nonnull state, const char *_Nonnull expected,
+                          const char *_Nonnull description);
+
+/* #1388: every category folds or unfolds in one write; the open note stays, the hidden cursor
+ * goes to its category's row. B and C start open, A closed. */
+static void verify_all_expansion(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_select_note(state, 2, 1, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY,
+            "C/two is open");
+    size_t writes = adapter.writes;
+    require(folio_state_set_all_expanded(state, false) == FOLIO_STATE_READY &&
+                adapter.writes == writes + 1 && row_count(state) == 3 &&
+                !adapter.written_expanded[0] && !adapter.written_expanded[1] &&
+                !adapter.written_expanded[2],
+            "one write closes every category");
+    struct note_ref held = {0};
+    require(folio_state_selection(state, &held) && held.category == 2 && held.note == 1 &&
+                folio_state_document_kind(state) == FOLIO_DOCUMENT_NAMED,
+            "the open note stays open");
+    expect_cursor(state, "c2", "the hidden cursor goes to its category's row");
+    require(folio_state_set_all_expanded(state, false) == FOLIO_STATE_READY &&
+                adapter.writes == writes + 1,
+            "nothing to change writes nothing");
+    adapter.write_outcome = PERSISTENCE_UNWRITABLE;
+    require(folio_state_set_all_expanded(state, true) == FOLIO_STATE_STORE_FAILED &&
+                row_count(state) == 3,
+            "a failed write changes nothing");
+    adapter.write_outcome = PERSISTENCE_STORED;
+    require(folio_state_set_all_expanded(state, true) == FOLIO_STATE_READY &&
+                adapter.writes == writes + 3 && row_count(state) == 12 &&
+                adapter.written_expanded[0] && adapter.written_expanded[1] &&
+                adapter.written_expanded[2],
+            "one write opens every category");
+    require(test_index_filter_complete(state, u"three", 5) == FOLIO_STATE_READY &&
+                folio_state_set_all_expanded(state, false) == FOLIO_STATE_FILTERED &&
+                adapter.writes == writes + 3,
+            "while filtering the list is not written");
+    folio_state_destroy(state);
+}
+
+/* Opening checks the fresh ledger: a category already opened outside is not closed again. */
+static void verify_category_refresh_expansion(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    outside_categories(&adapter, "{\"version\": 1, \"categories\": ["
+                                 "{\"name\": \"B\", \"color\": \"#111111\", \"expanded\": true},"
+                                 "{\"name\": \"A\", \"color\": \"#222222\", \"expanded\": true},"
+                                 "{\"name\": \"C\", \"color\": \"#333333\", \"expanded\": true}]}");
+    require(folio_state_set_expansion(state, 1, true) == FOLIO_STATE_READY && adapter.writes == 0 &&
+                row_count(state) == 12,
+            "A was opened outside: nothing is written and it stays open");
+    outside_categories(&adapter, "{\"version\": 1, \"categories\": ["
+                                 "{\"name\": \"B\", \"color\": \"#111111\", \"expanded\": false},"
+                                 "{\"name\": \"A\", \"color\": \"#222222\", \"expanded\": true},"
+                                 "{\"name\": \"C\", \"color\": \"#333333\", \"expanded\": true}]}");
+    require(folio_state_toggle_category(state, 0) == FOLIO_STATE_READY && adapter.writes == 0 &&
+                row_count(state) == 9,
+            "a click to close B, already closed outside, writes nothing and leaves it closed");
+    outside_categories(&adapter, "{\"version\": 1, \"categories\": ["
+                                 "{\"name\": \"A\", \"color\": \"#222222\", \"expanded\": true},"
+                                 "{\"name\": \"B\", \"color\": \"#111111\", \"expanded\": false},"
+                                 "{\"name\": \"C\", \"color\": \"#333333\", \"expanded\": true}]}");
+    require(folio_state_set_category_expanded(state, 0, true, FOLIO_UNTITLED_PROTECT) ==
+                    FOLIO_STATE_LEDGER_CHANGED_OUTSIDE &&
+                adapter.writes == 0 && same_text(folio_state_category_name(state, 0), "A"),
+            "the keyboard's opening is refused when the list was read again: the caller's save "
+            "decision and places are of the old list");
+    require(folio_state_set_category_expanded(state, 1, true, FOLIO_UNTITLED_PROTECT) ==
+                    FOLIO_STATE_READY &&
+                adapter.writes == 1 && adapter.written_expanded[1],
+            "pressed again on the fresh list, B opens");
+    folio_state_destroy(state);
+}
+
+/* Making and removing categories against the folders as they are now. */
+static void verify_category_refresh_create_remove(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    category_folder_add(&adapter, "D");
+    struct category_name *taken = accepted_category_name("D");
+    require(folio_state_create_category(state, taken) == FOLIO_STATE_CATEGORY_NAME_TAKEN &&
+                adapter.category_creates == 0 && folio_state_category_count(state) == 4,
+            "a category made outside is listed and its name is refused before any folder is made");
+    category_name_destroy(taken);
+    struct category_name *empty = accepted_category_name("E");
+    require(folio_state_create_category(state, empty) == FOLIO_STATE_READY &&
+                folio_state_category_count(state) == 5,
+            "an empty category is made");
+    category_name_destroy(empty);
+    folder_add(&adapter, "E", "late");
+    require(folio_state_delete_category(state, 4) == FOLIO_STATE_CATEGORY_NOT_EMPTY &&
+                adapter.category_removes == 0 &&
+                same_text(folio_state_note_name(state, at(4, 0)), "late"),
+            "a note put into the category outside is counted: the category is not removed");
+    folio_state_destroy(state);
+}
+
+/* The open note's category stays in the list though its folder is gone outside. */
+static void verify_category_refresh_keeps_open(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_select_note(state, 2, 1, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY,
+            "a note in C is open");
+    require(folio_state_toggle_category(state, 1) == FOLIO_STATE_READY &&
+                same_text(adapter.written_names, "B/A/C"),
+            "categories.json now holds C (the fixture's C came from the folder only)");
+    category_folder_remove(&adapter, "C");
+    category_folder_add(&adapter, "D");
+    require(folio_state_toggle_category(state, 0) == FOLIO_STATE_READY &&
+                same_text(adapter.written_names, "B/A/C/D"),
+            "C stays while its note is open; D made outside is added");
+    struct note_ref selected = {0};
+    require(folio_state_selection(state, &selected) && selected.category == 2 &&
+                selected.note == 1 && same_text(folio_state_document_name(state), "two"),
+            "the open note keeps its place");
+    outside_categories(&adapter, "{\"version\": 1, \"categories\": ["
+                                 "{\"name\": \"C\", \"color\": \"#333333\", \"expanded\": true},"
+                                 "{\"name\": \"D\", \"color\": \"#444444\", \"expanded\": true},"
+                                 "{\"name\": \"B\", \"color\": \"#111111\", \"expanded\": false},"
+                                 "{\"name\": \"A\", \"color\": \"#222222\", \"expanded\": true}]}");
+    require(folio_state_recolor_category(state, 0, (struct rgb_color){9, 9, 9}) ==
+                    FOLIO_STATE_READY &&
+                same_text(adapter.written_names, "C/D/B/A") && adapter.written_colors[2].red == 9,
+            "B (first in memory) takes the colour at its new place");
+    require(folio_state_selection(state, &selected) && selected.category == 0 &&
+                selected.note == 1 && same_text(folio_state_document_name(state), "two") &&
+                same_text(folio_state_category_name(state, selected.category), "C"),
+            "the open note's category is followed to its new place by name");
+    folio_state_destroy(state);
+}
+
+/* A note ledger still waiting to be written follows its category through a category move. */
+static void verify_category_pending_follows(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    adapter.notes_outcome = PERSISTENCE_UNREADABLE;
+    require(folio_state_trash_note(state, at(2, 0), u"x", 1) == FOLIO_STATE_LEDGER_STALE,
+            "C's ledger waits: its index cannot be read again");
+    require(folio_state_move_category(state, 2, 0) == FOLIO_STATE_READY &&
+                same_text(adapter.written_names, "C/B/A"),
+            "C moves to the front while its ledger waits");
+    adapter.notes_outcome = PERSISTENCE_LOADED;
+    size_t writes = adapter.ledger_writes;
+    /* An intent that leaves categories.json alone: the fake borrows the category's name. */
+    enum folio_state_outcome selected =
+        folio_state_select_note(state, 1, 0, FOLIO_UNTITLED_PROTECT);
+    require((selected == FOLIO_STATE_READY || selected == FOLIO_STATE_LEDGER_CHANGED_OUTSIDE) &&
+                adapter.ledger_writes == writes + 1 && same_text(adapter.ledger_category, "C"),
+            "the waiting ledger is written for C, at its new place");
+    folio_state_destroy(state);
+}
+
+/* #1071 / ADR0118: a request from outside names a note; the lists are read again first, since
+ * whoever wrote the request may have just made the note. */
+static struct open_request *_Nonnull open_link(const char *_Nonnull link)
+{
+    struct open_request *request = nullptr;
+    require(open_request_create(link, strlen(link), &request) == OPEN_REQUEST_ACCEPTED &&
+                request != nullptr,
+            link);
+    return request;
+}
+
+static enum folio_state_outcome locate_link(struct folio_state *_Nonnull state,
+                                            const char *_Nonnull link,
+                                            struct note_ref *_Nonnull out)
+{
+    struct open_request *request = open_link(link);
+    enum folio_state_outcome outcome = folio_state_locate_open_request(state, request, out);
+    open_request_destroy(request);
+    return outcome;
+}
+
+static void verify_open_request_located(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    struct note_ref ref = {9, 9};
+    size_t writes = adapter.writes + adapter.ledger_writes;
+    folder_add(&adapter, "C", "fresh");
+    require(locate_link(state, "nenefolio://open?category=c&note=FRESH", &ref) ==
+                    FOLIO_STATE_READY &&
+                same_text(folio_state_category_name(state, ref.category), "C") &&
+                same_text(folio_state_note_name(state, ref), "fresh"),
+            "a note made outside just before is found; names match in any ASCII case");
+    category_folder_add(&adapter, "D");
+    require(locate_link(state, "nenefolio://open?category=D&note=two", &ref) == FOLIO_STATE_READY &&
+                same_text(folio_state_category_name(state, ref.category), "D") &&
+                same_text(folio_state_note_name(state, ref), "two"),
+            "a category made outside just before is found with its notes");
+    struct note_ref kept = ref;
+    require(locate_link(state, "nenefolio://open?category=Z&note=one", &ref) ==
+                    FOLIO_STATE_NO_SUCH_CATEGORY &&
+                locate_link(state, "nenefolio://open?category=B&note=absent", &ref) ==
+                    FOLIO_STATE_NO_SUCH_NOTE &&
+                ref.category == kept.category && ref.note == kept.note,
+            "a category or a note that is not listed is refused, and nothing is made");
+    require(adapter.writes + adapter.ledger_writes == writes && adapter.creates == 0 &&
+                adapter.category_creates == 0,
+            "locating reads the lists again and writes nothing");
+    adapter.categories_outcome = PERSISTENCE_UNREADABLE;
+    require(locate_link(state, "nenefolio://open?category=B&note=one", &ref) ==
+                FOLIO_STATE_DATA_UNREADABLE,
+            "lists that cannot be read again refuse the request");
+    folio_state_destroy(state);
+}
+
+/* #1070: every list is read again when the data folder is known to have changed. */
+static void verify_refresh_lists(void)
+{
+    char order[200] = {0};
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    bool changed = true;
+    size_t writes = adapter.writes + adapter.ledger_writes;
+    require(folio_state_refresh_lists(state, &changed) == FOLIO_STATE_READY && !changed,
+            "nothing changed outside: nothing is taken");
+    folder_add(&adapter, "B", "six");
+    folder_add(&adapter, "C", "seven");
+    category_folder_add(&adapter, "D");
+    require(folio_state_refresh_lists(state, &changed) == FOLIO_STATE_READY && changed &&
+                folio_state_category_count(state) == 4 && !ledger_noticed(state),
+            "notes and a category made outside are listed without any intent, and no notice is "
+            "left for a later intent");
+    row_order(state, order, sizeof order);
+    require(strstr(order, "B/one/two/three/six/A/C/one/two/three/seven/D/") == order,
+            "every category was read again, the closed one too");
+    require(folio_state_refresh_lists(state, &changed) == FOLIO_STATE_READY && !changed &&
+                adapter.writes + adapter.ledger_writes == writes,
+            "read again once more: the same, and nothing was ever written");
+    store_index(&adapter, "B", "{not json");
+    folder_add(&adapter, "C", "eight");
+    require(folio_state_refresh_lists(state, &changed) == FOLIO_STATE_LEDGER_MALFORMED && changed,
+            "a category that cannot be read is reported, and the others are still read again");
+    row_order(state, order, sizeof order);
+    require(strstr(order, "/C/one/two/three/seven/eight/") != nullptr &&
+                strstr(order, "B/one/two/three/six/") == order,
+            "the unreadable category keeps the list it had");
+    folio_state_destroy(state);
+}
+
+static struct note_name *_Nonnull accepted_note_name(const char *_Nonnull text);
+
+/* #1070 (independent review): a change in the folder never writes and never resumes a rename. */
+static void verify_refresh_lists_reads_only(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    bool changed = true;
+    adapter.notes_outcome = PERSISTENCE_UNREADABLE;
+    require(folio_state_trash_note(state, at(2, 0), u"x", 1) == FOLIO_STATE_LEDGER_STALE,
+            "C's ledger waits: its index cannot be read again");
+    adapter.notes_outcome = PERSISTENCE_LOADED;
+    size_t writes = adapter.writes + adapter.ledger_writes;
+    folder_add(&adapter, "B", "six");
+    require(folio_state_refresh_lists(state, &changed) == FOLIO_STATE_READY && changed &&
+                adapter.writes + adapter.ledger_writes == writes,
+            "with a ledger waiting, the lists are read again and still nothing is written");
+    require(folio_state_toggle_favorite(state, at(0, 0)) != FOLIO_STATE_OUT_OF_MEMORY &&
+                adapter.ledger_writes > 0 && adapter.writes + adapter.ledger_writes > writes,
+            "the next intent of the user's writes the waiting ledger");
+    struct note_name *name = accepted_note_name("renamed");
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY,
+            "a note to rename");
+    adapter.rename_outcome = RENAME_PENDING;
+    require(folio_state_rename_note(state, name, u"", 0) == FOLIO_STATE_RENAME_PENDING,
+            "a rename is left unfinished");
+    size_t renames = adapter.renames;
+    size_t scans = adapter.note_scans;
+    folder_add(&adapter, "B", "seven");
+    adapter.rename_outcome = RENAME_COMPLETED;
+    require(folio_state_refresh_lists(state, &changed) == FOLIO_STATE_READY && !changed &&
+                adapter.renames == renames && adapter.note_scans == scans,
+            "while a rename waits, a change in the folder neither resumes it nor reads anything");
+    note_name_destroy(name);
+    folio_state_destroy(state);
+}
+
+/* #1070: what the app itself writes is not an outside change (a watcher sees its own saves). */
+static void verify_refresh_lists_own_writes(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    bool changed = true;
+    bool stale = true;
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_edit(state) == FOLIO_STATE_READY &&
+                folio_state_store_note(state, u"own\r\nsave", 9) == FOLIO_STATE_READY,
+            "the app saves the open note");
+    require(folio_state_refresh_lists(state, &changed) == FOLIO_STATE_READY && !changed &&
+                folio_state_document_stale(state, &stale) == FOLIO_STATE_READY && !stale,
+            "its own save is neither a changed list nor a stale document");
+    require(folio_state_toggle_favorite(state, at(0, 1)) == FOLIO_STATE_READY &&
+                folio_state_move_category(state, 0, 1) == FOLIO_STATE_READY &&
+                folio_state_refresh_lists(state, &changed) == FOLIO_STATE_READY && !changed,
+            "its own star and its own category move are what the disk already says");
+    folio_state_destroy(state);
+}
+
+static enum folio_state_outcome rename_category_to(struct folio_state *_Nonnull state,
+                                                   size_t category, const char *_Nonnull text);
+
+/* The operations that save the open edit first stop with that save, before they touch the
+ * record, a ledger or the trash; a file that cannot be read keeps the ordinary save's outcome. */
+static void verify_guarded_save_stops_operations(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_edit(state) == FOLIO_STATE_READY,
+            "a note is open for editing");
+    size_t ledgers = adapter.writes;
+    adapter.note_body = "written outside";
+    struct note_name *name = accepted_note_name("uno");
+    require(folio_state_rename_note(state, name, u"mine", 4) == FOLIO_STATE_NOTE_SOURCE_CHANGED &&
+                adapter.renames == 0 && !adapter.journal_published,
+            "a rename stops before its record");
+    note_name_destroy(name);
+    require(folio_state_trash_note(state, at(0, 0), u"mine", 4) ==
+                    FOLIO_STATE_NOTE_SOURCE_CHANGED &&
+                adapter.trashes == 0,
+            "the trash is not reached");
+    require(rename_category_to(state, 0, "Renamed") == FOLIO_STATE_NOTE_SOURCE_CHANGED &&
+                adapter.renames == 0 && !adapter.journal_published,
+            "a category rename stops before its record");
+    require(folio_state_pane_mode(state) == PANE_MODE_EDIT && adapter.note_writes == 0 &&
+                adapter.archives == 0 && adapter.writes == ledgers &&
+                same_text(folio_state_document_name(state), "one"),
+            "nothing was written and the edit is still open");
+    adapter.note_outcome = PERSISTENCE_UNREADABLE;
+    require(folio_state_store_note(state, u"mine", 4) == FOLIO_STATE_HISTORY_FAILED &&
+                folio_state_store_note_checked(state, u"mine", 4) == FOLIO_STATE_NOTE_UNREADABLE &&
+                adapter.note_writes == 0,
+            "a file that cannot be read: the ordinary save cannot keep its history, the checked "
+            "save cannot compare");
+    folio_state_destroy(state);
+}
+
+/* ADR0119 decision 4: a save never replaces a file that changed outside since it was loaded. */
+static void verify_guarded_save(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    const char *loaded = adapter.note_body;
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_edit(state) == FOLIO_STATE_READY,
+            "a note is open for editing");
+    adapter.note_body = "written outside";
+    require(folio_state_store_note(state, u"mine", 4) == FOLIO_STATE_NOTE_SOURCE_CHANGED &&
+                adapter.note_writes == 0 && adapter.archives == 0,
+            "the save stops before history and before the file");
+    adapter.note_body = loaded;
+    adapter.missing_note = "one";
+    require(folio_state_store_note_checked(state, u"mine", 4) == FOLIO_STATE_NOTE_SOURCE_CHANGED &&
+                adapter.note_writes == 0,
+            "the checked save takes a removed file as a change");
+    require(folio_state_store_note(state, u"mine", 4) == FOLIO_STATE_READY &&
+                adapter.note_writes == 1 && same_text(adapter.written_body, "mine"),
+            "the ordinary save writes a removed file again");
+    adapter.missing_note = nullptr;
+    require(folio_state_store_note(state, u"mine too", 8) == FOLIO_STATE_READY &&
+                adapter.note_writes == 2,
+            "after its own save the next save goes through");
+    require(adapter.saved_count == 1, "the fake holds the one saved note");
+    memcpy(adapter.saved_bodies[0], "theirs", sizeof "theirs");
+    require(folio_state_store_note(state, u"mine too", 8) == FOLIO_STATE_READY &&
+                adapter.note_writes == 2,
+            "unedited text is neither saved nor compared");
+    require(folio_state_store_note(state, u"mine three", 10) == FOLIO_STATE_NOTE_SOURCE_CHANGED &&
+                adapter.note_writes == 2 && same_text(adapter.saved_bodies[0], "theirs"),
+            "an outside write after the app's own save stops the next save");
+    folio_state_destroy(state);
+}
+
+/* #1070: whether the open note's file differs from the text it was loaded with. */
+static void verify_document_stale(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    bool stale = true;
+    require(folio_state_document_stale(state, &stale) == FOLIO_STATE_READY && !stale,
+            "no document: nothing is stale");
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_document_stale(state, &stale) == FOLIO_STATE_READY && !stale,
+            "the file is the text that was loaded");
+    adapter.note_body = "# Hello\n\nchanged outside";
+    require(folio_state_document_stale(state, &stale) == FOLIO_STATE_READY && stale,
+            "the file was written outside");
+    require(same_text(folio_state_document_name(state), "one"), "asking changes nothing");
+    adapter.note_outcome = PERSISTENCE_UNREADABLE;
+    require(folio_state_document_stale(state, &stale) == FOLIO_STATE_READY && !stale,
+            "a file that cannot be read is not a newer text");
+    adapter.note_outcome = PERSISTENCE_LOADED;
+    require(folio_state_new_note(state, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_document_stale(state, &stale) == FOLIO_STATE_READY && !stale,
+            "an untitled draft has no file to compare");
+    folio_state_destroy(state);
+}
+
+/* #1070 / ADR0119 decision 3: the open note is read again from its file. */
+static void verify_reload_document(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    bool stale = true;
+    require(folio_state_reload_document(state) == FOLIO_STATE_NOTHING_SELECTED,
+            "no document: nothing to read again");
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                test_index_filter_complete(state, u"outside", 7) == FOLIO_STATE_READY &&
+                folio_state_index_filter_count(state) == 0,
+            "no note holds the word yet");
+    adapter.note_body = "# Hello\n\nchanged outside";
+    adapter.note_outcome = PERSISTENCE_UNREADABLE;
+    require(folio_state_reload_document(state) == FOLIO_STATE_NOTE_UNREADABLE &&
+                same_text(folio_state_pane_text(state), "# Hello\n\nbody"),
+            "a file that cannot be read leaves the text that was loaded");
+    adapter.note_outcome = PERSISTENCE_LOADED;
+    require(folio_state_reload_document(state) == FOLIO_STATE_READY &&
+                same_text(folio_state_pane_text(state), "# Hello\n\nchanged outside") &&
+                same_text(folio_state_document_name(state), "one") &&
+                folio_state_pane_mode(state) == PANE_MODE_VIEW,
+            "the same note, in the same view, with the file's text");
+    require(folio_state_document_stale(state, &stale) == FOLIO_STATE_READY && !stale &&
+                folio_state_index_filter_count(state) == 1 && adapter.note_writes == 0,
+            "it is no longer stale, its search copy is the new text, and nothing was written");
+    require(folio_state_new_note(state, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_reload_document(state) == FOLIO_STATE_NOTHING_SELECTED,
+            "an untitled draft has no file to read again");
+    folio_state_destroy(state);
+}
+
+/* The same while the note is being edited: the mode stays, unless the file's text is one the
+ * editor cannot keep. */
+static void verify_reload_document_editing(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_edit(state) == FOLIO_STATE_READY,
+            "the note is being edited");
+    adapter.note_body = "# Hello\n\nagain";
+    require(folio_state_reload_document(state) == FOLIO_STATE_READY &&
+                folio_state_pane_mode(state) == PANE_MODE_EDIT &&
+                same_text(folio_state_pane_text(state), "# Hello\n\nagain") &&
+                folio_state_select_notice(state) == FOLIO_STATE_READY,
+            "the edit starts again from the file's text");
+    adapter.note_body = "x\xE2\x80\xA8"
+                        "y";
+    require(folio_state_reload_document(state) == FOLIO_STATE_READY &&
+                folio_state_pane_mode(state) == PANE_MODE_VIEW &&
+                folio_state_select_notice(state) == FOLIO_STATE_NOTE_UNEDITABLE,
+            "a text the editor cannot keep is shown in the reading view, and said so");
+    adapter.note_body = "clean";
+    require(folio_state_reload_document(state) == FOLIO_STATE_READY &&
+                folio_state_select_notice(state) == FOLIO_STATE_READY && adapter.note_writes == 0,
+            "the next reading clears that notice; nothing was written");
+    folio_state_destroy(state);
+}
+
+/* #1070 / ADR0119 decision 6: a request file is taken, validated like a link, and handed over. */
+/* #1152: the requests that piled up while the surface was asking: only the newest is kept. */
+static void verify_take_last_open_request(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    struct open_request *request = nullptr;
+    bool pending = true;
+    require(folio_state_take_last_open_request(state, &request, &pending) == FOLIO_STATE_READY &&
+                request == nullptr && !pending,
+            "no request file: nothing is kept");
+    adapter.request_bodies[0] =
+        "{\"version\":1,\"action\":\"open\",\"category\":\"B\",\"note\":\"one\",\"lines\":\"3\"}";
+    adapter.request_bodies[1] = "not json";
+    adapter.request_bodies[2] =
+        "{\"version\":1,\"action\":\"open\",\"category\":\"B\",\"note\":\"one\",\"lines\":\"7\"}";
+    adapter.request_bodies[3] = "[]";
+    adapter.request_count = 4;
+    struct open_request_lines lines = {0, 0};
+    require(folio_state_take_last_open_request(state, &request, &pending) == FOLIO_STATE_READY &&
+                request != nullptr && !pending && adapter.requests_taken == 4 &&
+                open_request_lines(request, &lines) && lines.first == 7,
+            "every waiting file is taken and the newest valid request is the one kept");
+    adapter.request_outcome = REQUEST_OUT_OF_MEMORY;
+    require(folio_state_take_last_open_request(state, &request, &pending) ==
+                    FOLIO_STATE_OUT_OF_MEMORY &&
+                request != nullptr && open_request_lines(request, &lines) && lines.first == 7,
+            "a failure keeps what was found before it");
+    open_request_destroy(request);
+    request = nullptr;
+    adapter.request_outcome = REQUEST_NONE;
+    adapter.request_endless = true;
+    adapter.requests_taken = 0;
+    require(folio_state_take_last_open_request(state, &request, &pending) == FOLIO_STATE_READY &&
+                request == nullptr && pending && adapter.requests_taken == 64 * 32,
+            "one call is bounded and says that more may wait");
+    folio_state_destroy(state);
+}
+
+/* #1152: the edited body is kept under `N_name` beside the note; the note's own file is not
+ * written. */
+static void verify_keep_aside(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    adapter.note_body = "# Original\r\n";
+    struct folio_state *state = ready_state(&adapter);
+    struct text_buffer *name = nullptr;
+    require(text_buffer_create(&name) == TEXT_BUFFER_ACCEPTED && name != nullptr, "name buffer");
+    require(folio_state_aside_name(state, name) == FOLIO_STATE_NOTHING_SELECTED &&
+                folio_state_keep_aside(state, u"x", 1) == FOLIO_STATE_NOT_EDITING,
+            "no note is open: there is nothing to keep aside");
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_keep_aside(state, u"x", 1) == FOLIO_STATE_NOT_EDITING &&
+                adapter.creates == 0,
+            "the reading view has no edited body to keep aside");
+    require(folio_state_begin_edit(state) == FOLIO_STATE_READY &&
+                folio_state_aside_name(state, name) == FOLIO_STATE_READY &&
+                same_text(text_buffer_bytes(name), "1_one"),
+            "the first free name is 1_ before the note's own name");
+    size_t notes = folio_state_note_count(state);
+    require(folio_state_keep_aside(state, u"# Draft", 7) == FOLIO_STATE_READY &&
+                adapter.creates == 1 && adapter.archives == 0 && adapter.note_writes == 0 &&
+                same_text(adapter.written_body, "# Draft") &&
+                same_text(adapter.note_body, "# Original\r\n"),
+            "the edited body is written as a new note; the original file and history are not");
+    require(same_text(folio_state_pane_title(state).note, "1_one") &&
+                folio_state_pane_mode(state) == PANE_MODE_EDIT &&
+                folio_state_document_category(state) == 0 &&
+                folio_state_note_count(state) == notes + 1,
+            "the kept note is the one open now, in the same category");
+    text_buffer_destroy(name);
+    folio_state_destroy(state);
+}
+
+/* Opens the note of this name in the first category. */
+static void select_named(struct folio_state *_Nonnull state, const char *_Nonnull name)
+{
+    for (size_t note = 0;; ++note)
+    {
+        if (same_text(folio_state_note_name(state, (struct note_ref){0, note}), name))
+        {
+            require(folio_state_select_note(state, 0, note, FOLIO_UNTITLED_PROTECT) ==
+                        FOLIO_STATE_READY,
+                    "select the named note");
+            return;
+        }
+    }
+}
+
+static void verify_keep_aside_numbers(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    adapter.note_body = "saved";
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_edit(state) == FOLIO_STATE_READY &&
+                folio_state_keep_aside(state, u"a", 1) == FOLIO_STATE_READY,
+            "keep the first draft of one aside");
+    struct text_buffer *name = nullptr;
+    require(text_buffer_create(&name) == TEXT_BUFFER_ACCEPTED && name != nullptr, "name buffer");
+    require(folio_state_aside_name(state, name) == FOLIO_STATE_READY &&
+                same_text(text_buffer_bytes(name), "1_1_one"),
+            "the kept note is a note like any other: its own first number is 1");
+    text_buffer_destroy(name);
+    name = nullptr;
+    select_named(state, "one");
+    require(text_buffer_create(&name) == TEXT_BUFFER_ACCEPTED && name != nullptr, "name buffer");
+    require(folio_state_aside_name(state, name) == FOLIO_STATE_READY &&
+                same_text(text_buffer_bytes(name), "2_one"),
+            "a number already used for this name is skipped");
+    struct note_name *shouted = accepted_note_name("2_ONE");
+    struct note_destination destination = {.category = 0, .name = shouted};
+    require(folio_state_store_new(state, &destination, u"x", 1) == FOLIO_STATE_READY,
+            "a note whose name differs from 2_one only in case");
+    note_name_destroy(shouted);
+    select_named(state, "one");
+    text_buffer_destroy(name);
+    name = nullptr;
+    require(text_buffer_create(&name) == TEXT_BUFFER_ACCEPTED && name != nullptr, "name buffer");
+    require(folio_state_aside_name(state, name) == FOLIO_STATE_READY &&
+                same_text(text_buffer_bytes(name), "3_one"),
+            "names are compared without regard to case");
+    adapter.create_outcome = PERSISTENCE_UNWRITABLE;
+    require(folio_state_keep_aside(state, u"b", 1) == FOLIO_STATE_NOTE_STORE_FAILED &&
+                same_text(folio_state_pane_title(state).note, "one"),
+            "a draft that cannot be written leaves the note that is open as it was");
+    text_buffer_destroy(name);
+    folio_state_destroy(state);
+}
+
+/* A name that leaves no room for the number: nothing is offered and nothing is written. */
+static void verify_keep_aside_long_name(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    adapter.note_body = "saved";
+    struct folio_state *state = ready_state(&adapter);
+    char longest[252];
+    memset(longest, 'x', sizeof longest - 1);
+    longest[sizeof longest - 1] = '\0';
+    struct note_name *long_name = accepted_note_name(longest);
+    struct note_destination destination = {.category = 0, .name = long_name};
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_edit(state) == FOLIO_STATE_READY &&
+                folio_state_store_new(state, &destination, u"x", 1) == FOLIO_STATE_READY,
+            "a note whose name is as long as a name may be");
+    note_name_destroy(long_name);
+    struct text_buffer *name = nullptr;
+    require(text_buffer_create(&name) == TEXT_BUFFER_ACCEPTED && name != nullptr, "name buffer");
+    size_t creates = adapter.creates;
+    require(
+        folio_state_aside_name(state, name) == FOLIO_STATE_INVALID_NAME &&
+            text_buffer_length(name) == 0 &&
+            folio_state_keep_aside(state, u"y", 1) == FOLIO_STATE_INVALID_NAME &&
+            adapter.creates == creates,
+        "with the number in front the name would be too long: none is offered, none is written");
+    text_buffer_destroy(name);
+    folio_state_destroy(state);
+}
+
+static void verify_take_open_request(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    struct open_request *request = nullptr;
+    bool pending = true;
+    require(folio_state_take_open_request(state, &request, &pending) == FOLIO_STATE_READY &&
+                request == nullptr && !pending,
+            "no request file: nothing to open and nothing left");
+    adapter.request_bodies[0] = "{\"version\":1,\"action\":\"delete\",\"category\":\"B\"}";
+    adapter.request_bodies[1] =
+        "{\"version\":1,\"action\":\"open\",\"category\":\"B\",\"note\":\"one\",\"lines\":\"3\"}";
+    adapter.request_bodies[2] = "not json";
+    adapter.request_bodies[3] = "[]";
+    adapter.request_count = 4;
+    struct open_request_lines lines = {0, 0};
+    require(folio_state_take_open_request(state, &request, &pending) == FOLIO_STATE_READY &&
+                request != nullptr && pending && adapter.requests_taken == 2 &&
+                same_text(category_name_text(open_request_category(request)), "B") &&
+                open_request_lines(request, &lines) && lines.first == 3,
+            "a file that is no valid request is dropped and the next one is the request; there "
+            "may be more");
+    open_request_destroy(request);
+    request = nullptr;
+    require(folio_state_take_open_request(state, &request, &pending) == FOLIO_STATE_READY &&
+                request == nullptr && !pending && adapter.requests_taken == 4,
+            "the files left are no requests: all are dropped in the one call, and nothing is left");
+    adapter.request_endless = true;
+    adapter.requests_taken = 0;
+    require(folio_state_take_open_request(state, &request, &pending) == FOLIO_STATE_READY &&
+                request == nullptr && pending && adapter.requests_taken == 32,
+            "one call looks at a bounded number of files and says that more may wait");
+    adapter.request_endless = false;
+    adapter.request_outcome = REQUEST_OUT_OF_MEMORY;
+    require(folio_state_take_open_request(state, &request, &pending) == FOLIO_STATE_OUT_OF_MEMORY &&
+                request == nullptr && !pending && adapter.note_writes == 0 && adapter.writes == 0,
+            "the adapter's failure is typed; taking a request writes nothing");
+    folio_state_destroy(state);
+}
+
+/* An allocation failure anywhere while a request is taken is typed and leaks nothing. */
+static void verify_take_open_request_allocation(void)
+{
+    static const char body[] = "{\"version\":1,\"action\":\"open\",\"category\":\"B\","
+                               "\"note\":\"one\",\"text\":\"body\"}";
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    adapter.request_bodies[0] = body;
+    adapter.request_count = 1;
+    struct open_request *request = nullptr;
+    bool pending = false;
+    allocation_probe_fail_at(0);
+    require(folio_state_take_open_request(state, &request, &pending) == FOLIO_STATE_READY &&
+                request != nullptr,
+            "the request is taken");
+    size_t calls = allocation_probe_calls();
+    open_request_destroy(request);
+    for (size_t nth = 1; nth <= calls; ++nth)
+    {
+        request = nullptr;
+        adapter.requests_taken = 0;
+        allocation_probe_fail_at(nth);
+        enum folio_state_outcome outcome = folio_state_take_open_request(state, &request, &pending);
+        allocation_probe_fail_at(0);
+        require(outcome == FOLIO_STATE_OUT_OF_MEMORY && request == nullptr,
+                "an allocation failure while taking a request is typed");
+    }
+    folio_state_destroy(state);
+}
+
+static void verify_open_request_place(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    adapter.note_body = "# Hello\n\nfirst body\nsecond body\n";
+    struct folio_state *state = ready_state(&adapter);
+    struct open_request *request =
+        open_link("nenefolio://open?category=B&note=one&lines=4&text=body");
+    struct note_byte_span span = {7, 7};
+    require(folio_state_open_place(state, request, &span) == OPEN_PLACE_NONE && span.start == 7,
+            "no document, no place");
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_open_place(state, request, &span) == OPEN_PLACE_TEXT_NEAR &&
+                span.start == 15 && span.end == 19,
+            "the place is found on the open note's saved source, near the given line");
+    open_request_destroy(request);
+    folio_state_destroy(state);
+}
+
+static void verify_rename_refresh(void);
+
+/* The category and rename stages of #1069 and the open request of #1071 (one call from
+ * run_state_tests). */
+static void verify_category_refresh(void)
+{
+    verify_rename_refresh();
+    verify_open_request_located();
+    verify_open_request_place();
+    verify_refresh_lists();
+    verify_refresh_lists_reads_only();
+    verify_refresh_lists_own_writes();
+    verify_guarded_save();
+    verify_guarded_save_stops_operations();
+    verify_document_stale();
+    verify_reload_document();
+    verify_take_open_request();
+    verify_take_last_open_request();
+    verify_keep_aside();
+    verify_keep_aside_numbers();
+    verify_keep_aside_long_name();
+    verify_take_open_request_allocation();
+    verify_reload_document_editing();
+    verify_category_refresh_adds();
+    verify_category_refresh_follows_names();
+    verify_category_refresh_refuses();
+    verify_category_refresh_expansion();
+    verify_all_expansion();
+    verify_category_refresh_create_remove();
+    verify_category_refresh_keeps_open();
+    verify_category_pending_follows();
+}
+
+static struct note_name *_Nonnull accepted_note_name(const char *_Nonnull text);
+static enum folio_state_outcome rename_category_to(struct folio_state *_Nonnull state,
+                                                   size_t category, const char *_Nonnull text);
+
+/* #1069 / ADR0117 stage 6: a rename's record holds the finished ledger, so the ledger is read
+ * again before the plan is made, and once more when the rename is adopted. */
+static void verify_rename_refresh_note(void)
+{
+    char order[160] = {0};
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_set_note_order(state, NOTE_ORDER_MANUAL) == FOLIO_STATE_READY &&
+                folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY,
+            "one in B is open; rows are shown in the ledger's own order");
+    store_index(
+        &adapter, "B",
+        "{\"version\": 2, \"notes\": [\"three\", \"one\", \"two\"], \"favorites\": [\"two\"]}");
+    folder_add(&adapter, "B", "six");
+    struct note_name *name = accepted_note_name("uno");
+    require(folio_state_rename_note(state, name, u"", 0) == FOLIO_STATE_READY &&
+                adapter.renames == 1 && same_text(adapter.renamed_from, "one"),
+            "the open note is renamed");
+    row_order(state, order, sizeof order);
+    require(strstr(order, "B/three/uno/two/six/") == order &&
+                folio_state_note_favorite(state, at(0, 2)) &&
+                same_text(folio_state_document_name(state), "uno"),
+            "the record's ledger was made from the index written outside: its order, star and "
+            "the note added outside are kept");
+    note_name_destroy(name);
+    folio_state_destroy(state);
+}
+
+/* A rename finished later, by the next intent: what was put in the folder meanwhile is listed. */
+static void verify_rename_refresh_resumed(void)
+{
+    char order[160] = {0};
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY,
+            "one in B is open");
+    struct note_name *name = accepted_note_name("uno");
+    adapter.rename_outcome = RENAME_PENDING;
+    require(folio_state_rename_note(state, name, u"", 0) == FOLIO_STATE_RENAME_PENDING,
+            "the rename is left unfinished");
+    folder_add(&adapter, "B", "six");
+    adapter.rename_outcome = RENAME_COMPLETED;
+    require(folio_state_store_note(state, u"", 0) == FOLIO_STATE_READY,
+            "the next intent finishes the rename");
+    row_order(state, order, sizeof order);
+    require(strstr(order, "B/uno/two/three/A/") == order &&
+                same_text(folio_state_document_name(state), "uno"),
+            "a rename finished by another intent keeps every place: nothing is read again there");
+    require(folio_state_ledger_outcome(state, folio_state_toggle_favorite(state, at(0, 1))) ==
+                FOLIO_STATE_LEDGER_REFRESHED,
+            "the next intent that writes the ledger reads it again");
+    row_order(state, order, sizeof order);
+    require(strstr(order, "B/two/uno/three/six/") == order,
+            "and the note added outside while the rename waited is listed");
+    note_name_destroy(name);
+    folio_state_destroy(state);
+}
+
+/* A category rename finds its category again by name, and is refused when it is gone. */
+static void verify_rename_refresh_category(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    outside_categories(&adapter, "{\"version\": 1, \"categories\": ["
+                                 "{\"name\": \"A\", \"color\": \"#222222\", \"expanded\": false},"
+                                 "{\"name\": \"C\", \"color\": \"#333333\", \"expanded\": true},"
+                                 "{\"name\": \"B\", \"color\": \"#111111\", \"expanded\": true}]}");
+    require(rename_category_to(state, 0, "Z") == FOLIO_STATE_READY &&
+                same_text(adapter.renamed_from, "B") &&
+                same_text(folio_state_category_name(state, 0), "A") &&
+                same_text(folio_state_category_name(state, 1), "C") &&
+                same_text(folio_state_category_name(state, 2), "Z"),
+            "B (first in memory) is renamed at its place in the order written outside");
+    category_folder_remove(&adapter, "C");
+    size_t renames = adapter.renames;
+    require(rename_category_to(state, 1, "Y") == FOLIO_STATE_LEDGER_CHANGED_OUTSIDE &&
+                adapter.renames == renames && folio_state_category_count(state) == 2,
+            "a category removed outside is not renamed; the list is the fresh one");
+    size_t place = 9;
+    require(folio_state_find_category(state, "Z", &place) && place == 1 &&
+                !folio_state_find_category(state, "C", &place) && place == 1,
+            "a surface that stays open finds its category again by name, or learns it is gone");
+    folio_state_destroy(state);
+}
+
+/* While a rename is unfinished, a waiting note ledger is neither read again nor written: the
+ * names on disk may already be the new ones. */
+static void verify_rename_holds_pending_index(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    adapter.notes_outcome = PERSISTENCE_UNREADABLE;
+    require(folio_state_trash_note(state, at(2, 0), u"x", 1) == FOLIO_STATE_LEDGER_STALE,
+            "C's ledger waits: its index cannot be read again");
+    adapter.rename_outcome = RENAME_PENDING;
+    require(rename_category_to(state, 2, "Z") == FOLIO_STATE_RENAME_PENDING,
+            "C's rename is left unfinished");
+    adapter.notes_outcome = PERSISTENCE_LOADED;
+    size_t writes = adapter.ledger_writes;
+    size_t scans = adapter.note_scans;
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) ==
+                    FOLIO_STATE_RENAME_PENDING &&
+                adapter.ledger_writes == writes && adapter.note_scans == scans,
+            "the waiting ledger is not read under the old name while the rename is unfinished");
+    adapter.rename_outcome = RENAME_COMPLETED;
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                same_text(folio_state_category_name(state, 2), "Z") &&
+                adapter.ledger_writes == writes,
+            "the rename is adopted by the next intent, which keeps every place");
+    require(folio_state_select_note(state, 0, 1, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                adapter.ledger_writes == writes + 1 && same_text(adapter.ledger_category, "Z"),
+            "and the waiting ledger is then written under the new name");
+    folio_state_destroy(state);
+}
+
+static void verify_rename_refresh(void)
+{
+    verify_rename_refresh_note();
+    verify_rename_refresh_resumed();
+    verify_rename_refresh_category();
+    verify_rename_holds_pending_index();
+}
+
+/* #1069 / ADR0117: a note ledger is read again (index.json and the folder) before it is
+ * written, and the one operation is applied to what was read. The fake keeps what the product
+ * wrote; a test edits the folder (`scanned_notes`) or the index (`store_index`) between intents
+ * to stand for an editor, a script or an LLM working while the app is open. */
+static const char *const with_four[] = {"two", "one", "three", "four", nullptr};
+static const char *const without_two[] = {"one", "three", nullptr};
+
+/* Whether the intent just made read the list again and took it; asking takes the notice. */
+static bool ledger_noticed(struct folio_state *_Nonnull state)
+{
+    return folio_state_ledger_outcome(state, FOLIO_STATE_READY) == FOLIO_STATE_LEDGER_REFRESHED;
+}
+
+static void verify_refresh_adds(void)
+{
+    char order[128] = {0};
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_toggle_favorite(state, at(0, 0)) == FOLIO_STATE_READY &&
+                !ledger_noticed(state),
+            "nothing changed outside: no notice");
+    adapter.scanned_notes = with_four;
+    adapter.scanned_note_count = 4;
+    require(folio_state_toggle_favorite(state, at(0, 1)) == FOLIO_STATE_READY &&
+                adapter.ledger_writes == 2 &&
+                same_text(adapter.ledger_order, "one/two/three/four") &&
+                adapter.written_favorite_count == 2,
+            "a note added outside is in the ledger this write stores, with the stars kept");
+    require(ledger_noticed(state) && !ledger_noticed(state), "the list read again is told once");
+    row_order(state, order, sizeof order);
+    require(same_text(order, "B/one/two/three/four/A/C/one/two/three"),
+            "only the category that was written was read again");
+    require(folio_state_move_note(state, at(2, 2), at(2, 0)) == FOLIO_STATE_READY &&
+                same_text(adapter.ledger_order, "three/one/two/four") && ledger_noticed(state),
+            "a reorder is applied to the fresh ledger of its own category");
+    folio_state_destroy(state);
+}
+
+/* An index.json rewritten outside: the operation finds its note again by name. */
+static void verify_refresh_follows_names(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_set_note_order(state, NOTE_ORDER_MANUAL) == FOLIO_STATE_READY,
+            "manual order, so that a category with stars can be reordered");
+    store_index(
+        &adapter, "B",
+        "{\"version\": 2, \"notes\": [\"three\", \"one\", \"two\"], \"favorites\": [\"two\"]}");
+    require(
+        folio_state_toggle_favorite(state, at(0, 0)) == FOLIO_STATE_READY &&
+            same_text(adapter.ledger_order, "three/one/two") &&
+            adapter.written_favorite_count == 2 && folio_state_note_favorite(state, at(0, 1)) &&
+            folio_state_note_favorite(state, at(0, 2)) &&
+            !folio_state_note_favorite(state, at(0, 0)),
+        "the star goes to the note that was first, now second; the outside order and star stay");
+    store_index(&adapter, "B",
+                "{\"version\": 2, \"notes\": [\"two\", \"three\", \"one\"], \"favorites\": []}");
+    require(
+        folio_state_move_note(state, at(0, 0), at(0, 2)) == FOLIO_STATE_READY &&
+            same_text(adapter.ledger_order, "three/two/one"),
+        "three (first in memory) goes to two's place (last in memory), now first: both by name");
+    store_index(&adapter, "B",
+                "{\"version\": 2, \"notes\": [\"one\", \"two\", \"three\"], \"favorites\": []}");
+    size_t writes = adapter.ledger_writes;
+    require(folio_state_move_note(state, at(0, 0), at(0, 2)) == FOLIO_STATE_READY,
+            "three onto one's place");
+    require(adapter.ledger_writes == writes + 1 && same_text(adapter.ledger_order, "three/one/two"),
+            "the move is the one the user made, on the fresh order");
+    folio_state_destroy(state);
+}
+
+/* The note the operation is about was deleted outside: refused, the list is the fresh one. */
+static void verify_refresh_refuses(void)
+{
+    char order[128] = {0};
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    adapter.scanned_notes = without_two;
+    adapter.scanned_note_count = 2;
+    require(folio_state_toggle_favorite(state, at(0, 1)) == FOLIO_STATE_LEDGER_CHANGED_OUTSIDE &&
+                adapter.ledger_writes == 0 && ledger_noticed(state),
+            "a star for a note that is gone writes nothing");
+    row_order(state, order, sizeof order);
+    require(same_text(order, "B/one/three/A/C/one/two/three"), "the list shows what is there");
+    adapter.scanned_notes = scanned_notes;
+    adapter.scanned_note_count = 3;
+    require(folio_state_move_note(state, at(0, 0), at(0, 1)) == FOLIO_STATE_READY,
+            "two is back where the index lists it; one moves onto three's place");
+    require(same_text(adapter.ledger_order, "two/three/one"), "on the fresh order");
+    adapter.scanned_notes = without_two;
+    adapter.scanned_note_count = 2;
+    size_t writes = adapter.ledger_writes;
+    require(folio_state_move_note(state, at(0, 0), at(0, 2)) ==
+                    FOLIO_STATE_LEDGER_CHANGED_OUTSIDE &&
+                adapter.ledger_writes == writes,
+            "a move of a note that is gone writes nothing");
+    require(folio_state_move_note(state, at(2, 0), at(2, 1)) ==
+                    FOLIO_STATE_LEDGER_CHANGED_OUTSIDE &&
+                adapter.ledger_writes == writes,
+            "nor a move onto the place of a note that is gone");
+    folio_state_destroy(state);
+}
+
+/* The list cannot be read again: refused with the reading's own outcome, nothing written. */
+static void verify_refresh_unreadable(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    adapter.notes_outcome = PERSISTENCE_UNREADABLE;
+    require(folio_state_toggle_favorite(state, at(0, 0)) == FOLIO_STATE_DATA_UNREADABLE &&
+                adapter.ledger_writes == 0,
+            "an index that cannot be read is not overwritten");
+    adapter.notes_outcome = PERSISTENCE_LOADED;
+    adapter.notes_scan_outcome = PERSISTENCE_UNREADABLE;
+    require(folio_state_move_note(state, at(0, 0), at(0, 1)) == FOLIO_STATE_DATA_UNREADABLE &&
+                adapter.ledger_writes == 0,
+            "nor when the folder cannot be read");
+    adapter.notes_scan_outcome = PERSISTENCE_LOADED;
+    store_index(&adapter, "B",
+                "{\"version\": 2, \"notes\": [\"one\", \"one\"], \"favorites\": []}");
+    require(folio_state_toggle_favorite(state, at(0, 0)) == FOLIO_STATE_LEDGER_MALFORMED &&
+                adapter.ledger_writes == 0 && !ledger_noticed(state),
+            "a malformed index is reported, not replaced by the one in memory");
+    folio_state_destroy(state);
+}
+
+/* The open note was deleted outside: it stays in the list, and stays the open note. */
+static void verify_refresh_keeps_open(void)
+{
+    char order[128] = {0};
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_select_note(state, 0, 1, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY,
+            "two is open");
+    adapter.scanned_notes = without_two;
+    adapter.scanned_note_count = 2;
+    require(folio_state_toggle_favorite(state, at(0, 2)) == FOLIO_STATE_READY,
+            "a star for three goes through");
+    row_order(state, order, sizeof order);
+    require(same_text(order, "B/three/one/two/A/C/one/two/three") &&
+                same_text(folio_state_document_name(state), "two") &&
+                same_text(adapter.ledger_order, "one/two/three") &&
+                folio_state_note_favorite(state, at(0, 2)),
+            "the open note is kept where the index lists it, still open, and three has the star "
+            "(shown first: stars lead)");
+    folio_state_destroy(state);
+}
+
+static enum folio_state_outcome finish_test_index_filter(struct folio_state *_Nonnull state);
+
+/* Review of #1069: a note added outside is searched by its body too (the bodies are read again
+ * after the list was taken), and the cursor follows its note by name. */
+static void verify_refresh_search_and_cursor(void)
+{
+    char order[160] = {0};
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_focus_cursor(state, FOLIO_CURSOR_NOTE, at(0, 2)) == FOLIO_STATE_READY,
+            "the cursor is on three");
+    store_index(&adapter, "B",
+                "{\"version\": 2, \"notes\": [\"three\", \"one\", \"two\"], \"favorites\": []}");
+    require(folio_state_toggle_favorite(state, at(0, 1)) == FOLIO_STATE_READY, "a star for two");
+    enum folio_cursor_kind kind = FOLIO_CURSOR_CATEGORY;
+    struct note_ref cursor = at(9, 9);
+    require(folio_state_cursor(state, &kind, &cursor) && kind == FOLIO_CURSOR_NOTE &&
+                cursor.category == 0 && cursor.note == 0,
+            "the cursor is still on three, now first in the ledger");
+    require(test_index_filter_complete(state, u"body", 4) == FOLIO_STATE_READY,
+            "every note's body holds the word");
+    adapter.scanned_notes = with_four;
+    adapter.scanned_note_count = 4;
+    require(folio_state_toggle_favorite(state, at(0, 0)) == FOLIO_STATE_READY &&
+                ledger_noticed(state),
+            "a star with the filter on takes the list with four");
+    require(finish_test_index_filter(state) == FOLIO_STATE_READY, "the bodies are read again");
+    row_order(state, order, sizeof order);
+    require(strstr(order, "four") != nullptr,
+            "the note added outside matches by its body, not only by its name");
+    folio_state_destroy(state);
+}
+
+/* The allocations of reading a list again, with the open note kept and a changed list taken:
+ * a failure anywhere leaves a state that works, and nothing was written before the list was
+ * read. Under the plain build no allocation fails and the first round goes through. */
+static void verify_refresh_allocation(void)
+{
+    for (size_t nth = 1; nth < 64; ++nth)
+    {
+        struct persistence_adapter adapter = healthy_adapter();
+        struct folio_state *state = ready_state(&adapter);
+        require(folio_state_select_note(state, 0, 1, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY,
+                "two is open");
+        adapter.scanned_notes = with_four;
+        adapter.scanned_note_count = 4;
+        store_index(&adapter, "B", "{\"version\": 2, \"notes\": [\"one\"], \"favorites\": []}");
+        allocation_probe_fail_at(nth);
+        enum folio_state_outcome outcome = folio_state_toggle_favorite(state, at(0, 0));
+        allocation_probe_fail_at(0);
+        require(outcome == FOLIO_STATE_READY || outcome == FOLIO_STATE_OUT_OF_MEMORY,
+                "a refresh under the probe goes through or reports memory");
+        require(outcome == FOLIO_STATE_READY || adapter.ledger_writes == 0,
+                "a refresh that failed wrote nothing");
+        (void)ledger_noticed(state);
+        require(folio_state_toggle_favorite(state, at(0, 0)) == FOLIO_STATE_READY &&
+                    same_text(folio_state_document_name(state), "two"),
+                "the state works afterwards and the open note is the same");
+        folio_state_destroy(state);
+        if (outcome == FOLIO_STATE_READY)
+            return;
+    }
+    require(false, "the refresh went through within the probed allocations");
+}
+
 static void verify_move_note(void)
 {
     char order[128] = {0};
@@ -1118,6 +2811,204 @@ static struct folio_state *_Nonnull transfer_state(struct persistence_adapter *_
     return ready_state(adapter);
 }
 
+static struct note_name *_Nonnull accepted_note_name(const char *_Nonnull text);
+
+/* #1069 / ADR0117 (stage 4): the paths that change the folder first and write the ledger after
+ * (a note made, sent to the bin, moved to another category) read the index and the folder again
+ * before that write. A note put into a folder from outside (`folder_add`) and an index edited
+ * outside (`store_index`) are in what gets written. B: one/two/three, A: four/five, C as B. */
+static void verify_refresh_created_and_binned(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = transfer_state(&adapter);
+    folder_add(&adapter, "B", "six");
+    struct note_name *name = accepted_note_name("new");
+    struct note_destination destination = {.category = 0, .name = name};
+    require(folio_state_new_note(state, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_store_new(state, &destination, u"x", 1) == FOLIO_STATE_READY,
+            "a new note is saved into B");
+    require(same_text(adapter.ledger_category, "B") &&
+                same_text(adapter.ledger_order, "one/two/three/six/new") &&
+                same_text(folio_state_document_name(state), "new"),
+            "the index written after the save holds the note added outside, and the new note is "
+            "still the open one");
+    folder_add(&adapter, "C", "seven");
+    store_index(
+        &adapter, "C",
+        "{\"version\": 2, \"notes\": [\"three\", \"two\", \"one\"], \"favorites\": [\"two\"]}");
+    require(folio_state_trash_note(state, at(2, 0), u"x", 1) == FOLIO_STATE_READY &&
+                same_text(adapter.trashed_note, "one") && same_text(adapter.ledger_category, "C") &&
+                same_text(adapter.ledger_order, "three/two/seven") &&
+                adapter.written_favorite_count == 1,
+            "the index written after the bin keeps the outside order, star and note");
+    adapter.notes_outcome = PERSISTENCE_UNREADABLE;
+    size_t writes = adapter.ledger_writes;
+    require(folio_state_trash_note(state, at(2, 0), u"x", 1) == FOLIO_STATE_LEDGER_STALE &&
+                adapter.ledger_writes == writes,
+            "an index that cannot be read again is not overwritten: the write waits");
+    adapter.notes_outcome = PERSISTENCE_LOADED;
+    require(folio_state_toggle_favorite(state, at(0, 0)) == FOLIO_STATE_READY &&
+                adapter.ledger_writes == writes + 2,
+            "the next intent writes the waiting index first, then its own");
+    note_name_destroy(name);
+    folio_state_destroy(state);
+}
+
+/* #1069 stage 7: a first save whose name was taken outside is refused, and the note that holds
+ * the name is then in the list (the real-file test found it missing until the next write). */
+static void verify_refresh_taken_shown(void)
+{
+    char order[160] = {0};
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = transfer_state(&adapter);
+    folder_add(&adapter, "B", "taken");
+    struct note_name *name = accepted_note_name("taken");
+    struct note_destination destination = {.category = 0, .name = name};
+    size_t writes = adapter.ledger_writes;
+    require(folio_state_new_note(state, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_ledger_outcome(state,
+                                           folio_state_store_new(state, &destination, u"x", 1)) ==
+                    FOLIO_STATE_NAME_TAKEN &&
+                adapter.ledger_writes == writes,
+            "a name taken outside is refused, and nothing is written");
+    row_order(state, order, sizeof order);
+    require(strstr(order, "B/one/two/three/taken/") == order,
+            "the note made outside that holds the name is listed after the refusal");
+    require(folio_state_document_kind(state) == FOLIO_DOCUMENT_UNTITLED,
+            "the draft is still the open document");
+    note_name_destroy(name);
+    folio_state_destroy(state);
+}
+
+static void verify_refresh_transfer(void)
+{
+    char order[160] = {0};
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = transfer_state(&adapter);
+    folder_add(&adapter, "A", "eight");
+    store_index(&adapter, "A",
+                "{\"version\": 2, \"notes\": [\"five\", \"four\"], \"favorites\": []}");
+    folder_add(&adapter, "B", "six");
+    require(folio_state_move_note(state, at(0, 0), at(1, 0)) == FOLIO_STATE_READY &&
+                adapter.moves == 1 && same_text(adapter.moved_note, "one") && ledger_noticed(state),
+            "one is dropped before four, with both categories changed outside");
+    require(folio_state_toggle_category(state, 1) == FOLIO_STATE_READY, "expand A");
+    row_order(state, order, sizeof order);
+    require(same_text(order, "B/two/three/six/A/five/one/four/eight/C/one/two/three"),
+            "it lands before four in the outside order; the notes added outside are in both lists");
+    folder_add(&adapter, "A", "two");
+    size_t writes = adapter.ledger_writes;
+    require(
+        folio_state_move_note(state, at(0, 0), at(1, 0)) == FOLIO_STATE_NAME_TAKEN &&
+            adapter.ledger_writes == writes && adapter.moves == 1,
+        "a name that came to the destination from outside is refused before anything is written");
+    folder_remove(&adapter, "B", "six");
+    require(folio_state_move_note_to_category(state, at(0, 2), 2) ==
+                    FOLIO_STATE_LEDGER_CHANGED_OUTSIDE &&
+                adapter.moves == 1,
+            "a note that is gone is not moved");
+    row_order(state, order, sizeof order);
+    require(same_text(order, "B/two/three/A/five/one/four/eight/two/C/one/two/three"),
+            "and the lists show what is there");
+    folio_state_destroy(state);
+}
+
+/* Review of #1069, stage 4. A waiting index is written before the next intent; if the list it
+ * is made from differs from the one in memory, the places the caller counted are of the old
+ * list, and an intent that names a note by its place is refused instead of acting on another
+ * note. B: one/two/three, A: four/five, C as B. */
+static void verify_refresh_retry_places(void)
+{
+    char order[160] = {0};
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = transfer_state(&adapter);
+    adapter.notes_outcome = PERSISTENCE_UNREADABLE;
+    require(folio_state_trash_note(state, at(2, 0), u"x", 1) == FOLIO_STATE_LEDGER_STALE &&
+                adapter.trashes == 1 && adapter.ledger_writes == 0,
+            "one is binned in C; its index cannot be read again and waits");
+    /* While it cannot be read: other work goes on, and nothing is written over it. */
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                same_text(folio_state_document_name(state), "one") && adapter.ledger_writes == 0,
+            "a note of another category is opened while C's index waits");
+    require(folio_state_toggle_favorite(state, at(2, 0)) == FOLIO_STATE_DATA_UNREADABLE &&
+                adapter.ledger_writes == 0,
+            "an intent that needs that index says it cannot be read");
+    adapter.notes_outcome = PERSISTENCE_LOADED;
+    folder_remove(&adapter, "C", "two");
+    require(folio_state_trash_note(state, at(2, 1), u"x", 1) ==
+                    FOLIO_STATE_LEDGER_CHANGED_OUTSIDE &&
+                adapter.trashes == 1,
+            "the second row was three; the list read again has one row: nothing is binned");
+    require(adapter.ledger_writes == 1 && same_text(adapter.ledger_category, "C") &&
+                same_text(adapter.ledger_order, "three"),
+            "the waiting index was written from what is there");
+    row_order(state, order, sizeof order);
+    require(same_text(order, "B/one/two/three/A/C/three"), "and the list shows it");
+    require(folio_state_trash_note(state, at(2, 0), u"x", 1) == FOLIO_STATE_READY &&
+                same_text(adapter.trashed_note, "three"),
+            "pointing again at the fresh list bins the note that is meant");
+    folio_state_destroy(state);
+}
+
+/* The open note is binned while another note of its category was deleted outside: the note
+ * that stands at the open note's old place is not kept as if it were the open one. */
+static void verify_refresh_bins_open(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = transfer_state(&adapter);
+    require(folio_state_select_note(state, 2, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY,
+            "one of C is open");
+    folder_remove(&adapter, "C", "two");
+    require(folio_state_trash_note(state, at(2, 0), u"x", 1) == FOLIO_STATE_READY &&
+                same_text(adapter.trashed_note, "one") &&
+                same_text(adapter.ledger_order, "three") &&
+                folio_state_document_kind(state) == FOLIO_DOCUMENT_NONE,
+            "the index holds only what is in the folder, and no note is open");
+    /* Memory still lists three in C; it was deleted outside. Whether the name is free is asked
+     * of the list read again, so the move is not refused. */
+    folder_remove(&adapter, "C", "three");
+    require(folio_state_move_note_to_category(state, at(0, 2), 2) == FOLIO_STATE_READY &&
+                same_text(adapter.moved_note, "three") && same_text(adapter.move_to, "C") &&
+                adapter.moves == 1,
+            "three of B moves to C, where the three memory knew is gone");
+    folio_state_destroy(state);
+}
+
+/* #941: 別のカテゴリの末尾へ。位置は状態が数える。同じカテゴリ・無いカテゴリ・絞り込み中。 */
+static void verify_move_to_category(void)
+{
+    char order[160] = {0};
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = transfer_state(&adapter);
+    require(folio_state_move_note_to_category(state, at(0, 1), 0) == FOLIO_STATE_READY &&
+                adapter.moves == 0,
+            "the same category moves nothing");
+    require(folio_state_move_note_to_category(state, at(0, 1), 9) == FOLIO_STATE_NO_SUCH_CATEGORY &&
+                adapter.moves == 0,
+            "a category that does not exist is refused");
+    require(folio_state_move_note_to_category(state, at(0, 1), 1) == FOLIO_STATE_READY &&
+                adapter.moves == 1 && same_text(adapter.move_from, "B") &&
+                same_text(adapter.moved_note, "two") && same_text(adapter.move_to, "A"),
+            "two moves from B into A");
+    require(folio_state_toggle_category(state, 1) == FOLIO_STATE_READY, "expand A");
+    row_order(state, order, sizeof order);
+    require(same_text(order, "B/one/three/A/four/five/two/C/one/two/three"),
+            "the note lands at the end of the destination");
+    /* 優先表示中に星があっても、別のカテゴリへのドラッグは断らず、渡された手動の順の位置へ
+     * 入る（#1382。その前は移動先の末尾 #1317、さらに前は断っていた）。見えている線を手動の順の
+     * 番号へ直すのは drawer_layout_drop で、ここは番号をそのまま使う。 */
+    require(folio_state_toggle_favorite(state, at(0, 0)) == FOLIO_STATE_READY &&
+                folio_state_set_note_order(state, NOTE_ORDER_FAVORITES_FIRST) == FOLIO_STATE_READY,
+            "a star in B while favorites come first");
+    require(folio_state_move_note(state, at(0, 1), at(1, 0)) == FOLIO_STATE_READY &&
+                same_text(adapter.moved_note, "three") && same_text(adapter.move_to, "A"),
+            "a drop into another category moves the note in the favorites-first order");
+    row_order(state, order, sizeof order);
+    require(same_text(order, "B/one/A/three/four/five/two/C/one/two/three"),
+            "the place is one of the manual order, and the note lands there");
+    folio_state_destroy(state);
+}
+
 /* B の two を A の 1 番目へ移す（ADR 0008 の決定 3 の (a)〜(e)）。 */
 static void verify_transfer_note(void)
 {
@@ -1129,8 +3020,8 @@ static void verify_transfer_note(void)
     require(adapter.moves == 1 && same_text(adapter.move_from, "B") &&
                 same_text(adapter.moved_note, "two") && same_text(adapter.move_to, "A"),
             "the md was renamed once, from B to A");
-    require(same_text(adapter.calls, "move/A/four/two/five/B/one/three"),
-            "the rename comes first, then the destination ledger, then the source");
+    require(same_text(adapter.calls, "A/four/two/five/move/B/one/three"),
+            "destination star is durable before rename, then source is pruned");
     require(adapter.ledger_writes == 2 && same_text(adapter.ledger_order, "one/three"),
             "the source ledger is the last write");
     require(folio_state_toggle_category(state, 1) == FOLIO_STATE_READY, "expand A");
@@ -1148,8 +3039,8 @@ static void verify_transfer_to_end(void)
     struct folio_state *state = transfer_state(&adapter);
     require(folio_state_move_note(state, at(0, 0), at(1, 2)) == FOLIO_STATE_READY,
             "one moves to the end of A");
-    require(same_text(adapter.calls, "move/A/four/five/one/B/two/three"),
-            "the destination ledger gained the note at its end");
+    require(same_text(adapter.calls, "A/four/five/one/move/B/two/three"),
+            "destination append is durable before rename, then source is pruned");
     require(folio_state_toggle_category(state, 1) == FOLIO_STATE_READY, "expand A");
     row_order(state, order, sizeof order);
     require(same_text(order, "B/two/three/A/four/five/one/C/one/two/three"), "the new order");
@@ -1221,8 +3112,9 @@ static void verify_transfer_refusals(void)
     adapter.move_outcome = PERSISTENCE_UNWRITABLE;
     require(folio_state_move_note(state, at(0, 0), at(1, 0)) == FOLIO_STATE_STORE_FAILED,
             "the file could not be moved");
-    require(adapter.moves == 1 && adapter.ledger_writes == 0 && same_text(adapter.calls, "move"),
-            "no ledger is written when the rename fails");
+    require(adapter.moves == 1 && adapter.ledger_writes == 2 &&
+                same_text(adapter.calls, "A/one/four/five/move/A/four/five"),
+            "a failed rename restores the destination ledger");
     adapter.move_outcome = PERSISTENCE_OUT_OF_MEMORY;
     require(folio_state_move_note(state, at(0, 0), at(1, 0)) == FOLIO_STATE_OUT_OF_MEMORY,
             "the rename reports out of memory");
@@ -1239,29 +3131,34 @@ static void verify_transfer_stale_ledger(void)
     struct persistence_adapter adapter = healthy_adapter();
     adapter.ledger_fail_at = 1;
     struct folio_state *state = transfer_state(&adapter);
-    require(folio_state_move_note(state, at(0, 1), at(1, 1)) == FOLIO_STATE_LEDGER_STALE,
-            "the destination ledger could not be written");
-    require(adapter.moves == 1 && adapter.ledger_writes == 2 &&
-                same_text(adapter.calls, "move/A/B/one/three"),
-            "both ledgers were attempted, the destination first");
-    require(folio_state_toggle_category(state, 1) == FOLIO_STATE_READY, "expand A");
+    require(folio_state_move_note(state, at(0, 1), at(1, 1)) == FOLIO_STATE_STORE_FAILED,
+            "destination persistence fails before moving md");
+    require(adapter.moves == 0 && adapter.ledger_writes == 1 && same_text(adapter.calls, "A"),
+            "failed preparation does not move or publish state");
     row_order(state, order, sizeof order);
-    require(same_text(order, "B/one/three/A/four/two/five/C/one/two/three"),
-            "the index follows the file even when a ledger is stale");
+    require(same_text(order, "B/one/two/three/A/C/one/two/three"),
+            "failed preparation keeps source");
     folio_state_destroy(state);
     adapter = healthy_adapter();
     adapter.ledger_fail_at = 2;
     state = transfer_state(&adapter);
     require(folio_state_move_note(state, at(0, 1), at(1, 1)) == FOLIO_STATE_LEDGER_STALE,
-            "the source ledger could not be written either");
-    require(same_text(adapter.calls, "move/A/four/two/five/B"),
-            "the destination was still written");
+            "source prune failed after the move");
+    require(same_text(adapter.calls, "A/four/two/five/move/B"),
+            "destination was durable before move");
+    require(folio_state_toggle_category(state, 1) == FOLIO_STATE_READY &&
+                adapter.ledger_writes == 3,
+            "next action repairs the pending source index");
+    row_order(state, order, sizeof order);
+    require(same_text(order, "B/one/three/A/four/two/five/C/one/two/three"),
+            "state follows moved md");
     folio_state_destroy(state);
     adapter = healthy_adapter();
     adapter.ledger_write_outcome = PERSISTENCE_OUT_OF_MEMORY;
     state = transfer_state(&adapter);
-    require(folio_state_move_note(state, at(0, 1), at(1, 1)) == FOLIO_STATE_OUT_OF_MEMORY,
-            "out of memory is not folded into stale");
+    require(folio_state_move_note(state, at(0, 1), at(1, 1)) == FOLIO_STATE_OUT_OF_MEMORY &&
+                adapter.moves == 0,
+            "preparation allocation failure never moves md");
     folio_state_destroy(state);
 }
 
@@ -2184,6 +4081,14 @@ static const char *_Nonnull const expected_failure_lines[] = {
         "画像を同梱できませんでした。画像の参照先と読み取り権限を確認してください。",
     [FOLIO_STATE_WEB_LINK_REJECTED] = "このリンクは開けません。",
     [FOLIO_STATE_WEB_LINK_UNAVAILABLE] = "既定のブラウザーでリンクを開けませんでした。",
+    [FOLIO_STATE_CODE_COPY_REJECTED] = "このコードブロックはコピーできません。",
+    [FOLIO_STATE_SOURCE_UNMAPPED] = "この場所の原文を特定できません。",
+    [FOLIO_STATE_LEDGER_CHANGED_OUTSIDE] =
+        "一覧がアプリの外で変わっていたので読み直しました。操作は行っていません。",
+    [FOLIO_STATE_LEDGER_REFRESHED] = "アプリの外で変わった一覧を読み直しました。",
+    [FOLIO_STATE_CLIPBOARD_BUSY] =
+        "ほかのアプリがクリップボードを使用中です。もう一度お試しください。",
+    [FOLIO_STATE_CLIPBOARD_UNAVAILABLE] = "クリップボードへコピーできませんでした。",
     [FOLIO_STATE_EXPORT_TOO_LARGE] =
         "ZIPの上限は128MiB・65,534ファイル・画像参照4,096件です。画像1枚は16MiBまでです。",
     [FOLIO_STATE_EXPORT_EXISTS] = "その名前のファイルがあります。別の名前を指定してください。",
@@ -2243,6 +4148,11 @@ static const char *_Nonnull const expected_failure_lines[] = {
         "名前変更の記録と実ファイルが一致しません。data/.rename.json と data/<カテゴリ>/ "
         "を確認してください。",
     [FOLIO_STATE_SEARCH_MALFORMED] = "検索する語に壊れた文字があります。語は前のままです。",
+    [FOLIO_STATE_DISCOVERY_QUERY_LIMIT] = "検索語は256文字以内で入力してください。",
+    [FOLIO_STATE_DISCOVERY_QUERY_INVALID] =
+        "検索できない文字があります。検索語を入力し直してください。",
+    [FOLIO_STATE_MOVE_ROLLBACK_PENDING] =
+        "ノートを移動できず、移動先の台帳も戻せませんでした。次の操作で台帳の同期を再試行します。",
     [FOLIO_STATE_FILTERED] =
         "絞り込み中はこの操作ができません。絞り込みを解いてからやり直してください。",
     [FOLIO_STATE_SETTINGS_UNREADABLE] =
@@ -2267,6 +4177,13 @@ static const char *_Nonnull const expected_failure_lines[] = {
     [FOLIO_STATE_REPLACE_TOO_LARGE] = "置き換えた本文が大きすぎます。本文は変えていません。",
     [FOLIO_STATE_REPLACE_STALE] = "下見が古くなりました。もう一度入力してください。",
     [FOLIO_STATE_REPLACE_BAD_SPAN] = "選択範囲が正しくありません。本文は変えていません。",
+    [FOLIO_STATE_TAG_INVALID] = "タグ名が空か、使えない文字を含んでいます。",
+    [FOLIO_STATE_TAG_LIMIT] = "タグの長さ・個数、またはメタデータの上限を超えます。",
+    [FOLIO_STATE_TAGS_UNAVAILABLE] =
+        "このメタデータのタグは編集できません。原文を確認してください。",
+    [FOLIO_STATE_TAGS_STALE] = "本文か保存先が変わりました。タグの編集を開き直してください。",
+    [FOLIO_STATE_NOTE_SOURCE_CHANGED] =
+        "外部で変更されたため、保存していません。別名で保存するか、編集を破棄して読み直せます。",
     [FOLIO_STATE_OUT_OF_MEMORY] = "記憶域が足りません。",
     [FOLIO_STATE_NAME_REQUIRED] =
         "無題のノートに名前をつけて保存してください。本文は残っています。",
@@ -2279,6 +4196,9 @@ static const char *_Nonnull const expected_failure_lines[] = {
     [FOLIO_STATE_FONT_BUNDLE_UNAVAILABLE] = "同梱の書体を読めなかったので、OS の書体で表示します。",
     [FOLIO_STATE_HISTORY_EMPTY] = "履歴はありません。",
     [FOLIO_STATE_HISTORY_UNREADABLE] = "その版は読めません。",
+    [FOLIO_STATE_BOOKMARKS_UNREADABLE] =
+        "ブックマークのファイルを読めません。直すまで、ブックマークは変えられません。",
+    [FOLIO_STATE_BOOKMARKS_FULL] = "ブックマークは 256 件までです。",
     [FOLIO_STATE_CATEGORY_NAME_INVALID] =
         "使えないカテゴリ名です。先頭のピリオド・予約名・末尾の空白やピリオド・区切りを避け、"
         "255バイト以内で指定してください。",
@@ -2376,6 +4296,27 @@ void test_adapter_history(struct persistence_adapter *_Nonnull adapter, size_t v
                           const char *_Nullable body)
 {
     adapter->history[version] = body;
+    /* 確保の失敗を数える試験が、時刻の確保も通るようにする（#1419）。 */
+    adapter->history_moments[version] = body == nullptr ? nullptr : "2026-01-02 03:04";
+}
+
+void test_adapter_bookmarks(struct persistence_adapter *_Nonnull adapter,
+                            const char *_Nullable text, bool writable)
+{
+    adapter->bookmarks_text = text;
+    adapter->bookmarks_write_outcome = writable ? PERSISTENCE_STORED : PERSISTENCE_UNWRITABLE;
+}
+
+const char *_Nonnull test_adapter_bookmarks_written(
+    const struct persistence_adapter *_Nonnull adapter)
+{
+    return adapter->bookmarks_written;
+}
+
+void test_adapter_history_unreadable(struct persistence_adapter *_Nonnull adapter, size_t version)
+{
+    adapter->history[version] = "";
+    adapter->history_outcomes[version] = PERSISTENCE_UNREADABLE;
 }
 
 struct persistence_port test_adapter_port(struct persistence_adapter *_Nonnull adapter)
@@ -2435,6 +4376,7 @@ const struct folio_ports *_Nonnull test_ports(const struct persistence_port *_No
     ports.regex = regex;
     static const struct web_link_port links = {.open = test_open_link};
     ports.web_link = &links;
+    ports.clipboard = test_clipboard_port();
     ports.transfer = test_transfer_port();
     ports.images = test_image_port();
     return &ports;
@@ -3545,6 +5487,9 @@ static void verify_settings_unreadable(enum persistence_outcome read,
     require(folio_state_set_minimap(state, false) == FOLIO_STATE_SETTINGS_UNREADABLE &&
                 folio_state_minimap(state),
             "unreadable settings refuse minimap changes");
+    require(folio_state_set_note_header(state, false) == FOLIO_STATE_SETTINGS_UNREADABLE &&
+                folio_state_note_header(state),
+            "unreadable settings refuse note header changes");
     require(adapter.settings_writes == 0, "a file nobody could read is never overwritten");
     require(!folio_state_number(state), "the refused change left the value alone");
     require(folio_state_theme_choice(state) == FOLIO_THEME_CHOICE_SYSTEM,
@@ -4175,6 +6120,146 @@ static void verify_theme_preview_contrast(void)
     folio_state_destroy(state);
 }
 
+static void verify_motion_observation(void)
+{
+    struct persistence_adapter files = healthy_adapter();
+    struct appearance_adapter looks = {.theme = FOLIO_THEME_DARK};
+    struct folio_state *state = appearance_state(&files, &looks);
+    require(folio_state_motion(state) && !folio_state_motion_available(state) &&
+                !folio_state_motion_enabled(state) && files.settings_writes == 0,
+            "unknown OS animation keeps the saved default but is static");
+    uint64_t revision = folio_state_palette_revision(state);
+    const char *pane = folio_state_pane_rtf(state);
+    const enum appearance_motion observations[] = {
+        APPEARANCE_MOTION_ALLOWED, APPEARANCE_MOTION_DISABLED, APPEARANCE_MOTION_UNKNOWN};
+    const bool available[] = {true, false, false};
+    for (size_t at = 0; at < sizeof observations / sizeof observations[0]; ++at)
+    {
+        looks.snapshot.motion = observations[at];
+        require(folio_state_refresh_theme(state) == FOLIO_STATE_READY &&
+                    folio_state_motion_enabled(state) == available[at] &&
+                    folio_state_motion_available(state) == available[at] &&
+                    folio_state_palette_revision(state) == revision &&
+                    folio_state_pane_rtf(state) == pane && folio_state_motion(state),
+                "motion-only OS updates change neither body nor palette nor saved choice");
+    }
+    looks.snapshot = contrast_sample(false);
+    looks.snapshot.motion = APPEARANCE_MOTION_ALLOWED;
+    require(folio_state_refresh_theme(state) == FOLIO_STATE_READY &&
+                !folio_state_motion_available(state),
+            "high contrast overrides OS animation ON");
+    looks.snapshot.contrast = FOLIO_CONTRAST_STANDARD;
+    require(folio_state_refresh_theme(state) == FOLIO_STATE_READY &&
+                folio_state_motion_enabled(state),
+            "leaving high contrast restores the saved ON");
+    looks.outcome = APPEARANCE_UNAVAILABLE;
+    require(folio_state_refresh_theme(state) == FOLIO_STATE_APPEARANCE_UNAVAILABLE &&
+                !folio_state_motion_available(state) && folio_state_motion(state),
+            "failed observation cannot retain an earlier motion permission");
+    looks.outcome = APPEARANCE_READY;
+    require(folio_state_refresh_theme(state) == FOLIO_STATE_READY &&
+                folio_state_motion_enabled(state) && files.settings_writes == 0,
+            "observation recovery restores eligibility without saving");
+    folio_state_destroy(state);
+}
+
+static void verify_motion_setting(void)
+{
+    struct persistence_adapter files = healthy_adapter();
+    struct appearance_adapter looks = {.theme = FOLIO_THEME_DARK,
+                                       .snapshot.motion = APPEARANCE_MOTION_ALLOWED};
+    struct folio_state *state = appearance_state(&files, &looks);
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_edit(state) == FOLIO_STATE_READY,
+            "motion setting EDIT fixture");
+    const char *pane = folio_state_pane_rtf(state);
+    require(folio_state_set_motion(state, true) == FOLIO_STATE_READY && files.settings_writes == 0,
+            "the same motion choice is not saved");
+    files.settings_write_outcome = PERSISTENCE_UNWRITABLE;
+    require(folio_state_set_motion(state, false) == FOLIO_STATE_SETTINGS_STORE_FAILED &&
+                folio_state_motion_enabled(state),
+            "failed save preserves effective motion ON");
+    files.settings_write_outcome = PERSISTENCE_STORED;
+    require(folio_state_set_motion(state, false) == FOLIO_STATE_READY &&
+                !folio_state_motion(state) && !files.written_motion &&
+                folio_state_motion_available(state) && !folio_state_motion_enabled(state),
+            "saved motion OFF is independent of OS eligibility");
+    require(folio_state_set_minimap(state, false) == FOLIO_STATE_READY && !files.written_motion &&
+                !folio_state_motion(state),
+            "another saved option keeps motion OFF");
+    require(folio_state_set_motion(state, true) == FOLIO_STATE_READY && files.written_motion &&
+                folio_state_motion_enabled(state) && folio_state_pane_rtf(state) == pane &&
+                files.note_writes == 0 && files.archives == 0,
+            "motion changes preserve the EDIT document and history");
+    folio_state_destroy(state);
+}
+
+static void verify_motion_restart(void)
+{
+    struct persistence_adapter files = healthy_adapter();
+    files.settings_outcome = PERSISTENCE_LOADED;
+    files.settings_text = "{\"version\":7,\"number\":true,\"theme\":\"dark\",\"language\":\"en\","
+                          "\"minimap\":true,\"note_order\":\"manual\",\"motion\":false}";
+    struct appearance_adapter looks = {.theme = FOLIO_THEME_DARK,
+                                       .snapshot.motion = APPEARANCE_MOTION_ALLOWED};
+    struct folio_state *state = appearance_state(&files, &looks);
+    require(!folio_state_motion(state) && folio_state_motion_available(state) &&
+                !folio_state_motion_enabled(state) && files.settings_writes == 0,
+            "restart reads motion OFF without rewriting the file");
+    folio_state_destroy(state);
+    files.settings_outcome = PERSISTENCE_MALFORMED;
+    state = appearance_state(&files, &looks);
+    require(folio_state_set_motion(state, false) == FOLIO_STATE_SETTINGS_UNREADABLE &&
+                files.settings_writes == 0,
+            "unreadable settings cannot be replaced by motion");
+    folio_state_destroy(state);
+}
+
+static void verify_motion_allocation_state(void)
+{
+    struct persistence_adapter files = healthy_adapter();
+    struct appearance_adapter looks = {.theme = FOLIO_THEME_DARK,
+                                       .snapshot.motion = APPEARANCE_MOTION_ALLOWED};
+    struct folio_state *state = appearance_state(&files, &looks);
+    allocation_probe_fail_at(1);
+    enum folio_state_outcome result = folio_state_set_motion(state, false);
+    size_t calls = allocation_probe_calls();
+    allocation_probe_fail_at(0);
+    if (calls != 0)
+        require(result == FOLIO_STATE_OUT_OF_MEMORY && folio_state_motion_enabled(state) &&
+                    files.settings_writes == 0,
+                "motion OOM stops before any save or adoption");
+    if (calls == 0)
+        require(result == FOLIO_STATE_READY && !folio_state_motion_enabled(state),
+                "normal motion save succeeds without failure injection");
+    require(folio_state_set_motion(state, true) == FOLIO_STATE_READY, "restore saved motion ON");
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY,
+            "palette OOM has a real rendered document");
+    const char *pane = folio_state_pane_rtf(state);
+    looks.snapshot = contrast_sample(false);
+    looks.snapshot.motion = APPEARANCE_MOTION_ALLOWED;
+    allocation_probe_fail_at(1);
+    result = folio_state_refresh_theme(state);
+    calls = allocation_probe_calls();
+    allocation_probe_fail_at(0);
+    require(!folio_state_motion_enabled(state) && folio_state_motion(state),
+            "palette adoption failure or high contrast both settle motion without saving OFF");
+    if (calls != 0)
+        require(result == FOLIO_STATE_OUT_OF_MEMORY && folio_state_pane_rtf(state) == pane,
+                "palette OOM keeps the previous document while motion becomes static");
+    if (calls == 0)
+        require(result == FOLIO_STATE_READY, "normal palette adoption succeeds");
+    folio_state_destroy(state);
+}
+
+void run_motion_state_tests(void)
+{
+    verify_motion_observation();
+    verify_motion_setting();
+    verify_motion_restart();
+    verify_motion_allocation_state();
+}
+
 static void verify_set_minimap(void)
 {
     struct persistence_adapter adapter = healthy_adapter();
@@ -4226,8 +6311,117 @@ static void verify_minimap_restart(void)
     folio_state_destroy(state);
 }
 
+/* #1264: the note's top part is one saved preference, adopted only after it was written. */
+static void verify_set_note_header(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_note_header(state), "the note header is shown by default");
+    require(folio_state_set_note_header(state, true) == FOLIO_STATE_READY &&
+                adapter.settings_writes == 0,
+            "an unchanged note header is not written");
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_edit(state) == FOLIO_STATE_READY,
+            "editable note");
+    const char *pane = folio_state_pane_rtf(state);
+    require(folio_state_set_note_header(state, false) == FOLIO_STATE_READY &&
+                !folio_state_note_header(state) && !adapter.written_note_header &&
+                adapter.written_minimap && adapter.settings_writes == 1 &&
+                folio_state_pane_rtf(state) == pane,
+            "hiding commits once without rebuilding the body");
+    require(folio_state_set_minimap(state, false) == FOLIO_STATE_READY &&
+                !folio_state_note_header(state) && !adapter.written_note_header &&
+                !adapter.written_minimap,
+            "another saved option keeps the note header hidden");
+    require(folio_state_set_note_header(state, true) == FOLIO_STATE_READY &&
+                folio_state_note_header(state) && adapter.written_note_header &&
+                !folio_state_minimap(state) && adapter.settings_writes == 3 &&
+                folio_state_pane_rtf(state) == pane && adapter.note_writes == 0,
+            "showing preserves existing settings and body");
+    folio_state_destroy(state);
+}
+
+static void verify_note_header_write_failure(enum persistence_outcome failure,
+                                             enum folio_state_outcome expected)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    adapter.settings_write_outcome = failure;
+    require(folio_state_set_note_header(state, false) == expected &&
+                folio_state_note_header(state) && adapter.settings_writes == 1,
+            "failed storage preserves the visible note header");
+    folio_state_destroy(state);
+}
+
+static void verify_note_header_restart(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    adapter.settings_outcome = PERSISTENCE_LOADED;
+    adapter.settings_text =
+        "{\"version\":8,\"number\":true,\"theme\":\"dark\",\"language\":\"en\","
+        "\"minimap\":true,\"note_order\":\"manual\",\"motion\":true,\"note_header\":false}";
+    struct folio_state *state = ready_state(&adapter);
+    require(!folio_state_note_header(state) && folio_state_minimap(state) &&
+                folio_state_number(state) && adapter.settings_writes == 0,
+            "restart adopts the hidden note header without writing");
+    folio_state_destroy(state);
+    adapter.settings_text = "{\"version\":7,\"number\":true,\"theme\":\"dark\",\"language\":\"en\","
+                            "\"minimap\":true,\"note_order\":\"manual\",\"motion\":true}";
+    state = ready_state(&adapter);
+    require(folio_state_note_header(state) && adapter.settings_writes == 0,
+            "a version seven file shows the note header and is not rewritten at startup");
+    folio_state_destroy(state);
+}
+
+/* #1414: the caret's three choices are one saved preference; the OS can only switch them off. */
+static void verify_set_caret(void)
+{
+    struct persistence_adapter files = healthy_adapter();
+    struct appearance_adapter looks = {.theme = FOLIO_THEME_DARK,
+                                       .snapshot.motion = APPEARANCE_MOTION_ALLOWED};
+    struct folio_state *state = appearance_state(&files, &looks);
+    struct caret_effects caret = folio_state_caret(state);
+    require(!caret.motion && caret.duration == 120 && !caret.sparks,
+            "the caret is plain by default");
+    require(folio_state_set_caret(state, caret) == FOLIO_STATE_READY && files.settings_writes == 0,
+            "an unchanged caret is not written");
+    const char *pane = folio_state_pane_rtf(state);
+    caret = (struct caret_effects){.motion = true, .duration = 5000, .sparks = true};
+    require(folio_state_set_caret(state, caret) == FOLIO_STATE_READY &&
+                files.settings_writes == 1 && files.written_caret.motion &&
+                files.written_caret.duration == 300 && files.written_caret.sparks &&
+                folio_state_caret(state).duration == 300 && folio_state_pane_rtf(state) == pane,
+            "a caret change commits once, clamps the time and keeps the body");
+    require(folio_state_set_caret(state, caret) == FOLIO_STATE_READY && files.settings_writes == 1,
+            "a change that clamps to the saved value is not written again");
+    require(folio_state_caret_shown(state).motion && folio_state_caret_shown(state).sparks,
+            "with OS animation allowed the saved caret is what is shown");
+    looks.snapshot.motion = APPEARANCE_MOTION_DISABLED;
+    require(folio_state_refresh_theme(state) == FOLIO_STATE_READY &&
+                !folio_state_caret_shown(state).motion && !folio_state_caret_shown(state).sparks &&
+                folio_state_caret_shown(state).duration == 300 && folio_state_caret(state).motion &&
+                folio_state_caret(state).sparks && files.settings_writes == 1,
+            "OS animation off stills the caret without changing the saved choice");
+    files.settings_write_outcome = PERSISTENCE_UNWRITABLE;
+    caret.sparks = false;
+    require(folio_state_set_caret(state, caret) == FOLIO_STATE_SETTINGS_STORE_FAILED &&
+                folio_state_caret(state).sparks,
+            "failed storage keeps the saved caret");
+    folio_state_destroy(state);
+}
+
+static void run_note_header_state_tests(void)
+{
+    verify_set_caret();
+    verify_set_note_header();
+    verify_note_header_restart();
+    verify_note_header_write_failure(PERSISTENCE_UNWRITABLE, FOLIO_STATE_SETTINGS_STORE_FAILED);
+    verify_note_header_write_failure(PERSISTENCE_OUT_OF_MEMORY, FOLIO_STATE_OUT_OF_MEMORY);
+}
+
 void run_minimap_state_tests(void)
 {
+    run_note_header_state_tests();
     verify_set_minimap();
     verify_minimap_restart();
     verify_minimap_write_failure(PERSISTENCE_UNWRITABLE, FOLIO_STATE_SETTINGS_STORE_FAILED);
@@ -4406,6 +6600,56 @@ static void expect_history_row(const struct folio_state *_Nonnull state, size_t 
                 memcmp(row.first_line, first_line, row.first_line_length) == 0,
             "the row shows the first non-empty line");
     require(folio_state_history_body(state, index) != nullptr, "a readable row has a body");
+}
+
+static void expect_history_moment(const struct folio_state *_Nonnull state, size_t index,
+                                  enum history_when when, const char *_Nonnull moment)
+{
+    struct history_row_view row = {};
+    require(folio_state_history_row(state, index, &row) && row.when == when &&
+                strcmp(row.moment, moment) == 0,
+            "the row tells when its version is from");
+}
+
+/* #1419: 履歴のファイルの時刻は「置き換えられた時刻」。保存された時刻は 1 つ古い版の時刻で、
+ * 1 つ古い版が無い・読めないときは「自分の時刻より前」、自分の時刻も無ければ不明。 */
+static void verify_history_moments(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    const char *const moments[] = {
+        nullptr, "2026-12-07 15:00", "2026-12-07 12:00", "2026-12-06 09:30",
+        nullptr, "2026-12-01 08:00"};
+    for (size_t version = 1; version <= 5; ++version)
+    {
+        adapter.history[version] = "body";
+        adapter.history_moments[version] = moments[version];
+    }
+    adapter.history_outcomes[2] = PERSISTENCE_UNREADABLE;
+    struct folio_state *state = history_state(&adapter);
+    require(folio_state_open_history(state) == FOLIO_STATE_READY &&
+                folio_state_history_count(state) == 5,
+            "five versions with their file times");
+    expect_history_moment(state, 0, HISTORY_WHEN_SAVED, "2026-12-07 12:00");
+    expect_history_moment(state, 1, HISTORY_WHEN_SAVED, "2026-12-06 09:30");
+    struct history_row_view unreadable = {};
+    require(folio_state_history_row(state, 1, &unreadable) && !unreadable.readable,
+            "an unreadable version still tells when it is from");
+    expect_history_moment(state, 2, HISTORY_WHEN_BEFORE, "2026-12-06 09:30");
+    expect_history_moment(state, 3, HISTORY_WHEN_SAVED, "2026-12-01 08:00");
+    expect_history_moment(state, 4, HISTORY_WHEN_BEFORE, "2026-12-01 08:00");
+    folio_state_close_history(state);
+    /* 版 2 が無い（歯抜け）と、版 1 の保存の時刻は版 3 からは引けない。 */
+    adapter.history[2] = nullptr;
+    adapter.history_outcomes[2] = PERSISTENCE_LOADED;
+    adapter.history_moments[5] = nullptr;
+    require(folio_state_open_history(state) == FOLIO_STATE_READY &&
+                folio_state_history_count(state) == 4,
+            "a gap leaves four versions");
+    expect_history_moment(state, 0, HISTORY_WHEN_BEFORE, "2026-12-07 15:00");
+    expect_history_moment(state, 1, HISTORY_WHEN_BEFORE, "2026-12-06 09:30");
+    expect_history_moment(state, 2, HISTORY_WHEN_UNKNOWN, "");
+    expect_history_moment(state, 3, HISTORY_WHEN_UNKNOWN, "");
+    folio_state_destroy(state);
 }
 
 /* 5 版すべて・問い合わせ・閲覧中の restore・close（ADR 0038 の検証 1）。 */
@@ -5325,7 +7569,7 @@ static void expect_edit_rtf_matches_pane_text(const struct folio_state *_Nonnull
                              &text) == NOTE_TEXT_ACCEPTED,
             "pane text");
     struct markdown_rtf *plain = nullptr;
-    require(markdown_rtf_plain(text, rtf_palette_for(FOLIO_THEME_LIGHT),
+    require(markdown_rtf_plain(text, folio_theme_palette(FOLIO_THEME_LIGHT),
                                ui_font_face(FOLIO_LANGUAGE_JA), &plain) == MARKDOWN_RTF_CONVERTED,
             "core plain");
     require(same_text(edit_rtf_tail(folio_state_edit_rtf(state)),
@@ -5507,6 +7751,12 @@ void run_save_state_tests(void)
     (void)run_save_preparation_allocation_tests();
 }
 
+static void verify_history_lists(void)
+{
+    verify_history_all();
+    verify_history_moments();
+}
+
 void run_state_tests(void)
 {
     run_layout_mode_state_tests();
@@ -5520,7 +7770,21 @@ void run_state_tests(void)
     run_drawer_scroll_delta_tests();
     verify_move_category();
     verify_move_note();
+    verify_category_refresh();
+    verify_refresh_adds();
+    verify_refresh_follows_names();
+    verify_refresh_refuses();
+    verify_refresh_unreadable();
+    verify_refresh_keeps_open();
+    verify_refresh_search_and_cursor();
+    verify_refresh_allocation();
+    verify_refresh_created_and_binned();
+    verify_refresh_taken_shown();
+    verify_refresh_transfer();
+    verify_refresh_retry_places();
+    verify_refresh_bins_open();
     verify_move_selection();
+    verify_move_to_category();
     verify_transfer_note();
     verify_transfer_to_end();
     verify_transfer_selection();
@@ -5548,7 +7812,7 @@ void run_state_tests(void)
     verify_save_as_refusals();
     verify_save_as_view_stale();
     verify_save_as_edit_unsynced();
-    verify_history_all();
+    verify_history_lists();
     verify_history_gaps();
     run_editor_eligibility_state_tests();
     verify_later_units();
@@ -6308,7 +8572,12 @@ static void verify_copy_filter_reentry(void)
     folio_state_destroy(state);
 }
 
-static void verify_copy_new_document(bool untitled)
+/* One attempt with the nth allocation of the repairing save failing. True when it fell where
+ * the test means it: after the waiting index was written, in the repair of the saved copy.
+ * #1069 / ADR0117 (stage 4): the index is read again before it is written, so the first
+ * allocations of that save are the reading's; a failure there leaves the index waiting and
+ * is not this test's case. */
+static bool copy_new_document_at(bool untitled, size_t nth)
 {
     struct persistence_adapter adapter = healthy_adapter();
     struct folio_state *state = copy_test_state(&adapter);
@@ -6331,11 +8600,17 @@ static void verify_copy_new_document(bool untitled)
     require(folio_state_store_note(state, u"needle", 6) == FOLIO_STATE_LEDGER_UNSYNCED,
             "index repair precedes copy repair");
     adapter.ledger_write_outcome = PERSISTENCE_STORED;
-    allocation_probe_fail_at(1);
+    allocation_probe_fail_at(nth);
     enum folio_state_outcome saved = folio_state_store_note(state, u"needle", 6);
     allocation_probe_fail_at(0);
-    require(saved == FOLIO_STATE_OUT_OF_MEMORY && adapter.ledger_writes == 3,
-            "repaired index can be followed by another copy OOM");
+    if (saved != FOLIO_STATE_OUT_OF_MEMORY || adapter.ledger_writes != 3)
+    {
+        require(saved == FOLIO_STATE_READY || saved == FOLIO_STATE_OUT_OF_MEMORY,
+                "a failure while the index is read again is typed");
+        note_name_destroy(name);
+        folio_state_destroy(state);
+        return false;
+    }
     require(folio_state_end_edit(state, u"needle", 6) == FOLIO_STATE_READY &&
                 folio_state_index_filter_count(state) == 1 &&
                 folio_state_pane_mode(state) == PANE_MODE_VIEW && adapter.creates == 1 &&
@@ -6343,6 +8618,15 @@ static void verify_copy_new_document(bool untitled)
             "copy retry neither republishes new md nor saves the original");
     note_name_destroy(name);
     folio_state_destroy(state);
+    return true;
+}
+
+static void verify_copy_new_document(bool untitled)
+{
+    for (size_t nth = 1; nth < 64; ++nth)
+        if (copy_new_document_at(untitled, nth))
+            return;
+    require(false, "repaired index can be followed by another copy OOM");
 }
 
 static enum folio_state_outcome copy_target_change(struct folio_state *_Nonnull state,
@@ -6749,6 +9033,17 @@ void run_layout_mode_state_tests(void)
                 "display adoption keeps the owned body and render value");
         require(memcmp(&before, &adapter, sizeof before) == 0,
                 "display adoption does not invoke persistence or mutate adapter observations");
+    }
+    /* #975 / ADR0114: the headings column is a display state of this run, closed at first. */
+    require(!folio_state_outline(state), "the headings column starts closed");
+    for (int round = 0; round < 2; ++round)
+    {
+        folio_state_set_outline(state, round == 0);
+        require(folio_state_outline(state) == (round == 0) &&
+                    folio_state_pane_mode(state) == PANE_MODE_EDIT &&
+                    folio_state_pane_text(state) == body && folio_state_pane_rtf(state) == rtf &&
+                    memcmp(&before, &adapter, sizeof before) == 0,
+                "opening and closing the headings column touch neither the note nor the ports");
     }
     folio_state_destroy(state);
 }
@@ -7853,4 +10148,2097 @@ void run_markdown_source_state_tests(void)
             "EDIT is constructed from original Markdown and has no native table structure");
     note_name_destroy(name);
     folio_state_destroy(state);
+}
+
+static void verify_favorite_state(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = transfer_state(&adapter);
+    require(folio_state_favorite_count(state) == 0, "new ledger has no favorites");
+    require(folio_state_toggle_favorite(state, at(0, 2)) == FOLIO_STATE_READY,
+            "star can be set without opening any note");
+    require(adapter.note_reads == 0 && adapter.note_writes == 0 && adapter.archives == 0 &&
+                adapter.written_favorite_count == 1,
+            "star saves only index metadata");
+    char order[160] = {0};
+    row_order(state, order, sizeof order);
+    require(same_text(order, "B/three/one/two/A/C/one/two/three"),
+            "star is first within its category");
+    enum folio_cursor_kind kind = FOLIO_CURSOR_CATEGORY;
+    struct note_ref next = {0};
+    require(folio_state_step_kind(state, FOLIO_STEP_FIRST, &kind, &next) &&
+                kind == FOLIO_CURSOR_NOTE && next.category == 0 && next.note == 2,
+            "keyboard follows the same displayed first note");
+    require(folio_state_select_note(state, 0, 2, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_edit(state) == FOLIO_STATE_READY,
+            "open starred note in edit");
+    require(folio_state_step_kind(state, FOLIO_STEP_NEXT, &kind, &next) && next.note == 0,
+            "keyboard leaves first star for first manual-order ordinary note");
+    const char *body = folio_state_pane_text(state);
+    size_t reads = adapter.note_reads;
+    folio_state_set_note_scope(state, NOTE_SCOPE_FAVORITES);
+    require(folio_state_index_filter_count(state) == 1 && adapter.note_reads == reads,
+            "star filtering never prepares corpus");
+    /* #1292: by default the term searches every note, whatever the star scope is. */
+    require(folio_state_listed_scope(state) == NOTE_SCOPE_FAVORITES &&
+                test_index_filter_complete(state, u"one", 3) == FOLIO_STATE_READY &&
+                folio_state_listed_scope(state) == NOTE_SCOPE_ALL &&
+                folio_state_set_index_filter(state, u"", 0) == FOLIO_STATE_READY &&
+                folio_state_listed_scope(state) == NOTE_SCOPE_FAVORITES,
+            "the listed star scope widens only while a term searches all notes");
+    require(folio_state_search_scope(state) == SEARCH_SCOPE_ALL &&
+                !folio_state_search_scope_offered(state) &&
+                test_index_filter_complete(state, u"one", 3) == FOLIO_STATE_READY &&
+                folio_state_index_filter_count(state) == 2 &&
+                folio_state_search_scope_offered(state) &&
+                folio_state_note_scope(state) == NOTE_SCOPE_FAVORITES,
+            "a term searches all notes by default and keeps the star scope set");
+    require(folio_state_set_search_scope(state, SEARCH_SCOPE_FILTERED) == FOLIO_STATE_READY &&
+                !folio_state_index_filter_pending(state) &&
+                folio_state_index_filter_count(state) == 0 &&
+                folio_state_favorite_count(state) == 1 &&
+                folio_state_listed_scope(state) == NOTE_SCOPE_FAVORITES,
+            "star and term filters intersect inside the filtered scope, with no rebuild");
+    require(test_index_filter_complete(state, u"three", 5) == FOLIO_STATE_READY &&
+                folio_state_index_filter_count(state) == 1,
+            "term finds the starred note");
+    require(folio_state_toggle_favorite(state, at(0, 2)) == FOLIO_STATE_READY &&
+                folio_state_index_filter_count(state) == 0 &&
+                folio_state_favorite_count(state) == 0 && folio_state_pane_text(state) == body &&
+                folio_state_pane_mode(state) == PANE_MODE_EDIT && adapter.note_writes == 0 &&
+                adapter.archives == 0,
+            "removing the filtered row retains open body, mode and saved history");
+    folio_state_destroy(state);
+}
+
+static void verify_favorite_failure_and_order(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = transfer_state(&adapter);
+    adapter.ledger_write_outcome = PERSISTENCE_UNWRITABLE;
+    require(folio_state_toggle_favorite(state, at(0, 1)) == FOLIO_STATE_STORE_FAILED &&
+                !folio_state_note_favorite(state, at(0, 1)),
+            "failed star write never changes display");
+    adapter.ledger_write_outcome = PERSISTENCE_STORED;
+    require(folio_state_toggle_favorite(state, at(0, 1)) == FOLIO_STATE_READY,
+            "star retry succeeds");
+    /* #1382: the place is one of the manual order, so stars refuse nothing. */
+    require(folio_state_move_note(state, at(0, 1), at(0, 0)) == FOLIO_STATE_READY &&
+                folio_state_note_favorite(state, at(0, 0)),
+            "a reorder under stars moves the note in the manual order and keeps its star");
+    adapter.settings_write_outcome = PERSISTENCE_UNWRITABLE;
+    require(folio_state_set_note_order(state, NOTE_ORDER_MANUAL) ==
+                    FOLIO_STATE_SETTINGS_STORE_FAILED &&
+                folio_state_note_order(state) == NOTE_ORDER_FAVORITES_FIRST,
+            "failed preference save preserves order");
+    adapter.settings_write_outcome = PERSISTENCE_STORED;
+    require(folio_state_set_note_order(state, NOTE_ORDER_MANUAL) == FOLIO_STATE_READY,
+            "manual preference saved");
+    char order[160] = {0};
+    row_order(state, order, sizeof order);
+    require(same_text(order, "B/two/one/three/A/C/one/two/three"),
+            "the manual order shows the reorder that was done under stars");
+    require(folio_state_move_note(state, at(0, 0), at(1, 1)) == FOLIO_STATE_READY &&
+                folio_state_note_favorite(state, at(1, 1)) && adapter.move_favorite_count == 1,
+            "destination star is saved before md moves and adopted at destination");
+    folio_state_destroy(state);
+}
+
+static void verify_move_rollback_pending(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = transfer_state(&adapter);
+    adapter.move_outcome = PERSISTENCE_UNWRITABLE;
+    adapter.ledger_fail_at = 2;
+    require(folio_state_move_note(state, at(0, 1), at(1, 1)) == FOLIO_STATE_MOVE_ROLLBACK_PENDING &&
+                adapter.moves == 1,
+            "failed md plus failed rollback is distinct from successful move");
+    adapter.ledger_write_outcome = PERSISTENCE_UNWRITABLE;
+    require(folio_state_toggle_favorite(state, at(0, 0)) == FOLIO_STATE_LEDGER_UNSYNCED &&
+                adapter.moves == 1,
+            "unrestored index blocks later metadata mutation");
+    adapter.ledger_write_outcome = PERSISTENCE_STORED;
+    require(folio_state_toggle_favorite(state, at(0, 0)) == FOLIO_STATE_READY,
+            "same synchronization restores old destination then accepts star");
+    folio_state_destroy(state);
+}
+
+void run_favorite_state_tests(void)
+{
+    finder = test_regex_port();
+    verify_favorite_state();
+    verify_favorite_failure_and_order();
+    verify_move_rollback_pending();
+    verify_transfer_note();
+    verify_transfer_to_end();
+    verify_transfer_selection();
+    verify_transfer_renumbering();
+    verify_transfer_refusals();
+    verify_transfer_stale_ledger();
+}
+
+static bool favorite_state_allocation(size_t nth)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = transfer_state(&adapter);
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_edit(state) == FOLIO_STATE_READY,
+            "prepare editor before metadata allocation failure");
+    const char *body = folio_state_pane_text(state);
+    allocation_probe_fail_at(nth);
+    enum folio_state_outcome outcome = folio_state_toggle_favorite(state, at(0, 1));
+    allocation_probe_fail_at(0);
+    bool accepted = outcome == FOLIO_STATE_READY;
+    require(accepted || outcome == FOLIO_STATE_OUT_OF_MEMORY,
+            "metadata allocation failure keeps its typed outcome");
+    require(folio_state_note_favorite(state, at(0, 1)) == accepted &&
+                adapter.ledger_writes == (accepted ? 1u : 0u) &&
+                folio_state_pane_text(state) == body && adapter.note_writes == 0 &&
+                adapter.archives == 0,
+            "failed construction publishes no star and performs no write");
+    if (!accepted)
+        require(folio_state_toggle_favorite(state, at(0, 1)) == FOLIO_STATE_READY &&
+                    folio_state_note_favorite(state, at(0, 1)),
+                "same state retries metadata after allocation failure");
+    folio_state_destroy(state);
+    return accepted;
+}
+
+void run_favorite_state_allocation_tests(void)
+{
+    finder = test_regex_port();
+    for (size_t nth = 1; nth < 128; ++nth)
+    {
+        if (favorite_state_allocation(nth))
+        {
+            require(nth > 1, "favorite state sweep actually injected failures");
+            printf("favorite state: %zu allocation failures and successful retries\n", nth - 1);
+            return;
+        }
+    }
+    test_failure("favorite state allocation sweep did not finish");
+}
+
+static struct note_tags *_Nonnull selected_tags(size_t count)
+{
+    struct note_tag *red = nullptr;
+    struct note_tag *blue = nullptr;
+    require(note_tag_create("red", 3, &red) == NOTE_TAG_READY &&
+                note_tag_create("blue", 4, &blue) == NOTE_TAG_READY,
+            "selected tag fixture");
+    const struct note_tag *names[] = {red, blue};
+    struct note_tags *tags = nullptr;
+    require(note_tags_create(names, count, &tags) == NOTE_TAGS_READY, "selected immutable set");
+    note_tag_destroy(red);
+    note_tag_destroy(blue);
+    return tags;
+}
+
+static struct persistence_adapter tagged_adapter(void)
+{
+    struct persistence_adapter adapter = preparation_adapter();
+    adapter.note_body = "---\ntags: [red, blue]\n---\nneedle";
+    adapter.rare_note = "two";
+    adapter.rare_body = "---\ntags: [blue]\n---\nother";
+    return adapter;
+}
+
+static void verify_empty_tag_mode(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    struct note_tags *empty = nullptr;
+    require(note_tags_empty(&empty) == NOTE_TAGS_READY, "empty condition set");
+    require(folio_state_set_tag_filter(state, empty, TAG_MATCH_ANY) == FOLIO_STATE_READY &&
+                folio_state_tag_match_mode(state) == TAG_MATCH_ANY && !folio_state_filtering(state),
+            "OR can be selected before selecting any tag");
+    require(folio_state_set_index_filter(state, u"", 0) == FOLIO_STATE_READY &&
+                folio_state_tag_match_mode(state) == TAG_MATCH_ANY,
+            "clearing an empty text query retains the explicit tag mode");
+    require(folio_state_set_tag_filter(state, empty, TAG_MATCH_ALL) == FOLIO_STATE_READY &&
+                folio_state_tag_match_mode(state) == TAG_MATCH_ALL,
+            "explicit clear-all mode restores AND");
+    note_tags_destroy(empty);
+    folio_state_destroy(state);
+}
+
+/* #1292 review: called inside the filtered scope with the ANY condition of red and blue, and
+ * leaves the same. */
+static void verify_scope_moves_count(struct folio_state *_Nonnull state,
+                                     const struct note_tags *_Nonnull selected)
+{
+    /* The scope alone moves the count: only note two holds "other", and it lacks red. A query
+     * that always widened, or never did, fails one of these. */
+    require(folio_state_set_tag_filter(state, selected, TAG_MATCH_ALL) == FOLIO_STATE_READY &&
+                test_index_filter_complete(state, u"other", 5) == FOLIO_STATE_READY &&
+                folio_state_index_filter_count(state) == 0,
+            "inside the filter, all of red and blue AND the other note's term match nothing");
+    require(folio_state_set_search_scope(state, SEARCH_SCOPE_ALL) == FOLIO_STATE_READY &&
+                finish_test_index_filter(state) == FOLIO_STATE_READY &&
+                folio_state_index_filter_count(state) == 1 &&
+                folio_state_set_search_scope(state, SEARCH_SCOPE_FILTERED) == FOLIO_STATE_READY &&
+                finish_test_index_filter(state) == FOLIO_STATE_READY &&
+                folio_state_index_filter_count(state) == 0,
+            "over all notes the term finds its note; back inside the filter it finds none");
+    require(folio_state_set_tag_filter(state, selected, TAG_MATCH_ANY) == FOLIO_STATE_READY &&
+                finish_test_index_filter(state) == FOLIO_STATE_READY,
+            "back to the ANY condition");
+}
+
+static void verify_tag_filter_queries(void)
+{
+    struct persistence_adapter adapter = tagged_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_edit(state) == FOLIO_STATE_READY,
+            "keep an open editor");
+    const char *body = folio_state_pane_text(state);
+    struct note_tags *selected = selected_tags(2);
+    size_t reads = adapter.note_reads;
+    require(folio_state_set_tag_filter(state, selected, TAG_MATCH_ALL) == FOLIO_STATE_READY &&
+                folio_state_index_filter_pending(state) && adapter.note_reads == reads &&
+                folio_state_tag_filter(state) != selected,
+            "tag intent copies query without reads");
+    require(finish_test_index_filter(state) == FOLIO_STATE_READY &&
+                folio_state_index_filter_count(state) == 1,
+            "tag-only ALL selects one saved note");
+    reads = adapter.note_reads;
+    require(folio_state_set_tag_filter(state, selected, TAG_MATCH_ANY) == FOLIO_STATE_READY &&
+                finish_test_index_filter(state) == FOLIO_STATE_READY &&
+                folio_state_index_filter_count(state) == 2 && adapter.note_reads == reads,
+            "warm ANY uses the same corpus without rereads");
+    /* #1292: the term searches all notes by default; the tag condition stays set. */
+    uint64_t revision = folio_state_tag_filter_revision(state);
+    require(test_index_filter_complete(state, u"needle", 6) == FOLIO_STATE_READY &&
+                folio_state_index_filter_count(state) == 1 &&
+                folio_state_search_scope_offered(state) &&
+                note_tags_count(folio_state_tag_filter(state)) > 0,
+            "a term searches beyond the tag condition by default");
+    size_t everywhere = folio_state_index_filter_count(state);
+    require(folio_state_set_search_scope(state, SEARCH_SCOPE_FILTERED) == FOLIO_STATE_READY &&
+                folio_state_index_filter_pending(state) &&
+                finish_test_index_filter(state) == FOLIO_STATE_READY &&
+                folio_state_index_filter_count(state) == 1 &&
+                folio_state_tag_filter_revision(state) == revision,
+            "text intersects tag conditions inside the filtered scope");
+    require(folio_state_set_search_scope(state, SEARCH_SCOPE_ALL) == FOLIO_STATE_READY &&
+                finish_test_index_filter(state) == FOLIO_STATE_READY &&
+                folio_state_index_filter_count(state) == everywhere &&
+                folio_state_set_search_scope(state, SEARCH_SCOPE_FILTERED) == FOLIO_STATE_READY &&
+                finish_test_index_filter(state) == FOLIO_STATE_READY &&
+                folio_state_index_filter_count(state) == 1,
+            "switching the scope rebuilds the same term both ways");
+    verify_scope_moves_count(state, selected);
+    require(test_index_filter_complete(state, u"", 0) == FOLIO_STATE_READY &&
+                folio_state_index_filter_count(state) == 2 &&
+                folio_state_tag_match_mode(state) == TAG_MATCH_ANY,
+            "clearing text preserves tags and selected mode");
+    require(folio_state_toggle_favorite(state, at(0, 1)) == FOLIO_STATE_READY,
+            "favorite another matching note");
+    folio_state_set_note_scope(state, NOTE_SCOPE_FAVORITES);
+    require(folio_state_index_filter_count(state) == 1 &&
+                test_index_filter_complete(state, u"needle", 6) == FOLIO_STATE_READY &&
+                folio_state_index_filter_count(state) == 0,
+            "favorites AND tags AND text compose");
+    require(folio_state_pane_text(state) == body &&
+                folio_state_pane_mode(state) == PANE_MODE_EDIT && adapter.note_writes == 0 &&
+                adapter.archives == 0,
+            "filtering retains the open editor and never saves its body");
+    note_tags_destroy(selected);
+    folio_state_destroy(state);
+}
+
+/* #1292 review: the listed star scope changes with the term alone; the row revision follows. */
+static void verify_listed_scope_revision(void)
+{
+    struct persistence_adapter adapter = tagged_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_toggle_favorite(state, at(0, 0)) == FOLIO_STATE_READY, "star one note");
+    folio_state_set_note_scope(state, NOTE_SCOPE_FAVORITES);
+    uint64_t revision = folio_state_index_revision(state);
+    require(folio_state_set_index_filter(state, u"o", 1) == FOLIO_STATE_READY &&
+                folio_state_listed_scope(state) == NOTE_SCOPE_ALL &&
+                folio_state_index_revision(state) != revision,
+            "the first character widens the listed scope and advances the row revision");
+    revision = folio_state_index_revision(state);
+    require(folio_state_index_filter_pending(state) &&
+                folio_state_set_index_filter(state, u"", 0) == FOLIO_STATE_READY &&
+                folio_state_listed_scope(state) == NOTE_SCOPE_FAVORITES &&
+                folio_state_index_revision(state) != revision,
+            "emptying a term still being prepared narrows the scope and advances the revision");
+    folio_state_destroy(state);
+}
+
+/* #1292 review: while the term searches all notes, lighting the favorites chip changes no row,
+ * so the list keeps its place; the revision still advances for the chip. */
+static void verify_note_scope_keeps_scroll(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = transfer_state(&adapter);
+    require(folio_state_toggle_favorite(state, at(0, 2)) == FOLIO_STATE_READY &&
+                test_index_filter_complete(state, u"t", 1) == FOLIO_STATE_READY &&
+                folio_state_scroll_drawer(state, scroll_metrics, 15) == FOLIO_STATE_READY &&
+                folio_state_drawer_scroll(state) > 0,
+            "a scrolled list of the term's notes");
+    int scroll = folio_state_drawer_scroll(state);
+    uint64_t revision = folio_state_index_revision(state);
+    folio_state_set_note_scope(state, NOTE_SCOPE_FAVORITES);
+    require(folio_state_drawer_scroll(state) == scroll &&
+                folio_state_index_revision(state) != revision &&
+                folio_state_note_scope(state) == NOTE_SCOPE_FAVORITES &&
+                folio_state_listed_scope(state) == NOTE_SCOPE_ALL,
+            "a star scope that changes no row keeps the scroll and advances the revision");
+    require(folio_state_set_search_scope(state, SEARCH_SCOPE_FILTERED) == FOLIO_STATE_READY &&
+                folio_state_scroll_drawer(state, scroll_metrics, 0) == FOLIO_STATE_READY,
+            "search inside the favorites");
+    folio_state_set_note_scope(state, NOTE_SCOPE_ALL);
+    require(folio_state_scroll_drawer(state, scroll_metrics, 15) == FOLIO_STATE_READY &&
+                folio_state_drawer_scroll(state) > 0,
+            "scroll the wider list again");
+    folio_state_set_note_scope(state, NOTE_SCOPE_FAVORITES);
+    require(folio_state_drawer_scroll(state) == 0,
+            "a star scope that changes the rows goes back to the top");
+    folio_state_destroy(state);
+}
+
+/* #1292 review: a prior synchronization that fails leaves the scope as it was. */
+static void verify_search_scope_sync_failure(void)
+{
+    struct persistence_adapter adapter = tagged_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    struct note_tags *red = selected_tags(1);
+    require(folio_state_set_tag_filter(state, red, TAG_MATCH_ALL) == FOLIO_STATE_READY &&
+                test_index_filter_complete(state, u"other", 5) == FOLIO_STATE_READY &&
+                folio_state_index_filter_count(state) == 1 &&
+                folio_state_select_note(state, 0, 1, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY,
+            "a term and a tag condition, over all notes");
+    struct note_name *name = accepted_note_name("renamed");
+    adapter.rename_outcome = RENAME_PENDING;
+    require(folio_state_rename_note(state, name, u"", 0) == FOLIO_STATE_RENAME_PENDING,
+            "a rename is left unfinished");
+    require(folio_state_set_search_scope(state, SEARCH_SCOPE_FILTERED) ==
+                    FOLIO_STATE_RENAME_PENDING &&
+                folio_state_search_scope(state) == SEARCH_SCOPE_ALL,
+            "a failed prior synchronization keeps the scope");
+    note_name_destroy(name);
+    note_tags_destroy(red);
+    folio_state_destroy(state);
+}
+
+/* #1292 review: switching while the request is still pending ends with the latest scope's
+ * result, and a cursor on a note that fell out of the list is settled again. */
+static void verify_search_scope_pending_switch(void)
+{
+    struct persistence_adapter adapter = tagged_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    struct note_tags *red = selected_tags(1);
+    require(folio_state_set_tag_filter(state, red, TAG_MATCH_ALL) == FOLIO_STATE_READY &&
+                test_index_filter_complete(state, u"other", 5) == FOLIO_STATE_READY &&
+                folio_state_index_filter_count(state) == 1 &&
+                folio_state_focus_cursor(state, FOLIO_CURSOR_NOTE, at(0, 1)) == FOLIO_STATE_READY,
+            "the cursor is on the only listed note, which is outside the tag condition");
+    require(folio_state_set_search_scope(state, SEARCH_SCOPE_FILTERED) == FOLIO_STATE_READY &&
+                folio_state_index_filter_pending(state) &&
+                folio_state_set_search_scope(state, SEARCH_SCOPE_ALL) == FOLIO_STATE_READY &&
+                folio_state_index_filter_pending(state) &&
+                folio_state_set_search_scope(state, SEARCH_SCOPE_FILTERED) == FOLIO_STATE_READY &&
+                finish_test_index_filter(state) == FOLIO_STATE_READY,
+            "the scope is switched three times before the request finishes");
+    enum folio_cursor_kind kind = FOLIO_CURSOR_CATEGORY;
+    struct note_ref ref = {0};
+    require(folio_state_search_scope(state) == SEARCH_SCOPE_FILTERED &&
+                folio_state_index_filter_count(state) == 0 &&
+                !(folio_state_cursor(state, &kind, &ref) && kind == FOLIO_CURSOR_NOTE),
+            "the result is the latest scope's and the cursor left the note that fell out");
+    note_tags_destroy(red);
+    folio_state_destroy(state);
+}
+
+static void verify_tag_filter_clearing(void)
+{
+    struct persistence_adapter adapter = tagged_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    struct note_tags *red = selected_tags(1);
+    struct note_tags *empty = selected_tags(0);
+    require(folio_state_set_tag_filter(state, red, TAG_MATCH_ALL) == FOLIO_STATE_READY &&
+                folio_state_continue_index_filter(state) == FOLIO_STATE_READY &&
+                adapter.note_reads == 1,
+            "partially loaded tag request");
+    require(folio_state_set_tag_filter(state, empty, TAG_MATCH_ALL) == FOLIO_STATE_READY &&
+                !folio_state_filtering(state) && !folio_state_index_filter_pending(state),
+            "clearing all conditions stops an unfinished request");
+    require(folio_state_set_search_scope(state, SEARCH_SCOPE_FILTERED) == FOLIO_STATE_READY &&
+                test_index_filter_complete(state, u"other", 5) == FOLIO_STATE_READY &&
+                folio_state_set_tag_filter(state, red, TAG_MATCH_ALL) == FOLIO_STATE_READY &&
+                finish_test_index_filter(state) == FOLIO_STATE_READY &&
+                folio_state_index_filter_count(state) == 0,
+            "tag replacement retains the text term");
+    require(folio_state_set_tag_filter(state, empty, TAG_MATCH_ALL) == FOLIO_STATE_READY &&
+                finish_test_index_filter(state) == FOLIO_STATE_READY &&
+                folio_state_index_filter_count(state) == 1 &&
+                same_text(folio_state_index_filter_term(state), "other"),
+            "clearing tags preserves text matching");
+    note_tags_destroy(red);
+    note_tags_destroy(empty);
+    folio_state_destroy(state);
+}
+
+/* #1199 / ADR0122: 絞り込みの札の「解除」。タグの条件と表示の範囲を外し、検索語は残す。 */
+static void verify_conditions_clearing(void)
+{
+    struct persistence_adapter adapter = tagged_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    struct note_tags *both = selected_tags(2);
+    uint64_t revision = folio_state_tag_filter_revision(state);
+    require(!folio_state_conditions_active(state), "a fresh index has no condition");
+    require(folio_state_clear_conditions(state) == FOLIO_STATE_READY &&
+                !folio_state_filtering(state) && folio_state_note_scope(state) == NOTE_SCOPE_ALL,
+            "clearing with no condition leaves an unfiltered index");
+    require(folio_state_tag_filter_revision(state) != revision,
+            "every replacement of the tag conditions advances their revision");
+    revision = folio_state_tag_filter_revision(state);
+    require(test_index_filter_complete(state, u"needle", 6) == FOLIO_STATE_READY &&
+                folio_state_set_tag_filter(state, both, TAG_MATCH_ANY) == FOLIO_STATE_READY &&
+                finish_test_index_filter(state) == FOLIO_STATE_READY,
+            "a text term with two tags in ANY mode");
+    require(folio_state_tag_filter_revision(state) != revision,
+            "setting tags advances the revision");
+    revision = folio_state_tag_filter_revision(state);
+    require(folio_state_conditions_active(state), "tags alone are a condition");
+    folio_state_set_note_scope(state, NOTE_SCOPE_FAVORITES);
+    require(folio_state_tag_filter_revision(state) == revision,
+            "the scope does not touch the tag conditions' revision");
+    require(folio_state_clear_conditions(state) == FOLIO_STATE_READY &&
+                finish_test_index_filter(state) == FOLIO_STATE_READY,
+            "clear the favorites scope and the tags");
+    const struct note_tags *after = folio_state_tag_filter(state);
+    require(folio_state_note_scope(state) == NOTE_SCOPE_ALL &&
+                (after == nullptr || note_tags_count(after) == 0) &&
+                folio_state_tag_match_mode(state) == TAG_MATCH_ALL,
+            "the scope is ALL, no tag is selected and the mode is back to ALL");
+    require(!folio_state_conditions_active(state), "a text term alone is not a condition");
+    folio_state_set_note_scope(state, NOTE_SCOPE_FAVORITES);
+    require(folio_state_conditions_active(state), "the favorites scope alone is a condition");
+    folio_state_set_note_scope(state, NOTE_SCOPE_ALL);
+    require(same_text(folio_state_index_filter_term(state), "needle") &&
+                folio_state_index_filter_count(state) == 1,
+            "the text term stays and still filters");
+    require(folio_state_tag_filter_revision(state) != revision, "clearing advances the revision");
+    note_tags_destroy(both);
+    folio_state_destroy(state);
+}
+
+static void verify_tag_filter_save(void)
+{
+    struct persistence_adapter adapter = tagged_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    struct note_tags *red = selected_tags(1);
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_edit(state) == FOLIO_STATE_READY &&
+                folio_state_set_tag_filter(state, red, TAG_MATCH_ALL) == FOLIO_STATE_READY &&
+                finish_test_index_filter(state) == FOLIO_STATE_READY,
+            "saved query established before changing tags");
+    const char16_t replacement[] = u"---\rtags: [blue]\r---\rneedle";
+    size_t length = sizeof replacement / sizeof replacement[0] - 1;
+    adapter.note_write_outcome = PERSISTENCE_UNWRITABLE;
+    require(folio_state_store_note(state, replacement, length) == FOLIO_STATE_NOTE_STORE_FAILED,
+            "failed note publication reports its existing typed result");
+    require(folio_state_index_filter_count(state) == 1, "failed save retains saved tag membership");
+    adapter.note_write_outcome = PERSISTENCE_STORED;
+    require(folio_state_store_note(state, replacement, length) == FOLIO_STATE_READY &&
+                folio_state_index_filter_count(state) == 0 &&
+                same_text(folio_state_pane_text(state), "---\ntags: [blue]\n---\nneedle"),
+            "successful save repairs tag-only filter through the sole matcher");
+    require(folio_state_pane_mode(state) == PANE_MODE_EDIT,
+            "disappearing filtered row retains its open editor");
+    note_tags_destroy(red);
+    folio_state_destroy(state);
+}
+
+/* #1292: the sweep below is about a query of text AND tags, which is the filtered scope. */
+static struct folio_state *_Nonnull filtered_scope_state(
+    struct persistence_adapter *_Nonnull adapter)
+{
+    struct folio_state *state = ready_state(adapter);
+    require(folio_state_set_search_scope(state, SEARCH_SCOPE_FILTERED) == FOLIO_STATE_READY,
+            "search inside the filter before the tag allocation sweep");
+    return state;
+}
+
+static bool tag_filter_allocation(size_t nth, const struct note_tags *_Nonnull red)
+{
+    struct persistence_adapter adapter = tagged_adapter();
+    struct folio_state *state = filtered_scope_state(&adapter);
+    require(test_index_filter_complete(state, u"two", 3) == FOLIO_STATE_READY,
+            "prior text query before tag allocation failure");
+    allocation_probe_fail_at(nth);
+    enum folio_state_outcome accepted = folio_state_set_tag_filter(state, red, TAG_MATCH_ALL);
+    enum folio_state_outcome outcome = accepted;
+    /* #1199: 受理した直後の、タグの条件の改訂の番号。 */
+    uint64_t accepted_revision = folio_state_tag_filter_revision(state);
+    if (accepted == FOLIO_STATE_READY)
+        outcome = finish_test_index_filter(state);
+    allocation_probe_fail_at(0);
+    require(outcome == FOLIO_STATE_READY || outcome == FOLIO_STATE_OUT_OF_MEMORY,
+            "tag query allocations have typed failures");
+    require(!folio_state_index_filter_pending(state), "failure stops without an idle retry loop");
+    if (accepted == FOLIO_STATE_OUT_OF_MEMORY)
+        require(same_text(folio_state_index_filter_term(state), "two") &&
+                    folio_state_index_filter_count(state) == 1,
+                "pre-acceptance failure retains the complete old query");
+    if (accepted == FOLIO_STATE_READY && outcome == FOLIO_STATE_OUT_OF_MEMORY)
+        require(folio_state_tag_filter(state) == nullptr && !folio_state_filtering(state) &&
+                    same_text(folio_state_index_filter_term(state), ""),
+                "asynchronous failure clears the whole latest query, including tag conditions");
+    if (accepted == FOLIO_STATE_READY && outcome == FOLIO_STATE_OUT_OF_MEMORY)
+        require(folio_state_tag_filter_revision(state) != accepted_revision,
+                "dropping the tag conditions after an asynchronous failure advances their "
+                "revision");
+    require(folio_state_set_tag_filter(state, red, TAG_MATCH_ALL) == FOLIO_STATE_READY &&
+                test_index_filter_complete(state, u"two", 3) == FOLIO_STATE_READY &&
+                folio_state_index_filter_count(state) == 0,
+            "same state retries after every query failure");
+    folio_state_destroy(state);
+    return outcome == FOLIO_STATE_READY;
+}
+
+static enum folio_state_outcome finish_tag_catalog(struct folio_state *_Nonnull state)
+{
+    enum folio_state_outcome result = FOLIO_STATE_READY;
+    size_t remaining = folio_state_note_count(state) + 65536;
+    while (result == FOLIO_STATE_READY && folio_state_index_work_pending(state) && remaining > 0)
+    {
+        result = folio_state_continue_index_filter(state);
+        --remaining;
+    }
+    require(!folio_state_index_work_pending(state) || result != FOLIO_STATE_READY,
+            "catalog and matching finish through the single idle driver");
+    return result;
+}
+
+static void verify_tag_catalog_lifecycle(void)
+{
+    struct persistence_adapter adapter = tagged_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    struct note_tags *red = selected_tags(1);
+    folio_state_request_tag_catalog(state);
+    require(folio_state_tag_catalog_status(state) == TAG_CATALOG_PREPARING &&
+                !folio_state_filtering(state) && adapter.note_reads == 0,
+            "request is pending without reads or false filtering");
+    require(folio_state_set_tag_filter(state, red, TAG_MATCH_ALL) == FOLIO_STATE_READY &&
+                folio_state_continue_index_filter(state) == FOLIO_STATE_READY &&
+                adapter.note_reads == 1,
+            "catalog and filter share one read per idle call");
+    require(finish_tag_catalog(state) == FOLIO_STATE_READY && adapter.note_reads == 2 &&
+                folio_state_tag_catalog_status(state) == TAG_CATALOG_AVAILABLE,
+            "catalog is published only after all saved notes are known");
+    const struct tag_catalog *catalog = folio_state_tag_catalog(state);
+    require(tag_catalog_count(catalog) == 2 && tag_catalog_unavailable(catalog) == 0 &&
+                same_text(note_tag_bytes(tag_catalog_tag(catalog, 0)), "blue") &&
+                tag_catalog_usage(catalog, 0) == 2 && tag_catalog_usage(catalog, 1) == 1,
+            "usage counts the saved corpus independently of active red filter");
+    folio_state_close_tag_catalog(state);
+    require(folio_state_tag_catalog_status(state) == TAG_CATALOG_UNREQUESTED &&
+                folio_state_filtering(state) && folio_state_index_filter_count(state) == 1,
+            "closing catalog retains the independent condition set and matches");
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_edit(state) == FOLIO_STATE_READY,
+            "edit after closing tag surface");
+    const char16_t body[] = u"---\rtags: [blue]\r---\rneedle";
+    require(folio_state_store_note(state, body, sizeof body / sizeof body[0] - 1) ==
+                FOLIO_STATE_READY,
+            "publish changed tags through common save");
+    folio_state_request_tag_catalog(state);
+    require(finish_tag_catalog(state) == FOLIO_STATE_READY &&
+                tag_catalog_count(folio_state_tag_catalog(state)) == 1 &&
+                tag_catalog_usage(folio_state_tag_catalog(state), 0) == 2,
+            "next catalog reflects latest saved tags without a second file reader");
+    note_tags_destroy(red);
+    folio_state_destroy(state);
+}
+
+static void verify_tag_catalog_unavailable(void)
+{
+    struct persistence_adapter adapter = tagged_adapter();
+    adapter.rare_body = "---\ntags: *alias\n---\nother";
+    struct folio_state *state = ready_state(&adapter);
+    folio_state_request_tag_catalog(state);
+    require(folio_state_continue_index_filter(state) == FOLIO_STATE_READY &&
+                adapter.note_reads == 1,
+            "partial catalog before cancellation");
+    folio_state_close_tag_catalog(state);
+    require(!folio_state_index_work_pending(state) &&
+                folio_state_continue_index_filter(state) == FOLIO_STATE_READY &&
+                adapter.note_reads == 1,
+            "closing alone stops unused catalog preparation");
+    folio_state_request_tag_catalog(state);
+    require(finish_tag_catalog(state) == FOLIO_STATE_READY && adapter.note_reads == 2 &&
+                tag_catalog_unavailable(folio_state_tag_catalog(state)) == 1,
+            "resume reads remaining note; unsupported metadata is unavailable, not untagged");
+    folio_state_destroy(state);
+}
+
+static bool tag_catalog_allocation(size_t nth)
+{
+    struct persistence_adapter adapter = tagged_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    require(test_index_filter_complete(state, u"one", 3) == FOLIO_STATE_READY,
+            "warm corpus fixture");
+    folio_state_request_tag_catalog(state);
+    allocation_probe_fail_at(nth);
+    enum folio_state_outcome result = finish_tag_catalog(state);
+    allocation_probe_fail_at(0);
+    require(result == FOLIO_STATE_READY || result == FOLIO_STATE_OUT_OF_MEMORY,
+            "catalog state allocation has typed result");
+    if (result == FOLIO_STATE_OUT_OF_MEMORY)
+        require(folio_state_tag_catalog_status(state) == TAG_CATALOG_FAILED &&
+                    !folio_state_index_work_pending(state) &&
+                    folio_state_continue_index_filter(state) == FOLIO_STATE_READY,
+                "failed catalog does not retry without another request");
+    require(folio_state_index_filter_count(state) == 1 &&
+                same_text(folio_state_index_filter_term(state), "one"),
+            "catalog allocation failure leaves independent completed filter intact");
+    folio_state_request_tag_catalog(state);
+    require(finish_tag_catalog(state) == FOLIO_STATE_READY &&
+                tag_catalog_count(folio_state_tag_catalog(state)) == 2,
+            "same state retries catalog safely");
+    folio_state_destroy(state);
+    return result == FOLIO_STATE_READY;
+}
+
+static void verify_tag_edit_source(void)
+{
+    struct persistence_adapter adapter = tagged_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_begin_tag_edit(state, u"", 0) == FOLIO_STATE_NOTHING_SELECTED,
+            "tag edit needs a document");
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_edit(state) == FOLIO_STATE_READY &&
+                folio_state_begin_tag_edit(state, u"draft", 5) == FOLIO_STATE_READY &&
+                note_tags_count(folio_state_edit_tags(state)) == 0,
+            "session copies unsaved editor source, not the saved red/blue body");
+    require(folio_state_enter_edit_tag(state, u" work ", 6) == FOLIO_STATE_READY &&
+                note_tags_count(folio_state_edit_tags(state)) == 1,
+            "new name uses the same trimming and identity as source tags");
+    struct replace_edit *edit = nullptr;
+    require(folio_state_apply_tag_edit(state, u"draft", 5, &edit) == FOLIO_STATE_READY &&
+                edit != nullptr && replace_edit_span(edit).start == 0 &&
+                replace_edit_span(edit).end == 0,
+            "unsaved plain text receives one prefix insertion");
+    const char16_t expected[] = u"---\rtags:\r  - \"work\"\r---\r";
+    require(replace_edit_length(edit) == sizeof expected / sizeof expected[0] - 1 &&
+                memcmp(replace_edit_units(edit), expected, sizeof expected) == 0 &&
+                adapter.note_writes == 0 && adapter.archives == 0,
+            "fixed native replacement without early save or history");
+    replace_edit_destroy(edit);
+    require(folio_state_enter_edit_tag(state, u"work", 4) == FOLIO_STATE_READY &&
+                note_tags_count(folio_state_edit_tags(state)) == 1,
+            "entering an existing name does not unexpectedly remove it");
+    require(folio_state_toggle_edit_tag(state, note_tags_at(folio_state_edit_tags(state), 0)) ==
+                    FOLIO_STATE_READY &&
+                folio_state_apply_tag_edit(state, u"draft", 5, &edit) == FOLIO_STATE_READY &&
+                edit == nullptr,
+            "toggling back returns no edit and no dirty change");
+    folio_state_close_tag_edit(state);
+    require(folio_state_enter_edit_tag(state, u"work", 4) == FOLIO_STATE_TAGS_STALE &&
+                folio_state_apply_tag_edit(state, u"draft", 5, &edit) == FOLIO_STATE_TAGS_STALE,
+            "cancelled session cannot apply or mutate");
+    folio_state_destroy(state);
+}
+
+static void verify_tag_edit_stale(void)
+{
+    struct persistence_adapter adapter = tagged_adapter();
+    adapter.rare_body = adapter.note_body;
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_edit(state) == FOLIO_STATE_READY &&
+                folio_state_begin_tag_edit(state, u"draft", 5) == FOLIO_STATE_READY,
+            "staged edit source");
+    struct replace_edit *edit = nullptr;
+    require(folio_state_apply_tag_edit(state, u"changed", 7, &edit) == FOLIO_STATE_TAGS_STALE &&
+                edit == nullptr && folio_state_edit_tags(state) != nullptr,
+            "changed body refuses stale apply without clearing staged choices");
+    require(folio_state_select_note(state, 0, 1, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_apply_tag_edit(state, u"draft", 5, &edit) == FOLIO_STATE_TAGS_STALE &&
+                folio_state_edit_tags(state) == nullptr,
+            "different named note with identical content closes the session");
+    require(folio_state_new_note(state, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_tag_edit(state, u"", 0) == FOLIO_STATE_READY &&
+                folio_state_new_note(state, 0, FOLIO_UNTITLED_DISCARD) == FOLIO_STATE_READY &&
+                folio_state_apply_tag_edit(state, u"", 0, &edit) == FOLIO_STATE_TAGS_STALE,
+            "another empty untitled note cannot reuse identical prior snapshot");
+    folio_state_destroy(state);
+}
+
+static void verify_tag_edit_view(void)
+{
+    struct persistence_adapter adapter = tagged_adapter();
+    adapter.note_body = "---\ntags: [red]\r\n---\nbody";
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_tag_edit(state, u"ignored viewer text", 19) == FOLIO_STATE_READY,
+            "view session uses normalized original, never rendered text");
+    struct replace_edit *edit = nullptr;
+    require(folio_state_apply_tag_edit(state, u"", 0, &edit) == FOLIO_STATE_READY &&
+                edit == nullptr,
+            "unchanged view assignment avoids edit mode and a native operation");
+    require(folio_state_enter_edit_tag(state, u"blue", 4) == FOLIO_STATE_READY &&
+                folio_state_apply_tag_edit(state, u"", 0, &edit) == FOLIO_STATE_READY &&
+                edit != nullptr && folio_state_pane_mode(state) == PANE_MODE_VIEW &&
+                adapter.note_writes == 0,
+            "view preparation produces a replacement for the existing UI save path");
+    replace_edit_destroy(edit);
+    struct note_name *name = accepted_note_name("renamed");
+    require(folio_state_rename_note(state, name, u"", 0) == FOLIO_STATE_READY &&
+                folio_state_apply_tag_edit(state, u"", 0, &edit) == FOLIO_STATE_TAGS_STALE,
+            "same text with a renamed destination rejects the old snapshot");
+    note_name_destroy(name);
+    folio_state_destroy(state);
+}
+
+static void verify_tag_carry(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    adapter.note_body = "---\r\ntitle: 'Keep' # comment\r\ntags: [red, '日本語']\r\n---\r\nBody";
+    struct folio_state *state = ready_state(&adapter);
+    size_t count = 999;
+    require(folio_state_note_tag_count(state, u"", 0, &count) == FOLIO_STATE_NOTHING_SELECTED &&
+                count == 999,
+            "no-document tag summary preserves output");
+    struct note_tags *listed = nullptr;
+    require(folio_state_note_tags(state, u"", 0, &listed) == FOLIO_STATE_NOTHING_SELECTED &&
+                listed == nullptr,
+            "no-document tag list preserves output");
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY,
+            "select portable tagged source");
+    require(folio_state_note_tags(state, u"rendered", 8, &listed) == FOLIO_STATE_READY &&
+                listed != nullptr && note_tags_count(listed) == 2 &&
+                same_text(note_tag_bytes(note_tags_at(listed, 0)), "red") &&
+                same_text(note_tag_bytes(note_tags_at(listed, 1)), "日本語"),
+            "VIEW lists the saved source's tags in the note's order");
+    note_tags_destroy(listed);
+    struct note_name *name = accepted_note_name("tag-renamed");
+    require(folio_state_rename_note(state, name, u"rendered", 8) == FOLIO_STATE_READY &&
+                same_text(folio_state_pane_text(state), adapter.note_body) &&
+                folio_state_note_tag_count(state, u"rendered", 8, &count) == FOLIO_STATE_READY &&
+                count == 2,
+            "rename keeps exact source and derives tags from source rather than rendered text");
+    note_name_destroy(name);
+    require(folio_state_move_note(state, at(0, 0), at(1, 1)) == FOLIO_STATE_READY &&
+                same_text(folio_state_pane_text(state), adapter.note_body),
+            "category move keeps the same tagged source");
+    name = accepted_note_name("tag-copy");
+    struct note_destination destination = {.category = 0, .name = name};
+    require(folio_state_store_new(state, &destination, u"rendered", 8) == FOLIO_STATE_READY &&
+                same_text(adapter.written_body, adapter.note_body) &&
+                folio_state_begin_tag_edit(state, u"", 0) == FOLIO_STATE_READY &&
+                note_tags_count(folio_state_edit_tags(state)) == 2,
+            "VIEW SaveAs copies full front matter and its tags");
+    note_name_destroy(name);
+    folio_state_destroy(state);
+}
+
+static void verify_tag_summary(void)
+{
+    struct persistence_adapter adapter = tagged_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_new_note(state, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY,
+            "untitled source for current summary");
+    size_t count = 999;
+    const char16_t source[] = u"---\rtags: [new]\r---\rbody";
+    require(folio_state_note_tag_count(state, source, sizeof source / sizeof source[0] - 1,
+                                       &count) == FOLIO_STATE_READY &&
+                count == 1,
+            "current summary uses unsaved front matter");
+    struct note_tags *listed = nullptr;
+    require(folio_state_note_tags(state, source, sizeof source / sizeof source[0] - 1, &listed) ==
+                    FOLIO_STATE_READY &&
+                listed != nullptr && note_tags_count(listed) == 1 &&
+                same_text(note_tag_bytes(note_tags_at(listed, 0)), "new"),
+            "EDIT lists the unsaved front matter's tags");
+    struct note_tags *kept = listed;
+    const char16_t unsupported[] = u"---\rtags: *alias\r---\rbody";
+    require(folio_state_note_tags(state, unsupported,
+                                  sizeof unsupported / sizeof unsupported[0] - 1,
+                                  &listed) == FOLIO_STATE_TAGS_UNAVAILABLE &&
+                listed == kept,
+            "an unsupported tag list preserves output");
+    const char16_t broken[] = {0xd800};
+    require(folio_state_note_tags(state, broken, 1, &listed) == FOLIO_STATE_NOTE_MALFORMED &&
+                listed == kept,
+            "an invalid native source preserves the tag list output");
+    note_tags_destroy(listed);
+    require(folio_state_note_tag_count(state, unsupported,
+                                       sizeof unsupported / sizeof unsupported[0] - 1,
+                                       &count) == FOLIO_STATE_TAGS_UNAVAILABLE &&
+                count == 1,
+            "unsupported summary preserves output and is not known untagged");
+    const char16_t invalid[] = {0xd800};
+    require(folio_state_note_tag_count(state, invalid, 1, &count) == FOLIO_STATE_NOTE_MALFORMED &&
+                count == 1,
+            "invalid native source preserves summary output");
+    folio_state_destroy(state);
+}
+
+static void verify_tag_edit_rejections(void)
+{
+    struct persistence_adapter adapter = tagged_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_new_note(state, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_tag_edit(state, u"draft", 5) == FOLIO_STATE_READY,
+            "valid session before invalid replacement");
+    const struct note_tags *prior = folio_state_edit_tags(state);
+    const char16_t unsupported[] = u"---\rtags: *alias\r---\rbody";
+    require(folio_state_begin_tag_edit(state, unsupported,
+                                       sizeof unsupported / sizeof unsupported[0] - 1) ==
+                    FOLIO_STATE_TAGS_UNAVAILABLE &&
+                folio_state_edit_tags(state) == prior,
+            "unsupported header preserves existing session instead of prepending another header");
+    require(folio_state_enter_edit_tag(state, u" ", 1) == FOLIO_STATE_TAG_INVALID &&
+                folio_state_enter_edit_tag(state, u"bad\nname", 8) == FOLIO_STATE_TAG_INVALID,
+            "empty and control character names rejected before staging");
+    char16_t long_name[65];
+    for (size_t index = 0; index < 65; ++index)
+        long_name[index] = u'a';
+    require(folio_state_enter_edit_tag(state, long_name, 65) == FOLIO_STATE_TAG_LIMIT &&
+                folio_state_edit_tags(state) == prior,
+            "overlong tag refuses without mutation");
+    const char16_t invalid[] = {0xd800};
+    require(folio_state_enter_edit_tag(state, invalid, 1) == FOLIO_STATE_TAG_INVALID &&
+                folio_state_begin_tag_edit(state, invalid, 1) == FOLIO_STATE_NOTE_MALFORMED,
+            "invalid UTF16 is typed at the source boundary");
+    folio_state_destroy(state);
+}
+
+static bool tag_session_allocation(size_t nth)
+{
+    struct persistence_adapter adapter = tagged_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_new_note(state, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_tag_edit(state, u"old", 3) == FOLIO_STATE_READY,
+            "session before replacement allocation");
+    const struct note_tags *prior = folio_state_edit_tags(state);
+    allocation_probe_fail_at(nth);
+    enum folio_state_outcome result = folio_state_begin_tag_edit(state, u"new", 3);
+    allocation_probe_fail_at(0);
+    require(result == FOLIO_STATE_READY || result == FOLIO_STATE_OUT_OF_MEMORY,
+            "snapshot creation has a typed failure");
+    if (result == FOLIO_STATE_OUT_OF_MEMORY)
+        require(folio_state_edit_tags(state) == prior, "failed replacement keeps original session");
+    require(folio_state_begin_tag_edit(state, u"new", 3) == FOLIO_STATE_READY,
+            "same state retries after every snapshot allocation failure");
+    folio_state_destroy(state);
+    return result == FOLIO_STATE_READY;
+}
+
+static bool tag_apply_allocation(size_t nth)
+{
+    struct persistence_adapter adapter = tagged_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_new_note(state, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_tag_edit(state, u"draft", 5) == FOLIO_STATE_READY &&
+                folio_state_enter_edit_tag(state, u"work", 4) == FOLIO_STATE_READY,
+            "changed staged selection before apply failure");
+    struct replace_edit *edit = nullptr;
+    allocation_probe_fail_at(nth);
+    enum folio_state_outcome result = folio_state_apply_tag_edit(state, u"draft", 5, &edit);
+    allocation_probe_fail_at(0);
+    require(result == FOLIO_STATE_READY || result == FOLIO_STATE_OUT_OF_MEMORY,
+            "apply has typed allocation failure");
+    if (result == FOLIO_STATE_OUT_OF_MEMORY)
+        require(edit == nullptr && note_tags_count(folio_state_edit_tags(state)) == 1,
+                "failed apply preserves out and staged choice");
+    replace_edit_destroy(edit);
+    edit = nullptr;
+    require(folio_state_apply_tag_edit(state, u"draft", 5, &edit) == FOLIO_STATE_READY &&
+                edit != nullptr && adapter.note_writes == 0,
+            "apply retries on same state without saving early");
+    replace_edit_destroy(edit);
+    folio_state_destroy(state);
+    return result == FOLIO_STATE_READY;
+}
+
+static void verify_catalog_copy_failure(void)
+{
+    struct persistence_adapter adapter = tagged_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    struct note_tags *red = selected_tags(1);
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_edit(state) == FOLIO_STATE_READY &&
+                folio_state_set_tag_filter(state, red, TAG_MATCH_ALL) == FOLIO_STATE_READY &&
+                finish_test_index_filter(state) == FOLIO_STATE_READY,
+            "completed tag-only query before a saved-copy failure");
+    const char16_t changed[] = u"---\rtags: [blue]\r---\rneedle";
+    size_t length = sizeof changed / sizeof changed[0] - 1;
+    adapter.copy_fail_at = 1;
+    enum folio_state_outcome saved = folio_state_store_note(state, changed, length);
+    allocation_probe_fail_at(0);
+    adapter.copy_fail_at = 0;
+    require(saved == FOLIO_STATE_OUT_OF_MEMORY && adapter.note_writes == 1,
+            "publication succeeded but corpus repair remains pending");
+    folio_state_request_tag_catalog(state);
+    allocation_probe_fail_at(1);
+    enum folio_state_outcome prepared = folio_state_continue_index_filter(state);
+    allocation_probe_fail_at(0);
+    require(prepared == FOLIO_STATE_OUT_OF_MEMORY &&
+                folio_state_tag_catalog_status(state) == TAG_CATALOG_FAILED &&
+                !folio_state_index_work_pending(state) &&
+                note_tags_equal(folio_state_tag_filter(state), red) &&
+                folio_state_index_filter_count(state) == 1,
+            "catalog-only synchronization failure preserves the entire completed query");
+    folio_state_request_tag_catalog(state);
+    require(finish_tag_catalog(state) == FOLIO_STATE_READY &&
+                folio_state_index_filter_count(state) == 0 &&
+                tag_catalog_count(folio_state_tag_catalog(state)) == 1 &&
+                adapter.note_writes == 1 && adapter.archives == 1,
+            "retry repairs saved copy and tag query without republishing or archiving");
+    note_tags_destroy(red);
+    folio_state_destroy(state);
+}
+
+static void tag_edit_allocation_sweep(void)
+{
+    size_t nth = 1;
+    while (nth < 128 && !tag_session_allocation(nth))
+        ++nth;
+    require(nth > 1 && nth < 128, "session sweep finishes after real injection");
+    printf("tag session: %zu allocation failures and retries\n", nth - 1);
+    nth = 1;
+    while (nth < 128 && !tag_apply_allocation(nth))
+        ++nth;
+    require(nth > 1 && nth < 128, "apply sweep finishes after real injection");
+    printf("tag apply: %zu allocation failures and retries\n", nth - 1);
+}
+
+static void tag_catalog_allocation_sweep(void)
+{
+    for (size_t nth = 1; nth < 128; ++nth)
+        if (tag_catalog_allocation(nth))
+        {
+            require(nth > 1, "catalog state sweep requires actual injection");
+            printf("tag catalog state: %zu allocation failures and retries\n", nth - 1);
+            return;
+        }
+    test_failure("tag catalog state allocation sweep did not finish");
+}
+
+/* #1292: a term over all notes is being prepared while the star scope is set, and its
+ * preparation fails at the nth allocation. The list goes back to the favorites, so the row
+ * revision has to advance. True when no allocation failed. */
+static bool listed_scope_allocation(size_t nth)
+{
+    struct persistence_adapter adapter = tagged_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    /* The bodies are read first, so the failures fall in the query itself. */
+    require(test_index_filter_complete(state, u"two", 3) == FOLIO_STATE_READY &&
+                test_index_filter_complete(state, u"", 0) == FOLIO_STATE_READY &&
+                folio_state_toggle_favorite(state, at(0, 0)) == FOLIO_STATE_READY,
+            "read the bodies and star a note before the scope sweep");
+    folio_state_set_note_scope(state, NOTE_SCOPE_FAVORITES);
+    require(folio_state_set_index_filter(state, u"needle", 6) == FOLIO_STATE_READY &&
+                folio_state_listed_scope(state) == NOTE_SCOPE_ALL,
+            "a pending term widens the listed scope");
+    uint64_t revision = folio_state_index_revision(state);
+    allocation_probe_fail_at(nth);
+    enum folio_state_outcome outcome = finish_test_index_filter(state);
+    allocation_probe_fail_at(0);
+    require(outcome == FOLIO_STATE_READY || outcome == FOLIO_STATE_OUT_OF_MEMORY,
+            "term preparation has typed failures");
+    if (outcome == FOLIO_STATE_OUT_OF_MEMORY)
+        require(!folio_state_index_filter_pending(state) &&
+                    folio_state_listed_scope(state) == NOTE_SCOPE_FAVORITES &&
+                    folio_state_index_revision(state) != revision,
+                "a failed preparation narrows the list back and advances the row revision");
+    folio_state_destroy(state);
+    return outcome == FOLIO_STATE_READY;
+}
+
+static void listed_scope_allocation_sweep(void)
+{
+    size_t nth = 1;
+    while (nth < 128 && !listed_scope_allocation(nth))
+        ++nth;
+    require(nth > 1 && nth < 128, "listed scope sweep finishes after real injection");
+    printf("listed scope: %zu allocation failures\n", nth - 1);
+}
+
+void run_tag_filter_allocation_tests(void)
+{
+    finder = test_regex_port();
+    listed_scope_allocation_sweep();
+    tag_catalog_allocation_sweep();
+    verify_catalog_copy_failure();
+    tag_edit_allocation_sweep();
+    struct note_tags *red = selected_tags(1);
+    for (size_t nth = 1; nth < 128; ++nth)
+        if (tag_filter_allocation(nth, red))
+        {
+            require(nth > 1, "tag filter sweep requires actual allocation failure injection");
+            printf("tag filter: %zu allocation failures and successful retries\n", nth - 1);
+            note_tags_destroy(red);
+            return;
+        }
+    note_tags_destroy(red);
+    test_failure("tag filter allocation sweep did not finish");
+}
+
+static void verify_note_tag_summary(void)
+{
+    struct persistence_adapter adapter = tagged_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    size_t count = 999;
+    require(folio_state_note_tag_count(state, u"", 0, &count) == FOLIO_STATE_NOTHING_SELECTED &&
+                count == 999,
+            "summary requires a document and failure preserves out");
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_note_tag_count(state, u"ignored", 7, &count) == FOLIO_STATE_READY &&
+                count == 2,
+            "view summary uses saved original metadata");
+    require(folio_state_begin_edit(state) == FOLIO_STATE_READY &&
+                folio_state_begin_tag_edit(state, u"draft", 5) == FOLIO_STATE_READY,
+            "summary must not replace an active tag session");
+    const struct note_tags *session = folio_state_edit_tags(state);
+    const char16_t one[] = u"---\rtags: [new]\r---\rbody";
+    require(folio_state_note_tag_count(state, one, sizeof one / sizeof one[0] - 1, &count) ==
+                    FOLIO_STATE_READY &&
+                count == 1 && folio_state_edit_tags(state) == session,
+            "editor summary sees unsaved tags without changing staged assignment");
+    const char16_t unsupported[] = u"---\rtags: *alias\r---\rbody";
+    require(folio_state_note_tag_count(state, unsupported,
+                                       sizeof unsupported / sizeof unsupported[0] - 1,
+                                       &count) == FOLIO_STATE_TAGS_UNAVAILABLE &&
+                count == 1,
+            "unavailable metadata is not shown as no tags");
+    folio_state_destroy(state);
+}
+
+void run_tag_filter_state_tests(void)
+{
+    finder = test_regex_port();
+    verify_tag_filter_queries();
+    verify_listed_scope_revision();
+    verify_note_scope_keeps_scroll();
+    verify_search_scope_sync_failure();
+    verify_search_scope_pending_switch();
+    verify_empty_tag_mode();
+    verify_tag_filter_clearing();
+    verify_conditions_clearing();
+    verify_tag_filter_save();
+    verify_tag_catalog_lifecycle();
+    verify_tag_catalog_unavailable();
+    verify_tag_edit_source();
+    verify_tag_edit_stale();
+    verify_tag_edit_view();
+    verify_tag_carry();
+    verify_tag_summary();
+    verify_tag_edit_rejections();
+    verify_note_tag_summary();
+}
+
+static void checked_save_refusals(struct folio_state *_Nonnull state,
+                                  struct persistence_adapter *_Nonnull adapter)
+{
+    const char *pane = folio_state_pane_text(state);
+    require(folio_state_store_note_checked(state, u"saved", 5) == FOLIO_STATE_READY &&
+                adapter->archives == 0 && adapter->note_writes == 0,
+            "unchanged checked entry verifies without history or write");
+    adapter->note_body = "externally changed";
+    require(
+        folio_state_store_note_checked(state, u"edited", 6) == FOLIO_STATE_NOTE_SOURCE_CHANGED &&
+            folio_state_store_note_checked(state, u"saved", 5) == FOLIO_STATE_NOTE_SOURCE_CHANGED,
+        "changed and unchanged editor snapshots both reject an external source change");
+    adapter->note_outcome = PERSISTENCE_ABSENT;
+    require(folio_state_store_note_checked(state, u"edited", 6) == FOLIO_STATE_NOTE_SOURCE_CHANGED,
+            "checked save does not recreate a source deleted after opening");
+    adapter->note_outcome = PERSISTENCE_UNREADABLE;
+    require(folio_state_store_note_checked(state, u"edited", 6) == FOLIO_STATE_NOTE_UNREADABLE,
+            "unreadable expected source is refused before history");
+    require(adapter->archives == 0 && adapter->note_writes == 0 &&
+                folio_state_pane_text(state) == pane &&
+                folio_state_pane_mode(state) == PANE_MODE_EDIT,
+            "every precondition refusal preserves the current document and mode");
+    adapter->note_outcome = PERSISTENCE_LOADED;
+    adapter->note_body = "saved";
+}
+
+static void checked_save_failures(struct folio_state *_Nonnull state,
+                                  struct persistence_adapter *_Nonnull adapter)
+{
+    adapter->archive_outcome = PERSISTENCE_UNWRITABLE;
+    require(folio_state_store_note_checked(state, u"edited", 6) == FOLIO_STATE_HISTORY_FAILED &&
+                adapter->archives == 1 && adapter->note_writes == 0,
+            "checked save refuses publication after history failure");
+    adapter->archive_outcome = PERSISTENCE_STORED;
+    adapter->note_write_outcome = PERSISTENCE_UNWRITABLE;
+    require(folio_state_store_note_checked(state, u"edited", 6) == FOLIO_STATE_NOTE_STORE_FAILED &&
+                adapter->archives == 2 && adapter->note_writes == 1 &&
+                folio_state_store_revision(state) == 0,
+            "publication failure can rotate history but does not claim a saved body");
+    adapter->note_write_outcome = PERSISTENCE_STORED;
+    require(folio_state_store_note_checked(state, u"edited", 6) == FOLIO_STATE_READY &&
+                adapter->archives == 3 && adapter->note_writes == 2 &&
+                folio_state_store_revision(state) == 1 &&
+                same_text(adapter->written_body, "edited") &&
+                folio_state_unsaved(state, u"edited", 6) == FOLIO_NOTE_SAME,
+            "same state retries the common checked save and adopts the actual publication");
+}
+
+static struct persistence_adapter management_adapter(void)
+{
+    struct persistence_adapter adapter = preparation_adapter();
+    adapter.note_body = "---\ntags: [red, blue]\n---\nneedle";
+    return adapter;
+}
+
+static void prepare_management(struct folio_state *_Nonnull state,
+                               struct persistence_adapter *_Nonnull adapter,
+                               const char *_Nonnull from, const char *_Nullable to)
+{
+    struct note_tag *source = nullptr;
+    struct note_tag *target = nullptr;
+    require(note_tag_create(from, strlen(from), &source) == NOTE_TAG_READY, "source tag fixture");
+    if (to != nullptr)
+        require(note_tag_create(to, strlen(to), &target) == NOTE_TAG_READY,
+                "replacement tag fixture");
+    size_t writes = adapter->note_writes, archives = adapter->archives;
+    require(folio_state_prepare_tag_management(state, source, target) == FOLIO_STATE_READY,
+            "request a fresh all-note preview");
+    note_tag_destroy(source);
+    note_tag_destroy(target);
+    for (size_t step = 0; step < 32; ++step)
+    {
+        size_t reads = adapter->note_reads;
+        enum tag_management_step outcome = folio_state_continue_tag_management(state);
+        require(adapter->note_reads <= reads + 1 && adapter->note_writes == writes &&
+                    adapter->archives == archives,
+                "preview reads at most one body and never saves");
+        if (outcome == TAG_MANAGEMENT_FINISHED)
+            break;
+    }
+    require(folio_state_tag_management_summary(state).phase == TAG_MANAGEMENT_PREVIEW,
+            "only a complete fresh scan publishes the preview");
+}
+
+static void verify_management_success(void)
+{
+    struct persistence_adapter adapter = management_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_edit(state) == FOLIO_STATE_READY,
+            "selected note stays in edit mode");
+    struct note_tags *red = selected_tags(1);
+    require(folio_state_set_search_scope(state, SEARCH_SCOPE_FILTERED) == FOLIO_STATE_READY &&
+                folio_state_set_index_filter(state, u"needle", 6) == FOLIO_STATE_READY &&
+                folio_state_set_tag_filter(state, red, TAG_MATCH_ANY) == FOLIO_STATE_READY &&
+                finish_test_index_filter(state) == FOLIO_STATE_READY,
+            "existing combined query");
+    folio_state_set_note_scope(state, NOTE_SCOPE_FAVORITES);
+    const char *pane = folio_state_pane_text(state);
+    prepare_management(state, &adapter, "red", "blue");
+    require(folio_state_tag_management_summary(state).pending == 2 &&
+                folio_state_pane_text(state) == pane &&
+                same_text(tag_update_note(folio_state_tag_management_at(state, 0)), "one"),
+            "all saved notes are previewed despite a filter hiding every row");
+    require(folio_state_apply_tag_management(state) == FOLIO_STATE_READY,
+            "complete preview can start publication");
+    require(folio_state_continue_tag_management(state) == TAG_MANAGEMENT_CURRENT_CHANGED,
+            "first publication reports immediate current adoption");
+    require(folio_state_store_revision(state) == 1 && adapter.note_writes == 1,
+            "current publication is counted exactly once");
+    require(same_text(folio_state_pane_text(state), "---\ntags: [blue]\n---\nneedle"),
+            "adopted current body equals the merge golden");
+    require(folio_state_pane_mode(state) == PANE_MODE_EDIT,
+            "adopting editable source preserves edit mode");
+    require(folio_state_continue_tag_management(state) == TAG_MANAGEMENT_PROGRESSED &&
+                folio_state_continue_tag_management(state) == TAG_MANAGEMENT_FINISHED &&
+                folio_state_tag_management_summary(state).changed == 2 &&
+                folio_state_store_revision(state) == 2 && adapter.archives == 2,
+            "each publication counts once independently");
+    require(same_text(folio_state_index_filter_term(state), "needle") &&
+                note_tags_equal(folio_state_tag_filter(state), red) &&
+                folio_state_tag_match_mode(state) == TAG_MATCH_ANY &&
+                folio_state_note_scope(state) == NOTE_SCOPE_FAVORITES &&
+                finish_test_index_filter(state) == FOLIO_STATE_READY &&
+                folio_state_index_filter_count(state) == 0,
+            "query meanings survive the batch");
+    prepare_management(state, &adapter, "red", "blue");
+    require(folio_state_tag_management_summary(state).pending == 0 &&
+                folio_state_apply_tag_management(state) == FOLIO_STATE_NAME_UNCHANGED &&
+                adapter.note_writes == 2,
+            "fresh retry never repeats already published changes");
+    note_tags_destroy(red);
+    folio_state_destroy(state);
+}
+
+static void verify_management_stop(void)
+{
+    struct persistence_adapter adapter = management_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    struct note_tag *red = nullptr;
+    require(note_tag_create("red", 3, &red) == NOTE_TAG_READY &&
+                folio_state_prepare_tag_management(state, red, nullptr) == FOLIO_STATE_READY &&
+                folio_state_continue_tag_management(state) == TAG_MANAGEMENT_PROGRESSED,
+            "partially prepare one note");
+    folio_state_stop_tag_management(state);
+    require(folio_state_tag_management_summary(state).phase == TAG_MANAGEMENT_RESULT &&
+                folio_state_tag_management_summary(state).notice == FOLIO_STATE_CANCELLED &&
+                folio_state_apply_tag_management(state) == FOLIO_STATE_TAGS_STALE &&
+                adapter.note_writes == 0,
+            "cancelled partial preview cannot be applied");
+    prepare_management(state, &adapter, "red", nullptr);
+    require(folio_state_apply_tag_management(state) == FOLIO_STATE_READY &&
+                folio_state_continue_tag_management(state) == TAG_MANAGEMENT_PROGRESSED,
+            "remove the tag from only the first note");
+    folio_state_stop_tag_management(state);
+    require(folio_state_tag_management_summary(state).changed == 1 &&
+                folio_state_tag_management_summary(state).pending == 1 &&
+                folio_state_continue_tag_management(state) == TAG_MANAGEMENT_IDLE &&
+                adapter.note_writes == 1,
+            "stop preserves success and leaves the rest unprocessed");
+    prepare_management(state, &adapter, "red", nullptr);
+    require(folio_state_tag_management_summary(state).pending == 1 &&
+                folio_state_tag_management_status(state, 0) == TAG_APPLY_NOT_TARGET &&
+                folio_state_apply_tag_management(state) == FOLIO_STATE_READY &&
+                folio_state_continue_tag_management(state) == TAG_MANAGEMENT_PROGRESSED &&
+                folio_state_continue_tag_management(state) == TAG_MANAGEMENT_FINISHED &&
+                adapter.note_writes == 2 && adapter.archives == 2,
+            "retry rescans and applies only the remaining source tag");
+    folio_state_close_tag_management(state);
+    require(folio_state_tag_management_summary(state).phase == TAG_MANAGEMENT_CLOSED &&
+                folio_state_continue_tag_management(state) == TAG_MANAGEMENT_IDLE,
+            "closed management has no continuation side effect");
+    note_tag_destroy(red);
+    folio_state_destroy(state);
+}
+
+static void verify_management_partial_failure(void)
+{
+    struct persistence_adapter adapter = management_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    prepare_management(state, &adapter, "red", "green");
+    adapter.rare_note = "one";
+    adapter.rare_body = "external change";
+    require(folio_state_apply_tag_management(state) == FOLIO_STATE_READY &&
+                folio_state_continue_tag_management(state) == TAG_MANAGEMENT_PROGRESSED &&
+                folio_state_tag_management_status(state, 0) == TAG_APPLY_CONFLICT &&
+                adapter.archives == 0 && adapter.note_writes == 0,
+            "preview source conflict is skipped before history and publication");
+    adapter.note_write_outcome = PERSISTENCE_UNWRITABLE;
+    require(folio_state_continue_tag_management(state) == TAG_MANAGEMENT_PROGRESSED &&
+                folio_state_continue_tag_management(state) == TAG_MANAGEMENT_FINISHED &&
+                folio_state_tag_management_status(state, 1) == TAG_APPLY_WRITE_FAILED &&
+                folio_state_tag_management_summary(state).skipped == 1 &&
+                folio_state_tag_management_summary(state).failed == 1 &&
+                folio_state_tag_management_summary(state).changed == 0 &&
+                folio_state_store_revision(state) == 0 && adapter.archives == 1,
+            "history rotation is not falsely counted as a published body");
+    adapter.note_write_outcome = PERSISTENCE_STORED;
+    prepare_management(state, &adapter, "red", "green");
+    require(folio_state_tag_management_summary(state).pending == 1 &&
+                folio_state_apply_tag_management(state) == FOLIO_STATE_READY &&
+                folio_state_continue_tag_management(state) == TAG_MANAGEMENT_PROGRESSED &&
+                folio_state_continue_tag_management(state) == TAG_MANAGEMENT_FINISHED &&
+                folio_state_tag_management_summary(state).changed == 1 &&
+                folio_state_store_revision(state) == 1 && adapter.saved_count == 1,
+            "retry respects the external document and repairs only the failed note");
+    folio_state_destroy(state);
+}
+
+static void verify_management_unknown(void)
+{
+    struct persistence_adapter adapter = management_adapter();
+    adapter.missing_note = "one";
+    adapter.rare_note = "two";
+    adapter.rare_body = "---\ntags: *alias\n---\nbody";
+    struct folio_state *state = ready_state(&adapter);
+    prepare_management(state, &adapter, "red", nullptr);
+    require(folio_state_tag_management_summary(state).skipped == 2 &&
+                folio_state_tag_management_summary(state).pending == 0 &&
+                folio_state_tag_management_status(state, 0) == TAG_APPLY_UNREADABLE &&
+                folio_state_tag_management_status(state, 1) == TAG_APPLY_UNAVAILABLE &&
+                folio_state_apply_tag_management(state) == FOLIO_STATE_NAME_UNCHANGED,
+            "unknown membership is visible and is never considered successful completion");
+    adapter.missing_note = nullptr;
+    adapter.rare_note = nullptr;
+    prepare_management(state, &adapter, "red", "red");
+    require(folio_state_tag_management_summary(state).pending == 0 &&
+                folio_state_tag_management_summary(state).skipped == 0,
+            "same-name request changes no source representation");
+    prepare_management(state, &adapter, "red", nullptr);
+    require(folio_state_apply_tag_management(state) == FOLIO_STATE_READY, "apply fresh plan");
+    adapter.archive_outcome = PERSISTENCE_UNWRITABLE;
+    require(folio_state_continue_tag_management(state) == TAG_MANAGEMENT_PROGRESSED &&
+                folio_state_tag_management_status(state, 0) == TAG_APPLY_HISTORY_FAILED &&
+                adapter.note_writes == 0,
+            "archive failure blocks only that publication");
+    adapter.archive_outcome = PERSISTENCE_STORED;
+    adapter.missing_note = "two";
+    require(folio_state_continue_tag_management(state) == TAG_MANAGEMENT_PROGRESSED &&
+                folio_state_tag_management_status(state, 1) == TAG_APPLY_CONFLICT &&
+                folio_state_continue_tag_management(state) == TAG_MANAGEMENT_FINISHED,
+            "source deleted after preview is not silently recreated");
+    folio_state_destroy(state);
+}
+
+static void verify_management_fresh_merge(void)
+{
+    struct persistence_adapter adapter = management_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    folio_state_request_tag_catalog(state);
+    require(finish_test_index_filter(state) == FOLIO_STATE_READY,
+            "initial catalog precedes an external change");
+    adapter.rare_note = "two";
+    adapter.rare_body = "---\ntags: [green]\n---\nexternal";
+    prepare_management(state, &adapter, "red", "green");
+    require(folio_state_tag_management_summary(state).merging &&
+                folio_state_tag_management_summary(state).pending == 1,
+            "fresh scan notices an existing target even in a non-target note");
+    adapter.rare_note = nullptr;
+    prepare_management(state, &adapter, "red", "green");
+    require(!folio_state_tag_management_summary(state).merging,
+            "new scan clears an obsolete merge warning");
+    prepare_management(state, &adapter, "red", "red");
+    require(!folio_state_tag_management_summary(state).merging,
+            "same-name no-op does not claim a merge");
+    folio_state_destroy(state);
+}
+
+static void verify_management_untitled_and_identity(void)
+{
+    struct persistence_adapter adapter = management_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_new_note(state, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY,
+            "untitled document remains outside the saved-note plan");
+    const char *pane = folio_state_pane_text(state);
+    prepare_management(state, &adapter, "red", nullptr);
+    require(folio_state_apply_tag_management(state) == FOLIO_STATE_READY &&
+                folio_state_continue_tag_management(state) == TAG_MANAGEMENT_PROGRESSED &&
+                folio_state_continue_tag_management(state) == TAG_MANAGEMENT_PROGRESSED &&
+                folio_state_continue_tag_management(state) == TAG_MANAGEMENT_FINISHED &&
+                folio_state_document_kind(state) == FOLIO_DOCUMENT_UNTITLED &&
+                folio_state_pane_text(state) == pane && adapter.creates == 0,
+            "batch publication never adopts or saves the untitled native document");
+    prepare_management(state, &adapter, "blue", "green");
+    require(folio_state_move_note(state, (struct note_ref){0, 0}, (struct note_ref){0, 1}) ==
+                FOLIO_STATE_READY,
+            "change row identity after preparation");
+    require(folio_state_apply_tag_management(state) == FOLIO_STATE_TAGS_STALE &&
+                folio_state_tag_management_summary(state).phase == TAG_MANAGEMENT_RESULT &&
+                adapter.note_writes == 2,
+            "stale row mapping cannot start publication");
+    folio_state_destroy(state);
+}
+
+static bool management_prepare_allocation(size_t nth)
+{
+    struct persistence_adapter adapter = management_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    struct note_tag *red = nullptr;
+    require(note_tag_create("red", 3, &red) == NOTE_TAG_READY, "allocation source tag");
+    allocation_probe_fail_at(nth);
+    enum folio_state_outcome result = folio_state_prepare_tag_management(state, red, nullptr);
+    for (size_t step = 0;
+         result == FOLIO_STATE_READY && step < 4 &&
+         folio_state_tag_management_summary(state).phase == TAG_MANAGEMENT_PREPARING;
+         ++step)
+        (void)folio_state_continue_tag_management(state);
+    struct tag_management_summary summary = folio_state_tag_management_summary(state);
+    size_t calls = allocation_probe_calls();
+    allocation_probe_fail_at(0);
+    require(adapter.note_writes == 0 && adapter.archives == 0,
+            "even a failed preparation never changes stored notes");
+    if (result != FOLIO_STATE_READY || summary.phase != TAG_MANAGEMENT_PREVIEW)
+    {
+        require(result == FOLIO_STATE_OUT_OF_MEMORY || summary.notice == FOLIO_STATE_OUT_OF_MEMORY,
+                "preparation allocation failure remains typed");
+        require(folio_state_apply_tag_management(state) == FOLIO_STATE_TAGS_STALE,
+                "failed preparation cannot apply a partial list");
+        prepare_management(state, &adapter, "red", nullptr);
+        require(folio_state_tag_management_summary(state).pending == 2,
+                "same state can rescan after every preparation allocation failure");
+    }
+    note_tag_destroy(red);
+    folio_state_destroy(state);
+    return nth > calls;
+}
+
+static bool management_apply_allocation(size_t nth)
+{
+    struct persistence_adapter adapter = management_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_edit(state) == FOLIO_STATE_READY,
+            "selected edit allocation fixture");
+    prepare_management(state, &adapter, "red", nullptr);
+    const char *before = folio_state_pane_text(state);
+    require(folio_state_apply_tag_management(state) == FOLIO_STATE_READY, "start allocation apply");
+    allocation_probe_fail_at(nth);
+    enum tag_management_step step = folio_state_continue_tag_management(state);
+    size_t calls = allocation_probe_calls();
+    allocation_probe_fail_at(0);
+    struct tag_management_summary summary = folio_state_tag_management_summary(state);
+    require(summary.changed == adapter.saved_count &&
+                folio_state_store_revision(state) == adapter.saved_count,
+            "publications always determine changed count even under allocation failure");
+    if (adapter.saved_count == 0)
+        require(step == TAG_MANAGEMENT_PROGRESSED && summary.failed == 1 &&
+                    folio_state_tag_management_status(state, 0) == TAG_APPLY_OUT_OF_MEMORY &&
+                    folio_state_pane_text(state) == before && adapter.archives == 0,
+                "current adoption resources and expected read are prepared before history");
+    if (adapter.saved_count == 1)
+        require(step == TAG_MANAGEMENT_CURRENT_CHANGED && summary.failed == 0 &&
+                    same_text(folio_state_pane_text(state), "---\ntags: [blue]\n---\nneedle"),
+                "successful publication has an immediately adopted current body");
+    folio_state_stop_tag_management(state);
+    prepare_management(state, &adapter, "red", nullptr);
+    require(folio_state_tag_management_summary(state).pending == 2 - adapter.saved_count,
+            "allocation retry sees exactly the remaining persisted sources");
+    folio_state_destroy(state);
+    return nth > calls;
+}
+
+static void management_allocation_sweeps(void)
+{
+    size_t nth = 1;
+    while (nth < 1024 && !management_prepare_allocation(nth))
+        ++nth;
+    require(nth < 1024, "preparation allocation sweep reaches uninjected success");
+    printf("tag preparation: %zu allocation boundaries\n", nth - 1);
+    nth = 1;
+    while (nth < 1024 && !management_apply_allocation(nth))
+        ++nth;
+    require(nth < 1024, "application allocation sweep reaches uninjected success");
+    printf("tag application: %zu allocation boundaries\n", nth - 1);
+}
+
+void run_tag_management_state_tests(void)
+{
+    finder = test_regex_port();
+    struct persistence_adapter adapter = healthy_adapter();
+    adapter.note_body = "saved";
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_edit(state) == FOLIO_STATE_READY,
+            "checked management entry starts from a named editor");
+    checked_save_refusals(state, &adapter);
+    checked_save_failures(state, &adapter);
+    folio_state_destroy(state);
+    verify_management_success();
+    verify_management_stop();
+    verify_management_partial_failure();
+    verify_management_unknown();
+    verify_management_fresh_merge();
+    verify_management_untitled_and_identity();
+    management_allocation_sweeps();
+}
+
+static enum folio_state_outcome finish_discovery_test(struct folio_state *_Nonnull state,
+                                                      struct persistence_adapter *_Nonnull adapter)
+{
+    enum folio_state_outcome result = FOLIO_STATE_READY;
+    for (size_t step = 0; step < 128 && folio_state_discovery_work_pending(state); ++step)
+    {
+        size_t reads = adapter->note_reads;
+        result = folio_state_continue_discovery(state);
+        require(adapter->note_reads <= reads + 1, "discovery reads at most one source per idle");
+        if (result != FOLIO_STATE_READY)
+            return result;
+    }
+    require(!folio_state_discovery_work_pending(state), "discovery finishes finite fixture");
+    return result;
+}
+
+static void verify_discovery_lazy_preview(void)
+{
+    struct persistence_adapter adapter = tagged_adapter();
+    adapter.missing_note = "one";
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_new_note(state, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_open_discovery(state) == FOLIO_STATE_READY && adapter.note_reads == 0,
+            "untitled discovery neither saves nor preloads bodies");
+    require(folio_state_continue_discovery(state) == FOLIO_STATE_READY &&
+                folio_state_discovery_summary(state).phase == DISCOVERY_READY &&
+                folio_state_discovery_summary(state).shown == 2 && adapter.note_reads == 0,
+            "name results include unread documents without probing any body");
+    uint64_t results_revision = folio_state_discovery_summary(state).results_revision;
+    require(folio_state_continue_discovery(state) == FOLIO_STATE_READY &&
+                folio_state_discovery_summary(state).preview == DISCOVERY_PREVIEW_UNREADABLE &&
+                folio_state_discovery_summary(state).unreadable == 1 && adapter.note_reads == 1,
+            "selected unreadable body is distinct from no match");
+    require(
+        folio_state_select_discovery(state, 1) == FOLIO_STATE_READY &&
+            folio_state_discovery_excerpt(state) == nullptr &&
+            finish_discovery_test(state, &adapter) == FOLIO_STATE_READY &&
+            same_text(note_excerpt_bytes(folio_state_discovery_excerpt(state)), adapter.rare_body),
+        "selection clears the old preview and exposes exact saved source");
+    require(folio_state_discovery_summary(state).results_revision == results_revision,
+            "preview failure and selection preserve candidate identities");
+    require(folio_state_query_discovery(state, u"to", 2) == FOLIO_STATE_READY &&
+                folio_state_discovery_summary(state).shown == 0 &&
+                finish_discovery_test(state, &adapter) == FOLIO_STATE_READY &&
+                folio_state_discovery_summary(state).shown == 1 && adapter.note_reads == 2,
+            "warm fuzzy query reuses observed source without another read");
+    require(folio_state_discovery_summary(state).results_revision > results_revision,
+            "query completion invalidates previous result identities");
+    require(folio_state_document_kind(state) == FOLIO_DOCUMENT_UNTITLED &&
+                same_text(folio_state_pane_text(state), "") && adapter.creates == 0 &&
+                adapter.note_writes == 0 && adapter.archives == 0,
+            "candidate navigation preserves untitled document and never publishes");
+    folio_state_close_discovery(state);
+    require(folio_state_discovery_summary(state).phase == DISCOVERY_CLOSED &&
+                folio_state_continue_discovery(state) == FOLIO_STATE_READY &&
+                adapter.note_reads == 2,
+            "closed session has no pending work");
+    folio_state_destroy(state);
+}
+
+static void verify_discovery_conditions(void)
+{
+    struct persistence_adapter adapter = tagged_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    struct note_tags *red = selected_tags(1);
+    require(folio_state_set_tag_filter(state, red, TAG_MATCH_ANY) == FOLIO_STATE_READY &&
+                test_index_filter_complete(state, u"needle", 6) == FOLIO_STATE_READY &&
+                folio_state_toggle_favorite(state, at(0, 0)) == FOLIO_STATE_READY &&
+                folio_state_set_note_order(state, NOTE_ORDER_FAVORITES_FIRST) == FOLIO_STATE_READY,
+            "establish independent list term, tag, favorite and ordering");
+    folio_state_set_note_scope(state, NOTE_SCOPE_FAVORITES);
+    size_t reads = adapter.note_reads;
+    require(folio_state_open_discovery(state) == FOLIO_STATE_READY &&
+                finish_discovery_test(state, &adapter) == FOLIO_STATE_READY &&
+                adapter.note_reads == reads + 2 &&
+                folio_state_discovery_summary(state).shown == 1 &&
+                folio_state_discovery_tag_mode(state) == TAG_MATCH_ANY,
+            "tag discovery freshly reads all notes once and previews the shared source");
+    require(folio_state_query_discovery(state, u"B", 1) == FOLIO_STATE_READY &&
+                finish_discovery_test(state, &adapter) == FOLIO_STATE_READY &&
+                adapter.note_reads == reads + 2,
+            "same-session query reuses the completed fresh tag pass");
+    require(folio_state_remove_discovery_tag(state, 0) == FOLIO_STATE_READY &&
+                finish_discovery_test(state, &adapter) == FOLIO_STATE_READY &&
+                folio_state_discovery_summary(state).shown == 1,
+            "removing this session tag preserves its star restriction");
+    folio_state_clear_discovery_conditions(state);
+    require(finish_discovery_test(state, &adapter) == FOLIO_STATE_READY &&
+                folio_state_discovery_summary(state).shown == 2 &&
+                folio_state_discovery_order(state) == NOTE_ORDER_FAVORITES_FIRST &&
+                folio_state_discovery_row(state, 0).favorite &&
+                same_text(folio_state_index_filter_term(state), "needle") &&
+                note_tags_equal(folio_state_tag_filter(state), red) &&
+                folio_state_note_scope(state) == NOTE_SCOPE_FAVORITES,
+            "clearing session conditions preserves priority and every list condition");
+    require(folio_state_remove_discovery_tag(state, 0) == FOLIO_STATE_TAG_INVALID &&
+                folio_state_select_discovery(state, 9) == FOLIO_STATE_NO_SUCH_NOTE,
+            "absent tag and stale row reject without changing valid results");
+    note_tags_destroy(red);
+    folio_state_destroy(state);
+}
+
+static void verify_discovery_partial_tags(void)
+{
+    struct persistence_adapter adapter = tagged_adapter();
+    adapter.rare_body = "---\ntags: *alias\n---\nbody";
+    struct folio_state *state = ready_state(&adapter);
+    struct note_tags *red = selected_tags(1);
+    require(folio_state_set_tag_filter(state, red, TAG_MATCH_ALL) == FOLIO_STATE_READY &&
+                folio_state_open_discovery(state) == FOLIO_STATE_READY &&
+                folio_state_continue_discovery(state) == FOLIO_STATE_READY &&
+                adapter.note_reads == 1,
+            "fresh tag preparation yields after one document");
+    require(folio_state_query_discovery(state, u"two", 3) == FOLIO_STATE_READY &&
+                finish_discovery_test(state, &adapter) == FOLIO_STATE_READY &&
+                adapter.note_reads == 2 && folio_state_discovery_summary(state).shown == 0 &&
+                folio_state_discovery_summary(state).unsupported == 1,
+            "query change retains corpus progress and unsupported tags differ from complete zero");
+    folio_state_clear_discovery_conditions(state);
+    require(
+        finish_discovery_test(state, &adapter) == FOLIO_STATE_READY &&
+            folio_state_discovery_summary(state).shown == 1 && adapter.note_reads == 2 &&
+            same_text(note_excerpt_bytes(folio_state_discovery_excerpt(state)), adapter.rare_body),
+        "name-only search can preview unsupported metadata as untouched source");
+    note_tags_destroy(red);
+    folio_state_destroy(state);
+}
+
+static void verify_discovery_limits(void)
+{
+    struct persistence_adapter adapter = preparation_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    char16_t emojis[514];
+    for (size_t at = 0; at < 514; at += 2)
+    {
+        emojis[at] = 0xd83d;
+        emojis[at + 1] = 0xde00;
+    }
+    require(folio_state_query_discovery(state, u"", 0) == FOLIO_STATE_CANCELLED &&
+                folio_state_open_discovery(state) == FOLIO_STATE_READY &&
+                folio_state_query_discovery(state, emojis, 512) == FOLIO_STATE_READY &&
+                finish_discovery_test(state, &adapter) == FOLIO_STATE_READY,
+            "exact 256-scalar and 1024-byte query is accepted");
+    require(folio_state_query_discovery(state, emojis, 514) == FOLIO_STATE_DISCOVERY_QUERY_LIMIT &&
+                folio_state_discovery_summary(state).phase == DISCOVERY_FAILED &&
+                folio_state_discovery_summary(state).shown == 0,
+            "over-limit query cannot retain old results");
+    folio_state_clear_discovery_conditions(state);
+    require(!folio_state_discovery_work_pending(state),
+            "condition change cannot revive rejected query");
+    const char16_t nul_queries[][3] = {{0, u'a', u'b'}, {u'a', 0, u'b'}, {u'a', u'b', 0}};
+    for (size_t index = 0; index < 3; ++index)
+        require(folio_state_query_discovery(state, nul_queries[index], 3) ==
+                        FOLIO_STATE_DISCOVERY_QUERY_INVALID &&
+                    folio_state_discovery_summary(state).phase == DISCOVERY_FAILED &&
+                    folio_state_discovery_summary(state).shown == 0,
+                "embedded NUL at each input position is rejected without stale results");
+    const char16_t malformed[] = {0xd800};
+    require(folio_state_query_discovery(state, malformed, 1) ==
+                    FOLIO_STATE_DISCOVERY_QUERY_INVALID &&
+                folio_state_query_discovery(state, u"one", 3) == FOLIO_STATE_READY &&
+                finish_discovery_test(state, &adapter) == FOLIO_STATE_READY &&
+                folio_state_discovery_summary(state).shown == 1,
+            "malformed query is explicit and corrected query recovers");
+    folio_state_destroy(state);
+}
+
+static void verify_discovery_identity(void)
+{
+    struct persistence_adapter adapter = preparation_adapter();
+    static const char *const names[] = {"one.md", "two", nullptr};
+    adapter.scanned_notes = names;
+    adapter.notes_text = "{\"version\":1,\"notes\":[\"one.md\",\"two\"]}";
+    struct folio_state *state = ready_state(&adapter);
+    struct note_identity *identity = nullptr;
+    require(folio_state_capture_note(state, at(0, 0), &identity) == FOLIO_STATE_READY &&
+                same_text(note_identity_note(identity), "one.md"),
+            "identity preserves a literal .md stem without stripping twice");
+    require(folio_state_open_discovery(state) == FOLIO_STATE_READY &&
+                finish_discovery_test(state, &adapter) == FOLIO_STATE_READY &&
+                folio_state_move_note(state, at(0, 0), at(0, 1)) == FOLIO_STATE_READY &&
+                folio_state_discovery_summary(state).shown == 0,
+            "ledger change immediately discards completed discovery rows");
+    struct note_ref resolved = {0};
+    require(folio_state_resolve_note(state, identity, &resolved) == FOLIO_STATE_READY &&
+                resolved.category == 0 && resolved.note == 1 &&
+                finish_discovery_test(state, &adapter) == FOLIO_STATE_READY &&
+                folio_state_discovery_summary(state).selected == 1,
+            "owned identity re-resolves moved row and restores candidate by name");
+    require(folio_state_capture_note(state, at(8, 0), &identity) == FOLIO_STATE_NO_SUCH_CATEGORY &&
+                folio_state_capture_note(state, at(0, 8), &identity) == FOLIO_STATE_NO_SUCH_NOTE,
+            "invalid row capture preserves owned identity");
+    note_identity_destroy(identity);
+    folio_state_destroy(state);
+}
+
+static void verify_discovery_corpus_replacement(void)
+{
+    struct persistence_adapter adapter = preparation_adapter();
+    char *body = malloc(200001);
+    if (body == nullptr)
+        test_failure("long corpus replacement fixture");
+    memset(body, 'a', 200000);
+    body[200000] = '\0';
+    adapter.note_body = body;
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_set_index_filter(state, u"z", 1) == FOLIO_STATE_READY &&
+                folio_state_continue_index_filter(state) == FOLIO_STATE_READY &&
+                folio_state_continue_index_filter(state) == FOLIO_STATE_READY &&
+                folio_state_continue_index_filter(state) == FOLIO_STATE_READY &&
+                folio_state_index_filter_pending(state),
+            "list matcher yields with positions into a long cached body");
+    adapter.note_body = "tiny";
+    require(folio_state_open_discovery(state) == FOLIO_STATE_READY &&
+                finish_discovery_test(state, &adapter) == FOLIO_STATE_READY &&
+                same_text(note_excerpt_bytes(folio_state_discovery_excerpt(state)), "tiny") &&
+                folio_state_index_filter_pending(state) &&
+                same_text(folio_state_index_filter_term(state), "z"),
+            "fresh preview replaces shared corpus while preserving the pending list intent");
+    require(finish_test_index_filter(state) == FOLIO_STATE_READY &&
+                folio_state_index_filter_count(state) == 0 &&
+                folio_state_discovery_summary(state).shown == 2,
+            "restarted list never reuses old body positions and name results stay valid");
+    folio_state_destroy(state);
+    free(body);
+}
+
+static void verify_discovery_saved_revision(void)
+{
+    struct persistence_adapter adapter = management_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_edit(state) == FOLIO_STATE_READY &&
+                folio_state_open_discovery(state) == FOLIO_STATE_READY &&
+                finish_discovery_test(state, &adapter) == FOLIO_STATE_READY,
+            "completed preview before saving changed editor source");
+    require(folio_state_store_note(state, u"new body", 8) == FOLIO_STATE_READY &&
+                folio_state_discovery_summary(state).shown == 0 &&
+                folio_state_discovery_excerpt(state) == nullptr &&
+                finish_discovery_test(state, &adapter) == FOLIO_STATE_READY &&
+                same_text(note_excerpt_bytes(folio_state_discovery_excerpt(state)), "new body"),
+            "saved revision invalidates every result and refreshes selected preview source");
+    require(adapter.note_writes == 1 && adapter.archives == 1 &&
+                folio_state_pane_mode(state) == PANE_MODE_EDIT,
+            "preview refresh adds neither save nor history nor mode transition");
+    folio_state_destroy(state);
+}
+
+static void verify_discovery_failed_read_retry(void)
+{
+    struct persistence_adapter adapter = tagged_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    struct note_tags *red = selected_tags(1);
+    require(folio_state_set_tag_filter(state, red, TAG_MATCH_ALL) == FOLIO_STATE_READY &&
+                folio_state_open_discovery(state) == FOLIO_STATE_READY,
+            "tag session before failed corpus reads");
+    adapter.note_outcome = PERSISTENCE_OUT_OF_MEMORY;
+    require(folio_state_continue_discovery(state) == FOLIO_STATE_OUT_OF_MEMORY &&
+                folio_state_query_discovery(state, u"o", 1) == FOLIO_STATE_READY &&
+                folio_state_continue_discovery(state) == FOLIO_STATE_OUT_OF_MEMORY,
+            "two read failures remain local to discovery across query replacement");
+    require(folio_state_tag_filter(state) != nullptr &&
+                note_tags_equal(folio_state_tag_filter(state), red),
+            "discovery read failure preserves independent list conditions");
+    adapter.note_outcome = PERSISTENCE_LOADED;
+    require(folio_state_query_discovery(state, u"one", 3) == FOLIO_STATE_READY &&
+                finish_discovery_test(state, &adapter) == FOLIO_STATE_READY &&
+                folio_state_discovery_summary(state).shown == 1 &&
+                folio_state_discovery_summary(state).unreadable == 0,
+            "retry cannot skip an unobserved matching source after read failure");
+    note_tags_destroy(red);
+    folio_state_destroy(state);
+}
+
+static bool discovery_allocation(size_t nth)
+{
+    struct persistence_adapter adapter = tagged_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    struct note_tags *red = selected_tags(1);
+    require(folio_state_set_tag_filter(state, red, TAG_MATCH_ALL) == FOLIO_STATE_READY,
+            "allocation fixture tag conditions");
+    allocation_probe_fail_at(nth);
+    enum folio_state_outcome outcome = folio_state_open_discovery(state);
+    if (outcome == FOLIO_STATE_READY)
+        outcome = finish_discovery_test(state, &adapter);
+    size_t calls = allocation_probe_calls();
+    allocation_probe_fail_at(0);
+    require(outcome == FOLIO_STATE_READY || outcome == FOLIO_STATE_OUT_OF_MEMORY,
+            "discovery allocations return only success or explicit allocation failure");
+    require(adapter.note_writes == 0 && adapter.creates == 0 && adapter.archives == 0,
+            "allocation failure never publishes document changes");
+    enum folio_state_outcome retry = folio_state_open_discovery(state);
+    if (retry == FOLIO_STATE_READY)
+        retry = finish_discovery_test(state, &adapter);
+    if (retry != FOLIO_STATE_READY || folio_state_discovery_summary(state).shown != 1)
+        printf("discovery retry: allocation=%zu initial=%u retry=%u shown=%zu\n", nth,
+               (unsigned)outcome, (unsigned)retry, folio_state_discovery_summary(state).shown);
+    require(retry == FOLIO_STATE_READY && folio_state_discovery_summary(state).shown == 1,
+            "same owner retries after each discovery allocation failure");
+    note_tags_destroy(red);
+    folio_state_destroy(state);
+    return calls < nth;
+}
+
+void run_discovery_state_tests(void)
+{
+    finder = test_regex_port();
+    verify_discovery_lazy_preview();
+    verify_discovery_conditions();
+    verify_discovery_partial_tags();
+    verify_discovery_limits();
+    verify_discovery_identity();
+    verify_discovery_corpus_replacement();
+    verify_discovery_saved_revision();
+    verify_discovery_failed_read_retry();
+    size_t nth = 1;
+    while (nth < 512 && !discovery_allocation(nth))
+        ++nth;
+    require(nth < 512, "discovery allocation sweep reaches success");
+    printf("discovery session: %zu allocation boundaries\n", nth - 1);
+}
+
+static void start_body_discovery(struct folio_state *_Nonnull state,
+                                 struct persistence_adapter *_Nonnull adapter)
+{
+    require(folio_state_open_discovery(state) == FOLIO_STATE_READY &&
+                folio_state_set_discovery_mode(state, DISCOVERY_MODE_BODY) == FOLIO_STATE_READY &&
+                folio_state_query_discovery(state, u"needle", 6) == FOLIO_STATE_READY &&
+                finish_discovery_test(state, adapter) == FOLIO_STATE_READY,
+            "complete saved-body discovery through the shared session");
+}
+
+static void verify_body_discovery_modes(void)
+{
+    struct persistence_adapter adapter = tagged_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_set_discovery_mode(state, DISCOVERY_MODE_BODY) == FOLIO_STATE_CANCELLED &&
+                folio_state_open_discovery(state) == FOLIO_STATE_READY &&
+                folio_state_set_discovery_mode(state, DISCOVERY_MODE_BODY) == FOLIO_STATE_READY &&
+                folio_state_discovery_summary(state).phase == DISCOVERY_INPUT &&
+                !folio_state_discovery_work_pending(state) &&
+                folio_state_continue_discovery(state) == FOLIO_STATE_READY &&
+                adapter.note_reads == 0,
+            "empty body query prompts for input without starting any corpus pass");
+    require(folio_state_set_discovery_mode(state, DISCOVERY_MODE_NAMES) == FOLIO_STATE_READY &&
+                finish_discovery_test(state, &adapter) == FOLIO_STATE_READY &&
+                adapter.note_reads == 1,
+            "name mode first previews only the selected source");
+    require(folio_state_set_discovery_mode(state, DISCOVERY_MODE_BODY) == FOLIO_STATE_READY &&
+                folio_state_discovery_summary(state).shown == 0 &&
+                folio_state_query_discovery(state, u"needle", 6) == FOLIO_STATE_READY &&
+                finish_discovery_test(state, &adapter) == FOLIO_STATE_READY &&
+                adapter.note_reads == 3 && folio_state_discovery_summary(state).shown == 1,
+            "first nonempty body request starts a fresh pass despite an earlier prefix preview");
+    struct index_ranked_note row = folio_state_discovery_row(state, 0);
+    char snippet[note_excerpt_snippet_capacity];
+    struct note_snippet_clip clip = {0};
+    require(row.kind == INDEX_MATCH_BODY_FIRST && row.match.line == 4 &&
+                folio_state_discovery_snippet(state, 0, snippet, &clip) == FOLIO_STATE_READY &&
+                strcmp(snippet, "needle") == 0 && !clip.leading && !clip.trailing,
+            "body row exposes the first matching source line and bounded display text");
+    require(folio_state_query_discovery(state, u"two", 3) == FOLIO_STATE_READY &&
+                finish_discovery_test(state, &adapter) == FOLIO_STATE_READY &&
+                folio_state_discovery_summary(state).shown == 0 &&
+                folio_state_set_discovery_mode(state, DISCOVERY_MODE_NAMES) == FOLIO_STATE_READY &&
+                finish_discovery_test(state, &adapter) == FOLIO_STATE_READY &&
+                folio_state_discovery_summary(state).shown == 1 && adapter.note_reads == 3,
+            "query is preserved across mode changes and completed corpus is reused");
+    require(folio_state_discovery_snippet(state, 0, snippet, &clip) == FOLIO_STATE_CANCELLED &&
+                folio_state_set_discovery_mode(state, DISCOVERY_MODE_BODY) == FOLIO_STATE_READY &&
+                folio_state_query_discovery(state, u"other", 5) == FOLIO_STATE_READY &&
+                finish_discovery_test(state, &adapter) == FOLIO_STATE_READY &&
+                adapter.note_reads == 3,
+            "name rows have no body snippet; reentering body mode performs no read");
+    start_body_discovery(state, &adapter);
+    require(adapter.note_reads == 5, "a reopened session requests its own new full pass");
+    folio_state_destroy(state);
+}
+
+static void verify_body_discovery_partial_pass(void)
+{
+    struct persistence_adapter adapter = tagged_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_open_discovery(state) == FOLIO_STATE_READY &&
+                folio_state_query_discovery(state, u"two", 3) == FOLIO_STATE_READY &&
+                folio_state_set_discovery_mode(state, DISCOVERY_MODE_BODY) == FOLIO_STATE_READY &&
+                folio_state_continue_discovery(state) == FOLIO_STATE_READY &&
+                adapter.note_reads == 1 &&
+                folio_state_discovery_summary(state).phase == DISCOVERY_PREPARING,
+            "body preparation yields after the first saved source");
+    require(
+        folio_state_set_discovery_mode(state, DISCOVERY_MODE_NAMES) == FOLIO_STATE_READY &&
+            finish_discovery_test(state, &adapter) == FOLIO_STATE_READY &&
+            adapter.note_reads == 2 && folio_state_discovery_summary(state).shown == 1 &&
+            same_text(note_excerpt_bytes(folio_state_discovery_excerpt(state)), adapter.rare_body),
+        "name matching does not wait for the body pass and can preview an unread source");
+    require(folio_state_set_discovery_mode(state, DISCOVERY_MODE_BODY) == FOLIO_STATE_READY &&
+                folio_state_query_discovery(state, u"other", 5) == FOLIO_STATE_READY &&
+                finish_discovery_test(state, &adapter) == FOLIO_STATE_READY &&
+                adapter.note_reads == 2 &&
+                folio_state_discovery_summary(state).source_checked == 2 &&
+                folio_state_discovery_summary(state).shown == 1,
+            "resuming the same pass reuses the preview observation instead of rereading it");
+    adapter.rare_body = "---\ntags: [red]\n---\nneedle";
+    prepare_management(state, &adapter, "red", nullptr);
+    require(adapter.note_reads == 4 && folio_state_tag_management_summary(state).pending == 2 &&
+                folio_state_discovery_summary(state).shown == 0,
+            "a new explicit management pass invalidates body results and reads both sources anew");
+    require(folio_state_query_discovery(state, u"needle", 6) == FOLIO_STATE_READY &&
+                finish_discovery_test(state, &adapter) == FOLIO_STATE_READY &&
+                adapter.note_reads == 4 && folio_state_discovery_summary(state).shown == 2,
+            "discovery uses the newly refreshed shared sources after management preparation");
+    folio_state_destroy(state);
+}
+
+static void verify_body_discovery_tags(void)
+{
+    struct persistence_adapter adapter = tagged_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    struct note_tags *red = selected_tags(1);
+    require(folio_state_set_tag_filter(state, red, TAG_MATCH_ANY) == FOLIO_STATE_READY &&
+                folio_state_toggle_favorite(state, at(0, 0)) == FOLIO_STATE_READY &&
+                folio_state_set_note_order(state, NOTE_ORDER_FAVORITES_FIRST) == FOLIO_STATE_READY,
+            "body discovery condition fixture");
+    folio_state_set_note_scope(state, NOTE_SCOPE_FAVORITES);
+    require(folio_state_open_discovery(state) == FOLIO_STATE_READY &&
+                folio_state_continue_discovery(state) == FOLIO_STATE_READY &&
+                adapter.note_reads == 1 &&
+                folio_state_set_discovery_mode(state, DISCOVERY_MODE_BODY) == FOLIO_STATE_READY &&
+                folio_state_discovery_summary(state).phase == DISCOVERY_INPUT &&
+                folio_state_query_discovery(state, u"needle", 6) == FOLIO_STATE_READY &&
+                finish_discovery_test(state, &adapter) == FOLIO_STATE_READY &&
+                adapter.note_reads == 2 && folio_state_discovery_summary(state).shown == 1 &&
+                note_tags_equal(folio_state_discovery_tags(state), red) &&
+                folio_state_discovery_tag_mode(state) == TAG_MATCH_ANY &&
+                folio_state_discovery_scope(state) == NOTE_SCOPE_FAVORITES &&
+                folio_state_discovery_order(state) == NOTE_ORDER_FAVORITES_FIRST,
+            "body mode shares an already-started tag pass and retains every session condition");
+    folio_state_clear_discovery_conditions(state);
+    require(finish_discovery_test(state, &adapter) == FOLIO_STATE_READY &&
+                adapter.note_reads == 2 && note_tags_equal(folio_state_tag_filter(state), red) &&
+                folio_state_note_scope(state) == NOTE_SCOPE_FAVORITES,
+            "clearing body-search conditions neither rereads nor changes the drawer conditions");
+    note_tags_destroy(red);
+    folio_state_destroy(state);
+}
+
+static void verify_body_discovery_unknown_and_input(void)
+{
+    struct persistence_adapter adapter = tagged_adapter();
+    adapter.note_body = "---\ntags: *alias\n---\nneedle";
+    adapter.missing_note = "two";
+    struct folio_state *state = ready_state(&adapter);
+    start_body_discovery(state, &adapter);
+    require(folio_state_discovery_summary(state).shown == 1 &&
+                folio_state_discovery_summary(state).unsupported == 0 &&
+                folio_state_discovery_summary(state).unreadable == 1,
+            "without tag conditions unsupported metadata remains searchable and read failure is "
+            "separate");
+    struct note_tags *red = selected_tags(1);
+    require(folio_state_set_tag_filter(state, red, TAG_MATCH_ALL) == FOLIO_STATE_READY,
+            "set next session's tag restriction");
+    start_body_discovery(state, &adapter);
+    require(folio_state_discovery_summary(state).shown == 0 &&
+                folio_state_discovery_summary(state).unsupported == 1 &&
+                folio_state_discovery_summary(state).unreadable == 1,
+            "tag conditions exclude unknown metadata without conflating it with unreadable source");
+    const char16_t *invalid[] = {u"needle\r", u"\nneedle", u"nee\r\ndle"};
+    const size_t lengths[] = {7, 7, 8};
+    for (size_t at = 0; at < 3; ++at)
+        require(folio_state_query_discovery(state, invalid[at], lengths[at]) ==
+                        FOLIO_STATE_DISCOVERY_QUERY_INVALID &&
+                    folio_state_discovery_summary(state).shown == 0 &&
+                    !folio_state_discovery_work_pending(state),
+                "all newline forms reject a query without exposing old results");
+    require(folio_state_query_discovery(state, u"", 0) == FOLIO_STATE_READY &&
+                folio_state_discovery_summary(state).phase == DISCOVERY_INPUT &&
+                folio_state_discovery_excerpt(state) == nullptr,
+            "empty body input recovers from rejection without a zero-results claim");
+    note_tags_destroy(red);
+    folio_state_destroy(state);
+}
+
+static void verify_body_discovery_target(void)
+{
+    struct persistence_adapter adapter = preparation_adapter();
+    adapter.note_body = "a\r\n\xf0\x9f\x98\x80\nneedle\rending";
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY,
+            "target begins as the same named viewing document");
+    struct discovery_target *target = nullptr;
+    require(folio_state_prepare_discovery_target(state, &target) == FOLIO_STATE_CANCELLED,
+            "closed session cannot capture a target");
+    start_body_discovery(state, &adapter);
+    require(folio_state_prepare_discovery_target(state, &target) == FOLIO_STATE_READY,
+            "completed body result copies an immutable target before any departure");
+    struct note_search_span span = {.start = 99, .end = 100};
+    require(
+        folio_state_check_discovery_target(state, target, &span) == DISCOVERY_TARGET_UNAVAILABLE &&
+            span.start == 99 && folio_state_begin_edit(state) == FOLIO_STATE_READY &&
+            folio_state_check_discovery_target(state, target, &span) == DISCOVERY_TARGET_CURRENT &&
+            span.start == 5 && span.end == 11,
+        "only editing the exact adopted snapshot exposes RichEdit positions for mixed newlines");
+    adapter.note_body = "externally replaced needle";
+    folio_state_close_discovery(state);
+    require(
+        folio_state_check_discovery_target(state, target, &span) == DISCOVERY_TARGET_CURRENT,
+        "target outlives the finder and same-document validation never rereads an external file");
+    require(folio_state_select_note(state, 0, 1, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_check_discovery_target(state, target, &span) ==
+                    DISCOVERY_TARGET_UNAVAILABLE &&
+                folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_check_discovery_target(state, target, &span) ==
+                    DISCOVERY_TARGET_CHANGED &&
+                span.start == 5 && span.end == 11,
+            "different identity or changed adopted source never yields stale coordinates");
+    discovery_target_destroy(target);
+    folio_state_destroy(state);
+}
+
+static void verify_body_discovery_saved_revision(void)
+{
+    struct persistence_adapter adapter = management_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_edit(state) == FOLIO_STATE_READY,
+            "saved-revision target starts in a named editor");
+    start_body_discovery(state, &adapter);
+    struct discovery_target *target = nullptr;
+    require(folio_state_prepare_discovery_target(state, &target) == FOLIO_STATE_READY &&
+                folio_state_store_note(state, u"replacement", 11) == FOLIO_STATE_READY &&
+                folio_state_discovery_summary(state).shown == 0 &&
+                folio_state_discovery_excerpt(state) == nullptr,
+            "saving invalidates results immediately while the captured target keeps its snapshot");
+    size_t reads = adapter.note_reads;
+    struct note_search_span span = {0};
+    require(
+        folio_state_check_discovery_target(state, target, &span) == DISCOVERY_TARGET_CHANGED &&
+            finish_discovery_test(state, &adapter) == FOLIO_STATE_READY &&
+            adapter.note_reads == reads + 2 && folio_state_discovery_summary(state).shown == 1 &&
+            folio_state_discovery_row(state, 0).ref.note == 1 && adapter.note_writes == 1 &&
+            adapter.archives == 1,
+        "fresh saved revision matches remaining sources without extra writes or stale selection");
+    discovery_target_destroy(target);
+    folio_state_destroy(state);
+}
+
+static void verify_body_discovery_uneditable(void)
+{
+    struct persistence_adapter adapter = preparation_adapter();
+    adapter.note_body = "needle\x07";
+    struct folio_state *state = ready_state(&adapter);
+    start_body_discovery(state, &adapter);
+    struct discovery_target *target = nullptr;
+    require(
+        folio_state_discovery_summary(state).shown == 2 &&
+            folio_state_prepare_discovery_target(state, &target) == FOLIO_STATE_NOTE_UNEDITABLE &&
+            target == nullptr && folio_state_discovery_summary(state).phase == DISCOVERY_READY &&
+            folio_state_document_kind(state) == FOLIO_DOCUMENT_NONE,
+        "uneditable source remains searchable but target refusal changes neither document nor "
+        "finder");
+    folio_state_destroy(state);
+}
+
+static bool body_discovery_allocation(size_t nth)
+{
+    struct persistence_adapter adapter = tagged_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    struct discovery_target *target = nullptr;
+    allocation_probe_fail_at(nth);
+    enum folio_state_outcome result = folio_state_open_discovery(state);
+    if (result == FOLIO_STATE_READY)
+        result = folio_state_set_discovery_mode(state, DISCOVERY_MODE_BODY);
+    if (result == FOLIO_STATE_READY)
+        result = folio_state_query_discovery(state, u"needle", 6);
+    if (result == FOLIO_STATE_READY)
+        result = finish_discovery_test(state, &adapter);
+    if (result == FOLIO_STATE_READY)
+        result = folio_state_prepare_discovery_target(state, &target);
+    size_t calls = allocation_probe_calls();
+    allocation_probe_fail_at(0);
+    require(result == FOLIO_STATE_READY || result == FOLIO_STATE_OUT_OF_MEMORY,
+            "body discovery allocation failures propagate explicitly");
+    require(adapter.note_writes == 0 && adapter.archives == 0 && adapter.creates == 0,
+            "failed preparation never changes persistence");
+    discovery_target_destroy(target);
+    start_body_discovery(state, &adapter);
+    require(folio_state_discovery_summary(state).shown == 1,
+            "the same owner recovers after every body-session allocation failure");
+    folio_state_destroy(state);
+    return calls < nth;
+}
+
+void run_body_discovery_state_tests(void)
+{
+    finder = test_regex_port();
+    verify_body_discovery_modes();
+    verify_body_discovery_partial_pass();
+    verify_body_discovery_tags();
+    verify_body_discovery_unknown_and_input();
+    verify_body_discovery_target();
+    verify_body_discovery_saved_revision();
+    verify_body_discovery_uneditable();
+    size_t nth = 1;
+    while (nth < 512 && !body_discovery_allocation(nth))
+        ++nth;
+    require(nth < 512, "body session allocation sweep reaches uninjected success");
+    printf("body discovery session: %zu allocation boundaries\n", nth - 1);
 }

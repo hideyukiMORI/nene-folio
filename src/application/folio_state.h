@@ -3,8 +3,45 @@
  * 操作は意図（folio_state_toggle_category 等）として渡すだけ（ARC-011）。 */
 #ifndef NENEFOLIO_FOLIO_STATE_H
 #define NENEFOLIO_FOLIO_STATE_H
+#include "tag_apply_status.h"
+#include "tag_management_step.h"
+#include "tag_management_summary.h"
+struct tag_update;
+struct note_tag;
+struct open_request;
+struct folio_state;
+/* A fresh read-only preview through the shared corpus loader. Null replacement removes from.
+ * All saved ledger notes are examined, independently of the active display filters. */
+[[nodiscard]] enum folio_state_outcome
+folio_state_prepare_tag_management(struct folio_state *_Nonnull state,
+                                   const struct note_tag *_Nonnull from,
+                                   const struct note_tag *_Nullable to);
+[[nodiscard]] enum folio_state_outcome
+folio_state_apply_tag_management(struct folio_state *_Nonnull state);
+[[nodiscard]] enum tag_management_step
+folio_state_continue_tag_management(struct folio_state *_Nonnull state);
+void folio_state_stop_tag_management(struct folio_state *_Nonnull state);
+void folio_state_close_tag_management(struct folio_state *_Nonnull state);
+[[nodiscard]] struct tag_management_summary
+folio_state_tag_management_summary(const struct folio_state *_Nonnull state);
+/* index < summary.prepared; values stay valid until close or a new prepare request. */
+[[nodiscard]] const struct tag_update *_Nonnull folio_state_tag_management_at(
+    const struct folio_state *_Nonnull state, size_t index);
+[[nodiscard]] enum tag_apply_status
+folio_state_tag_management_status(const struct folio_state *_Nonnull state, size_t index);
+[[nodiscard]] enum tag_management_phase
+folio_state_tag_management_phase(const struct folio_state *_Nonnull state);
+/* Requires a non-CLOSED request. Values live until close or the next accepted preparation. */
+[[nodiscard]] const struct note_tag *_Nonnull folio_state_tag_management_source(
+    const struct folio_state *_Nonnull state);
+[[nodiscard]] const struct note_tag *_Nullable folio_state_tag_management_target(
+    const struct folio_state *_Nonnull state);
 
+#include "bookmark_entry.h"
+#include "bookmark_view_row.h"
 #include "category_rename_target.h"
+#include "discovery_summary.h"
+#include "discovery_target_check.h"
 #include "drawer_cursor.h"
 #include "drawer_metrics.h"
 #include "folio_command.h"
@@ -20,22 +57,40 @@
 #include "folio_theme.h"
 #include "folio_theme_choice.h"
 #include "folio_untitled_policy.h"
+#include "history_diff_line.h"
+#include "history_diff_state.h"
 #include "history_row_view.h"
+#include "image_adoption_start.h"
+#include "image_adoption_step.h"
+#include "image_adoption_summary.h"
 #include "image_port.h"
+#include "index_ranked_note.h"
+#include "markdown_source_selection.h"
+#include "note_byte_span.h"
 #include "note_destination.h"
 #include "note_export_request.h"
 #include "note_import_request.h"
 #include "note_import_result.h"
+#include "note_order.h"
 #include "note_ref.h"
+#include "note_scope.h"
+#include "note_snippet_clip.h"
 #include "note_times_view.h"
+#include "open_place_kind.h"
 #include "pane_mode.h"
+#include "search_scope.h"
+#include "visit_direction.h"
+#include "visit_place.h"
 
 #include "pane_title_view.h"
+#include "product_link.h"
 #include "rename_view.h"
 #include "replace_apply.h"
 #include "replace_request.h"
 #include "rgb_color.h"
 #include "search_direction.h"
+#include "tag_catalog_status.h"
+#include "tag_match_mode.h"
 #include "theme_palette.h"
 
 #include <stddef.h>
@@ -47,6 +102,66 @@ struct drawer_layout;
 struct folio_state;
 struct note_name;
 struct note_text;
+struct note_identity;
+struct note_excerpt;
+struct discovery_target;
+/* Identity copy is independent of row numbers and survives a save prompt. */
+[[nodiscard]] enum folio_state_outcome
+folio_state_capture_note(const struct folio_state *_Nonnull state, struct note_ref ref,
+                         struct note_identity *_Nullable *_Nonnull out);
+[[nodiscard]] enum folio_state_outcome
+folio_state_resolve_note(const struct folio_state *_Nonnull state,
+                         const struct note_identity *_Nonnull identity,
+                         struct note_ref *_Nonnull out);
+/* UI performs the existing named-EDIT save before opening. No document mutation here. */
+[[nodiscard]] enum folio_state_outcome
+folio_state_open_discovery(struct folio_state *_Nonnull state);
+void folio_state_close_discovery(struct folio_state *_Nonnull state);
+[[nodiscard]] enum folio_state_outcome
+folio_state_query_discovery(struct folio_state *_Nonnull state, const char16_t *_Nonnull units,
+                            size_t count);
+[[nodiscard]] enum folio_state_outcome
+folio_state_set_discovery_mode(struct folio_state *_Nonnull state, enum discovery_mode mode);
+[[nodiscard]] enum folio_state_outcome
+folio_state_continue_discovery(struct folio_state *_Nonnull state);
+[[nodiscard]] bool folio_state_discovery_work_pending(const struct folio_state *_Nonnull state);
+[[nodiscard]] struct discovery_summary
+folio_state_discovery_summary(const struct folio_state *_Nonnull state);
+/* READY and index < summary.shown required. Row names remain ledger-owned. */
+[[nodiscard]] struct index_ranked_note
+folio_state_discovery_row(const struct folio_state *_Nonnull state, size_t index);
+[[nodiscard]] enum folio_state_outcome
+folio_state_select_discovery(struct folio_state *_Nonnull state, size_t index);
+/* BODY/READY only. out has note_excerpt_snippet_capacity bytes. No IO or mutation. */
+[[nodiscard]] enum folio_state_outcome
+folio_state_discovery_snippet(const struct folio_state *_Nonnull state, size_t index,
+                              char *_Nonnull out, struct note_snippet_clip *_Nonnull clip);
+/* Own the current result's identity, source and position before any departure prompt. */
+[[nodiscard]] enum folio_state_outcome
+folio_state_prepare_discovery_target(const struct folio_state *_Nonnull state,
+                                     struct discovery_target *_Nullable *_Nonnull out);
+/* Only CURRENT writes the EDIT paragraph position. UI must also require a ready native pane. */
+[[nodiscard]] enum discovery_target_check
+folio_state_check_discovery_target(const struct folio_state *_Nonnull state,
+                                   const struct discovery_target *_Nonnull target,
+                                   struct note_search_span *_Nonnull selection);
+/* Optional excerpt is available only in PREVIEW_READY, until the next session mutation. */
+[[nodiscard]] const struct note_excerpt *_Nullable folio_state_discovery_excerpt(
+    const struct folio_state *_Nonnull state);
+[[nodiscard]] const struct note_tags *_Nullable folio_state_discovery_tags(
+    const struct folio_state *_Nonnull state);
+[[nodiscard]] enum note_scope folio_state_discovery_scope(const struct folio_state *_Nonnull state);
+[[nodiscard]] enum note_order folio_state_discovery_order(const struct folio_state *_Nonnull state);
+[[nodiscard]] enum tag_match_mode
+folio_state_discovery_tag_mode(const struct folio_state *_Nonnull state);
+/* Clear only this session's restrictions; preserve its initial priority preference. */
+void folio_state_clear_discovery_conditions(struct folio_state *_Nonnull state);
+void folio_state_clear_discovery_scope(struct folio_state *_Nonnull state);
+[[nodiscard]] enum folio_state_outcome
+folio_state_remove_discovery_tag(struct folio_state *_Nonnull state, size_t index);
+struct note_tags;
+struct tag_catalog;
+struct note_tag;
 struct replace_edit;
 struct markdown_images;
 struct markdown_media;
@@ -66,6 +181,31 @@ folio_state_poll_image(struct folio_state *_Nonnull state, uint64_t ticket,
 [[nodiscard]] enum image_phase folio_state_image_phase(const struct folio_state *_Nonnull state);
 [[nodiscard]] uint64_t folio_state_image_origin_revision(const struct folio_state *_Nonnull state);
 void folio_state_cancel_images(struct folio_state *_Nonnull state);
+/* #1062 / ADR0120: 落とされたファイルを、いま編集している名前のあるノートのカテゴリの images/ へ
+ * 取り込む一連。始める → 終わるまで 1 件ずつ進める（1 回の呼び出しで扱うファイルは 1 つまで）→
+ * 数と、入れる Markdown を読む → 閉じる。paths は写して持つ（先頭から image_adoption_limit 個）。
+ * 閲覧表示・無題・ノート無しは断り、何も写さない。始めたら、閉じるまで次は始められない（BUSY）。 */
+[[nodiscard]] enum image_adoption_start
+folio_state_begin_image_adoption(struct folio_state *_Nonnull state,
+                                 struct storage_path *_Nonnull const *_Nonnull paths, size_t count);
+/* 始めたときのノートを、いまも編集表示で開いていなければ、ファイルを扱わずに終える（FINISHED。
+ * summary の interrupted が真で、pending に扱わなかった数が残る）。ためた文を伸ばせなくなった
+ * ときも、残りを写さずに終える。 */
+[[nodiscard]] enum image_adoption_step
+folio_state_continue_image_adoption(struct folio_state *_Nonnull state);
+/* 始めていなければ、全部 0 で finished。 */
+[[nodiscard]] struct image_adoption_summary
+folio_state_image_adoption_summary(const struct folio_state *_Nonnull state);
+/* 取り込んだ画像の Markdown（1 つずつ改行で区切る。前後に改行は無い）。閉じるまで有効。 */
+[[nodiscard]] const char *_Nonnull folio_state_image_adoption_text(
+    const struct folio_state *_Nonnull state);
+/* ためた Markdown を、いまの本文へ入れてよいか: 始めたときのノートを、始めてからずっと編集表示で
+ * 開いていて、本文を読み直してもいない。進める途中で離れていたら、戻っても偽のまま（落とした
+ * 位置は前の本文のもの）。編集中の本文そのものは窓が持つので、呼ぶ側は、始めてから入れるまで
+ * 本文への入力を止めておくこと。 */
+[[nodiscard]] bool folio_state_image_adoption_lands(const struct folio_state *_Nonnull state);
+/* 始めたら、どの終わり方でも必ず閉じる（閉じるまで次は BUSY）。 */
+void folio_state_close_image_adoption(struct folio_state *_Nonnull state);
 
 [[nodiscard]] struct note_import_result
 folio_state_import_notes(struct folio_state *_Nonnull state,
@@ -79,11 +219,51 @@ folio_state_export_notes(struct folio_state *_Nonnull state,
 [[nodiscard]] enum folio_state_outcome folio_state_open_web_link(struct folio_state *_Nonnull state,
                                                                  const char *_Nonnull bytes,
                                                                  size_t length);
+/* #900: 閲覧中のリンク先を、開くときと同じ検証（web_uri）を通した綴りでクリップボードの
+ * ポートへ 1 回渡す。閲覧以外・文書なし・検証を通らないリンク先は WEB_LINK_REJECTED で、
+ * ポートを呼ばない。文書・選択・Undo・未保存の状態は変えない。 */
+[[nodiscard]] enum folio_state_outcome folio_state_copy_web_link(struct folio_state *_Nonnull state,
+                                                                 const char *_Nonnull bytes,
+                                                                 size_t length);
+/* 閲覧中の現在の描画が持つコードブロック slot の原文を、クリップボードのポートへ 1 回渡す
+ * （ADR0098）。現在の描画に無い slot・閲覧以外は REJECTED で、ポートを呼ばない。
+ * 文書・選択・Undo・未保存の状態は変えない。 */
+[[nodiscard]] enum folio_state_outcome folio_state_copy_code(struct folio_state *_Nonnull state,
+                                                             size_t slot);
+/* #1012 / ADR0116: whether the reading view's paragraphs (`view_total` marks, CR and U+0007, in
+ * the pane's text) are the ones the current render's source map describes. */
+[[nodiscard]] bool folio_state_source_mapped(const struct folio_state *_Nonnull state,
+                                             size_t view_total);
+/* The editing view's caret (UTF-16 units, each newline one) for the reading view's paragraph
+ * `ordinal`: its content, or a table cell's text. SOURCE_UNMAPPED when the view and the map
+ * disagree, the place has no source, or the note cannot be edited. Changes nothing. */
+[[nodiscard]] enum folio_state_outcome folio_state_source_caret(struct folio_state *_Nonnull state,
+                                                                size_t ordinal, size_t view_total,
+                                                                size_t *_Nonnull native);
+/* #1417: the line of the stored source (1-based) the reading view's paragraph `ordinal` begins
+ * on. SOURCE_UNMAPPED when the view and the map disagree or the place has no source. Changes
+ * nothing. */
+[[nodiscard]] enum folio_state_outcome folio_state_source_line(struct folio_state *_Nonnull state,
+                                                               size_t ordinal, size_t view_total,
+                                                               size_t *_Nonnull line);
+/* The Markdown of the blocks a reading-view selection touches, to the clipboard port once.
+ * Document, selection and Undo do not change. */
+[[nodiscard]] enum folio_state_outcome
+folio_state_copy_markdown(struct folio_state *_Nonnull state,
+                          struct markdown_source_selection selection, size_t view_total);
+
+/* 製品の公式リンク（ADR0097）。文書・モードに依存せず、同じ検証とportへ一度だけ渡す。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_open_product_link(struct folio_state *_Nonnull state, enum product_link link);
 
 /* 実行中だけの表示状態。設定/本文/IOに触れず、値だけを採用する（ADR0047）。 */
 [[nodiscard]] enum folio_layout_mode
 folio_state_layout_mode(const struct folio_state *_Nonnull state);
 void folio_state_set_layout_mode(struct folio_state *_Nonnull state, enum folio_layout_mode mode);
+/* #975 / ADR0114: 閲覧表示の横の「見出し」の欄を開いているか。実行中だけの表示状態で、初めは閉じて
+ * いる。設定/本文/IOに触れない。 */
+[[nodiscard]] bool folio_state_outline(const struct folio_state *_Nonnull state);
+void folio_state_set_outline(struct folio_state *_Nonnull state, bool open);
 
 /* ポートは複製して持つ。各ポートの adapter は state より長く生きていなければならない。
  * 束（struct folio_ports）は呼び出しの間だけ借り、返ったあとは参照しない（ADR 0029 の決定 3）。 */
@@ -144,8 +324,25 @@ folio_state_select_notice(const struct folio_state *_Nonnull state);
  * 値の所有者はここ 1 つで、UI は第 2 の真偽を持たない（ARC-004）。 */
 /* ミニマップ表示設定。書込成功後だけ採用する（ADR0084）。 */
 [[nodiscard]] bool folio_state_minimap(const struct folio_state *_Nonnull state);
+/* 保存選択、OS観測の適用可否、その積。装飾以外の操作可否に使わない（ADR0096）。 */
+[[nodiscard]] bool folio_state_motion(const struct folio_state *_Nonnull state);
+[[nodiscard]] bool folio_state_motion_available(const struct folio_state *_Nonnull state);
+[[nodiscard]] bool folio_state_motion_enabled(const struct folio_state *_Nonnull state);
+[[nodiscard]] enum folio_state_outcome folio_state_set_motion(struct folio_state *_Nonnull state,
+                                                              bool motion);
 [[nodiscard]] enum folio_state_outcome folio_state_set_minimap(struct folio_state *_Nonnull state,
                                                                bool minimap);
+/* ノートの上部を表示するか（#1264）。アプリ全体で1つ。minimapと同じく書込成功後だけ採用する。 */
+/* キャレットの見せ方（#1414 / ADR 0129）。caret は保存した選択そのもの。caret_shown は、OS の
+ * 「アニメーション効果」が切られているとき動きも粒も false にした、実際に見せる形。 */
+[[nodiscard]] struct caret_effects folio_state_caret(const struct folio_state *_Nonnull state);
+[[nodiscard]] struct caret_effects
+folio_state_caret_shown(const struct folio_state *_Nonnull state);
+[[nodiscard]] enum folio_state_outcome folio_state_set_caret(struct folio_state *_Nonnull state,
+                                                             struct caret_effects caret);
+[[nodiscard]] bool folio_state_note_header(const struct folio_state *_Nonnull state);
+[[nodiscard]] enum folio_state_outcome
+folio_state_set_note_header(struct folio_state *_Nonnull state, bool note_header);
 [[nodiscard]] bool folio_state_number(const struct folio_state *_Nonnull state);
 /* 行番号の表示を変える意図（ADR 0025 の決定 5）。**先に data/settings.json へ書いてから採用する**
  * ので、表示と保存が食い違わない。いまと同じ値なら書かずに READY。
@@ -185,6 +382,11 @@ folio_state_toggle_category(struct folio_state *_Nonnull state, size_t index);
 /* 展開状態だけを採用する。別ノートを選択せず、消えたcursorだけ可視の行へ戻す。 */
 [[nodiscard]] enum folio_state_outcome folio_state_set_expansion(struct folio_state *_Nonnull state,
                                                                  size_t index, bool expanded);
+/* #1388: すべてのカテゴリの展開状態を expanded にして、台帳を 1 回だけ書く。読み直した台帳で比べ、
+ * 変わるものが無ければ書かずに READY。選択と開いている文書は変えず、隠れたカーソルだけを
+ * 見える行へ戻す。絞り込み中は FILTERED。書けなければ状態は変えない。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_set_all_expanded(struct folio_state *_Nonnull state, bool expanded);
 /* カテゴリの展開状態を expanded にする（FR-018 の h / l・ADR 0015 の決定 3）。
  * index が範囲外なら NO_SUCH_CATEGORY。既にそうなら書かずに READY（カーソルも動かさない）。
  * 変わるときは folio_state_toggle_category と同じ経路で書き戻す。
@@ -222,9 +424,17 @@ folio_state_delete_category(struct folio_state *_Nonnull state, size_t category)
 /* ノートを from から to へ動かす（FR-008 / FR-009）。同じカテゴリなら表示順を変えて index.json を
  * 書き戻し（from == to は書かずに READY・書き戻せなければ状態は変えない）、別のカテゴリなら md を
  * 移してから移動先・移動元の index.json を書き戻す（ADR 0008 の決定 3）。to.note は移動先の
- * ノート数と等しければ末尾。移動先に同じ名前があれば NAME_TAKEN で何もしない。 */
+ * ノート数と等しければ末尾。移動先に同じ名前があれば NAME_TAKEN で何もしない。
+ * 番号はどれも台帳（手動の順）の番号で、お気に入り優先の表示中でも断らない。見えている線を
+ * 台帳の番号へ直すのは drawer_layout_drop（#1382 / ADR 0090 の 2026-12-07 の補正）。 */
 [[nodiscard]] enum folio_state_outcome
 folio_state_move_note(struct folio_state *_Nonnull state, struct note_ref from, struct note_ref to);
+/* ノートを別のカテゴリの末尾へ動かす（#941）。移動先の位置を UI に数えさせないための入口で、
+ * 絞り込み中・同名の拒否と失敗は folio_state_move_note と同じ。いまと同じカテゴリなら何もせず
+ * READY（ADR0111）。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_move_note_to_category(struct folio_state *_Nonnull state, struct note_ref from,
+                                  size_t category);
 /* 指定ノートと履歴をごみ箱へ移す（ADR 0040）。現在の編集中の文書だけ先に保存する。
  * 成功なら現在文書は NONE / VIEW、別ノートなら本文とモードを保つ。 */
 [[nodiscard]] enum folio_state_outcome folio_state_trash_note(struct folio_state *_Nonnull state,
@@ -279,6 +489,104 @@ folio_state_document_kind(const struct folio_state *_Nonnull state);
                                                           size_t category, bool expanded);
 [[nodiscard]] const char *_Nonnull folio_state_category_name(
     const struct folio_state *_Nonnull state, size_t category);
+/* その名前のカテゴリの、いまの一覧での番号。無ければ false で out は変えない（#1069 / ADR0117）。
+ * 意図は書く前に一覧を読み直すので、番号は意図をまたいで持たない。面が開いているあいだ相手を
+ * 覚えるときは名前で覚え、意図を呼ぶたびにここで番号へ引き直す。 */
+[[nodiscard]] bool folio_state_find_category(const struct folio_state *_Nonnull state,
+                                             const char *_Nonnull name, size_t *_Nonnull out);
+/* #1070 / ADR0119: data の変更に気づいたときに、すべての一覧（カテゴリの台帳と、各カテゴリの
+ * ノートの台帳）をディスクから読み直す。ADR0117
+ * の読み直しの部品をそのまま使い、同じなら何もしない。
+ * **読むだけで、何も書かない。** 利用者の意図ではなく背景のきっかけ（フォルダの変化・窓が前面に
+ * 戻った）で呼ばれるので、意図の前の同期（保留中の台帳の書き込み・止まっている改名の再開）は
+ * 行わない: それらは次の利用者の意図が行う。ここで書くと、書いたことがまた変化の知らせを呼ぶ。
+ * - 改名が保留のあいだは何も読まない（ディスクの名前がもう新しいことがあり、古い名前で読むと
+ *   一覧が空になる）。READY で *changed は false。
+ * - 一覧が入れ替わったら *changed を true にする（呼ぶ側は描き直す）。
+ * - あるカテゴリが読めなくても、ほかのカテゴリは読み直す。結果は最初の失敗（無ければ READY）。
+ * 呼ぶ側の約束:
+ * - 番号を持っている面・操作の途中では呼ばない（#1069 の教訓）。一覧は意図の外で入れ替わるので、
+ *   呼んだ後は窓が持つ番号をすべて引き直す。
+ * - 失敗の結果を、きっかけのたびに箱で出さない（壊れた台帳があると、変化のたびに同じ結果が返る）。
+ */
+[[nodiscard]] enum folio_state_outcome folio_state_refresh_lists(struct folio_state *_Nonnull state,
+                                                                 bool *_Nonnull changed);
+/* 開いている名前のあるノートのファイルが、読み込んだときの本文と違うか。違えば *stale を true。
+ * 無題・未選択・改名の保留中・ファイルが無い／読めないときは
+ * false（新しい本文があるとは言えない）。 何も変えない:
+ * 読み直すか、知らせるだけにするかは、表示の側が表示モードで決める。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_document_stale(struct folio_state *_Nonnull state, bool *_Nonnull stale);
+/* #1070 / ADR0119 の決定 3: 開いている名前のあるノートを、ファイルから読み直す。選択も表示モードも
+ * 変えない（編集で保てない本文になったときだけ、ノートの切り替えと同じく閲覧へ落とす）。
+ * 読めなければ何も変えない（NOTE_UNREADABLE）。無題・未選択は NOTHING_SELECTED。
+ * 編集中に呼ぶと、編集の元になる本文が入れ替わる: 表示の側が本文を流し込み直す。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_reload_document(struct folio_state *_Nonnull state);
+/* #1070 / ADR0119 の決定 6: data/.requests/ に置かれた「開く」依頼のファイルを、古い順に 1 つ
+ * 取り出す。ファイルは取り出した時点で消える。
+ * - *out: リンクと同じ検証（open_request）を通った、いちばん古い依頼。呼ぶ側が
+ *   open_request_destroy する。入るときは nullptr を渡す。形が正しくない・知らない動作や版の
+ *   ファイルは、開かずに捨てて次を見る（1 回の呼び出しで 32 個まで）。依頼が無ければ nullptr。
+ * - *pending: まだ依頼のファイルが残っているかもしれない（もう一度呼ぶ）。無ければ false。
+ * 一覧も選択も変えない。開くのは呼ぶ側で、リンクと同じ道（locate_open_request → 切り替え）。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_take_open_request(struct folio_state *_Nonnull state,
+                              struct open_request *_Nullable *_Nonnull out, bool *_Nonnull pending);
+/* #1071 / ADR0118: 外から来た「開く」依頼のノートが、いまの一覧のどこにあるか。
+ * 引く前に、カテゴリの台帳と、そのカテゴリのノートの台帳を読み直す（依頼を書いた側が、直前に
+ * ノートを外で作っていることがある。読み直しても書かない＝ADR0117 の決定 6）。名前は ASCII の
+ * 英字だけ大小を問わずに引く（ASCII 以外の大小や正規化の違いは別の名前として扱い、見つからない
+ * 側へ倒す）。
+ * READY なら out は、すぐ次に呼ぶ「ノートを選ぶ」意図へ渡せる番号。カテゴリが無ければ
+ * NO_SUCH_CATEGORY、ノートが無ければ NO_SUCH_NOTE で、out は変えない。読み直せなければその結果。
+ * 一覧に無いものは作らない。
+ * 呼ぶ側の約束（#1069 の教訓。番号は意図をまたいで持たない）:
+ * - どの結果でも一覧は読み直した新しいものになりうる。番号を持っている面（入力面・メニュー・
+ *   ドラッグ・取り込み・削除の途中）が開いているあいだは呼ばない。呼んだ後は結果によらず描き直す。
+ * - 編集中の保存や、無題の下書きに名前を付ける手順は、これを呼ぶ**前**に済ませる（それらは一覧に
+ *   ノートを足して番号をずらす）。依頼は名前で持ち、番号はここで引いてすぐ使う。 */
+/* #1152 / ADR0119: 待っている依頼を全部取り、形の正しいもののうち、いちばん新しい 1 つだけを out へ
+ * 渡す（古いものは捨てる。依頼のファイルは取ったときに消える）。面で答えを待っていたあいだに
+ * たまった依頼のため。pending は、まだ残りがありうるか（1 回に見る数には上限がある）。失敗しても、
+ * そこまでに見つけた依頼は out に残る。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_take_last_open_request(struct folio_state *_Nonnull state,
+                                   struct open_request *_Nullable *_Nonnull out,
+                                   bool *_Nonnull pending);
+/* #1152 / ADR0119: 編集中の本文を別の名前で残すときの名前（`1_いまの名前`。もうあれば
+ * `2_`…と、空いている いちばん小さい番号。大文字小文字を区別せずに比べる）を out
+ * へ足す。名前のあるノートを開いていなければ NOTHING_SELECTED、番号が尽きたら
+ * NAME_TAKEN、番号を付けると名前が長すぎるなら INVALID_NAME。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_aside_name(const struct folio_state *_Nonnull state, struct text_buffer *_Nonnull out);
+/* #1152 / ADR0119: 編集中の本文を、同じカテゴリの新しいノート（folio_state_aside_name
+ * の名前）として
+ * 保存する。元のノートのファイルと履歴は書かない。成功すると、新しいノートを編集表示のまま選ぶ
+ * （folio_state_store_new と同じ）。名前のあるノートの編集表示でだけ（ほかは NOT_EDITING）。 */
+[[nodiscard]] enum folio_state_outcome folio_state_keep_aside(struct folio_state *_Nonnull state,
+                                                              const char16_t *_Nonnull units,
+                                                              size_t count);
+[[nodiscard]] enum folio_state_outcome
+folio_state_locate_open_request(struct folio_state *_Nonnull state,
+                                const struct open_request *_Nonnull request,
+                                struct note_ref *_Nonnull out);
+/* 開いている文書の保存済みの原文の上で、依頼の箇所を決める（open_place_find）。文書が無ければ
+ * OPEN_PLACE_NONE。範囲は原文のバイト位置。 */
+[[nodiscard]] enum open_place_kind
+folio_state_open_place(const struct folio_state *_Nonnull state,
+                       const struct open_request *_Nonnull request,
+                       struct note_byte_span *_Nonnull out);
+/* #1410 / ADR 0127: 開いているノートの原文の line 行目（1 から。越えていれば最後の行）の範囲。
+ * 開いているノートが無ければ false。 */
+[[nodiscard]] bool folio_state_line_span(const struct folio_state *_Nonnull state, size_t line,
+                                         struct note_byte_span *_Nonnull out);
+/* 原文の範囲が、いまの閲覧表示のどの段落か（first から last の手前まで。ADR0116 の対応表を逆に
+ * 引く）。view_total は閲覧欄がいま持っている段落の記号の数で、対応表と合わなければ引かない。
+ * 引けなければ SOURCE_UNMAPPED で out は変えない。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_open_paragraphs(const struct folio_state *_Nonnull state, struct note_byte_span source,
+                            size_t view_total, struct markdown_source_selection *_Nonnull out);
 /* カーソル→現在文書→最初のカテゴリ。カテゴリ0件なら0で、new_noteが拒否する。 */
 [[nodiscard]] size_t folio_state_current_category(const struct folio_state *_Nonnull state);
 /* 現在文書の保存先。NONEのときは呼ばない。 */
@@ -327,11 +635,18 @@ folio_state_rename_category(struct folio_state *_Nonnull state,
  * READYは元の要求を実行した意味ではない。借用rename_viewは呼び出し後に取り直す。 */
 [[nodiscard]] enum folio_state_outcome folio_state_retry_rename(struct folio_state *_Nonnull state);
 /* 編集中の本文（UTF-16 の単位列）を保存し、編集モードのまま残る（Ctrl+S）。
- * VIEWでは台帳だけ同期し本文は書かない。読んだ本文と同じなら書かない。書き戻せなければ状態は変えない（ADR
- * 0006）。 */
+ * VIEWでは台帳だけ同期し本文は書かない。読んだ本文と同じなら書かず、ファイルとも照らさない。
+ * 編集があれば、ファイルが読んだ（か最後に保存した）本文のままのときだけ書く: 外で変わっていたら
+ * NOTE_SOURCE_CHANGED で何も変えない（ADR0119 の決定 4）。外で消えたファイルは作り直す。
+ * 書き戻せなければ状態は変えない（ADR 0006）。 */
 [[nodiscard]] enum folio_state_outcome folio_state_store_note(struct folio_state *_Nonnull state,
                                                               const char16_t *_Nonnull units,
                                                               size_t count);
+/* Same save implementation, additionally requiring the file to match the last saved body.
+ * Used before global tag management. A same-body edit still checks, without writing. */
+[[nodiscard]] enum folio_state_outcome
+folio_state_store_note_checked(struct folio_state *_Nonnull state, const char16_t *_Nonnull units,
+                               size_t count);
 /* 編集中の本文を保存時と同じ形へ正規化し、保存済み本文との差を答える。
  * VIEWでは台帳・保存済み本文の写し・改名が同期済みならSAME。未同期なら保存系と同じ修復を先に試み、
  * index修復の失敗はLEDGER_UNSYNCED、写しの記憶不足はOUT_OF_MEMORY。この修復のほかは
@@ -355,10 +670,10 @@ folio_state_note_changed(struct folio_state *_Nonnull state, const char16_t *_No
 [[nodiscard]] enum folio_state_outcome folio_state_end_edit(struct folio_state *_Nonnull state,
                                                             const char16_t *_Nonnull units,
                                                             size_t count);
-/* 編集を破棄して保存済みの本文に戻す（`:e!`・ADR 0016 の補正 4）。前提の判定だけで状態は変えない:
+/* 編集を破棄する（`:e!`・ADR 0016 の補正 4）。前提の判定だけで状態は変えない:
  * 未選択は NOTHING_SELECTED、閲覧中は NOT_EDITING、編集中は READY。READY なら UI が
- * folio_state_pane_text（最後に読んだか保存に成功した本文・無題なら空）を本文へ流し込み直す。
- * ディスクは読み直さない。 */
+ * folio_state_reload_document でファイルから読み直し（ADR0119 の決定 4。読めなければ最後に
+ * 読んだか保存に成功した本文のまま・無題なら空）、folio_state_pane_text を本文へ流し込み直す。 */
 [[nodiscard]] enum folio_state_outcome
 folio_state_discard_edits(const struct folio_state *_Nonnull state);
 /* 索引の絞り込み要求（FR-032 / ADR0068/0073）。UTF-16入力はC-014の例外7。
@@ -370,6 +685,75 @@ folio_state_discard_edits(const struct folio_state *_Nonnull state);
 [[nodiscard]] enum folio_state_outcome
 folio_state_set_index_filter(struct folio_state *_Nonnull state, const char16_t *_Nonnull units,
                              size_t count);
+/* Copy immutable tag conditions, retaining the latest text term. No note is edited or saved.
+ * UI must use the same named-editor save barrier as text filtering before entering the surface.
+ * Pre-acceptance failure preserves query/results. An asynchronous build failure stops and clears
+ * the entire latest query, reports its error and never leaves tag conditions falsely effective.
+ * Empty tags remove only the tag restriction; empty text removes only the text restriction. */
+[[nodiscard]] enum folio_state_outcome
+folio_state_set_tag_filter(struct folio_state *_Nonnull state,
+                           const struct note_tags *_Nonnull tags, enum tag_match_mode mode);
+/* A fresh saved snapshot for one open tag surface. These intents never scan files.
+ * The same continue_index_filter driver prepares at most one corpus note per idle call.
+ * Closing discards the snapshot/request; it leaves filtering conditions and corpus intact. */
+void folio_state_request_tag_catalog(struct folio_state *_Nonnull state);
+void folio_state_close_tag_catalog(struct folio_state *_Nonnull state);
+/* Copy the native snapshot immediately in EDIT; VIEW uses the saved original.
+ * Failure preserves an existing session. No save, dirty mark or native edit occurs here. */
+[[nodiscard]] enum folio_state_outcome
+folio_state_begin_tag_edit(struct folio_state *_Nonnull state, const char16_t *_Nonnull units,
+                           size_t count);
+void folio_state_close_tag_edit(struct folio_state *_Nonnull state);
+/* Current source summary without starting an edit session. VIEW uses its owned metadata;
+ * EDIT uses the canonical native conversion/parser. Failure preserves out. */
+[[nodiscard]] enum folio_state_outcome
+folio_state_note_tag_count(const struct folio_state *_Nonnull state, const char16_t *_Nonnull units,
+                           size_t count, size_t *_Nonnull out);
+/* The current source's tags, in the note's order, without starting an edit session (the note's
+ * tag labels above the body). Sources are those of folio_state_note_tag_count. The caller owns
+ * *out and releases it with note_tags_destroy. Failure preserves out. */
+[[nodiscard]] enum folio_state_outcome
+folio_state_note_tags(const struct folio_state *_Nonnull state, const char16_t *_Nonnull units,
+                      size_t count, struct note_tags *_Nullable *_Nonnull out);
+/* Omitted only when no edit session is active. Borrow until the next tag intention. */
+[[nodiscard]] const struct note_tags *_Nullable folio_state_edit_tags(
+    const struct folio_state *_Nonnull state);
+[[nodiscard]] enum folio_state_outcome
+folio_state_toggle_edit_tag(struct folio_state *_Nonnull state,
+                            const struct note_tag *_Nonnull tag);
+/* Add an entered name; existing membership is unchanged. Row toggles perform removal. */
+[[nodiscard]] enum folio_state_outcome
+folio_state_enter_edit_tag(struct folio_state *_Nonnull state, const char16_t *_Nonnull units,
+                           size_t count);
+/* Verify current destination and source before producing one native replace_edit.
+ * READY with omitted edit means unchanged. Failure leaves out/session unchanged.
+ * UI applies once through note_pane_replace, then closes the session. */
+[[nodiscard]] enum folio_state_outcome
+folio_state_apply_tag_edit(struct folio_state *_Nonnull state, const char16_t *_Nonnull units,
+                           size_t count, struct replace_edit *_Nullable *_Nonnull out);
+[[nodiscard]] enum tag_catalog_status
+folio_state_tag_catalog_status(const struct folio_state *_Nonnull state);
+/* AVAILABLE is required; snapshot is valid until request/close/destroy. */
+[[nodiscard]] const struct tag_catalog *_Nonnull folio_state_tag_catalog(
+    const struct folio_state *_Nonnull state);
+[[nodiscard]] bool folio_state_index_work_pending(const struct folio_state *_Nonnull state);
+/* Borrowed until the next intent; nullptr means the optional tag restriction is absent. */
+[[nodiscard]] const struct note_tags *_Nullable folio_state_tag_filter(
+    const struct folio_state *_Nonnull state);
+[[nodiscard]] enum tag_match_mode
+folio_state_tag_match_mode(const struct folio_state *_Nonnull state);
+/* タグの条件（folio_state_tag_filter が貸す集まり）を持ち替えるたびに進む番号。UI は、タグごとの
+ * 札の同一性（何番目の札が、どのタグか）をこの番号で確かめる（#1199・ADR0122）。条件が非同期の
+ * 失敗で外れたときも進む。 */
+[[nodiscard]] uint64_t folio_state_tag_filter_revision(const struct folio_state *_Nonnull state);
+/* 絞り込みの札の条件（表示の範囲が「すべて」でない、またはタグが 1 つ以上）が効いているか。
+ * 検索語は数えない。folio_state_clear_conditions が外すものと同じ（#1199・ADR0122）。 */
+[[nodiscard]] bool folio_state_conditions_active(const struct folio_state *_Nonnull state);
+/* 絞り込みの札の「解除」（#1199・ADR0122）。タグの条件を空にして「すべて含む」へ戻し、表示の範囲を
+ * 「すべて」へ戻す。検索語は残す。タグの条件を外せなかったとき（保存の同期・確保の失敗）は、
+ * 範囲も変えずに、その結果を返す。ノートは編集も保存もしない。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_clear_conditions(struct folio_state *_Nonnull state);
 /* 一回最大一ノートread後、本文が完成済みなら65536比較workまでmatchingを継続する。
  * 最初のmatching継続はcount/build作成とworkを同じcallで行い、count0は即finish。
  * 未読/不正本文は旧copyも除く。OOM/先行同期失敗は要求を止め、完成時だけ最新語の結果を採用。
@@ -457,12 +841,135 @@ folio_state_pane_edit_rtf(struct folio_state *_Nonnull state);
 /* 開いている一覧の行数。開いていなければ 0。 */
 [[nodiscard]] size_t folio_state_history_count(const struct folio_state *_Nonnull state);
 /* 一覧の index 行の表示値（決定 8）。範囲の外なら false で out は触らない。
- * 見出しは本文の最初の空でない論理行（note_text_first_line）で、時刻は持たない。 */
+ * 見出しは本文の最初の空でない論理行（note_text_first_line）。「いつ」は、履歴のファイルの時刻
+ * から引く（保存された時刻が分かればそれ、分からなければ「この時刻より前」・#1419）。 */
 [[nodiscard]] bool folio_state_history_row(const struct folio_state *_Nonnull state, size_t index,
                                            struct history_row_view *_Nonnull out);
 /* 一覧の index 行の本文。読めない版と範囲の外は nullptr。次の意図まで有効。 */
 [[nodiscard]] const struct note_text *_Nullable folio_state_history_body(
     const struct folio_state *_Nonnull state, size_t index);
+/* ブックマーク（#1417 / ADR 0132）。いまのノート（名前のある、保存したノート）の line 行目（原文の
+ * 行、1 始まり）の印を付け外しする。付いていれば外し、無ければ足す。覚える行の字は、保存してある
+ * 本文の line 行目。先に書いてから採用し、書けなければ何も変えない。now は、済んだ後に印が付いて
+ * いるか。何も選んでいなければ NOTHING_SELECTED、無題は NAME_REQUIRED、ファイルが読めない形なら
+ * BOOKMARKS_UNREADABLE、上限なら BOOKMARKS_FULL。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_toggle_bookmark(struct folio_state *_Nonnull state, size_t line, bool *_Nonnull now);
+/* 一覧を変えられるか。data/bookmarks.json が読めない形なら BOOKMARKS_UNREADABLE、ほかは READY。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_bookmarks_outcome(const struct folio_state *_Nonnull state);
+/* いまのノートの line 行目に印があるか。 */
+[[nodiscard]] bool folio_state_bookmarked(const struct folio_state *_Nonnull state, size_t line);
+/* いまのノートの印の行番号を、一覧の順のまま lines へ capacity 件まで書き、書いた数を返す（#1426。
+ * 本文の左のしおりを描くため）。名前のあるノートを開いていなければ 0。 */
+[[nodiscard]] size_t folio_state_bookmark_lines(const struct folio_state *_Nonnull state,
+                                                size_t *_Nonnull lines, size_t capacity);
+/* 一覧の件数と、その index 番目（文字列は次の意図まで有効）。範囲の外は false で out に触れない。
+ */
+[[nodiscard]] size_t folio_state_bookmark_count(const struct folio_state *_Nonnull state);
+[[nodiscard]] bool folio_state_bookmark_at(const struct folio_state *_Nonnull state, size_t index,
+                                           struct bookmark_entry *_Nonnull out);
+/* #1447 / ADR 0134: 「戻る／進む」のための、たどった所。動いている間だけ覚える。
+ * visit は、開いているノート（名前のあるもの）の line 行目へ来たことを覚える。いま居る所と同じなら
+ * 何も変えない。名前の無いノート・何も開いていないときは何もしない。 */
+void folio_state_visit(struct folio_state *_Nonnull state, size_t line);
+/* 離れる前に、いま居る所の行を line（読んでいた行）に直す。いま居る所が開いているノートでなければ
+ * 何もしない。 */
+void folio_state_mark_visit(struct folio_state *_Nonnull state, size_t line);
+/* direction の側の隣の所の、いまの一覧での場所と行。無くなったノートの件は捨てて、その先を見る。
+ * 移る先が無ければ false で out と line は変えない。いま居る所は動かさない。 */
+[[nodiscard]] bool folio_state_visit_target(struct folio_state *_Nonnull state,
+                                            enum visit_direction direction,
+                                            struct note_ref *_Nonnull out, size_t *_Nonnull line);
+/* direction の側に、移る先の件があるか（ボタンを押せる形にするか）。何も変えない。 */
+[[nodiscard]] bool folio_state_can_visit(const struct folio_state *_Nonnull state,
+                                         enum visit_direction direction);
+/* direction の側の隣の件（ツールチップに行き先を出す・#1450）。名前は、state を次に変えるまで
+ * 有効。無ければ false で out に触れない。何も変えない（無くなったノートの件も、そのまま返す）。 */
+[[nodiscard]] bool folio_state_visit_peek(const struct folio_state *_Nonnull state,
+                                          enum visit_direction direction,
+                                          struct visit_place *_Nonnull out);
+/* いま居る所を direction の側へ 1 つ移す（visit_target の先を開けた後に呼ぶ）。 */
+void folio_state_visit_step(struct folio_state *_Nonnull state, enum visit_direction direction);
+/* #1425: 一覧の index 番目が指すノートの、いまの一覧での場所。カテゴリが無ければ NO_SUCH_CATEGORY、
+ * ノートが無い・index が範囲の外なら NO_SUCH_NOTE で、out は変えない。何も読まない・変えない。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_bookmark_target(const struct folio_state *_Nonnull state, size_t index,
+                            struct note_ref *_Nonnull out);
+/* 一覧の index 番目が指すノートの保存してある本文を読んで、プレビューとして持つ（前のプレビューは
+ * 捨てる）。行は、覚えた字に合ういちばん近い行へ突き合わせる（決定 7）。指す先が無ければ
+ * NO_SUCH_CATEGORY / NO_SUCH_NOTE、読めなければ NOTE_UNREADABLE
+ * で、プレビューは持たない。開いている ノートと表示は変えない。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_preview_bookmark(struct folio_state *_Nonnull state, size_t index);
+/* プレビューの行の数（持っていなければ 0）と、突き合わせた行（1 始まり。持っていなければ 0）。 */
+[[nodiscard]] size_t folio_state_bookmark_preview_count(const struct folio_state *_Nonnull state);
+[[nodiscard]] size_t folio_state_bookmark_preview_target(const struct folio_state *_Nonnull state);
+/* プレビューの at 番目（0 始まり）の行。kind はいつも SAME で、line は行番号。範囲の外は false。
+ * 字はプレビューを持っている間だけ有効。 */
+[[nodiscard]] bool folio_state_bookmark_preview_line(const struct folio_state *_Nonnull state,
+                                                     size_t at,
+                                                     struct history_diff_line *_Nonnull out);
+/* プレビューを捨てる。 */
+void folio_state_close_bookmarks(struct folio_state *_Nonnull state);
+/* 一覧の面の並び（ノートごと・絞り込み。ADR 0132 の決定 17・18）を、query
+ * で作り直す。面を開くときは 空の query で呼ぶ。長すぎる query
+ * は、文字の途中で切らずに先頭だけを使う。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_filter_bookmarks(struct folio_state *_Nonnull state, const char *_Nonnull query);
+/* 並びの行の数（見出しの行を含む）と、絞り込みに合った件の数。並びが無ければ 0。 */
+[[nodiscard]] size_t folio_state_bookmark_row_count(const struct folio_state *_Nonnull state);
+[[nodiscard]] size_t folio_state_bookmark_shown(const struct folio_state *_Nonnull state);
+/* 並びの row 行目。範囲の外・並びが無いときは false で out に触れない。 */
+[[nodiscard]] bool folio_state_bookmark_row(const struct folio_state *_Nonnull state, size_t row,
+                                            struct bookmark_view_row *_Nonnull out);
+/* 一覧の index 番目の件が出ている行。出ていなければ false。 */
+[[nodiscard]] bool folio_state_bookmark_row_of(const struct folio_state *_Nonnull state,
+                                               size_t index, size_t *_Nonnull row);
+/* 面を閉じる。プレビュー・並び・絞り込み・「元に戻す」の控えを捨てる。 */
+void folio_state_leave_bookmarks(struct folio_state *_Nonnull state);
+/* 外した件を戻せるか（面を開いてから外した、いちばん新しい 1 件だけ）。 */
+[[nodiscard]] bool folio_state_bookmark_removed(const struct folio_state *_Nonnull state);
+/* 外した件を、元の場所へ戻す。先に書いてから採用する。控えが無ければ NO_SUCH_NOTE。戻したら、
+ * その件の一覧の中の番号を index に書く。並びは作り直す。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_restore_bookmark(struct folio_state *_Nonnull state, size_t *_Nonnull index);
+/* 一覧の index 番目が、いま開いているノートの保存してある本文のどの行か（決定 7 の突き合わせ）。
+ * 指す先を開いた直後に使う。index が範囲の外・本文が無いなら 1。 */
+[[nodiscard]] size_t folio_state_bookmark_line(const struct folio_state *_Nonnull state,
+                                               size_t index);
+/* 一覧の index 番目を外す。先に書いてから採用する。範囲の外は
+ * NO_SUCH_NOTE、ファイルが読めない形なら BOOKMARKS_UNREADABLE。外したらプレビューは捨て、並びが
+ * あれば作り直し、外した件を「元に戻す」の控えに取る。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_remove_bookmark(struct folio_state *_Nonnull state, size_t index);
+/* index 行の版と、保存してある本文（最後に読んだ・書いた本文）を行ごとに見比べる（#1413 /
+ * ADR 0131）。前の見比べは先に捨てる。読めない行と範囲の外は HISTORY_UNREADABLE、確保の失敗は
+ * OUT_OF_MEMORY で、どちらも見比べを持たない。違いが大きすぎるときも READY で、状態が
+ * TOO_DIFFERENT になる（行は持たない）。ファイルは読まず、何も書かない。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_compare_history(struct folio_state *_Nonnull state, size_t index);
+[[nodiscard]] enum history_diff_state
+folio_state_history_diff_state(const struct folio_state *_Nonnull state);
+/* 見比べの行の数（同じ行も含む）と、違う行の数。見比べが無ければ 0。 */
+[[nodiscard]] size_t folio_state_history_diff_count(const struct folio_state *_Nonnull state);
+[[nodiscard]] size_t folio_state_history_diff_changes(const struct folio_state *_Nonnull state);
+/* 見比べの中の kind の行の数。見比べが無ければ 0。 */
+[[nodiscard]] size_t folio_state_history_diff_kind_count(const struct folio_state *_Nonnull state,
+                                                         enum line_diff_kind kind);
+/* 要約（違う行と、その前後の行。省いた並びは GAP 1 行）の行の数と、その at 行目。 */
+[[nodiscard]] size_t folio_state_history_digest_count(const struct folio_state *_Nonnull state);
+[[nodiscard]] bool folio_state_history_digest_line(const struct folio_state *_Nonnull state,
+                                                   size_t at,
+                                                   struct history_diff_line *_Nonnull out);
+/* 見比べた版の全文の行の数と、その at 行目。この版にだけある行は ONLY_OLD、ほかは SAME。違いが
+ * 大きすぎる（TOO_DIFFERENT）ときは、どの行も SAME。見比べが無ければ 0 行。 */
+[[nodiscard]] size_t folio_state_history_full_count(const struct folio_state *_Nonnull state);
+[[nodiscard]] bool folio_state_history_full_line(const struct folio_state *_Nonnull state,
+                                                 size_t at, struct history_diff_line *_Nonnull out);
+/* 見比べの at 行目。範囲の外・見比べが無ければ false で out に触れない。 */
+[[nodiscard]] bool folio_state_history_diff_line(const struct folio_state *_Nonnull state,
+                                                 size_t at, struct history_diff_line *_Nonnull out);
 /* index 行の版へ戻す意図（決定 1 / 9）。読めない行と範囲の外は HISTORY_UNREADABLE で何も変えない。
  * 閲覧中なら folio_state_begin_edit と同じ遷移で編集モードへ入り、READY を返す。
  * 本文は folio_state_history_body で取り、UI が note_pane_replace で流し込む（未保存の変更）。
@@ -488,4 +995,36 @@ folio_state_recolor_availability(const struct folio_state *_Nonnull state, size_
 /* 有効な索引上の対象の名前。同期呼出しの間だけ借りる。 */
 [[nodiscard]] const char *_Nonnull folio_state_note_name(const struct folio_state *_Nonnull state,
                                                          struct note_ref target);
+[[nodiscard]] bool folio_state_note_favorite(const struct folio_state *_Nonnull state,
+                                             struct note_ref ref);
+[[nodiscard]] size_t folio_state_favorite_count(const struct folio_state *_Nonnull state);
+[[nodiscard]] enum folio_state_outcome
+folio_state_toggle_favorite(struct folio_state *_Nonnull state, struct note_ref ref);
+/* #1069 / ADR0117: 台帳を書く意図の結果を、利用者へ伝える結果に直す唯一の場所。意図が、書く前に
+ * 読み直した一覧をメモリへ採用していて、結果が READY なら LEDGER_REFRESHED。ほかの結果はそのまま。
+ * 読むと知らせは消える（1回だけ伝える）。台帳を書く意図を呼んだ直後に、必ず1回通す。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_ledger_outcome(struct folio_state *_Nonnull state, enum folio_state_outcome outcome);
+[[nodiscard]] enum note_scope folio_state_note_scope(const struct folio_state *_Nonnull state);
+void folio_state_set_note_scope(struct folio_state *_Nonnull state, enum note_scope scope);
+/* いま一覧に掛かっている、お気に入りの範囲（#1292）。条件そのもの（folio_state_note_scope）が
+ * FAVORITES でも、検索語がすべてのノートから探しているあいだは ALL。「一覧に何が出ているか」
+ * で文や見た目を決める所は、こちらを読む。札の点き方と解除は、条件そのものを読む。 */
+[[nodiscard]] enum note_scope folio_state_listed_scope(const struct folio_state *_Nonnull state);
+/* 一覧の検索語を掛ける範囲（ADR 0122 の決定 6・#1292）。既定は SEARCH_SCOPE_ALL で、覚えない
+ * （起動のたびに既定へ戻る。検索語・お気に入りの範囲・タグの条件と同じ扱い）。
+ * ALL のあいだ、検索語が空でなければ、お気に入りとタグの条件を掛けずに、すべてのノートから
+ * 探す。条件そのもの（folio_state_note_scope・folio_state_tag_filter）は変えない。検索語を
+ * 消せば、条件がまた効く。FILTERED は、検索語と条件の AND。 */
+[[nodiscard]] enum search_scope folio_state_search_scope(const struct folio_state *_Nonnull state);
+/* 範囲を選ばせる意味があるか: 条件（お気に入り・タグ）があり、検索語が空でない。 */
+[[nodiscard]] bool folio_state_search_scope_offered(const struct folio_state *_Nonnull state);
+/* 範囲を替える。タグの条件と検索語の両方があるときは、いまの語で絞り込みを取り直す（結果は
+ * folio_state_continue_index_filter で進む。タグの条件の改訂は進めない）。先行する同期が
+ * 失敗したら、その結果を返し、範囲は変えない。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_set_search_scope(struct folio_state *_Nonnull state, enum search_scope scope);
+[[nodiscard]] enum note_order folio_state_note_order(const struct folio_state *_Nonnull state);
+[[nodiscard]] enum folio_state_outcome
+folio_state_set_note_order(struct folio_state *_Nonnull state, enum note_order order);
 #endif

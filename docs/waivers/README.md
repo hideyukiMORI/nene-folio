@@ -36,4 +36,5 @@ WVR-NNNN-short-kebab-title.md
 
 | Waiver | 規則 | Scope | 解除条件 | 期限 |
 | --- | --- | --- | --- | --- |
-| [WVR-0001](WVR-0001-winhttp-callback-abi.md) | C-012 | `src/adapters/win32/image_download.c#status_callback` | OS ABI引数のみの検査へ置換/当該callback廃止 | 2026-12-02 |
+
+いまは無い（2026-12-04 に、OS の型のコールバックの 2 件を [ADR 0124](../adr/0124-os-typed-callback-parameters.md) が置き換えた）。

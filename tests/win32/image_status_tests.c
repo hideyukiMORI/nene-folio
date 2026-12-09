@@ -1,36 +1,74 @@
 /* #520: body-first loading, processing notice and mode cancellation through the real window. */
+#include "accessibility_node.h"
 #include "accessible_request.h"
 #include "accessible_surface_button.h"
 #include "accessible_view.h"
 #include "appearance_adapter.h"
+#include "bookmark_list.h"
+#include "clipboard_adapter.h"
+#include "discovery_scale_command.h"
+#include "discovery_text.h"
+#include "discovery_trace_phase.h"
 #include "file_bytes.h"
 #include "file_times.h"
+#include "folio_launch_link.h"
 #include "folio_menu_action.h"
+#include "folio_message.h"
+#include "folio_open_link.h"
 #include "folio_settings.h"
+#include "folio_shortcut.h"
 #include "folio_state.h"
 #include "folio_window.h"
 #include "font_bundle.h"
+#include "icon_paint.h"
 #include "image_bitmap.h"
 #include "image_port.h"
+#include "jump_label.h"
+#include "menu_request.h"
 #include "name_list.h"
 #include "note_file_times.h"
 #include "note_history.h"
+#include "note_identity.h"
 #include "note_ledger.h"
+#include "note_pane_code_button.h"
+#include "note_pane_ole.h"
+#include "note_pane_table.h"
+#include "note_store_request.h"
+#include "note_tag.h"
+#include "note_tags.h"
 #include "note_text.h"
 #include "persistence_adapter.h"
+#include "product_link.h"
+#include "product_version.h"
 #include "regex_adapter.h"
 #include "rename_view.h"
 #include "storage_adapter.h"
 #include "storage_native_path.h"
+#include "storage_path.h"
 #include "storage_state.h"
+#include "tag_catalog.h"
+#include "test_window_file.h"
+#include "text_buffer.h"
+#include "tracked_ellipsis.h"
 #include "transfer_adapter.h"
+#include "ui_face.h"
+#include "ui_part.h"
+#include "ui_text.h"
+#include "ui_text_request.h"
+#include "utf16_text.h"
+#include "utf8_text.h"
 #include "web_link_adapter.h"
+#include "web_uri.h"
 #include <commctrl.h>
+#include <commdlg.h>
 #include <richedit.h>
+#include <shellapi.h>
+#include <shlobj.h>
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <wchar.h>
+#include <windowsx.h>
 
 struct native_fixture
 {
@@ -39,6 +77,7 @@ struct native_fixture
     struct persistence_adapter *_Nullable files;
     struct appearance_adapter *_Nullable appearance;
     struct regex_adapter *_Nullable regex;
+    struct clipboard_adapter *_Nullable clipboard_adapter;
     struct image_adapter *_Nullable images;
     struct font_bundle *_Nullable fonts;
     struct folio_state *_Nullable state;
@@ -59,6 +98,97 @@ static bool discard_case;
 static bool palette_case;
 static bool paste_case;
 static bool format_case;
+static bool favorites_case;
+static bool tags_case;
+static bool discovery_case;
+static bool discovery_cut_case;
+static bool move_category_case;
+static bool move_category_visual;
+static bool motion_case;
+static bool motion_visual_case;
+static bool motion_live_case;
+static size_t scale_note_count;
+static size_t scale_source_bytes;
+static bool scale_trace_case;
+static size_t scale_trace_idle;
+static enum discovery_trace_phase scale_trace_phase;
+static enum appearance_motion motion_observation = APPEARANCE_MOTION_ALLOWED;
+static enum appearance_outcome motion_read_outcome = APPEARANCE_READY;
+static bool motion_check_modal;
+static bool motion_saw_modal;
+static bool body_discovery_case;
+static bool body_discovery_96;
+static bool body_discovery_copy_case;
+static bool body_discovery_visual_case;
+static bool body_discovery_measure_case;
+static bool discovery_visual_case;
+static bool discovery_copy_case;
+static bool discovery_measure_case;
+static WNDPROC discovery_preview_procedure;
+static unsigned discovery_rejected_text;
+static WNDPROC progress_layer_procedure;
+static unsigned progress_layer_moves;
+static unsigned progress_layer_paints;
+static bool tag_management_case;
+static bool tag_management_visual_case;
+static bool tag_management_measure_case;
+static WNDPROC management_body_procedure;
+static unsigned management_rejected_streams;
+static bool tags_visual_case;
+static bool tags_reload_case;
+static bool tags_metrics_case;
+static bool favorites_visual_case;
+static bool favorites_ui_case;
+/* #1440: favorites_ui の確認のうち、窓を作る前の寸法と「新しいノート」の印だけを流す（1 つの試験が
+ * 上限の 30 秒に近づかないよう、2 つに分けた）。真のあいだ favorites_ui_case も真。 */
+static bool favorites_layout_case;
+static bool favorite_high_contrast;
+static bool code_copy_case;
+static bool footnote_jump_case;
+static bool definition_list_case;
+static bool open_link_case;       /* #1071: a link opens a note and selects a place */
+static bool request_prompt_case;  /* #1152: a request file while editing with unsaved text */
+static bool outside_refresh_case; /* #1070: the data folder changed while the window was away */
+static bool outline_case;
+static bool outline_96; /* #975: the same case in 96 DPI windows, as on CI */
+static bool code_copy_visual_case;
+static bool bare_url_visual_case;
+static bool search_key_visual_case;
+static bool text_menu_case;
+static bool window_place_case;
+static bool code_copy_keys_case_selected;
+static bool code_copy_scroll_case;
+static bool code_copy_scroll_96;
+static char code_copy_recorded[128];
+static unsigned code_copy_records;
+static enum clipboard_outcome code_copy_result = CLIPBOARD_WRITTEN;
+static enum clipboard_outcome code_copy_record(struct clipboard_adapter *_Nonnull adapter,
+                                               const char *_Nonnull bytes, size_t length);
+
+static enum appearance_outcome read_favorite_appearance(struct appearance_adapter *_Nonnull adapter,
+                                                        struct appearance_snapshot *_Nonnull out)
+{
+    (void)adapter;
+    if (motion_case && motion_read_outcome != APPEARANCE_READY)
+        return motion_read_outcome;
+    *out = (struct appearance_snapshot){
+        .theme = FOLIO_THEME_LIGHT,
+        .motion = motion_case ? motion_observation : APPEARANCE_MOTION_UNKNOWN,
+        .contrast = favorite_high_contrast ? FOLIO_CONTRAST_HIGH : FOLIO_CONTRAST_STANDARD,
+        .window = {0, 0, 0},
+        .window_text = {255, 255, 255},
+        .button = {0, 0, 0},
+        .button_text = {255, 255, 255},
+        .highlight = {255, 255, 0},
+        .highlight_text = {0, 0, 0}};
+    return APPEARANCE_READY;
+}
+static bool about_case;
+static bool about_visual_case;
+static unsigned about_opened;
+static char about_uri[128];
+static enum web_link_outcome about_port_result = WEB_LINK_OPENED;
+static const struct folio_state *_Nullable about_state;
 static bool layout_case;
 static bool save_as_case;
 static bool rename_case;
@@ -77,6 +207,17 @@ static bool close_modal_case;
 static bool export_case;
 
 static const char history_current[] = "# Current 日本語 😀 **saved**";
+static const char tags_current[] =
+    "---\ntitle: 'Keep' # unknown\ntags: [red, 'blue'] # keep\n---\n# Note 日本語 😀";
+static const wchar_t tags_original[] =
+    L"---\rtitle: 'Keep' # unknown\rtags: [red, 'blue'] # keep\r---\r# Note 日本語 😀";
+static const char body_discovery_source[] =
+    "---\r\ntags: [red, blue]\n---\r日本😀\r\nneedle first\nending";
+static const char body_discovery_other[] = "before\r\nOther needle\r\nlast";
+static const wchar_t tags_added[] =
+    L"---\rtitle: 'Keep' # unknown\rtags: [red, 'blue', \"新規 😀\"] # keep\r---\r# Note 日本語 😀";
+static const char tags_saved[] =
+    "---\ntitle: 'Keep' # unknown\ntags: [red, 'blue', \"新規 😀\"] # keep\n---\n# Note 日本語 😀";
 static const char history_previous[] = "> Previous 猫 🐾 `old`";
 static const char history_oldest[] = "- Oldest 履歴 🌸";
 static const char switch_other[] = "> Other 別ノート 🐾";
@@ -84,6 +225,51 @@ static const char switch_saved[] = "# Current 日本語 😀 **saved** 追記 �
 static const wchar_t switch_original[] = L"# Current 日本語 😀 **saved**";
 static const wchar_t switch_edited[] = L"# Current 日本語 😀 **saved** 追記 🙂";
 static const char search_current[] = "猫 😀 aaaa 日本語";
+static const char code_copy_current[] =
+    "コピー 前文\n\n```c\nint a;\n\tb;\n```\n\n> ```\n> 引用 😀\n>   二行\n> ```\n\n終わり コピー";
+static const wchar_t code_copy_source[] =
+    L"コピー 前文\r\r```c\rint a;\r\tb;\r```\r\r> ```\r> 引用 😀\r>   二行\r> ```\r\r終わり コピー";
+static const char code_copy_gallery[] =
+    "# コードブロック\n\n本文の段落です。Body paragraph.\n\n"
+    "```python\ndef hello(name):\n    return f\"こんにちは {name}\"\n```\n\n"
+    "言語の指定が無いブロック:\n\n```\nplain text block\nsecond line\n```\n\n"
+    "```VeryLongUnknownLanguageName-ABCDEFGHIJKLMNOPQRSTUVWXYZ-0123456789-"
+    "abcdefghijklmnopqrstuvwxyz\n"
+    "payload\n```\n\n> 引用の中:\n>\n> ```sh\n> ls -la\n> ```\n\n- リスト\n\n  ```json\n  {\"a\": "
+    "1}\n  ```\n";
+/* #850: bare URLs next to Japanese text, in emphasis, a list, a table and beside <URL> forms. */
+static const char bare_url_gallery[] =
+    "# 囲まないURL\n\n## 見出しの `code` と **太字**（#853）\n\n"
+    "詳細はhttps://example.com/docs/startを参照。\n\n"
+    "ミラー: www.example.org/a/b?x=1 と (https://example.net/path)。\n\n"
+    "**https://example.com/bold** と <https://example.com/angle> と "
+    "[表示名](https://example.com/n)\n\n"
+    "- 一覧の https://example.com/list.\n- `https://example.com/code` はコード\n\n"
+    "| 名前 | URL |\n| -- | -- |\n| 例 | https://example.com/cell |\n\n"
+    "脚注の例[^n]と[^m]（#869）。\n\n[^m]: **二つ目**の脚注と[参照][r]。\n[^n]: 一つ目の脚注。\n"
+    "[r]: https://example.com/ref\n";
+/* #971: definition lists: several descriptions, a wrapped one, a continued line, inline
+ * formatting, and `: ` lines that are not descriptions (no term; inside a list). */
+/* #1071: lines 1 heading, 3 and 5 paragraphs, 7-8 a list, 10 the last paragraph. */
+static const char open_link_gallery[] =
+    "# リンクで開く\n\n最初の段落。\n\n二つ目の段落に目印の文がある。\n\n- 項目A\n- 項目B\n\n"
+    "最後の段落にも目印がある。\n";
+static const char definition_gallery[] =
+    "# 定義リスト\n\n閲覧表示\n: Markdownを整えて見せる表示。本文は**変えない**。\n\n編集表示\n"
+    ": 原文をそのまま直す表示。長い説明は窓の幅で折り返し、左の線は説明のすべての行の横に続く。"
+    "これは折り返しを確かめるための長い文で、三行目まで届く長さにしてある。\n"
+    ": 保存は`自動`。\n続きの行は同じ説明。\n\n次の段落。\n\n"
+    ": 用語の無い行は段落のまま。\n\n- リスト\n: リストの中は従来どおり\n\n表の前\n"
+    ": 説明のすぐ後の表は、説明の行とつながらない。\n| 名前 | 値 |\n| -- | -- |\n| a | 1 |\n";
+/* #975: headings of every level with text between them, long enough to scroll. */
+static const char outline_gallery[] =
+    "# 設計メモ\n\n最初の段落。\n\n## 背景\n\n背景の段落。\n\n## "
+    "決めたこと\n\n決めたことの段落。\n\n"
+    "### 色\n\n色の段落。\n\n### 配置\n\n配置の段落。\n\n#### 余白\n\n余白の段落。\n\n"
+    "## とても長い見出しは欄の幅で切れて省略の印が付くことを確かめるための文\n\n段落。\n\n"
+    "## 残り\n\n残りの段落。\n\n一\n\n二\n\n三\n\n四\n\n五\n\n六\n\n七\n\n八\n\n九\n\n十\n\n"
+    "十一\n\n十二\n\n十三\n\n十四\n\n十五\n\n十六\n\n十七\n\n十八\n\n十九\n\n二十\n\n# "
+    "付録\n\n付録の段落。\n";
 static const wchar_t search_original[] = L"猫 😀 aaaa 日本語";
 static const wchar_t search_edited[] = L"猫 😀 aaaa 日本語 🐾";
 static const char replace_current[] = "猫1 😀\n猫2 **saved**\n猫1 `old`";
@@ -114,6 +300,24 @@ static void require(bool condition, const char *_Nonnull message)
     }
 }
 
+/* 製品リンクの外部起動を捕捉する。実adapterへ渡さない（ADR0097）。 */
+static enum web_link_outcome about_open_link(const struct web_uri *_Nonnull uri)
+{
+    about_opened += 1;
+    require(strcpy_s(about_uri, sizeof about_uri, web_uri_bytes(uri)) == 0,
+            "the product URI fits the observation buffer");
+    return about_port_result;
+}
+
+static enum note_store_outcome fixture_store(struct persistence_port disk,
+                                             const char *_Nonnull category,
+                                             const char *_Nonnull note,
+                                             const struct note_text *_Nonnull body)
+{
+    const struct note_store_request request = {category, note, body, nullptr, false};
+    return disk.store_note(disk.adapter, &request);
+}
+
 static void seed_history(struct persistence_port disk)
 {
     const char *versions[] = {history_oldest, history_previous};
@@ -123,9 +327,8 @@ static void seed_history(struct persistence_port disk)
         require(note_text_create(versions[index], strlen(versions[index]), &body) ==
                     NOTE_TEXT_ACCEPTED,
                 "valid history fixture");
-        require(disk.write_note(disk.adapter, "schedule", "one", body) == PERSISTENCE_STORED &&
-                    disk.archive_note(disk.adapter, "schedule", "one") == PERSISTENCE_STORED,
-                "fixture history uses the canonical archive port");
+        require(fixture_store(disk, "schedule", "one", body) == NOTE_STORE_STORED,
+                "fixture history uses the canonical existing-note save port");
         note_text_destroy(body);
     }
 }
@@ -134,51 +337,163 @@ static const char *_Nonnull text_fixture_source(const char *_Nonnull fallback)
 {
     if (search_case)
         return search_current;
+    if (definition_list_case)
+        return definition_gallery;
+    if (open_link_case)
+        return open_link_gallery;
+    if (outline_case)
+        return outline_gallery;
+    if (bare_url_visual_case)
+        return bare_url_gallery;
+    if (code_copy_case)
+        return code_copy_visual_case || code_copy_scroll_case ? code_copy_gallery
+                                                              : code_copy_current;
     if (unicode_save_case)
         return unicode_current;
     return fallback;
 }
 
-static void seed_notes(struct persistence_port disk)
+/* #928: more notes than the finder shows (200), all with "cut" in the name and in the source.
+ * They live in their own category, which the case removes again: the fixture folder is shared
+ * with the other finder and tag cases, which count their notes. */
+static void seed_cut(struct persistence_port disk)
+{
+    enum persistence_outcome created = disk.create_category(disk.adapter, "cut");
+    require(created == PERSISTENCE_STORED || created == PERSISTENCE_NAME_TAKEN, "cut category");
+    for (size_t at = 0; at < 210; ++at)
+    {
+        char name[16];
+        require(snprintf(name, sizeof name, "cut-%03zu", at) > 0, "cut note name");
+        struct note_text *body = nullptr;
+        require(note_text_create("cutbody line", 12, &body) == NOTE_TEXT_ACCEPTED, "cut source");
+        enum persistence_outcome made = disk.create_note(disk.adapter, "cut", name, body);
+        require(made == PERSISTENCE_STORED || made == PERSISTENCE_NAME_TAKEN, "cut note saved");
+        note_text_destroy(body);
+    }
+}
+
+static void seed_tags(struct persistence_port disk)
+{
+    if (discovery_cut_case)
+        seed_cut(disk);
+    if (tags_reload_case)
+        return;
+    const char *categories[] = {"schedule", "schedule", "target"};
+    const char *names[] = {"one", "two", "three"};
+    const char *sources[] = {tags_current, "---\ntags: [blue, green]\n---\nOther",
+                             tags_metrics_case ? "Plain"
+                                               : "---\nitem:\n  child: value\n---\nUnsupported"};
+    for (size_t at = 0; at < 3; ++at)
+    {
+        struct note_text *body = nullptr;
+        require(note_text_create(sources[at], strlen(sources[at]), &body) == NOTE_TEXT_ACCEPTED,
+                "tag native source");
+        require(fixture_store(disk, categories[at], names[at], body) == NOTE_STORE_STORED,
+                "dedicated tag source saved");
+        note_text_destroy(body);
+    }
+}
+
+static void seed_categories(struct persistence_port disk)
 {
     enum persistence_outcome created = disk.create_category(disk.adapter, "schedule");
     require(created == PERSISTENCE_STORED || created == PERSISTENCE_NAME_TAKEN, "test category");
     created = disk.create_category(disk.adapter, "target");
     require(created == PERSISTENCE_STORED || created == PERSISTENCE_NAME_TAKEN, "move category");
+}
+
+static void seed_scale_note(struct persistence_port disk, size_t index,
+                            const struct note_text *_Nonnull body)
+{
+    char name[32];
+    require(snprintf(name, sizeof name, "note-%04zu", index) > 0, "bounded scale note name");
+    const char *category = index % 2 == 0 ? "schedule" : "target";
+    enum persistence_outcome made = disk.create_note(disk.adapter, category, name, body);
+    require(made == PERSISTENCE_STORED || made == PERSISTENCE_NAME_TAKEN,
+            "create or retain the exact private scale source");
+    if (made == PERSISTENCE_NAME_TAKEN)
+    {
+        struct note_text *retained = nullptr;
+        require(disk.read_note(disk.adapter, category, name, &retained) == PERSISTENCE_LOADED &&
+                    note_text_equals(retained, body),
+                "retained scale source must have the independently generated bytes");
+        note_text_destroy(retained);
+    }
+}
+
+static void seed_scale(struct persistence_port disk)
+{
+    const char common[] = "\ncommon-scale\nordinary-end\n";
+    const char unique[] = "\ncommon-scale\nunique-scale\n";
+    require(sizeof common == sizeof unique && scale_source_bytes > sizeof common,
+            "equal-size scale tails fit the declared source size");
+    size_t prefix = scale_source_bytes - (sizeof common - 1);
+    char *source = malloc(scale_source_bytes + 1);
+    require(source != nullptr, "bounded scale source buffer");
+    if (source == nullptr)
+        return; /* require has left already; this tells the static analysis so (#1315) */
+    memset(source, 'a', prefix);
+    for (size_t at = 79; at < prefix; at += 80)
+        source[at] = '\n';
+    for (size_t at = 0; at < scale_note_count; ++at)
+    {
+        memcpy(source + prefix, at + 1 == scale_note_count ? unique : common, sizeof common);
+        struct note_text *body = nullptr;
+        require(note_text_create(source, scale_source_bytes, &body) == NOTE_TEXT_ACCEPTED,
+                "scale source has exactly the declared byte length");
+        seed_scale_note(disk, at, body);
+        note_text_destroy(body);
+    }
+    free(source);
+}
+
+static void seed_notes(struct persistence_port disk)
+{
+    seed_categories(disk);
+    if (scale_note_count != 0)
+    {
+        seed_scale(disk);
+        return;
+    }
+    if (tags_case)
+    {
+        seed_tags(disk);
+        return;
+    }
     const char *source =
         diagram_case ? "Body before diagrams\n\n```mermaid\nflowchart LR\nA --> B\n```\n\nAfter\n"
                      : "Body before images\n\n![alt](images/one.png)\n\nBody after images\n";
     if (history_case || replace_case || search_case || note_switch_case || zoom_case ||
         theme_preview_case || settings_edit_case || mode_save_case || discard_case ||
-        palette_case || paste_case || format_case || layout_case || save_as_case || rename_case ||
-        replace_save_case || move_edit_case || first_save_case || first_save_modal_case ||
-        empty_save_case || locked_save_case || unicode_save_case || filter_save_case ||
-        session_save_case || session_untitled_case || session_ime_case || session_modal_case ||
-        close_modal_case || export_case)
+        palette_case || paste_case || format_case || favorites_case || layout_case ||
+        save_as_case || rename_case || replace_save_case || move_edit_case || first_save_case ||
+        first_save_modal_case || empty_save_case || locked_save_case || unicode_save_case ||
+        filter_save_case || session_save_case || session_untitled_case || session_ime_case ||
+        session_modal_case || close_modal_case || export_case || about_case)
     {
         seed_history(disk);
         source = history_case || note_switch_case || zoom_case || theme_preview_case ||
                          settings_edit_case || mode_save_case || discard_case || palette_case ||
-                         paste_case || format_case || layout_case || save_as_case || rename_case ||
-                         replace_save_case || move_edit_case || first_save_case ||
-                         first_save_modal_case || empty_save_case || locked_save_case ||
-                         filter_save_case || session_save_case || session_untitled_case ||
-                         session_ime_case || session_modal_case || close_modal_case || export_case
+                         paste_case || format_case || favorites_case || layout_case ||
+                         save_as_case || rename_case || replace_save_case || move_edit_case ||
+                         first_save_case || first_save_modal_case || empty_save_case ||
+                         locked_save_case || filter_save_case || session_save_case ||
+                         session_untitled_case || session_ime_case || session_modal_case ||
+                         close_modal_case || export_case || about_case
                      ? history_current
                      : replace_current;
     }
     source = text_fixture_source(source);
     struct note_text *_Nullable body = nullptr;
     require(note_text_create(source, strlen(source), &body) == NOTE_TEXT_ACCEPTED, "media note");
-    require(disk.write_note(disk.adapter, "schedule", "one", body) == PERSISTENCE_STORED,
-            "image note stored");
+    require(fixture_store(disk, "schedule", "one", body) == NOTE_STORE_STORED, "image note stored");
     note_text_destroy(body);
-    if (note_switch_case)
+    if (note_switch_case || favorites_case || open_link_case)
     {
         body = nullptr;
         require(note_text_create(switch_other, strlen(switch_other), &body) == NOTE_TEXT_ACCEPTED,
                 "valid second note");
-        require(disk.write_note(disk.adapter, "schedule", "two", body) == PERSISTENCE_STORED,
+        require(fixture_store(disk, "schedule", "two", body) == NOTE_STORE_STORED,
                 "second dedicated note stored");
         note_text_destroy(body);
     }
@@ -234,6 +549,31 @@ static void cancel_image(struct image_adapter *_Nonnull adapter)
     ++adapter->ticket;
     adapter->phase = IMAGE_PHASE_IDLE;
 }
+/* Nothing is taken in by this controlled port, except in the drop case: there a dropped path that
+ * ends in .png is "copied" under its own file name and every other path is no image. No file is
+ * touched either way. */
+static bool image_drop_case;
+static size_t image_drop_calls;
+static enum image_adopt_outcome image_adopt(struct image_adapter *_Nonnull adapter,
+                                            const char *_Nonnull category,
+                                            const struct storage_path *_Nonnull source,
+                                            struct text_buffer *_Nonnull leaf)
+{
+    (void)adapter;
+    (void)category;
+    if (!image_drop_case)
+        return IMAGE_ADOPT_UNREADABLE;
+    ++image_drop_calls;
+    const char *path = storage_path_text(source);
+    size_t length = strlen(path);
+    const char *name = path + length;
+    while (name > path && name[-1] != '\\' && name[-1] != '/')
+        --name;
+    if (length < 4 || strcmp(path + length - 4, ".png") != 0)
+        return IMAGE_ADOPT_NOT_IMAGE;
+    text_buffer_append_text(leaf, name);
+    return IMAGE_ADOPT_COPIED;
+}
 static enum image_outcome image_asset(struct image_adapter *_Nonnull adapter,
                                       const struct image_request *_Nonnull request,
                                       enum image_export_policy policy,
@@ -245,6 +585,72 @@ static enum image_outcome image_asset(struct image_adapter *_Nonnull adapter,
     (void)out;
     return IMAGE_FAILED;
 }
+static void scale_trace_emit(const char *_Nonnull phase)
+{
+    printf("{\"event\":\"cost\",\"phase\":\"%s\",\"command\":%u,\"idle\":%zu}\n", phase,
+           (unsigned)DISCOVERY_SCALE_FRESH, scale_trace_idle);
+    require(fflush(stdout) == 0, "publish the private read/idle observation without a C clock");
+}
+
+static enum persistence_outcome scale_observed_read(struct persistence_adapter *_Nonnull adapter,
+                                                    const char *_Nonnull category,
+                                                    const char *_Nonnull note,
+                                                    struct note_text *_Nullable *_Nonnull out)
+{
+    bool observed = scale_trace_phase != DISCOVERY_TRACE_OFF;
+    if (observed)
+    {
+        require(scale_trace_phase == DISCOVERY_TRACE_IDLE, "at most one read inside each idle");
+        scale_trace_phase = DISCOVERY_TRACE_READ;
+        scale_trace_emit("read_begin");
+    }
+    struct persistence_port original = persistence_adapter_port(adapter);
+    enum persistence_outcome outcome = original.read_note(adapter, category, note, out);
+    if (observed)
+    {
+        require(scale_trace_phase == DISCOVERY_TRACE_READ,
+                "the real read does not reenter tracing");
+        scale_trace_emit("read_end");
+        scale_trace_phase = DISCOVERY_TRACE_READ_DONE;
+    }
+    return outcome;
+}
+
+/* #928: delete the private "cut" category of the fixture folder, file by file. Only names the
+ * cut case itself creates there (its notes and the category's index) exist in it. */
+static void remove_cut_category(const struct storage_state *_Nonnull location)
+{
+    wchar_t folder[storage_native_capacity];
+    size_t length = 0;
+    require(storage_native_path_fill(storage_state_directory(location), folder, &length) &&
+                length + 24 <= storage_native_capacity,
+            "cut category path fits");
+    memcpy(folder + length, L"\\cut", 5 * sizeof(wchar_t));
+    wchar_t pattern[storage_native_capacity];
+    require(swprintf_s(pattern, storage_native_capacity, L"%ls\\*", folder) > 0, "cut pattern");
+    WIN32_FIND_DATAW entry;
+    HANDLE search = FindFirstFileW(pattern, &entry);
+    if (search == INVALID_HANDLE_VALUE)
+        return;
+    do
+    {
+        wchar_t path[storage_native_capacity];
+        if ((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 &&
+            swprintf_s(path, storage_native_capacity, L"%ls\\%ls", folder, entry.cFileName) > 0)
+            DeleteFileW(path);
+    } while (FindNextFileW(search, &entry));
+    FindClose(search);
+    RemoveDirectoryW(folder);
+}
+
+/* The data folder is kept between runs. A run that stopped with the note header collapsed
+ * (#1264) must not hide the mode pair and the actions from the next one. */
+static void fixture_settings(struct folio_state *_Nonnull state)
+{
+    require(folio_state_set_number(state, true) == FOLIO_STATE_READY, "line numbers enabled");
+    require(folio_state_set_note_header(state, true) == FOLIO_STATE_READY, "note header shown");
+}
+
 static void create_fixture(struct native_fixture *_Nonnull fixture)
 {
     require(storage_adapter_create(&fixture->storage) == STORAGE_READY, "storage adapter");
@@ -253,16 +659,32 @@ static void create_fixture(struct native_fixture *_Nonnull fixture)
     require(regex_adapter_create(&fixture->regex) == REGEX_ADAPTER_CREATED, "regex adapter");
     require(font_bundle_register(&fixture->fonts) == FONT_BUNDLE_READY, "bundled fonts");
     struct storage_port storage = storage_adapter_port(fixture->storage);
+    test_window_file_attach(&storage); /* #894: in memory, never on disk */
     require(storage_state_create(&storage, &fixture->location) == STORAGE_READY,
             "portable storage");
     require(persistence_adapter_create(storage_state_directory(fixture->location),
                                        &fixture->files) == PERSISTENCE_ADAPTER_CREATED,
             "dedicated test data");
+    /* A cut case that stopped early must not leave its notes for the cases that count them. */
+    if (tags_case && !discovery_cut_case)
+        remove_cut_category(fixture->location);
     struct persistence_port disk = persistence_adapter_port(fixture->files);
     seed_notes(disk);
+    if (scale_trace_case)
+        disk.read_note = scale_observed_read;
     struct appearance_port appearance = appearance_adapter_port(fixture->appearance);
+    if (favorites_case || tags_case || code_copy_case || about_visual_case)
+        appearance.read = read_favorite_appearance;
     struct regex_port regex = regex_adapter_port(fixture->regex);
     struct web_link_port web = web_link_adapter_port();
+    if (about_case)
+        web.open = about_open_link;
+    require(clipboard_adapter_create(&fixture->clipboard_adapter) == CLIPBOARD_ADAPTER_CREATED,
+            "clipboard adapter");
+    struct clipboard_port clipboard = clipboard_adapter_port(fixture->clipboard_adapter);
+    /* Off the isolated station the copy cases only record: the real clipboard is never written. */
+    if (code_copy_visual_case || code_copy_keys_case_selected || code_copy_scroll_case)
+        clipboard.write = code_copy_record;
     struct transfer_port transfer = transfer_adapter_port();
     fixture->images = &controlled;
     struct image_port images = {.adapter = &controlled,
@@ -271,18 +693,19 @@ static void create_fixture(struct native_fixture *_Nonnull fixture)
                                 .poll = poll_image,
                                 .phase = image_phase,
                                 .cancel = cancel_image,
-                                .asset = image_asset};
+                                .asset = image_asset,
+                                .adopt = image_adopt};
     struct folio_ports ports = {.persistence = &disk,
                                 .appearance = &appearance,
                                 .regex = &regex,
                                 .web_link = &web,
+                                .clipboard = &clipboard,
                                 .transfer = &transfer,
                                 .images = &images};
     require(folio_state_create(&ports, &fixture->state) == FOLIO_STATE_READY, "application state");
     require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
             "Japanese status");
-    require(folio_state_set_number(fixture->state, true) == FOLIO_STATE_READY,
-            "line numbers enabled");
+    fixture_settings(fixture->state);
     require(folio_state_set_expansion(fixture->state, 0, true) == FOLIO_STATE_READY,
             "expanded notes");
     folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_BOTH);
@@ -294,6 +717,7 @@ static void destroy_fixture(struct native_fixture *_Nonnull fixture)
     cancel_image(fixture->images);
     font_bundle_destroy(fixture->fonts);
     regex_adapter_destroy(fixture->regex);
+    clipboard_adapter_destroy(fixture->clipboard_adapter);
     appearance_adapter_destroy(fixture->appearance);
     persistence_adapter_destroy(fixture->files);
     storage_state_destroy(fixture->location);
@@ -303,8 +727,8 @@ static void destroy_fixture(struct native_fixture *_Nonnull fixture)
 static void pump(struct folio_window *_Nonnull window)
 {
     MSG message;
-    for (unsigned count = 0; count < 1000 && PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE);
-         ++count)
+    unsigned count = 0;
+    for (; count < 1000 && PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE); ++count)
     {
         if (message.message == WM_TIMER)
             continue;
@@ -313,6 +737,11 @@ static void pump(struct folio_window *_Nonnull window)
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
+    }
+    if (favorites_case && count == 1000)
+    {
+        printf("favorites: pump limit reached; final message=%u\n", message.message);
+        fflush(stdout);
     }
 }
 static void action(struct folio_window *_Nonnull window, enum accessible_kind kind)
@@ -331,19 +760,40 @@ static void expect_notice(struct folio_window *_Nonnull window, const wchar_t *_
             "visible status line");
     require(wcscmp(view.name, expected) == 0, "processing status text");
 }
-static void body_first(struct folio_window *_Nonnull window)
+
+/* Names a row of the index (a category or a note). A row is named by the rows' revision
+ * (folio_state_row_revision), as the product names it. The window's revision
+ * (folio_window_accessible_revision, the index revision) is the value that watches for any
+ * change of the index: it also moves when the layout alone changes (a category folds or
+ * opens), so it is equal to the rows' revision only on some runs. */
+static struct accessible_item index_row(const struct folio_state *_Nonnull state,
+                                        enum accessible_kind kind, struct note_ref ref)
+{
+    return (struct accessible_item){
+        .kind = kind, .ref = ref, .revision = folio_state_row_revision(state)};
+}
+
+/* Focuses, selects or invokes a note of the first category from its row in the index. */
+static void choose_note(struct folio_window *_Nonnull window,
+                        const struct folio_state *_Nonnull state, size_t index,
+                        enum accessible_action operation)
+{
+    struct accessible_request request = {
+        .item = index_row(state, ACCESSIBLE_NOTE, (struct note_ref){.category = 0, .note = index}),
+        .action = operation};
+    require(folio_window_accessible_action(window, &request) == S_OK,
+            "focus, select or invoke the current public note row");
+    pump(window);
+}
+
+static void body_first(struct folio_window *_Nonnull window,
+                       const struct folio_state *_Nonnull state)
 {
     HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
     HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
     require(root != nullptr && body != nullptr, "native windows");
     SetWindowPos(root, nullptr, 20, 20, 1000, 750, SWP_NOZORDER | SWP_NOACTIVATE);
-    struct accessible_request selection = {
-        .item = {.kind = ACCESSIBLE_NOTE,
-                 .ref = {.category = 0, .note = 0},
-                 .revision = folio_window_accessible_revision(window)},
-        .action = ACCESSIBLE_ACTION_SELECT};
-    require(folio_window_accessible_action(window, &selection) == S_OK, "select image note");
-    pump(window);
+    choose_note(window, state, 0, ACCESSIBLE_ACTION_SELECT);
     wchar_t text[1024];
     GetWindowTextW(body, text, 1024);
     require(wcsstr(text, L"Body before images") != nullptr && controlled.requests == 0,
@@ -577,31 +1027,128 @@ static void invoke_operation(struct folio_window *_Nonnull window, enum folio_co
     require(false, "requested operation exists");
 }
 
-static void short_window_band(struct native_fixture *_Nonnull fixture, enum folio_command command)
+static void tags_capture(HWND root, const char *_Nonnull path);
+
+static struct accessible_view band_view(struct folio_window *_Nonnull window,
+                                        enum accessible_kind kind)
 {
-    require(folio_state_begin_edit(fixture->state) == FOLIO_STATE_READY, "geometry edit state");
+    struct accessible_item item = {.kind = kind,
+                                   .revision = folio_window_accessible_surface_revision(window)};
+    struct accessible_view view;
+    require(folio_window_accessible_read(window, &item, &view) == S_OK, "band boundary view");
+    return view;
+}
+
+static void band_tag_visibility(struct folio_window *_Nonnull window, bool visible)
+{
+    struct accessible_view tag = band_view(window, ACCESSIBLE_TAG_EDIT);
+    require(tag.offscreen != visible, "tag strip follows the active inline band");
+    struct accessible_item parent = {.kind = ACCESSIBLE_PANE_TOOLS}, child;
+    HRESULT result =
+        folio_window_accessible_navigate(window, &parent, ACCESSIBLE_NAVIGATION_FIRST, &child);
+    bool found = false;
+    size_t visited = 0;
+    while (result == S_OK && visited < 20)
+    {
+        found |= child.kind == ACCESSIBLE_NOTE_TAG_GROUP; /* #1309: the tag row is a group */
+        ++visited;
+        result =
+            folio_window_accessible_navigate(window, &child, ACCESSIBLE_NAVIGATION_NEXT, &child);
+    }
+    require(result == S_FALSE && found == visible,
+            "UIA child enumeration agrees with tag visibility");
+    /* #1309: the entry is the row's last child; a row that is not shown has no children. */
+    struct accessible_item row = {.kind = ACCESSIBLE_NOTE_TAG_GROUP};
+    result = folio_window_accessible_navigate(window, &row, ACCESSIBLE_NAVIGATION_LAST, &child);
+    require(visible ? result == S_OK && child.kind == ACCESSIBLE_TAG_EDIT : result == S_FALSE,
+            "the tag row's group holds the entry while the row is shown");
+    if (visible)
+    {
+        struct accessible_view group = band_view(window, ACCESSIBLE_PANE_TOOLS);
+        require(group.bounds.top <= tag.bounds.top && group.bounds.bottom >= tag.bounds.bottom,
+                "pane tools bounds contain the visible tag entry");
+    }
+}
+
+static void band_fixed_controls(struct folio_window *_Nonnull window, RECT *_Nonnull bounds,
+                                bool capture)
+{
+    const enum accessible_kind kinds[] = {ACCESSIBLE_BREADCRUMB, ACCESSIBLE_MODE_GROUP,
+                                          ACCESSIBLE_SAVE, ACCESSIBLE_NOTICE};
+    for (size_t at = 0; at < sizeof kinds / sizeof kinds[0]; ++at)
+    {
+        struct accessible_view view = band_view(window, kinds[at]);
+        require(!view.offscreen, "note identity, mode, save and status remain visible");
+        if (capture)
+            bounds[at] = view.bounds;
+        if (!capture)
+            require(EqualRect(&bounds[at], &view.bounds), "permanent control bounds are unchanged");
+    }
+}
+
+static void band_body_geometry(struct folio_window *_Nonnull window, enum folio_command command)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    struct accessible_view status = band_view(window, ACCESSIBLE_NOTICE);
+    RECT bounds;
+    require(GetWindowRect(body, &bounds), "minimum window body geometry");
+    UINT dpi = GetDpiForWindow(root);
+    int minimum = MulDiv(command == FOLIO_COMMAND_REPLACE ? 32 : 52, (int)dpi, 96);
+    printf("short band %d: body=(%ld,%ld,%ld,%ld) statusTop=%ld dpi=%u\n", command, bounds.left,
+           bounds.top, bounds.right, bounds.bottom, status.bounds.top, dpi);
+    require(bounds.bottom - bounds.top >= minimum && bounds.bottom <= status.bounds.top,
+            "minimum-height search and replace keep a usable body above the status bar");
+    struct accessible_view surface = band_view(window, ACCESSIBLE_SURFACE);
+    require(surface.bounds.bottom <= bounds.top, "inline controls do not cover the body");
+}
+
+static void short_band_result(struct folio_window *_Nonnull window, enum folio_command command,
+                              enum folio_language language);
+
+static void short_band_case(struct native_fixture *_Nonnull fixture, enum folio_command command,
+                            enum folio_language language)
+{
+    require(folio_state_set_language(fixture->state, language) == FOLIO_STATE_READY,
+            "short band language");
     struct folio_window *window = nullptr;
     require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
                 FOLIO_WINDOW_CREATED,
             "geometry window");
     HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
-    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
     SetWindowPos(root, nullptr, 20, 20, 420, 360, SWP_NOZORDER | SWP_NOACTIVATE);
+    pump(window);
+    RECT fixed[4];
+    band_fixed_controls(window, fixed, true);
+    band_tag_visibility(window, true);
     invoke_operation(window, command);
     pump(window);
-    struct accessible_item item = {.kind = ACCESSIBLE_NOTICE};
-    struct accessible_view status;
-    RECT body_rect;
-    require(folio_window_accessible_read(window, &item, &status) == S_OK &&
-                GetWindowRect(body, &body_rect) && body_rect.bottom <= status.bounds.top,
-            "minimum-height search and replace keep the body above the status bar");
+    band_body_geometry(window, command);
+    band_tag_visibility(window, false);
+    band_fixed_controls(window, fixed, false);
+    short_band_result(window, command, language);
+    char path[64];
+    require(snprintf(path, sizeof path, "short-band-%d-%d.bmp", command, language) > 0,
+            "short band capture path");
+    tags_capture(root, path);
     SendMessageW(root, WM_KEYDOWN, VK_ESCAPE, 0);
     pump(window);
     struct accessible_item surface = {.kind = ACCESSIBLE_SURFACE};
     struct accessible_view closed;
     require(FAILED(folio_window_accessible_read(window, &surface, &closed)) || closed.offscreen,
             "Escape closes the command band through the normal key handler");
+    band_tag_visibility(window, true);
+    band_fixed_controls(window, fixed, false);
     folio_window_destroy(window);
+}
+
+static void short_window_band(struct native_fixture *_Nonnull fixture, enum folio_command command)
+{
+    require(folio_state_begin_edit(fixture->state) == FOLIO_STATE_READY, "geometry edit state");
+    const enum folio_language languages[] = {FOLIO_LANGUAGE_JA, FOLIO_LANGUAGE_EN,
+                                             FOLIO_LANGUAGE_ZH_HANS};
+    for (size_t at = 0; at < sizeof languages / sizeof languages[0]; ++at)
+        short_band_case(fixture, command, languages[at]);
 }
 
 static void normal_status(struct native_fixture *_Nonnull fixture, enum folio_language language,
@@ -689,6 +1236,25 @@ static void icon_pair(HWND root, UINT dpi)
     verify_icon(small_icon, GetSystemMetricsForDpi(SM_CXSMICON, dpi));
 }
 
+/* #1364 / ADR 0011: when the size changes, the client stays the whole window and nothing of the
+ * old client is copied (a copy put the old picture at the new left edge, so the parts held to the
+ * right shook while the left edge was dragged). */
+static void client_not_copied(HWND root)
+{
+    RECT bounds;
+    require(GetWindowRect(root, &bounds), "the window's rectangle");
+    NCCALCSIZE_PARAMS calculation = {.rgrc = {bounds, bounds, bounds}};
+    calculation.rgrc[0].left -= 40; /* the left edge dragged 40 pixels out */
+    LRESULT answer = SendMessageW(root, WM_NCCALCSIZE, TRUE, (LPARAM)&calculation);
+    RECT copied = calculation.rgrc[1];
+    require(answer == WVR_VALIDRECTS && EqualRect(&calculation.rgrc[1], &calculation.rgrc[2]) &&
+                copied.right - copied.left == 1 && copied.bottom - copied.top == 1,
+            "the calculation lets nothing of the old client be copied");
+    require(calculation.rgrc[0].left == bounds.left - 40 &&
+                calculation.rgrc[0].right == bounds.right,
+            "and the client is the whole new window");
+}
+
 static void window_icons(struct native_fixture *_Nonnull fixture)
 {
     struct folio_window *window = nullptr;
@@ -696,6 +1262,7 @@ static void window_icons(struct native_fixture *_Nonnull fixture)
                 FOLIO_WINDOW_CREATED,
             "real window with application icons");
     HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    client_not_copied(root);
     icon_pair(root, GetDpiForWindow(root));
     RECT bounds;
     require(GetWindowRect(root, &bounds), "icon DPI rectangle");
@@ -741,7 +1308,7 @@ static void run_image_case(struct native_fixture *_Nonnull fixture)
     require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
                 FOLIO_WINDOW_CREATED,
             "real main window");
-    body_first(window);
+    body_first(window, fixture->state);
     move_origin(window, fixture->state);
     completed_image(window, false);
     completed_image(window, true);
@@ -758,13 +1325,7 @@ static void run_diagram_case(struct native_fixture *_Nonnull fixture)
     HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
     HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
     SetWindowPos(root, nullptr, 20, 20, 1000, 750, SWP_NOZORDER | SWP_NOACTIVATE);
-    struct accessible_request selection = {
-        .item = {.kind = ACCESSIBLE_NOTE,
-                 .ref = {.category = 0, .note = 0},
-                 .revision = folio_window_accessible_revision(window)},
-        .action = ACCESSIBLE_ACTION_SELECT};
-    require(folio_window_accessible_action(window, &selection) == S_OK, "select diagram note");
-    pump(window);
+    choose_note(window, fixture->state, 0, ACCESSIBLE_ACTION_SELECT);
     wchar_t text[1024];
     GetWindowTextW(body, text, 1024);
     require(wcsstr(text, L"Body before diagrams") != nullptr && controlled.requests == 0,
@@ -887,6 +1448,66 @@ static void expect_editor(struct folio_window *_Nonnull window,
             "canonical unsaved comparison matches the editor");
 }
 
+static void history_row_fonts(struct folio_window *_Nonnull window, struct accessible_item row);
+static void palette_row_word_font(struct folio_window *_Nonnull window);
+
+/* 見比べている版が index 行目の版か。見比べの行は版の本文の中を指すので、場所で確かめる。読めない版
+ * と空の版は、見比べを持たない・行を持たないことで確かめる。 */
+static bool previews_row(const struct folio_state *_Nonnull state, size_t index)
+{
+    const struct note_text *_Nullable body = folio_state_history_body(state, index);
+    if (body == nullptr)
+        return folio_state_history_diff_state(state) == HISTORY_DIFF_NONE;
+    struct history_diff_line line = {.kind = LINE_DIFF_SAME, .text = "", .length = 0, .line = 0};
+    if (!folio_state_history_full_line(state, 0, &line))
+        return folio_state_history_full_count(state) == 0;
+    const char *bytes = note_text_bytes(body);
+    return line.text >= bytes && line.text <= bytes + note_text_length(body);
+}
+
+static void history_key(struct folio_window *_Nonnull window, WPARAM key)
+{
+    PostMessageW(GetFocus(), WM_KEYDOWN, key, 0);
+    pump(window);
+}
+
+/* #1413: 面を開くと選んでいる版を見比べ、j / k と ↑↓ で選び直すたびに見比べ直す。Tab と
+ * PgUp / PgDn は表示だけを変え、版も本文も変えない。Esc で見比べを捨てる。版の数は、前の実行が
+ * 残した履歴で変わるので決め打ちしない。 */
+static void preview_history(struct folio_window *_Nonnull window,
+                            struct folio_state *_Nonnull state)
+{
+    invoke_operation(window, FOLIO_COMMAND_HISTORY);
+    pump(window);
+    size_t count = folio_state_history_count(state);
+    require(count >= 2, "at least two archived versions");
+    require(previews_row(state, 0) && folio_state_history_diff_state(state) != HISTORY_DIFF_NONE,
+            "opening the history compares the newest version with the stored body");
+    history_key(window, 'J');
+    require(previews_row(state, 1), "j previews the next version");
+    for (size_t extra = 0; extra < count; ++extra)
+        history_key(window, 'J');
+    require(previews_row(state, count - 1), "j stops at the last version");
+    history_key(window, VK_TAB);
+    history_key(window, VK_NEXT);
+    history_key(window, VK_PRIOR);
+    require(folio_state_history_count(state) == count && previews_row(state, count - 1) &&
+                folio_state_pane_mode(state) == PANE_MODE_VIEW,
+            "Tab and the page keys change only what the preview shows");
+    history_key(window, 'K');
+    require(previews_row(state, count - 2), "k previews the previous version");
+    history_key(window, VK_UP);
+    history_key(window, VK_DOWN);
+    require(previews_row(state, count - 2) || count == 2, "the arrows move the same selection");
+    for (size_t back = 0; back < count; ++back)
+        history_key(window, VK_UP);
+    require(previews_row(state, 0), "the up arrow stops at the newest version");
+    history_key(window, VK_ESCAPE);
+    require(folio_state_history_count(state) == 0 &&
+                folio_state_history_diff_state(state) == HISTORY_DIFF_NONE,
+            "closing the history drops the comparison");
+}
+
 static void adopt_history(struct folio_window *_Nonnull window, struct folio_state *_Nonnull state,
                           size_t index, const char *_Nonnull expected)
 {
@@ -896,12 +1517,18 @@ static void adopt_history(struct folio_window *_Nonnull window, struct folio_sta
     const struct note_text *body = folio_state_history_body(state, index);
     require(body != nullptr && strcmp(note_text_bytes(body), expected) == 0,
             "row resolves to the expected archived version");
+    /* #1419: 実ファイルの履歴は、どの版も「いつ」が分かる（保存された時刻か、この時刻より前）。 */
+    struct history_row_view shown = {0};
+    require(folio_state_history_row(state, index, &shown) && shown.when != HISTORY_WHEN_UNKNOWN &&
+                strlen(shown.moment) == 16,
+            "real history files tell when each version is from");
     struct accessible_item list = {.kind = ACCESSIBLE_SURFACE_LIST,
                                    .revision = folio_window_accessible_surface_revision(window)};
     struct accessible_item row;
     require(folio_window_accessible_navigate(window, &list, ACCESSIBLE_NAVIGATION_FIRST, &row) ==
                 S_OK,
             "history exposes a first row");
+    history_row_fonts(window, row);
     for (size_t at = 0; at < index; ++at)
         require(folio_window_accessible_navigate(window, &row, ACCESSIBLE_NAVIGATION_NEXT, &row) ==
                     S_OK,
@@ -965,6 +1592,237 @@ static void save_restored_history(struct folio_window *_Nonnull window,
         expect_history_file(disk, version, snapshot->files[version - 1]);
 }
 
+/* #1417 / ADR 0132: 操作の「いまの行のブックマークを付け外しする」は、印を 1 つ変えて
+ * data/bookmarks.json に書き、もう一度で元に戻す。前の実行が残した印があっても通る形にする。 */
+static void toggle_bookmark_roundtrip(struct folio_window *_Nonnull window,
+                                      struct native_fixture *_Nonnull fixture)
+{
+    size_t before = folio_state_bookmark_count(fixture->state);
+    invoke_operation(window, FOLIO_COMMAND_TOGGLE_BOOKMARK);
+    pump(window);
+    size_t after = folio_state_bookmark_count(fixture->state);
+    require(after == before + 1 || after + 1 == before, "the command toggles one bookmark");
+    struct persistence_port disk = persistence_adapter_port(fixture->files);
+    struct bookmark_list *_Nullable stored = nullptr;
+    require(disk.read_bookmarks(disk.adapter, &stored) == PERSISTENCE_LOADED && stored != nullptr &&
+                bookmark_list_count(stored) == after,
+            "the change is in data/bookmarks.json");
+    bookmark_list_destroy(stored);
+    invoke_operation(window, FOLIO_COMMAND_TOGGLE_BOOKMARK);
+    pump(window);
+    require(folio_state_bookmark_count(fixture->state) == before &&
+                folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW,
+            "the same command undoes it and leaves the note as it was");
+}
+
+/* 面の状態の行（読み上げ）が、いまの言語の id の文言か（ADR 0132 の決定 20）。 */
+static bool bookmark_status_reads(struct folio_window *_Nonnull window,
+                                  const struct folio_state *_Nonnull state, enum ui_text id,
+                                  RECT *_Nonnull bounds)
+{
+    struct accessible_item item = {.kind = ACCESSIBLE_SURFACE_STATUS,
+                                   .revision = folio_window_accessible_surface_revision(window)};
+    struct accessible_view view;
+    wchar_t expected[512];
+    require(MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                                ui_text_line(id, folio_state_language(state)), -1, expected,
+                                512) > 1,
+            "the status wording converts");
+    if (folio_window_accessible_read(window, &item, &view) != S_OK)
+        return false;
+    *bounds = view.bounds;
+    return wcscmp(view.name, expected) == 0 && !view.offscreen;
+}
+
+static void bookmark_type(struct folio_window *_Nonnull window, const char *_Nonnull text)
+{
+    for (; *text != '\0'; ++text)
+    {
+        PostMessageW(GetFocus(), WM_CHAR, (WPARAM)(unsigned char)*text, 0);
+        pump(window);
+    }
+}
+
+/* 一覧に entry と同じ場所の件があるか。 */
+static bool bookmark_listed(const struct folio_state *_Nonnull state, const char *_Nonnull category,
+                            const char *_Nonnull note, size_t line)
+{
+    for (size_t at = 0; at < folio_state_bookmark_count(state); ++at)
+    {
+        struct bookmark_entry entry = {.category = "", .note = "", .line = 0, .text = ""};
+        if (folio_state_bookmark_at(state, at, &entry) && entry.line == line &&
+            strcmp(entry.category, category) == 0 && strcmp(entry.note, note) == 0)
+            return true;
+    }
+    return false;
+}
+
+/* 決定 18: 字は絞り込みの欄へ入り、打つたびに並びが作り直る。合う件が無ければ状態の行が理由を言い、
+ * 字があるあいだの Delete は印を外さない。字を消すと全部に戻る。この試験のノートの印は、
+ * 付けたときの行の字に「Current」を含む。 */
+static void filter_bookmarks(struct folio_window *_Nonnull window,
+                             struct folio_state *_Nonnull state, size_t count)
+{
+    invoke_operation(window, FOLIO_COMMAND_BOOKMARKS);
+    pump(window);
+    size_t rows = folio_state_bookmark_row_count(state);
+    struct bookmark_view_row head = {.heading = false, .index = 0};
+    require(folio_state_bookmark_shown(state) == count && rows > count &&
+                folio_state_bookmark_row(state, 0, &head) && head.heading,
+            "the list opens with every bookmark under its note's heading row");
+    bookmark_type(window, "curr");
+    size_t matched = folio_state_bookmark_shown(state);
+    require(matched >= 1 && matched <= count && folio_state_bookmark_row_count(state) > matched,
+            "typing narrows the rows without regard to ASCII case");
+    bookmark_type(window, "zq");
+    RECT bounds = {0};
+    require(folio_state_bookmark_shown(state) == 0 && folio_state_bookmark_row_count(state) == 0 &&
+                bookmark_status_reads(window, state, UI_TEXT_BOOKMARK_NO_MATCH, &bounds),
+            "a query nothing matches leaves no row and the status says why");
+    history_key(window, VK_DELETE);
+    require(folio_state_bookmark_count(state) == count && !folio_state_bookmark_removed(state),
+            "Delete edits the field while it has text");
+    for (size_t back = 0; back < 6; ++back)
+        history_key(window, VK_BACK);
+    require(folio_state_bookmark_shown(state) == count &&
+                folio_state_bookmark_row_count(state) == rows,
+            "an emptied field lists every bookmark again");
+}
+
+/* 決定 17・19: ↑ は見出しの行へ行かない。Delete は選んでいる件を外しても面を閉じず、状態の行
+ * （押せる 1 行）を押すと元の場所へ戻る。面は filter_bookmarks が開いたまま。 */
+static void remove_and_restore_bookmark(struct folio_window *_Nonnull window,
+                                        struct folio_state *_Nonnull state, size_t count)
+{
+    struct bookmark_view_row first = {.heading = true, .index = 0};
+    struct bookmark_entry entry = {.category = "", .note = "", .line = 0, .text = ""};
+    require(folio_state_bookmark_row(state, 1, &first) && !first.heading &&
+                folio_state_bookmark_at(state, first.index, &entry),
+            "the first selectable row is under the first heading");
+    char category[256], note[256];
+    require(strlen(entry.category) < sizeof category && strlen(entry.note) < sizeof note,
+            "the names fit the test's copies");
+    memcpy(category, entry.category, strlen(entry.category) + 1);
+    memcpy(note, entry.note, strlen(entry.note) + 1);
+    size_t line = entry.line;
+    history_key(window,
+                VK_UP); /* 見出しの行へは行かない。行っていれば、次の Delete は何も外さない */
+    history_key(window, VK_DELETE);
+    RECT bounds = {0};
+    require(folio_state_bookmark_count(state) + 1 == count &&
+                !bookmark_listed(state, category, note, line) &&
+                folio_state_bookmark_removed(state) &&
+                bookmark_status_reads(window, state, UI_TEXT_BOOKMARK_UNDO, &bounds),
+            "Delete removes the first row's bookmark, keeps the list and offers the undo");
+    HWND layer = folio_window_accessible_window(window, ACCESSIBLE_SURFACE);
+    require(layer != nullptr && !IsRectEmpty(&bounds), "the undo line has a place to press");
+    MapWindowPoints(nullptr, layer, (POINT *)&bounds, 2);
+    LPARAM point = MAKELPARAM((bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2);
+    SendMessageW(layer, WM_LBUTTONDOWN, MK_LBUTTON, point);
+    SendMessageW(layer, WM_LBUTTONUP, 0, point);
+    pump(window);
+    struct bookmark_entry back = {.category = "", .note = "", .line = 0, .text = ""};
+    require(folio_state_bookmark_count(state) == count && !folio_state_bookmark_removed(state) &&
+                folio_state_bookmark_at(state, first.index, &back) && back.line == line &&
+                strcmp(back.note, note) == 0 && folio_state_bookmark_shown(state) == count,
+            "pressing the undo line puts the bookmark back where it was");
+}
+
+/* #1425 / ADR 0132: ブックマークの一覧の面。開くと選んでいる印のプレビューを持ち、Tab と
+ * PgUp / PgDn は何も変えず、Enter は指す先を開いて面を閉じ、Delete は選んでいる印を外す。
+ * 件数は、前の実行が残した印があっても通るよう、前後の差で確かめる。 */
+static void browse_bookmarks(struct folio_window *_Nonnull window,
+                             struct native_fixture *_Nonnull fixture)
+{
+    struct folio_state *state = fixture->state;
+    size_t before = folio_state_bookmark_count(state);
+    invoke_operation(window, FOLIO_COMMAND_TOGGLE_BOOKMARK);
+    pump(window);
+    if (folio_state_bookmark_count(state) < before)
+    {
+        invoke_operation(window, FOLIO_COMMAND_TOGGLE_BOOKMARK); /* 残っていた印だった。付け直す */
+        pump(window);
+    }
+    size_t count = folio_state_bookmark_count(state);
+    require(count >= 1, "a bookmark to list");
+    invoke_operation(window, FOLIO_COMMAND_BOOKMARKS);
+    pump(window);
+    history_key(window, VK_TAB);
+    history_key(window, VK_NEXT);
+    history_key(window, VK_PRIOR);
+    history_key(window, VK_DOWN);
+    history_key(window, VK_UP);
+    require(folio_state_bookmark_count(state) == count,
+            "moving in the list and the preview changes no bookmark");
+    history_key(window, VK_END); /* 面に無い鍵は何もしない */
+    history_key(window, VK_RETURN);
+    require(folio_state_bookmark_preview_count(state) == 0 &&
+                folio_state_document_kind(state) == FOLIO_DOCUMENT_NAMED &&
+                folio_state_bookmark_count(state) == count,
+            "Enter opens the place and closes the list");
+    filter_bookmarks(window, state, count);
+    remove_and_restore_bookmark(window, state, count);
+    history_key(window, VK_DELETE);
+    require(folio_state_bookmark_count(state) + 1 == count && folio_state_bookmark_removed(state),
+            "Delete removes the selected one and keeps the list open");
+    history_key(window, VK_ESCAPE);
+    require(folio_state_bookmark_preview_count(state) == 0 &&
+                folio_state_bookmark_row_count(state) == 0 &&
+                !folio_state_bookmark_removed(state) &&
+                folio_state_bookmark_count(state) + 1 == count &&
+                folio_state_pane_mode(state) == PANE_MODE_VIEW,
+            "Esc drops the rows and the removed one, and the note is as it was");
+}
+
+/* 本文の左の余白のうち、しおりの列の絵（本文の左端の 48〜22 DIP 手前。1〜2 桁の行番号には
+ * 掛からない）。主窓を実際に描かせて、その帯だけを 1 つの値にする。 */
+static uint64_t favorite_pixel_hash(HDC dc, RECT bounds);
+
+static uint64_t gutter_gap_pixels(struct folio_window *_Nonnull window)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    HWND root = GetAncestor(body, GA_ROOT);
+    RECT client;
+    GetClientRect(root, &client);
+    RECT strip;
+    GetWindowRect(body, &strip);
+    MapWindowPoints(nullptr, root, (POINT *)&strip, 2);
+    strip.right = strip.left - MulDiv(22, (int)GetDpiForWindow(root), 96);
+    strip.left -= MulDiv(48, (int)GetDpiForWindow(root), 96);
+    HDC source = GetDC(root), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    require(PrintWindow(root, dc, PW_CLIENTONLY), "render the real window for the gutter");
+    uint64_t value = favorite_pixel_hash(dc, strip);
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(root, source);
+    return value;
+}
+
+/* #1426 / ADR 0132 決定 16: 編集の行番号の欄で、ブックマークのある行に印が出て、外すと消える。
+ * 前の実行が残した印がその行にあっても通るよう、「付け外しで絵が変わり、もう一度で元に戻る」
+ * の形で確かめる（どちらが付いた側かは決め打ちしない）。 */
+static void gutter_marks_bookmark(struct folio_window *_Nonnull window,
+                                  struct native_fixture *_Nonnull fixture)
+{
+    size_t count = folio_state_bookmark_count(fixture->state);
+    uint64_t before = gutter_gap_pixels(window);
+    invoke_operation(window, FOLIO_COMMAND_TOGGLE_BOOKMARK);
+    pump(window);
+    require(folio_state_bookmark_count(fixture->state) != count, "the bookmark is toggled");
+    uint64_t toggled = gutter_gap_pixels(window);
+    invoke_operation(window, FOLIO_COMMAND_TOGGLE_BOOKMARK);
+    pump(window);
+    uint64_t again = gutter_gap_pixels(window);
+    printf("gutter-mark before=%llu toggled=%llu again=%llu\n", (unsigned long long)before,
+           (unsigned long long)toggled, (unsigned long long)again);
+    require(toggled != before, "a bookmark changes the margin left of its line");
+    require(again == before && folio_state_bookmark_count(fixture->state) == count,
+            "removing it restores the strip");
+}
+
 /* #649: 通常の履歴採用は未保存の編集で、VIEW/EDITのどちらからもUndo一回で戻せる。 */
 static void run_history_case(struct native_fixture *_Nonnull fixture)
 {
@@ -979,10 +1837,22 @@ static void run_history_case(struct native_fixture *_Nonnull fixture)
             "real history window");
     pump(window);
     require(folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW, "start from saved view");
+    preview_history(window, fixture->state);
+    verify_history_unchanged(fixture, &snapshot);
+    toggle_bookmark_roundtrip(window, fixture);
+    verify_history_unchanged(fixture, &snapshot);
+    gutter_marks_bookmark(window, fixture); /* 決定 21: 閲覧の表示でも、左の余白にしおりが出る */
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW, "the ribbon was seen in VIEW");
+    browse_bookmarks(window, fixture);
+    verify_history_unchanged(fixture, &snapshot);
     adopt_history(window, fixture->state, 1, history_oldest);
     expect_editor(window, fixture->state, L"- Oldest 履歴 🌸", FOLIO_NOTE_CHANGED);
     verify_history_unchanged(fixture, &snapshot);
     history_undo(window);
+    expect_editor(window, fixture->state, L"# Current 日本語 😀 **saved**", FOLIO_NOTE_SAME);
+    verify_history_unchanged(fixture, &snapshot);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT, "the ribbon is seen in EDIT");
+    gutter_marks_bookmark(window, fixture);
     expect_editor(window, fixture->state, L"# Current 日本語 😀 **saved**", FOLIO_NOTE_SAME);
     verify_history_unchanged(fixture, &snapshot);
     history_from_edit(window, fixture, &snapshot);
@@ -1274,21 +2144,20 @@ static void run_search_case(struct native_fixture *_Nonnull fixture)
         note_text_destroy(snapshot.files[version]);
 }
 
-static void expect_note_selection(struct folio_window *_Nonnull window, size_t selected)
+static void expect_note_selection(struct folio_window *_Nonnull window,
+                                  const struct folio_state *_Nonnull state, size_t selected)
 {
     for (size_t index = 0; index < 2; ++index)
     {
-        struct accessible_item row = {.kind = ACCESSIBLE_NOTE,
-                                      .ref = {.category = 0, .note = index},
-                                      .revision = folio_window_accessible_revision(window)};
+        struct accessible_item row =
+            index_row(state, ACCESSIBLE_NOTE, (struct note_ref){.category = 0, .note = index});
         struct accessible_view view = {0};
         require(folio_window_accessible_read(window, &row, &view) == S_OK &&
                     view.selected == (index == selected),
                 "only the selected note exposes IsSelected, independently of focus");
     }
-    struct accessible_item category = {.kind = ACCESSIBLE_CATEGORY,
-                                       .ref = {.category = 0},
-                                       .revision = folio_window_accessible_revision(window)};
+    struct accessible_item category =
+        index_row(state, ACCESSIBLE_CATEGORY, (struct note_ref){.category = 0});
     struct accessible_view view = {0};
     require(folio_window_accessible_read(window, &category, &view) == S_OK && !view.selected,
             "a category does not inherit the selected note state");
@@ -1302,18 +2171,7 @@ static void expect_note_selection(struct folio_window *_Nonnull window, size_t s
             "the tree retains the existing document selection requirement");
 }
 
-static void choose_note(struct folio_window *_Nonnull window, size_t index,
-                        enum accessible_action operation)
-{
-    struct accessible_request request = {
-        .item = {.kind = ACCESSIBLE_NOTE,
-                 .ref = {.category = 0, .note = index},
-                 .revision = folio_window_accessible_revision(window)},
-        .action = operation};
-    require(folio_window_accessible_action(window, &request) == S_OK,
-            "focus, select or invoke the current public note row");
-    pump(window);
-}
+static struct note_text *_Nullable switch_other_history[note_history_depth];
 
 static void expect_other_unchanged(struct native_fixture *_Nonnull fixture)
 {
@@ -1326,14 +2184,29 @@ static void expect_other_unchanged(struct native_fixture *_Nonnull fixture)
                 memcmp(note_text_file_bytes(body), switch_other, strlen(switch_other)) == 0,
             "second note retains all stored bytes");
     note_text_destroy(body);
+    /* Reseeding a reused data directory already left history; compare with the start (#847). */
+    for (size_t version = 1; version <= note_history_depth; ++version)
+        expect_named_history_file(disk, "two", version, switch_other_history[version - 1]);
+}
+
+static void capture_other_history(struct native_fixture *_Nonnull fixture)
+{
+    struct persistence_port disk = persistence_adapter_port(fixture->files);
     for (size_t version = 1; version <= note_history_depth; ++version)
     {
-        body = nullptr;
-        struct history_version which = {.category = "schedule", .note = "two", .version = version};
-        require(disk.read_history(disk.adapter, &which, &body) == PERSISTENCE_ABSENT &&
-                    body == nullptr,
-                "unchanged second note has no saved history");
-        note_text_destroy(body);
+        enum persistence_outcome outcome =
+            named_history_file(disk, "two", version, &switch_other_history[version - 1]);
+        require(outcome == PERSISTENCE_LOADED || outcome == PERSISTENCE_ABSENT,
+                "baseline of the second note's history is readable or absent");
+    }
+}
+
+static void release_other_history(void)
+{
+    for (size_t version = 0; version < note_history_depth; ++version)
+    {
+        note_text_destroy(switch_other_history[version]);
+        switch_other_history[version] = nullptr;
     }
 }
 
@@ -1354,21 +2227,21 @@ static void reselect_unsaved(struct folio_window *_Nonnull window,
     HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
     CHARRANGE before = {.cpMin = 10, .cpMax = 12};
     SendMessageW(body, EM_EXSETSEL, 0, (LPARAM)&before);
-    choose_note(window, 1, ACCESSIBLE_ACTION_FOCUS);
+    choose_note(window, fixture->state, 1, ACCESSIBLE_ACTION_FOCUS);
     struct accessible_item focused = {0};
     require(folio_window_accessible_focus(window, ACCESSIBLE_DRAWER, &focused) == S_OK &&
                 focused.kind == ACCESSIBLE_NOTE && focused.ref.category == 0 &&
                 focused.ref.note == 1,
             "Focus actually moves to the other note without selecting it");
-    expect_note_selection(window, 0);
+    expect_note_selection(window, fixture->state, 0);
     expect_editor(window, fixture->state, switch_edited, FOLIO_NOTE_CHANGED);
     verify_history_unchanged(fixture, snapshot);
     const enum accessible_action operations[] = {ACCESSIBLE_ACTION_SELECT,
                                                  ACCESSIBLE_ACTION_INVOKE};
     for (size_t index = 0; index < sizeof operations / sizeof operations[0]; ++index)
     {
-        choose_note(window, 0, operations[index]);
-        expect_note_selection(window, 0);
+        choose_note(window, fixture->state, 0, operations[index]);
+        expect_note_selection(window, fixture->state, 0);
         expect_editor(window, fixture->state, switch_edited, FOLIO_NOTE_CHANGED);
         CHARRANGE selected = {0};
         SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&selected);
@@ -1383,14 +2256,96 @@ static void reselect_unsaved(struct folio_window *_Nonnull window,
     verify_history_unchanged(fixture, snapshot);
 }
 
+/* #1387: the last line of a long note can be scrolled up to about the middle of the view. */
+static LONG last_line_top(HWND body)
+{
+    LRESULT length = GetWindowTextLengthW(body);
+    POINTL at = {0};
+    SendMessageW(body, EM_POSFROMCHAR, (WPARAM)&at, length > 0 ? length - 1 : 0);
+    return at.y;
+}
+
+static LONG paragraph_top(HWND body, LRESULT line)
+{
+    POINTL at = {0};
+    SendMessageW(body, EM_POSFROMCHAR, (WPARAM)&at,
+                 SendMessageW(body, EM_LINEINDEX, (WPARAM)line, 0));
+    return at.y;
+}
+
+static void expect_room_below(struct folio_window *_Nonnull window, const char *_Nonnull what)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SendMessageW(body, WM_VSCROLL, SB_BOTTOM, 0);
+    pump(window);
+    RECT client = {0};
+    GetClientRect(body, &client);
+    LONG top = last_line_top(body);
+    printf("room below (%s): last line at %ld of %ld\n", what, top, client.bottom);
+    fflush(stdout);
+    require(top > 0 && top < client.bottom * 3 / 5, "the last line rises to about the middle");
+}
+
+/* #1387 (hide): from the end of the editing view, the reading view does not open scrolled past
+ * its own end (one line at the top, jumping to the middle on the next scroll). */
+static void expect_no_overshoot(struct folio_window *_Nonnull window)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    RECT client = {0};
+    GetClientRect(body, &client);
+    LONG top = last_line_top(body);
+    printf("room below (edit to view): last line at %ld of %ld\n", top, client.bottom);
+    fflush(stdout);
+    require(top >= client.bottom * 2 / 5, "the reading view does not open past its end");
+}
+
+static void tail_room_below(struct folio_window *_Nonnull window,
+                            struct native_fixture *_Nonnull fixture)
+{
+    action(window, ACCESSIBLE_EDIT);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    LRESULT modified = SendMessageW(body, EM_GETMODIFY, 0, 0);
+    CHARRANGE end = {.cpMin = -1, .cpMax = -1};
+    SendMessageW(body, EM_EXSETSEL, 0, (LPARAM)&end);
+    for (int line = 0; line < 80; ++line)
+        SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"\r\rroom");
+    pump(window);
+    expect_room_below(window, "edit");
+    /* Enter at the very end: the paragraph above must not keep the large space. */
+    SendMessageW(body, EM_EXSETSEL, 0, (LPARAM)&end);
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"\rlast");
+    pump(window);
+    LRESULT lines = SendMessageW(body, EM_GETLINECOUNT, 0, 0);
+    LONG gap = paragraph_top(body, lines - 1) - paragraph_top(body, lines - 2);
+    LONG step = paragraph_top(body, lines - 2) - paragraph_top(body, lines - 3);
+    printf("room below: gap %ld, step %ld, modified %lld -> %lld\n", gap, step, (long long)modified,
+           (long long)SendMessageW(body, EM_GETMODIFY, 0, 0));
+    fflush(stdout);
+    require(gap > 0 && gap <= step + 2, "the paragraph above the new last one keeps its own space");
+    SendMessageW(body, EM_UNDO, 0, 0);
+    pump(window);
+    require(SendMessageW(body, EM_CANUNDO, 0, 0) != 0, "the typing is still undone step by step");
+    action(window, ACCESSIBLE_VIEW);
+    expect_room_below(window, "view");
+    /* hide: without typing, the caret at the top and the editing view at its end. */
+    action(window, ACCESSIBLE_EDIT);
+    body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SendMessageW(body, EM_SETSEL, 0, 0);
+    SendMessageW(body, WM_VSCROLL, SB_BOTTOM, 0);
+    pump(window);
+    action(window, ACCESSIBLE_VIEW);
+    expect_no_overshoot(window);
+    (void)fixture;
+}
+
 static void switch_and_return(struct folio_window *_Nonnull window,
                               struct native_fixture *_Nonnull fixture,
                               const struct history_snapshot *_Nonnull snapshot)
 {
     append_switch_text(window);
     expect_editor(window, fixture->state, switch_edited, FOLIO_NOTE_CHANGED);
-    choose_note(window, 1, ACCESSIBLE_ACTION_SELECT);
-    expect_note_selection(window, 1);
+    choose_note(window, fixture->state, 1, ACCESSIBLE_ACTION_SELECT);
+    expect_note_selection(window, fixture->state, 1);
     expect_editor(window, fixture->state, L"> Other 別ノート 🐾", FOLIO_NOTE_SAME);
     HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
     require(SendMessageW(body, EM_CANUNDO, 0, 0) == 0,
@@ -1405,8 +2360,8 @@ static void switch_and_return(struct folio_window *_Nonnull window,
     for (size_t version = 1; version <= note_history_depth; ++version)
         expect_history_file(disk, version, snapshot->files[version - 1]);
     expect_other_unchanged(fixture);
-    choose_note(window, 0, ACCESSIBLE_ACTION_INVOKE);
-    expect_note_selection(window, 0);
+    choose_note(window, fixture->state, 0, ACCESSIBLE_ACTION_INVOKE);
+    expect_note_selection(window, fixture->state, 0);
     expect_editor(window, fixture->state, switch_edited, FOLIO_NOTE_SAME);
     require(SendMessageW(body, EM_CANUNDO, 0, 0) == 0 && GetFocus() == body,
             "Invoke focuses the reloaded note with a fresh Undo history");
@@ -1419,6 +2374,205 @@ static void switch_and_return(struct folio_window *_Nonnull window,
     note_text_destroy(saved);
 }
 
+static void append_switch_lines(struct folio_window *_Nonnull window)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    CHARRANGE end = {.cpMin = -1, .cpMax = -1};
+    SendMessageW(body, EM_EXSETSEL, 0, (LPARAM)&end);
+    for (int line = 0; line < 150; ++line)
+        SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"\r\rline");
+    pump(window);
+}
+
+/* #1391: the other note opens at its beginning, not where the previous one was scrolled. */
+static void switch_starts_at_top(struct folio_window *_Nonnull window,
+                                 struct native_fixture *_Nonnull fixture)
+{
+    append_switch_lines(window);
+    action(window, ACCESSIBLE_VIEW); /* the reading view, where the report was made */
+    choose_note(window, fixture->state, 1, ACCESSIBLE_ACTION_SELECT);
+    expect_note_selection(window, fixture->state, 1);
+    action(window, ACCESSIBLE_EDIT);
+    append_switch_lines(window);
+    action(window, ACCESSIBLE_VIEW);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SendMessageW(body, WM_VSCROLL, SB_BOTTOM, 0);
+    pump(window);
+    require(SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0) > 0, "the long note is scrolled");
+    choose_note(window, fixture->state, 0, ACCESSIBLE_ACTION_SELECT);
+    expect_note_selection(window, fixture->state, 0);
+    body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    POINT scroll = {0};
+    SendMessageW(body, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
+    require(SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0) == 0 && scroll.y == 0,
+            "the other note opens at its beginning");
+}
+
+/* #1409 / ADR 0126: the reading view moves its caret and its scroll by the Vim keys. The keys go
+ * to the body as characters, the way the keyboard sends them. */
+static void motion_type(struct folio_window *_Nonnull window, HWND body, const char *_Nonnull keys)
+{
+    for (size_t index = 0; keys[index] != '\0'; ++index)
+        SendMessageW(body, WM_CHAR, (WPARAM)(unsigned char)keys[index], 0);
+    pump(window);
+}
+
+static LONG motion_caret(HWND body)
+{
+    CHARRANGE selected = {0};
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&selected);
+    require(selected.cpMin == selected.cpMax, "a motion leaves a caret, not a selection");
+    return selected.cpMin;
+}
+
+static LRESULT motion_line(HWND body)
+{
+    return SendMessageW(body, EM_EXLINEFROMCHAR, 0, motion_caret(body));
+}
+
+static void view_motion_lines(struct folio_window *_Nonnull window, HWND body)
+{
+    motion_type(window, body, "l");
+    require(motion_caret(body) == 1, "l moves one character right");
+    motion_type(window, body, "h");
+    require(motion_caret(body) == 0, "h moves back");
+    motion_type(window, body, "j");
+    require(motion_line(body) == 1, "j moves one display line down");
+    motion_type(window, body, "3j");
+    require(motion_line(body) == 4, "a number repeats the motion");
+    motion_type(window, body, "k");
+    require(motion_line(body) == 3, "k moves one display line up");
+    motion_type(window, body, "$");
+    LONG start = (LONG)SendMessageW(body, EM_LINEINDEX, 3, 0);
+    require(motion_caret(body) > start && motion_line(body) == 3, "$ goes to the end of the line");
+    motion_type(window, body, "0");
+    require(motion_caret(body) == start, "0 goes to the start of the line");
+    motion_type(window, body, "w");
+    require(motion_caret(body) > start, "w goes forward by a word");
+    motion_type(window, body, "b");
+    require(motion_caret(body) == start, "b goes back by a word");
+}
+
+/* #1410 / ADR 0127: a number before G or gg is a line of the source. */
+static void view_motion_line_numbers(struct folio_window *_Nonnull window, HWND body)
+{
+    motion_type(window, body, "3G");
+    LONG third = motion_caret(body);
+    motion_type(window, body, "1G");
+    require(third > 0 && motion_caret(body) == 0, "3G goes below the first line and 1G to it");
+    motion_type(window, body, "3gg");
+    require(motion_caret(body) == third, "3gg is the same place as 3G");
+    motion_type(window, body, "9999G");
+    LONG beyond = motion_caret(body);
+    motion_type(window, body, "G");
+    require(beyond > third && motion_line(body) >= SendMessageW(body, EM_EXLINEFROMCHAR, 0, beyond),
+            "a line past the end is the last line");
+    motion_type(window, body, "gg");
+}
+
+/* #1411 / ADR 0128: s shows labels on the visible lines; a label goes to its line, then a label
+ * goes to a word of it. The count mirrors the pane: lines whose top is inside the body. */
+static size_t jump_visible_lines(HWND body)
+{
+    RECT client = {0};
+    GetClientRect(body, &client);
+    LRESULT lines = SendMessageW(body, EM_GETLINECOUNT, 0, 0);
+    size_t count = 0;
+    for (LRESULT line = SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0); line < lines; ++line)
+    {
+        POINTL point = {0};
+        SendMessageW(body, EM_POSFROMCHAR, (WPARAM)&point,
+                     SendMessageW(body, EM_LINEINDEX, (WPARAM)line, 0));
+        if (point.y >= client.bottom)
+            break;
+        count += point.y >= 0 ? 1 : 0; /* the fixture has no line lower than a label */
+    }
+    return count;
+}
+
+static void view_jump_labels(struct folio_window *_Nonnull window, HWND body)
+{
+    motion_type(window, body, "gg");
+    size_t count = jump_visible_lines(body);
+    require(count > 3, "several lines are visible");
+    char label[jump_label_longest + 1] = {0};
+    jump_label_text(count, 2, label);
+    motion_type(window, body, "s");
+    motion_type(window, body, label);
+    /* The line has words: the first word's label is the line's start. A line without a second
+     * stage has already arrived, and `a` then means nothing. */
+    motion_type(window, body, "a");
+    require(motion_caret(body) == (LONG)SendMessageW(body, EM_LINEINDEX, 2, 0),
+            "a line label, then the first word label, arrives at the start of the third line");
+    motion_type(window, body, "s");
+    motion_type(window, body, "1");
+    require(motion_line(body) == 2, "a key that is no label cancels and leaves the caret");
+    motion_type(window, body, "j");
+    require(motion_line(body) == 3, "after cancelling, the keys mean what they meant");
+    motion_type(window, body, "s");
+    SendMessageW(body, WM_KEYDOWN, VK_ESCAPE, 0);
+    pump(window);
+    motion_type(window, body, "k");
+    require(motion_line(body) == 2, "Esc stops the labels, and k is a motion again");
+    motion_type(window, body, "gg");
+}
+
+static void view_motion_keys(struct folio_window *_Nonnull window)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    wchar_t before[64] = {0};
+    GetWindowTextW(body, before, 64);
+    LRESULT modified = SendMessageW(body, EM_GETMODIFY, 0, 0);
+    SendMessageW(body, EM_SETSEL, 0, 0);
+    view_motion_lines(window, body);
+    motion_type(window, body, "G");
+    LRESULT last = SendMessageW(body, EM_GETLINECOUNT, 0, 0) - 1;
+    require(motion_line(body) == last && SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0) > 0,
+            "G goes to the end and scrolls there");
+    motion_type(window, body, "gg");
+    require(motion_caret(body) == 0 && SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0) == 0,
+            "gg goes back to the top");
+    motion_type(window, body, "d");
+    LRESULT half = motion_line(body);
+    require(half > 1 && SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0) > 0,
+            "d moves half a screen down and scrolls with the caret");
+    motion_type(window, body, "L");
+    require(motion_line(body) > half, "L goes to the lowest visible line");
+    motion_type(window, body, "H");
+    require(motion_line(body) == SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0),
+            "H goes to the first visible line");
+    motion_type(window, body, "zz");
+    require(SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0) < motion_line(body),
+            "zz scrolls the caret line away from the top edge");
+    motion_type(window, body, "gg");
+    motion_type(window, body, "d");
+    motion_type(window, body, "u");
+    require(motion_line(body) == 0 && SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0) == 0,
+            "u undoes d: the scroll and the caret come back");
+    motion_type(window, body, "5j");
+    motion_type(window, body, "zt");
+    require(motion_line(body) == 5 && SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0) == 5,
+            "zt scrolls the caret line to the top without moving the caret");
+    motion_type(window, body, "gg");
+    view_motion_line_numbers(window, body);
+    view_jump_labels(window, body);
+    /* A number typed before the keyboard leaves the body is forgotten. */
+    motion_type(window, body, "7");
+    SendMessageW(body, WM_KILLFOCUS, 0, 0);
+    SendMessageW(body, WM_SETFOCUS, 0, 0);
+    pump(window);
+    motion_type(window, body, "j");
+    require(motion_line(body) == 1, "a pending number does not survive losing the focus");
+    motion_type(window, body, "gg");
+    wchar_t after[64] = {0};
+    GetWindowTextW(body, after, 64);
+    POINT scroll = {0};
+    SendMessageW(body, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
+    require(wcscmp(before, after) == 0 && SendMessageW(body, EM_GETMODIFY, 0, 0) == modified &&
+                motion_caret(body) == 0 && scroll.y == 0,
+            "the keys type nothing into the reading view, and gg restores the start");
+}
+
 static void run_note_switch_case(struct native_fixture *_Nonnull fixture)
 {
     require(strcmp(folio_state_note_name(fixture->state, (struct note_ref){0, 0}), "one") == 0 &&
@@ -1429,26 +2583,31 @@ static void run_note_switch_case(struct native_fixture *_Nonnull fixture)
             "select the dedicated first note");
     struct history_snapshot snapshot = {0};
     capture_history(fixture, &snapshot);
+    capture_other_history(fixture);
     struct folio_window *window = nullptr;
     require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
                 FOLIO_WINDOW_CREATED,
             "real note switching window");
     pump(window);
-    expect_note_selection(window, 0);
+    expect_note_selection(window, fixture->state, 0);
     action(window, ACCESSIBLE_EDIT);
     expect_editor(window, fixture->state, switch_original, FOLIO_NOTE_SAME);
     expect_other_unchanged(fixture);
     reselect_unsaved(window, fixture, &snapshot);
     switch_and_return(window, fixture, &snapshot);
     require(controlled.requests == 0, "plain note switching does not request image work");
+    switch_starts_at_top(window, fixture);
+    view_motion_keys(window);
+    tail_room_below(window, fixture);
     folio_window_destroy(window);
     for (size_t version = 0; version <= note_history_depth; ++version)
         note_text_destroy(snapshot.files[version]);
+    release_other_history();
 }
 
 struct native_body_snapshot
 {
-    wchar_t text[128];
+    wchar_t text[192];
     CHARRANGE selection;
     LRESULT modified;
     LRESULT undo;
@@ -1674,6 +2833,8 @@ static void expect_theme_restored(struct native_fixture *_Nonnull fixture,
             "cancellation restores the initial effective palette and theme");
 }
 
+static void theme_row_word_font(struct folio_window *_Nonnull window);
+
 static void theme_preview_cycle(struct folio_window *_Nonnull window,
                                 struct native_fixture *_Nonnull fixture,
                                 const struct theme_snapshot *_Nonnull snapshot, bool go_back)
@@ -1686,6 +2847,7 @@ static void theme_preview_cycle(struct folio_window *_Nonnull window,
             "invoke the public settings action");
     pump(window);
     surface_button(window, ACCESSIBLE_SURFACE_THEME);
+    theme_row_word_font(window);
     struct native_body_snapshot opened = {0};
     capture_native_body(window, &opened);
     preview_theme_candidate(window, fixture->state, snapshot->choice);
@@ -2094,8 +3256,10 @@ struct settings_edit_values
     enum folio_theme_choice theme;
 };
 
-static void select_setting_control(struct folio_window *_Nonnull window, size_t ordinal,
-                                   enum accessible_kind kind)
+/* The setting is applied inside the call. Nothing is dispatched after it, so what the change
+ * invalidated is still waiting to be painted when this returns. */
+static void select_setting_row(struct folio_window *_Nonnull window, size_t ordinal,
+                               enum accessible_kind kind)
 {
     struct accessible_item list = {.kind = ACCESSIBLE_SURFACE_LIST,
                                    .revision = folio_window_accessible_surface_revision(window)};
@@ -2115,6 +3279,12 @@ static void select_setting_control(struct folio_window *_Nonnull window, size_t 
     struct accessible_request request = {.item = row, .action = ACCESSIBLE_ACTION_SELECT};
     require(folio_window_accessible_action(window, &request) == S_OK,
             "Select applies the current setting through the public boundary");
+}
+
+static void select_setting_control(struct folio_window *_Nonnull window, size_t ordinal,
+                                   enum accessible_kind kind)
+{
+    select_setting_row(window, ordinal, kind);
     pump(window);
 }
 
@@ -2148,6 +3318,81 @@ static void settings_edit_preserved(struct folio_window *_Nonnull window,
     verify_history_unchanged(fixture, history);
 }
 
+static void settings_row_fonts(struct folio_window *_Nonnull window);
+static int surface_ink_span(struct folio_window *_Nonnull window, RECT band);
+static void backdrop_click(struct folio_window *_Nonnull window, POINT down, POINT up);
+
+/* #1283: Close is drawn (its label is inside its box) and a point in it finds the button, not
+ * the status line beside it. box is the button's screen rectangle. */
+static void surface_done_shown(struct folio_window *_Nonnull window, RECT box)
+{
+    int dpi = (int)GetDpiForWindow(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    int inset = MulDiv(4, dpi, 96);
+    RECT inner = {box.left + inset, box.top + inset, box.right - inset, box.bottom - inset};
+    require(surface_ink_span(window, inner) > MulDiv(12, dpi, 96),
+            "Close shows its label inside its box");
+    struct accessible_item found = {0};
+    POINT centre = {(box.left + box.right) / 2, (box.top + box.bottom) / 2};
+    require(folio_window_accessible_at(window, ACCESSIBLE_SURFACE, centre, &found) == S_OK &&
+                found.kind == ACCESSIBLE_SURFACE_BUTTON && found.slot == ACCESSIBLE_SURFACE_DONE,
+            "a point in Close finds the button");
+}
+
+/* #1283: the settings take effect at once; the surface has Close at the bottom right, under
+ * its rows and its lines. The × in the title stays. It is left here by pressing outside it
+ * (#1285); Close itself is pressed in the tag filter's test. */
+static void settings_done(struct folio_window *_Nonnull window)
+{
+    uint64_t revision = folio_window_accessible_surface_revision(window);
+    struct accessible_item items[] = {
+        {.kind = ACCESSIBLE_SURFACE_BUTTON, .slot = ACCESSIBLE_SURFACE_DONE, .revision = revision},
+        {.kind = ACCESSIBLE_SURFACE_BUTTON, .slot = ACCESSIBLE_SURFACE_CLOSE, .revision = revision},
+        {.kind = ACCESSIBLE_SURFACE_LIST, .revision = revision},
+        {.kind = ACCESSIBLE_SURFACE, .revision = revision}};
+    struct accessible_view views[4] = {0};
+    for (size_t at = 0; at < 4; ++at)
+        require(folio_window_accessible_read(window, &items[at], &views[at]) == S_OK &&
+                    !views[at].offscreen,
+                "the settings surface shows Close, the title's close, its list and itself");
+    require(wcscmp((const wchar_t *)views[0].name, L"閉じる") == 0 && views[0].enabled,
+            "the bottom right button is named Close");
+    require(views[0].bounds.top >= views[2].bounds.bottom &&
+                views[0].bounds.bottom <= views[3].bounds.bottom &&
+                views[0].bounds.right <= views[3].bounds.right &&
+                views[0].bounds.top > views[1].bounds.bottom,
+            "Close sits under the rows, inside the surface, below the title's close");
+    surface_done_shown(window, views[0].bounds);
+    /* #1285: a press outside the settings surface closes it only when the release is outside
+     * too. The points are in the main window's client area. */
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    RECT layer = views[3].bounds, client;
+    MapWindowPoints(nullptr, root, (POINT *)&layer, 2);
+    GetClientRect(root, &client);
+    POINT outside = {client.right - 6, client.bottom - 6};
+    POINT inside = {(layer.left + layer.right) / 2, layer.top + 6};
+    require(!PtInRect(&layer, outside) && PtInRect(&layer, inside),
+            "the test's points are outside and inside the settings surface");
+    backdrop_click(window, outside, inside);
+    require(folio_window_accessible_read(window, &items[3], &views[3]) == S_OK &&
+                !views[3].offscreen,
+            "a release over the settings surface keeps it open");
+    backdrop_click(window, outside, outside);
+    require(folio_window_accessible_read(window, &items[3], &views[3]) != S_OK ||
+                views[3].offscreen,
+            "a press and a release outside close the settings surface");
+    /* Close itself: the surface is opened again and left by its bottom right button. */
+    struct accessible_request settings = {.item = {.kind = ACCESSIBLE_SETTINGS},
+                                          .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &settings) == S_OK, "open the settings again");
+    pump(window);
+    surface_button(window, ACCESSIBLE_SURFACE_DONE);
+    items[3].revision = folio_window_accessible_surface_revision(window);
+    require(folio_window_accessible_read(window, &items[3], &views[3]) != S_OK ||
+                views[3].offscreen,
+            "Close closes the settings surface");
+}
+static void japanese_row_face(struct folio_window *_Nonnull window);
+
 static void settings_edit_cycle(struct folio_window *_Nonnull window,
                                 struct native_fixture *_Nonnull fixture,
                                 const struct history_snapshot *_Nonnull history)
@@ -2166,6 +3411,7 @@ static void settings_edit_cycle(struct folio_window *_Nonnull window,
     struct native_body_snapshot opened = {0};
     capture_native_body(window, &opened);
     expect_settings_values(fixture, &values);
+    settings_row_fonts(window);
     for (size_t step = 0; step < 4; ++step)
     {
         select_setting_control(window, 6 + step % 2, ACCESSIBLE_SURFACE_TOGGLE);
@@ -2184,8 +3430,11 @@ static void settings_edit_cycle(struct folio_window *_Nonnull window,
         values.language = languages[index];
         expect_settings_values(fixture, &values);
         settings_edit_preserved(window, fixture, history, &opened);
+        /* In a Chinese window the Japanese row still says its name in the Japanese face. */
+        if (languages[index] == FOLIO_LANGUAGE_ZH_HANS)
+            japanese_row_face(window);
     }
-    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+    settings_done(window);
     expect_native_body(window, &closed);
     verify_history_unchanged(fixture, history);
 }
@@ -2280,6 +3529,268 @@ static void saved_mode_roundtrip(struct folio_window *_Nonnull window,
 }
 
 /* #685: Same-mode selection keeps edits; leaving a changed edit saves one revision. */
+static int root_ink_width(struct folio_window *_Nonnull window, RECT band);
+static void favorite_key(struct folio_window *_Nonnull window, UINT key);
+
+/* #1264: one part of the main window, as the accessible tree reports it. */
+static struct accessible_view header_part(struct folio_window *_Nonnull window,
+                                          enum accessible_kind kind)
+{
+    struct accessible_item item = {.kind = kind};
+    struct accessible_view view = {0};
+    if (folio_window_accessible_read(window, &item, &view) != S_OK)
+        view.offscreen = true;
+    return view;
+}
+
+static void header_toggle(struct folio_window *_Nonnull window)
+{
+    struct accessible_request request = {.item = {.kind = ACCESSIBLE_NOTE_HEADER},
+                                         .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &request) == S_OK,
+            "invoke the note header's chevron button");
+    pump(window);
+}
+
+/* The parts that collapsing the note's top hides: the mode pair, the action row, the tags. */
+static const enum accessible_kind header_hidden[] = {
+    ACCESSIBLE_MODE_GROUP,   ACCESSIBLE_VIEW,     ACCESSIBLE_EDIT,
+    ACCESSIBLE_ACTION_GROUP, ACCESSIBLE_SAVE,     ACCESSIBLE_FIND,
+    ACCESSIBLE_MENU,         ACCESSIBLE_TAG_EDIT, ACCESSIBLE_NOTE_TAG_GROUP};
+
+static void header_parts_shown(struct folio_window *_Nonnull window, bool shown)
+{
+    for (size_t at = 0; at < sizeof header_hidden / sizeof header_hidden[0]; ++at)
+        require(header_part(window, header_hidden[at]).offscreen != shown,
+                shown ? "an open note header shows its mode pair, actions and tags"
+                      : "a collapsed note header hides its mode pair, actions and tags");
+}
+
+/* The chevron points up while the header is open and down while it is collapsed: the ink of
+ * the upper half of its box is narrower than the lower half's for an up chevron (its tip is
+ * at the top). box is the button's rectangle in the main window's client area. */
+static bool chevron_points_up(struct folio_window *_Nonnull window, RECT box)
+{
+    int middle = (box.top + box.bottom) / 2;
+    RECT upper = {box.left, box.top, box.right, middle};
+    RECT lower = {box.left, middle, box.right, box.bottom};
+    int above = root_ink_width(window, upper), below = root_ink_width(window, lower);
+    require(above != below, "the chevron's halves tell its direction");
+    return above < below;
+}
+
+/* A click of the mouse at the middle of a part of the main window. */
+static void header_click(struct folio_window *_Nonnull window, RECT bounds)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    MapWindowPoints(nullptr, root, (POINT *)&bounds, 2);
+    LPARAM point = MAKELPARAM((bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2);
+    SendMessageW(root, WM_MOUSEMOVE, 0, point);
+    SendMessageW(root, WM_LBUTTONDOWN, MK_LBUTTON, point);
+    SendMessageW(root, WM_LBUTTONUP, 0, point);
+    pump(window);
+}
+
+/* #1264: the chevron at the right of the note's caption collapses the note's top to one slim
+ * row (the title and the chevron) and brings it back. The body takes the room: 44 + 36 + 28 DIP
+ * of caption, actions and tags become 28. The choice is a saved setting. */
+/* What the open header showed, to compare with the collapsed one and with the restored one. */
+struct header_open
+{
+    struct accessible_view chevron;
+    struct accessible_view modes;
+    struct accessible_view crumb;
+    struct accessible_view body;
+};
+
+/* A part's rectangle in the main window's client area, shrunk by an inset in DIP. */
+static RECT header_box(struct folio_window *_Nonnull window, RECT bounds, int inset_x, int inset_y)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    int dpi = (int)GetDpiForWindow(root);
+    MapWindowPoints(nullptr, root, (POINT *)&bounds, 2);
+    InflateRect(&bounds, -MulDiv(inset_x, dpi, 96), -MulDiv(inset_y, dpi, 96));
+    return bounds;
+}
+
+/* The band 9 to 11 DIP above a row's middle: inside the breadcrumb's coloured cells (24 DIP
+ * high) and above its text. The slim row draws no cells there. */
+static int header_cells_ink(struct folio_window *_Nonnull window, RECT row)
+{
+    int dpi = (int)GetDpiForWindow(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    RECT band = header_box(window, row, 0, 0);
+    int middle = (band.top + band.bottom) / 2;
+    band.top = middle - MulDiv(11, dpi, 96);
+    band.bottom = middle - MulDiv(9, dpi, 96);
+    return root_ink_width(window, band);
+}
+
+static struct header_open header_open_state(struct folio_window *_Nonnull window,
+                                            struct native_fixture *_Nonnull fixture)
+{
+    int dpi = (int)GetDpiForWindow(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    struct header_open open = {
+        header_part(window, ACCESSIBLE_NOTE_HEADER), header_part(window, ACCESSIBLE_MODE_GROUP),
+        header_part(window, ACCESSIBLE_BREADCRUMB), header_part(window, ACCESSIBLE_BODY)};
+    require(folio_state_note_header(fixture->state) && !open.chevron.offscreen &&
+                open.chevron.enabled &&
+                wcscmp((const wchar_t *)open.chevron.name, L"ノートの上部を隠す") == 0,
+            "an open note shows the chevron, named for what it does: hide the note header");
+    require(open.modes.bounds.right <= open.chevron.bounds.left &&
+                open.crumb.bounds.right <= open.modes.bounds.left &&
+                open.chevron.bounds.bottom - open.chevron.bounds.top == MulDiv(28, dpi, 96),
+            "the chevron sits right of the mode pair, a part-high square");
+    header_parts_shown(window, true);
+    RECT box = header_box(window, open.chevron.bounds, 4, 4);
+    require(root_ink_width(window, box) >= MulDiv(8, dpi, 96), "the chevron is drawn in its box");
+    require(chevron_points_up(window, box), "an open header's chevron points up");
+    require(header_cells_ink(window, open.crumb.bounds) > 0,
+            "an open header draws the breadcrumb's cells");
+    return open;
+}
+
+/* Collapsing with the mouse, while a part that is about to hide holds the keyboard focus. */
+static void header_collapse_by_click(struct folio_window *_Nonnull window, RECT chevron)
+{
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    struct accessible_request save = {.item = {.kind = ACCESSIBLE_SAVE},
+                                      .action = ACCESSIBLE_ACTION_FOCUS};
+    require(folio_window_accessible_action(window, &save) == S_OK, "focus the save button");
+    pump(window);
+    header_click(window, chevron);
+    struct accessible_item focus = {0};
+    require(folio_window_accessible_focus(window, ACCESSIBLE_WINDOW, &focus) == S_OK &&
+                focus.kind == ACCESSIBLE_NOTE_HEADER,
+            "collapsing moves the focus from the hidden save button to the chevron");
+}
+
+static void header_collapsed_state(struct folio_window *_Nonnull window,
+                                   struct native_fixture *_Nonnull fixture,
+                                   const struct header_open *_Nonnull open)
+{
+    int dpi = (int)GetDpiForWindow(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    struct accessible_view slim = header_part(window, ACCESSIBLE_BREADCRUMB);
+    struct accessible_view down = header_part(window, ACCESSIBLE_NOTE_HEADER);
+    struct accessible_view moved = header_part(window, ACCESSIBLE_BODY);
+    require(!folio_state_note_header(fixture->state) && !down.offscreen &&
+                wcscmp((const wchar_t *)down.name, L"ノートの上部を表示") == 0,
+            "collapsing is saved, and the chevron is renamed to show the note header");
+    header_parts_shown(window, false);
+    require(!slim.offscreen && slim.bounds.bottom - slim.bounds.top == MulDiv(28, dpi, 96) &&
+                slim.bounds.right <= down.bounds.left &&
+                wcscmp((const wchar_t *)slim.name, (const wchar_t *)open->crumb.name) == 0,
+            "the slim row keeps the note's title, left of the chevron");
+    printf("note-header body top open=%ld collapsed=%ld\n", open->body.bounds.top,
+           moved.bounds.top);
+    require(open->body.bounds.top - moved.bounds.top == MulDiv(80, dpi, 96) &&
+                moved.bounds.bottom == open->body.bounds.bottom,
+            "the body takes the 80 DIP that the collapsed header gives up");
+    require(root_ink_width(window, header_box(window, slim.bounds, 0, 4)) >= MulDiv(8, dpi, 96),
+            "the slim row draws the note's title");
+    require(header_cells_ink(window, slim.bounds) == 0,
+            "the slim row draws the title alone, without the breadcrumb's cells");
+    require(!chevron_points_up(window, header_box(window, down.bounds, 4, 4)),
+            "a collapsed header's chevron points down");
+}
+
+/* The keyboard while the header is collapsed: Tab skips the hidden parts, F6 enters the note's
+ * tools at the chevron, Enter on it brings the header back. */
+static void header_collapsed_keys(struct folio_window *_Nonnull window,
+                                  struct native_fixture *_Nonnull fixture)
+{
+    favorite_key(window, VK_TAB);
+    struct accessible_item next = {0};
+    require(folio_window_accessible_focus(window, ACCESSIBLE_WINDOW, &next) == S_OK,
+            "Tab from the chevron lands on a part");
+    for (size_t at = 0; at < sizeof header_hidden / sizeof header_hidden[0]; ++at)
+        require(next.kind != header_hidden[at], "Tab from the chevron skips the hidden parts");
+    struct accessible_item focus = {0};
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    for (size_t step = 0; step < 5 && focus.kind != ACCESSIBLE_NOTE_HEADER; ++step)
+    {
+        favorite_key(window, VK_F6);
+        /* A step may land on a window of its own (the filter field, the body): not a part. */
+        if (folio_window_accessible_focus(window, ACCESSIBLE_WINDOW, &focus) != S_OK)
+            focus.kind = ACCESSIBLE_WINDOW;
+    }
+    require(focus.kind == ACCESSIBLE_NOTE_HEADER,
+            "F6 reaches the note's tools through the chevron while the mode pair is hidden");
+    favorite_key(window, VK_RETURN);
+    require(folio_state_note_header(fixture->state),
+            "Enter on the chevron brings the note header back");
+}
+
+static void note_header_case(struct folio_window *_Nonnull window,
+                             struct native_fixture *_Nonnull fixture)
+{
+    struct header_open open = header_open_state(window, fixture);
+    header_collapse_by_click(window, open.chevron.bounds);
+    header_collapsed_state(window, fixture, &open);
+    header_collapsed_keys(window, fixture);
+    header_parts_shown(window, true);
+    struct accessible_view again = header_part(window, ACCESSIBLE_MODE_GROUP);
+    struct accessible_view back = header_part(window, ACCESSIBLE_BODY);
+    require(EqualRect(&again.bounds, &open.modes.bounds) &&
+                EqualRect(&back.bounds, &open.body.bounds),
+            "bringing the header back restores the mode pair and the body where they were");
+}
+
+static bool native_key_input_to(struct folio_window *_Nonnull window, HWND body, UINT key,
+                                BYTE modifiers);
+
+/* A shortcut pressed with the focus in the note's body. */
+static void header_shortcut(struct folio_window *_Nonnull window, UINT key, BYTE modifiers)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    require(body != nullptr, "the note's body takes the shortcut");
+    SetFocus(body);
+    (void)native_key_input_to(window, body, key, modifiers);
+}
+
+/* #1264: while the header is collapsed, Ctrl+F still opens the search band, right under the
+ * slim row; Ctrl+M opens nothing, because the actions' button is hidden (ADR 0081). */
+static void header_collapsed_find(struct folio_window *_Nonnull window)
+{
+    int dpi = (int)GetDpiForWindow(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    struct accessible_view slim = header_part(window, ACCESSIBLE_BREADCRUMB);
+    header_shortcut(window, 'M', FCONTROL);
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    require(input == nullptr || !IsWindowVisible(input),
+            "Ctrl+M opens nothing while the actions' button is hidden");
+    header_shortcut(window, 'F', FCONTROL);
+    input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    RECT field = {0};
+    require(input != nullptr && IsWindowVisible(input) && GetFocus() == input &&
+                GetWindowRect(input, &field),
+            "Ctrl+F opens the search band while the header is collapsed");
+    printf("note-header band field-top=%ld slim-bottom=%ld\n", field.top, slim.bounds.bottom);
+    require(field.top >= slim.bounds.bottom &&
+                field.top <= slim.bounds.bottom + MulDiv(24, dpi, 96),
+            "the search band sits right under the slim row");
+    favorite_key(window, VK_ESCAPE);
+    require(!IsWindowVisible(input), "Escape closes the search band");
+}
+
+/* #1264: the shortcuts that do not need the hidden buttons keep working while the header is
+ * collapsed: Ctrl+Shift+H toggles it, Ctrl+E switches between viewing and editing. */
+static void header_collapsed_shortcuts(struct folio_window *_Nonnull window,
+                                       struct native_fixture *_Nonnull fixture)
+{
+    header_shortcut(window, 'H', FCONTROL | FSHIFT);
+    require(!folio_state_note_header(fixture->state), "Ctrl+Shift+H collapses the note header");
+    header_parts_shown(window, false);
+    header_shortcut(window, 'E', FCONTROL);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT,
+            "Ctrl+E starts editing while the mode pair is hidden");
+    header_collapsed_find(window);
+    header_shortcut(window, 'E', FCONTROL);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW,
+            "Ctrl+E returns to viewing while the mode pair is hidden");
+    header_shortcut(window, 'H', FCONTROL | FSHIFT);
+    require(folio_state_note_header(fixture->state), "Ctrl+Shift+H brings the note header back");
+    header_parts_shown(window, true);
+}
+
 static void run_mode_save_case(struct native_fixture *_Nonnull fixture)
 {
     require(folio_state_select_note(fixture->state, 0, 0, FOLIO_UNTITLED_PROTECT) ==
@@ -2292,9 +3803,17 @@ static void run_mode_save_case(struct native_fixture *_Nonnull fixture)
                 FOLIO_WINDOW_CREATED,
             "real mode save window");
     pump(window);
+    note_header_case(window, fixture);
+    header_collapsed_shortcuts(window, fixture);
     action(window, ACCESSIBLE_EDIT);
     expect_editor(window, fixture->state, switch_original, FOLIO_NOTE_SAME);
     append_switch_text(window);
+    /* #1264: collapsing and bringing back the header keeps the unsaved edit. */
+    header_toggle(window);
+    require(header_part(window, ACCESSIBLE_SAVE).offscreen &&
+                !folio_state_note_header(fixture->state),
+            "the header collapses while editing");
+    header_toggle(window);
     HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
     CHARRANGE selected = {.cpMin = 10, .cpMax = 12};
     SendMessageW(body, EM_EXSETSEL, 0, (LPARAM)&selected);
@@ -2404,6 +3923,7 @@ static void palette_roundtrip(struct folio_window *_Nonnull window,
     capture_native_body(window, &snapshot);
     palette_query(window, L"write", S_OK);
     surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+    palette_row_word_font(window);
     expect_native_body(window, &snapshot);
     verify_history_unchanged(fixture, history);
     palette_query(window, L"no-such-palette-command", S_FALSE);
@@ -2502,9 +4022,9 @@ static CHARFORMAT2W character_format(HWND _Nonnull body, LONG position)
 }
 
 /* Exercise the same translate/dispatch order as main.c, including the generated WM_CHAR. */
-static bool native_key_input(struct folio_window *_Nonnull window, UINT key, BYTE modifiers)
+static bool native_key_input_to(struct folio_window *_Nonnull window, HWND body, UINT key,
+                                BYTE modifiers)
 {
-    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
     if (key == 0)
     {
         SendMessageW(body, WM_PASTE, 0, 0);
@@ -2531,6 +4051,12 @@ static bool native_key_input(struct folio_window *_Nonnull window, UINT key, BYT
                GetKeyState(VK_CONTROL), GetKeyState(VK_LCONTROL));
     require(SetKeyboardState(original), "restore fixture keyboard state");
     return translated;
+}
+
+static bool native_key_input(struct folio_window *_Nonnull window, UINT key, BYTE modifiers)
+{
+    return native_key_input_to(window, folio_window_accessible_window(window, ACCESSIBLE_BODY), key,
+                               modifiers);
 }
 
 /* PrintWindow is black on the private station: render the actual native document to a memory DC. */
@@ -2816,6 +4342,837 @@ static void paste_font_languages(struct folio_window *_Nonnull window,
     }
 }
 
+/* #1149 / ADR0120 step 5: files dropped onto the body. The messages are synthesized (WM_DROPFILES
+ * to the pane, EN_DROPFILES to the main window); a real drag from Explorer is checked by hand. */
+constexpr size_t drop_text_capacity = 512;
+static HDROP drop_handle(const wchar_t *_Nonnull const *_Nonnull paths, size_t count, POINT point)
+{
+    size_t units = 1;
+    for (size_t at = 0; at < count; ++at)
+        units += wcslen(paths[at]) + 1;
+    HGLOBAL memory = GlobalAlloc(GHND, sizeof(DROPFILES) + units * sizeof(wchar_t));
+    require(memory != nullptr, "drop handle memory");
+    DROPFILES *files = GlobalLock(memory);
+    require(files != nullptr, "drop handle lock");
+    files->pFiles = sizeof *files;
+    files->pt = point;
+    files->fWide = TRUE;
+    wchar_t *names = (wchar_t *)(files + 1);
+    for (size_t at = 0; at < count; ++at)
+    {
+        size_t length = wcslen(paths[at]) + 1;
+        memcpy(names, paths[at], length * sizeof(wchar_t));
+        names += length;
+    }
+    GlobalUnlock(memory);
+    return (HDROP)memory;
+}
+static size_t drop_body(struct folio_window *_Nonnull window, wchar_t *_Nonnull text)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    GETTEXTEX request = {
+        .cb = drop_text_capacity * sizeof(wchar_t), .flags = GT_RAWTEXT, .codepage = 1200};
+    LRESULT length = SendMessageW(body, EM_GETTEXTEX, (WPARAM)&request, (LPARAM)text);
+    require(length >= 0 && (size_t)length < drop_text_capacity - 1, "drop body read");
+    return (size_t)length;
+}
+/* The client point of the character at `position`, so the drop lands on a known place. */
+static POINT drop_point(struct folio_window *_Nonnull window, LONG position)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    POINTL where = {0};
+    SendMessageW(body, EM_POSFROMCHAR, (WPARAM)&where, position);
+    POINTL probe = {where.x + 1, where.y + 2};
+    require(SendMessageW(body, EM_CHARFROMPOS, 0, (LPARAM)&probe) == position,
+            "the drop point maps back to the character");
+    return (POINT){probe.x, probe.y};
+}
+static void drop_on_pane(struct folio_window *_Nonnull window,
+                         const wchar_t *_Nonnull const *_Nonnull paths, size_t count, LONG position)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    HDROP drop = drop_handle(paths, count, drop_point(window, position));
+    SendMessageW(body, WM_DROPFILES, (WPARAM)drop, 0); /* the pane frees the handle */
+}
+/* Runs the idle turns the way the message loop does, until the drop has finished. */
+static size_t drop_turns(struct folio_window *_Nonnull window)
+{
+    size_t turns = 0;
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    for (; turns < 200 && !IsWindowEnabled(root); ++turns)
+    {
+        require(folio_window_idle_work_ready(window), "a running drop keeps the idle turn");
+        folio_window_continue_idle_work(window);
+        pump(window);
+    }
+    require(IsWindowEnabled(root), "the window takes input again after the drop");
+    return turns;
+}
+static void expect_drop_notice(struct folio_window *_Nonnull window,
+                               const struct folio_state *_Nonnull state,
+                               struct ui_text_request request)
+{
+    char line[1024];
+    wchar_t wide[1024];
+    request.language = folio_state_language(state);
+    require(ui_text_format(&request, line, sizeof line) == UI_TEXT_FORMAT_READY &&
+                MultiByteToWideChar(CP_UTF8, 0, line, -1, wide, 1024) > 0,
+            "expected drop line");
+    expect_notice(window, wide);
+}
+static void expect_drop_text(struct folio_window *_Nonnull window, const wchar_t *_Nonnull before,
+                             size_t position, const wchar_t *_Nonnull inserted)
+{
+    wchar_t expected[drop_text_capacity];
+    wchar_t text[drop_text_capacity];
+    size_t length = drop_body(window, text);
+    require(wcslen(before) + wcslen(inserted) < drop_text_capacity, "expected text fits");
+    memcpy(expected, before, position * sizeof(wchar_t));
+    memcpy(expected + position, inserted, wcslen(inserted) * sizeof(wchar_t));
+    memcpy(expected + position + wcslen(inserted), before + position,
+           (wcslen(before) - position + 1) * sizeof(wchar_t));
+    require(length == wcslen(expected) && wcscmp(text, expected) == 0,
+            "the Markdown is written at the dropped place and nothing else changes");
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    CHARRANGE caret = {0};
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&caret);
+    require(caret.cpMin == caret.cpMax && (size_t)caret.cpMin == position + wcslen(inserted),
+            "the caret sits after what was written");
+}
+/* An empty list of paths, for asking the state whether a drop could start. */
+static struct storage_path *_Nonnull const *_Nonnull nullptr_paths(void)
+{
+    static struct storage_path *_Nonnull const none[1];
+    return none;
+}
+static void drop_refused_untitled(struct native_fixture *_Nonnull fixture)
+{
+    static const wchar_t *const one[] = {L"C:\\drop\\a.png"};
+    require(folio_state_new_note(fixture->state, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY,
+            "an untitled draft");
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "window on an untitled draft");
+    pump(window);
+    wchar_t before[drop_text_capacity];
+    wchar_t after[drop_text_capacity];
+    (void)drop_body(window, before);
+    drop_on_pane(window, one, 1, 0);
+    pump(window);
+    (void)drop_body(window, after);
+    require(image_drop_calls == 0 && wcscmp(before, after) == 0 &&
+                IsWindowEnabled(folio_window_accessible_window(window, ACCESSIBLE_WINDOW)),
+            "a drop onto an untitled draft copies nothing and writes nothing");
+    expect_drop_notice(window, fixture->state,
+                       (struct ui_text_request){.id = UI_TEXT_IMAGE_DROP_UNTITLED});
+    folio_window_destroy(window);
+}
+static void drop_written(struct folio_window *_Nonnull window,
+                         struct native_fixture *_Nonnull fixture)
+{
+    static const wchar_t *const mixed[] = {L"C:\\drop\\a.png", L"C:\\drop\\notes.txt",
+                                           L"C:\\drop\\b c.png"};
+    static const wchar_t *const one[] = {L"D:\\pictures\\photo.png"};
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    wchar_t before[drop_text_capacity];
+    wchar_t now[drop_text_capacity];
+    (void)drop_body(window, before);
+    drop_on_pane(window, mixed, 3, 5);
+    require(!IsWindowEnabled(root) && image_drop_calls == 0,
+            "the drop starts with input held and takes no file in the message itself");
+    (void)drop_body(window, now);
+    require(wcscmp(before, now) == 0, "nothing is written before the files are taken in");
+    /* Keys typed while the files are taken in must not reach the body: they would move the text
+     * under the dropped place. */
+    PostMessageW(body, WM_CHAR, L'x', 0);
+    PostMessageW(body, WM_KEYDOWN, VK_BACK, 0);
+    PostMessageW(body, WM_CHAR, L'\b', 0);
+    PostMessageW(body, WM_KEYDOWN, 'Z', 0);
+    pump(window);
+    (void)drop_body(window, now);
+    require(wcscmp(before, now) == 0 && !IsWindowEnabled(root),
+            "typing during the drop changes nothing");
+    require(drop_turns(window) == 3 && image_drop_calls == 3, "one file per idle turn");
+    expect_drop_text(window, before, 5, L"![a](images/a.png)\r![b c](<images/b c.png>)");
+    require(SendMessageW(body, EM_GETMODIFY, 0, 0) != 0 && GetFocus() == body,
+            "the note reads as changed and the body has the keyboard again");
+    size_t written = drop_body(window, now);
+    require(folio_state_unsaved(fixture->state, now, written) == FOLIO_NOTE_CHANGED,
+            "the application sees the note as unsaved");
+    expect_drop_notice(
+        window, fixture->state,
+        (struct ui_text_request){.id = UI_TEXT_IMAGE_DROP_SOME_NOT_IMAGE, .n = 2, .k = 1});
+    require(folio_state_image_adoption_summary(fixture->state).dropped == 0 &&
+                folio_state_begin_image_adoption(fixture->state, nullptr_paths(), 0) ==
+                    IMAGE_ADOPTION_NOTHING,
+            "the finished drop is closed: the next one is not refused as busy");
+    history_undo(window);
+    (void)drop_body(window, now);
+    require(wcscmp(before, now) == 0, "one Undo takes the written Markdown out again");
+    drop_on_pane(window, one, 1, 0);
+    require(drop_turns(window) == 1 && image_drop_calls == 4, "a single file takes one turn");
+    expect_drop_text(window, before, 0, L"![photo](images/photo.png)");
+    expect_drop_notice(window, fixture->state,
+                       (struct ui_text_request){.id = UI_TEXT_IMAGE_DROP_TAKEN, .n = 1});
+    history_undo(window);
+}
+/* The body is read again from the file while the files are taken in: the dropped place belonged to
+ * the old text, so nothing is written, the copies stay, and the window takes input again. */
+static void drop_displaced(struct folio_window *_Nonnull window,
+                           struct native_fixture *_Nonnull fixture)
+{
+    static const wchar_t *const three[] = {L"C:\\drop\\a.png", L"C:\\drop\\b.png",
+                                           L"C:\\drop\\c.png"};
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    wchar_t before[drop_text_capacity];
+    wchar_t now[drop_text_capacity];
+    size_t calls = image_drop_calls;
+    (void)drop_body(window, before);
+    drop_on_pane(window, three, 3, 4);
+    require(!IsWindowEnabled(root) && folio_window_idle_work_ready(window),
+            "the drop to be displaced is running");
+    folio_window_continue_idle_work(window);
+    require(image_drop_calls == calls + 1 &&
+                folio_state_reload_document(fixture->state) == FOLIO_STATE_READY,
+            "one file is taken in, then the body is read again");
+    require(drop_turns(window) == 1 && image_drop_calls == calls + 1,
+            "the rest of the files are left alone");
+    (void)drop_body(window, now);
+    require(wcscmp(before, now) == 0, "nothing is written into a body that was read again");
+    expect_drop_notice(window, fixture->state,
+                       (struct ui_text_request){.id = UI_TEXT_IMAGE_DROP_NOT_WRITTEN, .n = 1});
+}
+/* A dropped name that is no absolute path cannot be handed on: it counts as unreadable. */
+static void drop_lost(struct folio_window *_Nonnull window, struct native_fixture *_Nonnull fixture)
+{
+    static const wchar_t *const pair[] = {L"relative.png", L"C:\\drop\\kept.png"};
+    static const wchar_t *const lone[] = {L"relative.png"};
+    wchar_t before[drop_text_capacity];
+    wchar_t now[drop_text_capacity];
+    (void)drop_body(window, before);
+    drop_on_pane(window, pair, 2, 1);
+    require(drop_turns(window) == 1, "only the usable path is taken in");
+    expect_drop_text(window, before, 1, L"![kept](images/kept.png)");
+    expect_drop_notice(
+        window, fixture->state,
+        (struct ui_text_request){.id = UI_TEXT_IMAGE_DROP_SOME_UNREADABLE, .n = 1, .k = 1});
+    history_undo(window);
+    drop_on_pane(window, lone, 1, 1);
+    pump(window);
+    (void)drop_body(window, now);
+    require(wcscmp(before, now) == 0 &&
+                IsWindowEnabled(folio_window_accessible_window(window, ACCESSIBLE_WINDOW)),
+            "a drop with no usable path starts nothing");
+    expect_drop_notice(window, fixture->state,
+                       (struct ui_text_request){.id = UI_TEXT_IMAGE_DROP_NONE_UNREADABLE, .k = 1});
+}
+/* The edit control's own drop target reports files with EN_DROPFILES; the position comes with it.
+ */
+static void drop_notified(struct folio_window *_Nonnull window,
+                          struct native_fixture *_Nonnull fixture)
+{
+    static const wchar_t *const one[] = {L"C:\\drop\\from-target.png"};
+    static const wchar_t *const none[] = {L"C:\\drop\\readme.md"};
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    wchar_t before[drop_text_capacity];
+    wchar_t now[drop_text_capacity];
+    (void)drop_body(window, before);
+    HDROP drop = drop_handle(one, 1, (POINT){0, 0});
+    ENDROPFILES notice = {
+        .nmhdr = {.hwndFrom = body, .idFrom = (UINT_PTR)GetDlgCtrlID(body), .code = EN_DROPFILES},
+        .hDrop = drop,
+        .cp = 7,
+        .fProtected = FALSE};
+    require(SendMessageW(root, WM_NOTIFY, notice.nmhdr.idFrom, (LPARAM)&notice) == 0,
+            "the edit control is told not to take the files itself");
+    GlobalFree(drop); /* with the notification the handle stays the sender's */
+    require(drop_turns(window) == 1, "the notified drop runs the same way");
+    expect_drop_text(window, before, 7, L"![from-target](images/from-target.png)");
+    history_undo(window);
+    drop_on_pane(window, none, 1, 3);
+    require(drop_turns(window) == 1, "a drop with nothing to take still finishes");
+    (void)drop_body(window, now);
+    require(wcscmp(before, now) == 0, "nothing is written when nothing was taken in");
+    expect_drop_notice(window, fixture->state,
+                       (struct ui_text_request){.id = UI_TEXT_IMAGE_DROP_NONE_NOT_IMAGE, .k = 1});
+}
+/* #1195: a real drag from Explorer does not come as WM_DROPFILES in the editing view. The edit
+ * control registers its own OLE drop target there and asks the pane's IRichEditOleCallback. The
+ * tests hand that drop target, and a callback made the way the pane makes its own, a data object
+ * (the shell's empty one, filled with one format). No pointer is moved and no file or clipboard is
+ * touched; a drag by hand from Explorer is still checked by hide. */
+static struct accessible_view text_menu_row(struct folio_window *_Nonnull window, size_t slot);
+constexpr DWORD drop_effects = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
+static void drop_add(IDataObject *_Nonnull data, CLIPFORMAT format, HGLOBAL _Nonnull memory)
+{
+    FORMATETC shape = {
+        .cfFormat = format, .dwAspect = DVASPECT_CONTENT, .lindex = -1, .tymed = TYMED_HGLOBAL};
+    STGMEDIUM medium = {.tymed = TYMED_HGLOBAL, .hGlobal = memory};
+    require(SUCCEEDED(data->lpVtbl->SetData(data, &shape, &medium, TRUE)),
+            "the data object takes the format");
+}
+static IDataObject *_Nonnull drop_data(CLIPFORMAT format, HGLOBAL _Nonnull memory)
+{
+    IDataObject *data = nullptr;
+    require(SUCCEEDED(SHCreateDataObject(nullptr, 0, nullptr, nullptr, &IID_IDataObject,
+                                         (void **)&data)) &&
+                data != nullptr,
+            "an empty data object");
+    drop_add(data, format, memory);
+    return data;
+}
+static IDataObject *_Nonnull drop_files_data(const wchar_t *_Nonnull const *_Nonnull paths,
+                                             size_t count)
+{
+    return drop_data(CF_HDROP, (HGLOBAL)drop_handle(paths, count, (POINT){0, 0}));
+}
+static IDataObject *_Nonnull drop_words_data(const wchar_t *_Nonnull words)
+{
+    size_t bytes = (wcslen(words) + 1) * sizeof(wchar_t);
+    HGLOBAL memory = GlobalAlloc(GHND, bytes);
+    require(memory != nullptr, "dragged text memory");
+    void *text = GlobalLock(memory);
+    require(text != nullptr, "dragged text lock");
+    memcpy(text, words, bytes);
+    GlobalUnlock(memory);
+    return drop_data(CF_UNICODETEXT, memory);
+}
+static LONG drop_objects(HWND _Nonnull body)
+{
+    IRichEditOle *ole = nullptr;
+    require(SendMessageW(body, EM_GETOLEINTERFACE, 0, (LPARAM)&ole) != 0 && ole != nullptr,
+            "the edit control's object list");
+    LONG count = ole->lpVtbl->GetObjectCount(ole);
+    ole->lpVtbl->Release(ole);
+    return count;
+}
+/* Enter, move over and drop on the edit control's own drop target, at the character `position`.
+ * Returns the pointer effect the target answered while the data was over it. */
+static DWORD drop_gesture(struct folio_window *_Nonnull window, IDataObject *_Nonnull data,
+                          LONG position)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    IDropTarget *target = (IDropTarget *)GetPropW(body, L"OleDropTargetInterface");
+    require(target != nullptr, "the editing view registers the edit control's own drop target");
+    POINT point = drop_point(window, position);
+    ClientToScreen(body, &point);
+    POINTL where = {point.x, point.y};
+    DWORD entered = drop_effects;
+    DWORD over = drop_effects;
+    DWORD dropped = drop_effects;
+    require(target->lpVtbl->DragEnter(target, data, MK_LBUTTON, where, &entered) == S_OK &&
+                target->lpVtbl->DragOver(target, MK_LBUTTON, where, &over) == S_OK &&
+                over == entered,
+            "the data moves over the editing view");
+    require(SUCCEEDED(target->lpVtbl->Drop(target, data, 0, where, &dropped)),
+            "the data is dropped on the editing view");
+    return entered;
+}
+static void drop_target_files(struct folio_window *_Nonnull window,
+                              struct native_fixture *_Nonnull fixture)
+{
+    static const wchar_t *const one[] = {L"C:\\drop\\ole.png"};
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    wchar_t before[drop_text_capacity];
+    wchar_t now[drop_text_capacity];
+    size_t calls = image_drop_calls;
+    (void)drop_body(window, before);
+    IDataObject *files = drop_files_data(one, 1);
+    require(drop_gesture(window, files, 5) == DROPEFFECT_COPY,
+            "files over the editing view show the copy pointer");
+    (void)drop_body(window, now);
+    require(!IsWindowEnabled(root) && image_drop_calls == calls && wcscmp(before, now) == 0,
+            "an OLE drop of files starts the same intake and writes nothing itself");
+    require(drop_turns(window) == 1 && image_drop_calls == calls + 1,
+            "the OLE drop takes the file in on the idle turn");
+    expect_drop_text(window, before, 5, L"![ole](images/ole.png)");
+    require(drop_objects(body) == 0, "the dropped file is not embedded in the body");
+    expect_drop_notice(window, fixture->state,
+                       (struct ui_text_request){.id = UI_TEXT_IMAGE_DROP_TAKEN, .n = 1});
+    history_undo(window);
+    files->lpVtbl->Release(files);
+}
+static void drop_target_words(struct folio_window *_Nonnull window)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    wchar_t before[drop_text_capacity];
+    size_t calls = image_drop_calls;
+    (void)drop_body(window, before);
+    IDataObject *words = drop_words_data(L"DROPPED");
+    require(drop_gesture(window, words, 3) == DROPEFFECT_MOVE,
+            "text over the editing view keeps the edit control's own pointer");
+    pump(window);
+    expect_drop_text(window, before, 3, L"DROPPED");
+    require(IsWindowEnabled(root) && image_drop_calls == calls && drop_objects(body) == 0,
+            "dragged text is written as text and starts no intake");
+    history_undo(window);
+    words->lpVtbl->Release(words);
+}
+/* What the callback answers while files are over the body and when they are dropped. */
+static void drop_callback_files(struct folio_window *_Nonnull window,
+                                IRichEditOleCallback *_Nonnull callback)
+{
+    static const wchar_t *const one[] = {L"C:\\drop\\asked.png"};
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    wchar_t before[drop_text_capacity];
+    size_t calls = image_drop_calls;
+    (void)drop_body(window, before);
+    IDataObject *files = drop_files_data(one, 1);
+    IDataObject *words = drop_words_data(L"LATE");
+    CLIPFORMAT format = 0;
+    SendMessageW(body, EM_SETSEL, 4, 4);
+    require(callback->lpVtbl->QueryAcceptData(callback, files, &format, RECO_DROP, FALSE,
+                                              nullptr) == S_FALSE &&
+                IsWindowEnabled(root) && !folio_window_idle_work_ready(window),
+            "asking whether files may be dropped takes nothing in");
+    DWORD effect = drop_effects;
+    DWORD moving = DROPEFFECT_MOVE;
+    require(callback->lpVtbl->GetDragDropEffect(callback, FALSE, MK_LBUTTON, &effect) == S_OK &&
+                effect == DROPEFFECT_COPY &&
+                callback->lpVtbl->GetDragDropEffect(callback, FALSE, MK_LBUTTON, &moving) == S_OK &&
+                moving == DROPEFFECT_NONE,
+            "files are copied, or refused when the source allows no copy");
+    require(callback->lpVtbl->QueryAcceptData(callback, files, &format, RECO_DROP, TRUE, nullptr) ==
+                    S_FALSE &&
+                !IsWindowEnabled(root) && image_drop_calls == calls,
+            "dropped files go to the intake and the edit control is told they were handled");
+    require(FAILED(callback->lpVtbl->QueryAcceptData(callback, words, &format, RECO_DROP, FALSE,
+                                                     nullptr)) &&
+                FAILED(callback->lpVtbl->QueryAcceptData(callback, files, &format, RECO_DROP, TRUE,
+                                                         nullptr)),
+            "nothing more is dropped while the files are taken in");
+    require(drop_turns(window) == 1 && image_drop_calls == calls + 1,
+            "the refused second drop adds no file");
+    expect_drop_text(window, before, 4, L"![asked](images/asked.png)");
+    history_undo(window);
+    words->lpVtbl->Release(words);
+    files->lpVtbl->Release(files);
+}
+/* Text is taken as text only, dropped or pasted; a paste starts no intake. */
+static void drop_callback_words(struct folio_window *_Nonnull window,
+                                IRichEditOleCallback *_Nonnull callback)
+{
+    static const wchar_t *const one[] = {L"C:\\drop\\pasted.png"};
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    size_t calls = image_drop_calls;
+    IDataObject *files = drop_files_data(one, 1);
+    IDataObject *words = drop_words_data(L"WORDS");
+    CLIPFORMAT format = 0;
+    DWORD effect = drop_effects;
+    require(callback->lpVtbl->QueryAcceptData(callback, words, &format, RECO_DROP, FALSE,
+                                              nullptr) == S_OK &&
+                format == CF_UNICODETEXT,
+            "dragged text is accepted in the plain text format only");
+    require(FAILED(callback->lpVtbl->GetDragDropEffect(callback, FALSE, MK_LBUTTON, &effect)) &&
+                effect == drop_effects &&
+                callback->lpVtbl->GetDragDropEffect(callback, TRUE, 0, &effect) == S_OK &&
+                effect == drop_effects,
+            "the pointer for text and for a drag out of the body is left to the edit control");
+    format = CF_HDROP;
+    require(callback->lpVtbl->QueryAcceptData(callback, files, &format, RECO_PASTE, TRUE,
+                                              nullptr) == S_OK &&
+                format == CF_UNICODETEXT && IsWindowEnabled(root) && image_drop_calls == calls &&
+                !folio_window_idle_work_ready(window),
+            "a paste is not a drop: it starts no intake, and it is taken as plain text only");
+    format = CF_HDROP;
+    require(callback->lpVtbl->QueryAcceptData(callback, words, &format, RECO_COPY, TRUE, nullptr) ==
+                    S_OK &&
+                format == CF_HDROP,
+            "a question that is neither a drop nor a paste is left as it was asked");
+    words->lpVtbl->Release(words);
+    files->lpVtbl->Release(files);
+}
+/* No storage for embedded objects, no menu of its own, and the callback counts its holders. */
+static void drop_callback_objects(IRichEditOleCallback *_Nonnull callback)
+{
+    CLSID kind = {0};
+    IStorage *storage = (IStorage *)callback;
+    HMENU menu = (HMENU)callback;
+    IRichEditOleCallback *same = nullptr;
+    IDropTarget *other = (IDropTarget *)callback;
+    require(FAILED(callback->lpVtbl->GetNewStorage(callback, &storage)) && storage == nullptr,
+            "the body gives an embedded object no storage");
+    require(callback->lpVtbl->QueryInsertObject(callback, &kind, nullptr, 0) == S_OK,
+            "the reading view's own pictures may still be inserted");
+    require(FAILED(callback->lpVtbl->GetContextMenu(callback, SEL_TEXT, nullptr, nullptr, &menu)) &&
+                menu == nullptr,
+            "the callback offers no menu of its own");
+    require(callback->lpVtbl->QueryInterface(callback, &IID_IUnknown, (void **)&same) == S_OK &&
+                same == callback && callback->lpVtbl->Release(callback) == 1 &&
+                callback->lpVtbl->QueryInterface(callback, &IID_IDropTarget, (void **)&other) ==
+                    E_NOINTERFACE &&
+                other == nullptr,
+            "the callback answers for itself only");
+    require(callback->lpVtbl->AddRef(callback) == 2 && callback->lpVtbl->Release(callback) == 1,
+            "the callback counts its holders");
+}
+/* With a callback set, the edit control would answer the right button itself and make no
+ * WM_CONTEXTMENU: the app's own menu must still open on a real right click. */
+static int drop_right_click(struct folio_window *_Nonnull window, LONG position)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    POINT point = drop_point(window, position);
+    SendMessageW(body, WM_RBUTTONDOWN, MK_RBUTTON, MAKELPARAM(point.x, point.y));
+    SendMessageW(body, WM_RBUTTONUP, 0, MAKELPARAM(point.x, point.y));
+    pump(window);
+    int rows = text_menu_row(window, 1).set_size;
+    SendMessageW(folio_window_accessible_window(window, ACCESSIBLE_WINDOW), WM_KEYDOWN, VK_ESCAPE,
+                 0);
+    pump(window);
+    return rows;
+}
+static void drop_keeps_menu(struct folio_window *_Nonnull window)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    CHARRANGE chosen = {0};
+    SendMessageW(body, EM_SETSEL, 8, 8);
+    require(drop_right_click(window, 2) == 5,
+            "a right click still opens the editing view's own menu");
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&chosen);
+    require(chosen.cpMin == 2 && chosen.cpMax == 2, "the right click moved the caret there first");
+    SendMessageW(body, EM_SETSEL, 2, 9);
+    require(drop_right_click(window, 5) == 5, "a right click inside the selection opens the menu");
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&chosen);
+    require(chosen.cpMin == 2 && chosen.cpMax == 9, "and the selection stays as it was");
+    SendMessageW(body, EM_SETSEL, 0, 0);
+    action(window, ACCESSIBLE_VIEW);
+    require(drop_right_click(window, 2) == 4,
+            "a right click in the reading view opens the reading view's menu");
+    action(window, ACCESSIBLE_EDIT);
+}
+/* #1195 review: text dragged with a rich format beside it lands as plain text only. */
+static void drop_target_rich(struct folio_window *_Nonnull window)
+{
+    static const char rich[] = "{\\rtf1\\ansi\\b RICH}";
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    wchar_t before[drop_text_capacity];
+    (void)drop_body(window, before);
+    CHARFORMAT2W plain = character_format(body, 3);
+    HGLOBAL memory = GlobalAlloc(GHND, sizeof rich);
+    require(memory != nullptr, "dragged rich text memory");
+    void *text = GlobalLock(memory);
+    require(text != nullptr, "dragged rich text lock");
+    memcpy(text, rich, sizeof rich);
+    GlobalUnlock(memory);
+    IDataObject *both = drop_words_data(L"PLAIN");
+    drop_add(both, (CLIPFORMAT)RegisterClipboardFormatW(L"Rich Text Format"), memory);
+    (void)drop_gesture(window, both, 3);
+    pump(window);
+    expect_drop_text(window, before, 3, L"PLAIN");
+    CHARFORMAT2W landed = character_format(body, 4);
+    require((landed.dwEffects & CFE_BOLD) == (plain.dwEffects & CFE_BOLD) &&
+                landed.yHeight == plain.yHeight && landed.wWeight == plain.wWeight &&
+                drop_objects(body) == 0,
+            "text dragged with a rich format beside it lands as plain text");
+    history_undo(window);
+    both->lpVtbl->Release(both);
+}
+/* #1195 review: while a composition is open the edit control's own drop target takes no text,
+ * the way a paste is refused. */
+static void drop_target_refused(struct folio_window *_Nonnull window)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    IDropTarget *target = (IDropTarget *)GetPropW(body, L"OleDropTargetInterface");
+    require(target != nullptr, "the edit control's own drop target");
+    wchar_t before[drop_text_capacity];
+    wchar_t now[drop_text_capacity];
+    (void)drop_body(window, before);
+    IDataObject *words = drop_words_data(L"NEVER");
+    POINT point = drop_point(window, 3);
+    ClientToScreen(body, &point);
+    POINTL where = {point.x, point.y};
+    DWORD entered = drop_effects;
+    DWORD dropped = drop_effects;
+    SendMessageW(body, WM_IME_STARTCOMPOSITION, 0, 0);
+    HRESULT enter = target->lpVtbl->DragEnter(target, words, MK_LBUTTON, where, &entered);
+    HRESULT drop = target->lpVtbl->Drop(target, words, 0, where, &dropped);
+    SendMessageW(body, WM_IME_ENDCOMPOSITION, 0, 0);
+    pump(window);
+    (void)drop_body(window, now);
+    printf("drop while composing: enter %08lx effect %lu, drop %08lx effect %lu\n",
+           (unsigned long)enter, entered, (unsigned long)drop, dropped);
+    fflush(stdout);
+    require(entered == DROPEFFECT_NONE && wcscmp(before, now) == 0,
+            "text dropped while a composition is open is refused and writes nothing");
+    words->lpVtbl->Release(words);
+}
+/* #1195 review: dragged text is refused in every state a paste is refused in (the pane answers
+ * both from one place), and files are refused while the pane itself takes no input. */
+static void drop_callback_guards(struct folio_window *_Nonnull window,
+                                 IRichEditOleCallback *_Nonnull callback)
+{
+    static const wchar_t *const one[] = {L"C:\\drop\\guarded.png"};
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    size_t calls = image_drop_calls;
+    IDataObject *files = drop_files_data(one, 1);
+    IDataObject *words = drop_words_data(L"GUARD");
+    CLIPFORMAT format = 0;
+    require(SendMessageW(body, EM_SETREADONLY, TRUE, 0) != 0 &&
+                FAILED(callback->lpVtbl->QueryAcceptData(callback, words, &format, RECO_DROP, TRUE,
+                                                         nullptr)),
+            "dragged text is refused while the body is read-only");
+    require(SendMessageW(body, EM_SETREADONLY, FALSE, 0) != 0, "the body is writable again");
+    SendMessageW(body, WM_IME_STARTCOMPOSITION, 0, 0);
+    require(FAILED(callback->lpVtbl->QueryAcceptData(callback, words, &format, RECO_DROP, FALSE,
+                                                     nullptr)) &&
+                FAILED(callback->lpVtbl->QueryAcceptData(callback, words, &format, RECO_DROP, TRUE,
+                                                         nullptr)),
+            "dragged text is refused while a composition is open");
+    require(callback->lpVtbl->QueryAcceptData(callback, files, &format, RECO_DROP, TRUE, nullptr) ==
+                    S_FALSE &&
+                IsWindowEnabled(root) && !folio_window_idle_work_ready(window),
+            "files dropped while a composition is open are handed on and the window refuses them");
+    SendMessageW(body, WM_IME_ENDCOMPOSITION, 0, 0);
+    EnableWindow(body, FALSE);
+    require(FAILED(callback->lpVtbl->QueryAcceptData(callback, words, &format, RECO_DROP, TRUE,
+                                                     nullptr)) &&
+                FAILED(callback->lpVtbl->QueryAcceptData(callback, files, &format, RECO_DROP, TRUE,
+                                                         nullptr)) &&
+                IsWindowEnabled(root) && !folio_window_idle_work_ready(window),
+            "nothing is dropped while the body itself takes no input");
+    EnableWindow(body, TRUE);
+    require(callback->lpVtbl->QueryAcceptData(callback, words, &format, RECO_DROP, FALSE,
+                                              nullptr) == S_OK &&
+                format == CF_UNICODETEXT && image_drop_calls == calls,
+            "the guards leave the body open for dragged text again");
+    words->lpVtbl->Release(words);
+    files->lpVtbl->Release(files);
+}
+/* #1195 review: "files are over the body" is not left standing for a question that is asked
+ * without a new drop being announced (a drag out of the body, a paste). */
+static void drop_callback_stale(IRichEditOleCallback *_Nonnull callback)
+{
+    static const wchar_t *const one[] = {L"C:\\drop\\left.png"};
+    IDataObject *files = drop_files_data(one, 1);
+    CLIPFORMAT format = 0;
+    DWORD effect = drop_effects;
+    require(callback->lpVtbl->QueryAcceptData(callback, files, &format, RECO_DROP, FALSE,
+                                              nullptr) == S_FALSE &&
+                callback->lpVtbl->GetDragDropEffect(callback, FALSE, MK_LBUTTON, &effect) == S_OK &&
+                effect == DROPEFFECT_COPY,
+            "files are over the body");
+    effect = drop_effects;
+    require(callback->lpVtbl->GetDragDropEffect(callback, TRUE, 0, &effect) == S_OK &&
+                FAILED(callback->lpVtbl->GetDragDropEffect(callback, FALSE, MK_LBUTTON, &effect)) &&
+                effect == drop_effects,
+            "a drag out of the body forgets the files that were over it");
+    require(callback->lpVtbl->QueryAcceptData(callback, files, &format, RECO_DROP, FALSE,
+                                              nullptr) == S_FALSE &&
+                callback->lpVtbl->QueryAcceptData(callback, files, &format, RECO_PASTE, FALSE,
+                                                  nullptr) == S_OK &&
+                FAILED(callback->lpVtbl->GetDragDropEffect(callback, FALSE, MK_LBUTTON, &effect)) &&
+                effect == drop_effects,
+            "a paste question forgets them too");
+    files->lpVtbl->Release(files);
+}
+/* #1195 review: lists of dropped files as another program might hand them over. The data object
+ * is the test's own (the shell's would not keep a damaged block as it is): it says it holds files
+ * and hands its block over once. Only the two methods the callback calls are filled in; the edit
+ * control never sees it. */
+struct drop_fake
+{
+    IDataObject object;
+    HGLOBAL _Nullable memory;
+};
+static HRESULT STDMETHODCALLTYPE drop_fake_query(IDataObject *_Nonnull self,
+                                                 FORMATETC *_Nullable shape)
+{
+    (void)self;
+    return shape != nullptr && shape->cfFormat == CF_HDROP ? S_OK : DV_E_FORMATETC;
+}
+static HRESULT STDMETHODCALLTYPE drop_fake_get(IDataObject *_Nonnull self,
+                                               FORMATETC *_Nullable shape,
+                                               STGMEDIUM *_Nullable medium)
+{
+    struct drop_fake *fake = (struct drop_fake *)self;
+    (void)shape;
+    if (fake->memory == nullptr || medium == nullptr)
+        return E_FAIL;
+    *medium = (STGMEDIUM){.tymed = TYMED_HGLOBAL, .hGlobal = fake->memory};
+    fake->memory = nullptr; /* the receiver frees the block */
+    return S_OK;
+}
+static IDataObjectVtbl drop_fake_table = {.GetData = drop_fake_get,
+                                          .QueryGetData = drop_fake_query};
+/* `start` is what the header claims as the start of the names (0: the block is shorter than a
+ * header). `names` are `bytes` bytes put after the header as they are, with no closing zeros added
+ * (nullptr: the data object fails to hand anything over). `written` is the Markdown expected in the
+ * body, or nullptr when the list must be reported as unreadable. */
+struct drop_damage
+{
+    DWORD start;
+    BOOL wide;
+    const char *_Nullable names;
+    size_t bytes;
+    const wchar_t *_Nullable written;
+};
+static HGLOBAL _Nullable drop_damaged(const struct drop_damage *_Nonnull damage)
+{
+    if (damage->names == nullptr)
+        return nullptr;
+    size_t size = damage->start == 0 ? 8 : sizeof(DROPFILES) + damage->bytes;
+    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, size);
+    require(memory != nullptr && GlobalSize(memory) == size, "a block of exactly the wanted size");
+    if (damage->start == 0)
+        return memory;
+    DROPFILES *files = GlobalLock(memory);
+    require(files != nullptr, "damaged list lock");
+    if (files == nullptr) /* said again for the analyzer, which does not follow require here */
+        return nullptr;
+    files->pFiles = damage->start;
+    files->fWide = damage->wide;
+    memcpy(files + 1, damage->names, damage->bytes);
+    GlobalUnlock(memory);
+    return memory;
+}
+static void drop_damage_case(struct folio_window *_Nonnull window,
+                             struct native_fixture *_Nonnull fixture,
+                             IRichEditOleCallback *_Nonnull callback,
+                             const struct drop_damage *_Nonnull damage)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    struct drop_fake fake = {.object = {.lpVtbl = &drop_fake_table},
+                             .memory = drop_damaged(damage)};
+    wchar_t before[drop_text_capacity];
+    wchar_t now[drop_text_capacity];
+    size_t calls = image_drop_calls;
+    CLIPFORMAT format = 0;
+    (void)drop_body(window, before);
+    SendMessageW(body, EM_SETSEL, 4, 4);
+    require(callback->lpVtbl->QueryAcceptData(callback, &fake.object, &format, RECO_DROP, TRUE,
+                                              nullptr) == S_FALSE &&
+                fake.memory == nullptr,
+            "the edit control is told the dropped list was handled");
+    if (damage->written == nullptr)
+    {
+        (void)drop_body(window, now);
+        require(IsWindowEnabled(root) && !folio_window_idle_work_ready(window) &&
+                    image_drop_calls == calls && wcscmp(before, now) == 0,
+                "a list that cannot be read starts no intake and writes nothing");
+        expect_drop_notice(
+            window, fixture->state,
+            (struct ui_text_request){.id = UI_TEXT_IMAGE_DROP_NONE_UNREADABLE, .k = 1});
+        return;
+    }
+    require(drop_turns(window) == 1 && image_drop_calls == calls + 1,
+            "a list with no closing zeros is read as exactly its one name");
+    expect_drop_text(window, before, 4, damage->written);
+    expect_drop_notice(window, fixture->state,
+                       (struct ui_text_request){.id = UI_TEXT_IMAGE_DROP_TAKEN, .n = 1});
+    history_undo(window);
+}
+/* Readable and unreadable lists take turns, so each "could not be read" line is a new one. */
+static void drop_callback_damaged(struct folio_window *_Nonnull window,
+                                  struct native_fixture *_Nonnull fixture,
+                                  IRichEditOleCallback *_Nonnull callback)
+{
+    constexpr DWORD head = sizeof(DROPFILES);
+    static const wchar_t odd[] = L"C:\\drop\\odd.png";
+    static const wchar_t even[] = L"C:\\drop\\even.png";
+    static const char narrow[] = "C:\\drop\\ansi.png";
+    static const char narrow_odd[] = "C:\\drop\\ansi1.png";
+    const struct drop_damage cases[] = {
+        /* an odd count of name bytes: the last name's final unit is cut in half */
+        {head, TRUE, (const char *)odd, sizeof odd - 3, L"![odd](images/odd.png)"},
+        {4, TRUE, (const char *)odd, sizeof odd, nullptr}, /* names inside the header */
+        {head, TRUE, (const char *)even, sizeof even - 2, L"![even](images/even.png)"},
+        {head + sizeof odd + 2, TRUE, (const char *)odd, sizeof odd, nullptr}, /* past the end */
+        {head, FALSE, narrow, sizeof narrow - 1, L"![ansi](images/ansi.png)"},
+        {0, TRUE, (const char *)odd, 0, nullptr}, /* shorter than a header */
+        {head, FALSE, narrow_odd, sizeof narrow_odd - 1, L"![ansi1](images/ansi1.png)"},
+        {head, TRUE, nullptr, 0, nullptr}, /* the data object hands nothing over */
+    };
+    for (size_t at = 0; at < sizeof cases / sizeof cases[0]; ++at)
+    {
+        printf("damaged list %zu\n", at);
+        fflush(stdout);
+        drop_damage_case(window, fixture, callback, &cases[at]);
+    }
+}
+/* #1195 review: a refused in-place context leaves nothing behind in what the caller handed in. */
+static void drop_callback_in_place(IRichEditOleCallback *_Nonnull callback)
+{
+    IOleInPlaceFrame *frame = (IOleInPlaceFrame *)callback;
+    IOleInPlaceUIWindow *document = (IOleInPlaceUIWindow *)callback;
+    OLEINPLACEFRAMEINFO information = {.cb = sizeof information,
+                                       .fMDIApp = TRUE,
+                                       .hwndFrame = (HWND)callback,
+                                       .haccel = (HACCEL)callback,
+                                       .cAccelEntries = 3};
+    require(FAILED(callback->lpVtbl->GetInPlaceContext(callback, &frame, &document, &information)),
+            "the body offers no in-place context");
+    require(frame == nullptr && document == nullptr && !information.fMDIApp &&
+                information.hwndFrame == nullptr && information.haccel == nullptr &&
+                information.cAccelEntries == 0 && information.cb == sizeof information,
+            "the refused in-place context is handed back empty");
+}
+static void drop_through_ole(struct folio_window *_Nonnull window,
+                             struct native_fixture *_Nonnull fixture)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    drop_target_files(window, fixture);
+    drop_target_words(window);
+    drop_target_rich(window);
+    drop_target_refused(window);
+    IRichEditOleCallback *callback = nullptr;
+    require(note_pane_ole_create(body, &callback) && callback != nullptr,
+            "a callback made the way the pane makes its own");
+    drop_callback_files(window, callback);
+    drop_callback_words(window, callback);
+    drop_callback_guards(window, callback);
+    drop_callback_stale(callback);
+    drop_callback_damaged(window, fixture, callback);
+    drop_callback_in_place(callback);
+    drop_callback_objects(callback);
+    require(callback->lpVtbl->Release(callback) == 0, "the last holder frees the callback");
+    drop_keeps_menu(window);
+}
+static void run_image_drop_case(struct native_fixture *_Nonnull fixture)
+{
+    static const wchar_t *const one[] = {L"C:\\drop\\a.png"};
+    require(folio_state_select_note(fixture->state, 0, 0, FOLIO_UNTITLED_PROTECT) ==
+                FOLIO_STATE_READY,
+            "select the note the files are dropped onto");
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "real drop window");
+    pump(window);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    require((GetWindowLongPtrW(body, GWL_EXSTYLE) & WS_EX_ACCEPTFILES) != 0,
+            "the body accepts dropped files in the reading view too");
+    require(GetPropW(body, L"OleDropTargetInterface") == nullptr,
+            "the reading view has no drop target of its own: files come as WM_DROPFILES");
+    wchar_t before[drop_text_capacity];
+    wchar_t after[drop_text_capacity];
+    (void)drop_body(window, before);
+    drop_on_pane(window, one, 1, 2);
+    pump(window);
+    (void)drop_body(window, after);
+    require(image_drop_calls == 0 && wcscmp(before, after) == 0 &&
+                IsWindowEnabled(folio_window_accessible_window(window, ACCESSIBLE_WINDOW)),
+            "a drop onto the reading view copies nothing and writes nothing");
+    expect_drop_notice(window, fixture->state,
+                       (struct ui_text_request){.id = UI_TEXT_IMAGE_DROP_VIEWING});
+    action(window, ACCESSIBLE_EDIT);
+    drop_written(window, fixture);
+    drop_notified(window, fixture);
+    drop_through_ole(window, fixture);
+    drop_lost(window, fixture);
+    drop_displaced(window, fixture);
+    folio_window_destroy(window);
+    image_drop_calls = 0;
+    drop_refused_untitled(fixture);
+}
+
 static void run_paste_case(struct native_fixture *_Nonnull fixture)
 {
     require(folio_state_select_note(fixture->state, 0, 0, FOLIO_UNTITLED_PROTECT) ==
@@ -3033,6 +5390,9 @@ static void run_format_case(struct native_fixture *_Nonnull fixture)
     for (size_t at = 0; at < sizeof ordinary / sizeof ordinary[0]; ++at)
     {
         unchanged &= observe_format_key(window, fixture, ordinary[at], FCONTROL);
+        /* Ctrl+B は、前の実行が残したブックマークがあると一覧の面を開く（#1425）。開いたら閉じる */
+        if (folio_state_bookmark_row_count(fixture->state) != 0)
+            history_key(window, VK_ESCAPE);
         invoke_operation(window, FOLIO_COMMAND_DISCARD_EDITS);
         pump(window);
     }
@@ -3188,6 +5548,134 @@ static void layout_roundtrip(struct folio_window *_Nonnull window,
     require(used_chooser, "the roundtrip exercises the narrow chooser as well as visible choices");
 }
 
+static void new_note_mark_place(struct folio_window *_Nonnull window, const char *_Nonnull what);
+
+static bool root_focus_is(struct folio_window *_Nonnull window, enum accessible_kind kind)
+{
+    struct accessible_item focus = {0};
+    return folio_window_accessible_focus(window, ACCESSIBLE_WINDOW, &focus) == S_OK &&
+           focus.kind == kind;
+}
+
+/* #1291: the top band's left holds no button now: 30 DIP from the left, in the band's middle,
+ * the window is dragged. F6 enters the band at the selected layout choice. */
+static void header_left_is_caption(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    int dpi = (int)GetDpiForWindow(root);
+    POINT point = {MulDiv(30, dpi, 96), MulDiv(22, dpi, 96)};
+    ClientToScreen(root, &point);
+    require(SendMessageW(root, WM_NCHITTEST, 0, MAKELPARAM(point.x, point.y)) == HTCAPTION,
+            "the left of the top band moves the window");
+    struct accessible_item both = {.kind = ACCESSIBLE_LAYOUT_BOTH};
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &both, &view) == S_OK && !view.offscreen,
+            "the three layout choices are shown at this width");
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_BODY));
+    favorite_key(window, VK_F6);
+    require(root_focus_is(window, ACCESSIBLE_LAYOUT_BOTH),
+            "F6 enters the top band at the selected layout choice");
+}
+
+/* #1386: the maximize button answers HTMAXBUTTON so that Windows 11 offers its snap layouts;
+ * a press there still maximizes and a second one restores, through the same part press. */
+static void maximize_answers_snap(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    struct accessible_item item = {.kind = ACCESSIBLE_MAXIMIZE};
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &item, &view) == S_OK && !view.offscreen,
+            "the maximize button is shown");
+    POINT screen = {(view.bounds.left + view.bounds.right) / 2,
+                    (view.bounds.top + view.bounds.bottom) / 2};
+    require(SendMessageW(root, WM_NCHITTEST, 0, MAKELPARAM(screen.x, screen.y)) == HTMAXBUTTON,
+            "the maximize button is a maximize button to Windows");
+    POINT client = screen;
+    ScreenToClient(root, &client);
+    for (int round = 0; round < 2; ++round)
+    {
+        bool before = IsZoomed(root) != 0;
+        SendMessageW(root, WM_NCLBUTTONDOWN, HTMAXBUTTON, MAKELPARAM(screen.x, screen.y));
+        require(GetCapture() == root, "the press holds the pointer like the other buttons");
+        SendMessageW(root, WM_LBUTTONUP, 0, MAKELPARAM(client.x, client.y));
+        require((IsZoomed(root) != 0) != before, "a press on the button maximizes or restores");
+        require(folio_window_accessible_read(window, &item, &view) == S_OK, "read again");
+        screen = (POINT){(view.bounds.left + view.bounds.right) / 2,
+                         (view.bounds.top + view.bounds.bottom) / 2};
+        client = screen;
+        ScreenToClient(root, &client);
+    }
+}
+
+/* #1400: a window without a caption maximizes over the whole monitor by default, taskbar
+ * included. The window answers with the work area plus the frame overhang the system proposed,
+ * and tells the shell it is never a full-screen window. */
+static void maximize_keeps_taskbar(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    MONITORINFO monitor = {.cbSize = sizeof monitor};
+    require(GetMonitorInfoW(MonitorFromWindow(root, MONITOR_DEFAULTTONEAREST), &monitor),
+            "the monitor of the window");
+    MINMAXINFO limits = {.ptMaxSize = {1, 1}, .ptMaxPosition = {-8, -6}};
+    SendMessageW(root, WM_GETMINMAXINFO, 0, (LPARAM)&limits);
+    require(limits.ptMaxPosition.x == monitor.rcWork.left - monitor.rcMonitor.left - 8 &&
+                limits.ptMaxPosition.y == monitor.rcWork.top - monitor.rcMonitor.top - 6,
+            "the maximized corner is the work area's, out by the frame");
+    require(limits.ptMaxSize.x == monitor.rcWork.right - monitor.rcWork.left + 16 &&
+                limits.ptMaxSize.y == monitor.rcWork.bottom - monitor.rcWork.top + 12,
+            "the maximized size is the work area plus the frame on both sides");
+    require(limits.ptMinTrackSize.x > 0 && limits.ptMinTrackSize.y > 0,
+            "the smallest size is still answered");
+    require(GetPropW(root, L"NonRudeHWND") != nullptr,
+            "the shell is told the window is not a full-screen window");
+}
+
+/* A focus on the mark does not stay there when the drawer goes away; in the list alone (the
+ * narrow window) the mark still sits right of the search field. */
+static void new_note_mark_layouts(struct folio_window *_Nonnull window)
+{
+    const struct layout_step note = {FOLIO_LAYOUT_NOTE, ACCESSIBLE_LAYOUT_NOTE,
+                                     FOLIO_COMMAND_LAYOUT_NOTE, ACCESSIBLE_BODY, ACCESSIBLE_BODY};
+    const struct layout_step both = {FOLIO_LAYOUT_BOTH, ACCESSIBLE_LAYOUT_BOTH,
+                                     FOLIO_COMMAND_LAYOUT_BOTH, ACCESSIBLE_BODY, ACCESSIBLE_BODY};
+    const struct layout_step list = {FOLIO_LAYOUT_DRAWER, ACCESSIBLE_LAYOUT_DRAWER,
+                                     FOLIO_COMMAND_LAYOUT_DRAWER, ACCESSIBLE_DRAWER,
+                                     ACCESSIBLE_DRAWER};
+    struct accessible_request focus = {.item = {.kind = ACCESSIBLE_NEW_NOTE},
+                                       .action = ACCESSIBLE_ACTION_FOCUS};
+    require(folio_window_accessible_action(window, &focus) == S_OK &&
+                root_focus_is(window, ACCESSIBLE_NEW_NOTE),
+            "the new-note mark takes the focus");
+    (void)select_layout(window, &note);
+    require(!root_focus_is(window, ACCESSIBLE_NEW_NOTE) &&
+                GetFocus() == folio_window_accessible_window(window, ACCESSIBLE_BODY),
+            "with the note alone the focus leaves the hidden mark for the body");
+    (void)select_layout(window, &both);
+    (void)select_layout(window, &list);
+    new_note_mark_place(window, "in the list alone the mark sits right of the search field");
+    (void)select_layout(window, &both);
+}
+
+/* Tab from the search field stops on the mark, Shift+Tab from the chip row comes back to it,
+ * and Enter on it opens an untitled note. */
+static void new_note_mark_keys(struct folio_window *_Nonnull window,
+                               struct native_fixture *_Nonnull fixture)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_FILTER));
+    favorite_key(window, VK_TAB);
+    require(root_focus_is(window, ACCESSIBLE_NEW_NOTE), "Tab from search stops on the mark");
+    favorite_key(window, VK_TAB);
+    require(root_focus_is(window, ACCESSIBLE_FILTER_FAVORITES), "the next Tab enters the chips");
+    (void)native_key_input_to(window, root, VK_TAB, FSHIFT);
+    require(root_focus_is(window, ACCESSIBLE_NEW_NOTE),
+            "Shift+Tab from the chip row comes back to the mark");
+    favorite_key(window, VK_RETURN);
+    require(folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_UNTITLED &&
+                GetFocus() == folio_window_accessible_window(window, ACCESSIBLE_BODY),
+            "Enter on the new-note mark opens an untitled note in the editor");
+}
+
 /* #711: Hiding and restoring the real editor must not save, reload or discard its undo history. */
 static void run_layout_case(struct native_fixture *_Nonnull fixture)
 {
@@ -3222,6 +5710,11 @@ static void run_layout_case(struct native_fixture *_Nonnull fixture)
     expect_editor(window, fixture->state, switch_original, FOLIO_NOTE_SAME);
     verify_history_unchanged(fixture, &history);
     require(controlled.requests == 0, "plain layout changes do not request image work");
+    header_left_is_caption(window);
+    maximize_answers_snap(window);
+    maximize_keeps_taskbar(window);
+    new_note_mark_layouts(window);
+    new_note_mark_keys(window, fixture);
     folio_window_destroy(window);
     for (size_t version = 0; version <= note_history_depth; ++version)
         note_text_destroy(history.files[version]);
@@ -3298,6 +5791,32 @@ static void submit_ex(struct folio_window *_Nonnull window, const wchar_t *_Nonn
     pump(window);
 }
 
+/* #1199: the heading row's tooltip is the UIA name of the count, and it ends with the number of
+ * notes the state reports now (the sentence is rewritten when the number changes). */
+static void index_count_tooltip(struct folio_window *_Nonnull window,
+                                const struct folio_state *_Nonnull state)
+{
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    HWND tooltip = status_tooltip(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    wchar_t text[1024] = {0};
+    TOOLINFOW tool = {.cbSize = offsetof(TOOLINFOW, lParam) + sizeof(LPARAM),
+                      .hwnd = drawer,
+                      .uId = ACCESSIBLE_INDEX_COUNT,
+                      .lpszText = text};
+    require(tooltip != nullptr, "the drawer has a native tooltip");
+    SendMessageW(tooltip, TTM_GETTEXTW, 1024, (LPARAM)&tool);
+    struct accessible_item item = {.kind = ACCESSIBLE_INDEX_COUNT};
+    struct accessible_view view = {0};
+    wchar_t tail[32];
+    require(swprintf(tail, 32, L" %zu", folio_state_note_count(state)) > 0, "the count fits");
+    size_t length = wcslen(text);
+    size_t end = wcslen(tail);
+    require(folio_window_accessible_read(window, &item, &view) == S_OK &&
+                wcscmp(text, view.name) == 0 && length > end &&
+                wcscmp(text + length - end, tail) == 0,
+            "the heading tooltip and the UIA count name the current number of notes");
+}
+
 static void save_as_command(struct folio_window *_Nonnull window,
                             struct native_fixture *_Nonnull fixture, char name[64])
 {
@@ -3318,6 +5837,7 @@ static void save_as_command(struct folio_window *_Nonnull window,
     require(!IsWindowVisible(input) && folio_state_note_count(fixture->state) == count + 1 &&
                 strcmp(folio_state_document_name(fixture->state), name) == 0,
             "Ex creates and selects exactly one new note and closes");
+    index_count_tooltip(window, fixture->state);
     expect_name_operation_body(window, &before);
 }
 
@@ -3898,9 +6418,7 @@ static void expect_rename_row(struct folio_window *_Nonnull window,
                 strcmp(folio_state_note_name(fixture->state, selected),
                        folio_state_document_name(fixture->state)) == 0,
             "the renamed document remains the selected public note");
-    struct accessible_item item = {.kind = ACCESSIBLE_NOTE,
-                                   .ref = selected,
-                                   .revision = folio_window_accessible_revision(window)};
+    struct accessible_item item = index_row(fixture->state, ACCESSIBLE_NOTE, selected);
     struct accessible_view view = {0};
     require(folio_window_accessible_read(window, &item, &view) == S_OK &&
                 wcscmp(view.name, name) == 0,
@@ -4019,6 +6537,67 @@ static void rename_edit(struct folio_window *_Nonnull window,
 }
 
 /* #717: Save changed text before rename, moving every history slot without reloading the editor. */
+/* #1389: the rename surface's name field shows the name from its first character. The field was
+ * filled and selected while it had no size, so it stayed scrolled to the end when it grew. */
+static struct
+{
+    HWND root;
+    UINT_PTR timer;
+    unsigned ticks;
+    bool seen;
+    LRESULT first;
+    LRESULT length;
+} rename_field;
+
+static BOOL CALLBACK inspect_rename_field(HWND dialog, LPARAM parameter)
+{
+    wchar_t kind[32];
+    if (GetAncestor(dialog, GA_ROOTOWNER) != (HWND)parameter || !IsWindowVisible(dialog) ||
+        GetClassNameW(dialog, kind, 32) == 0 || wcscmp(kind, L"#32770") != 0)
+        return TRUE;
+    HWND name = FindWindowExW(dialog, nullptr, L"EDIT", nullptr);
+    require(name != nullptr, "the rename surface has a name field");
+    RECT client = {0};
+    GetClientRect(name, &client);
+    LRESULT margins = SendMessageW(name, EM_GETMARGINS, 0, 0);
+    LRESULT hit =
+        SendMessageW(name, EM_CHARFROMPOS, 0, MAKELPARAM(LOWORD(margins) + 1, client.bottom / 2));
+    rename_field.first = (LRESULT)LOWORD(hit);
+    rename_field.length = GetWindowTextLengthW(name);
+    require(KillTimer(nullptr, rename_field.timer), "stop the rename field observer");
+    rename_field.timer = 0;
+    rename_field.seen = true;
+    SendMessageW(GetDlgItem(dialog, IDCANCEL), BM_CLICK, 0, 0);
+    return FALSE;
+}
+
+static void CALLBACK observe_rename_field(HWND window, UINT message, UINT_PTR timer,
+                                          DWORD tick_millis)
+{
+    (void)window;
+    (void)message;
+    (void)timer;
+    (void)tick_millis;
+    require(++rename_field.ticks < 400, "the rename surface opens");
+    EnumThreadWindows(GetCurrentThreadId(), inspect_rename_field, (LPARAM)rename_field.root);
+}
+
+static void rename_field_starts_left(struct folio_window *_Nonnull window)
+{
+    rename_field.root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    rename_field.ticks = 0;
+    rename_field.seen = false;
+    rename_field.timer = SetTimer(nullptr, 0, 10, observe_rename_field);
+    require(rename_field.timer != 0, "observe the rename surface");
+    submit_ex(window, L":rename");
+    pump(window);
+    printf("rename field: first visible %lld of %lld units\n", (long long)rename_field.first,
+           (long long)rename_field.length);
+    fflush(stdout);
+    require(rename_field.seen && rename_field.length > 0 && rename_field.first == 0,
+            "the name field shows the name from its first character");
+}
+
 static void run_rename_case(struct native_fixture *_Nonnull fixture)
 {
     select_rename_source(fixture);
@@ -4049,6 +6628,7 @@ static void run_rename_case(struct native_fixture *_Nonnull fixture)
             "rename preserves VIEW and readonly mode");
     expect_renamed_files(fixture, &expected);
     require(controlled.requests == 0, "plain rename does not request image work");
+    rename_field_starts_left(window);
     folio_window_destroy(window);
     note_text_destroy(edited);
     for (size_t version = 0; version <= note_history_depth; ++version)
@@ -4056,12 +6636,12 @@ static void run_rename_case(struct native_fixture *_Nonnull fixture)
 }
 
 /* #721: 実drawerのdragで保存先を移し、未保存本文とnative Undo/Redoを保つ。 */
-static POINT move_row_point(struct folio_window *_Nonnull window, enum accessible_kind kind,
+static POINT move_row_point(struct folio_window *_Nonnull window,
+                            const struct folio_state *_Nonnull state, enum accessible_kind kind,
                             size_t category)
 {
-    struct accessible_item item = {.kind = kind,
-                                   .ref = {.category = category, .note = 0},
-                                   .revision = folio_window_accessible_revision(window)};
+    struct accessible_item item =
+        index_row(state, kind, (struct note_ref){.category = category, .note = 0});
     struct accessible_view view;
     require(folio_window_accessible_read(window, &item, &view) == S_OK && !view.offscreen &&
                 !IsRectEmpty(&view.bounds),
@@ -4076,8 +6656,8 @@ static POINT move_row_point(struct folio_window *_Nonnull window, enum accessibl
 static void drag_edit_note(struct folio_window *_Nonnull window, struct folio_state *_Nonnull state,
                            size_t from, size_t to)
 {
-    POINT source = move_row_point(window, ACCESSIBLE_NOTE, from);
-    POINT target = move_row_point(window, ACCESSIBLE_CATEGORY, to);
+    POINT source = move_row_point(window, state, ACCESSIBLE_NOTE, from);
+    POINT target = move_row_point(window, state, ACCESSIBLE_CATEGORY, to);
     HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
     struct native_body_snapshot before = {0};
     capture_native_body(window, &before);
@@ -4273,6 +6853,52 @@ static void save_returned_body(struct folio_window *_Nonnull window,
     }
 }
 
+/* #1317: a press, a move past the threshold and a release, from a note row to a category row. */
+static void drag_rows(struct folio_window *_Nonnull window, struct folio_state *_Nonnull state,
+                      size_t from, size_t to)
+{
+    POINT source = move_row_point(window, state, ACCESSIBLE_NOTE, from);
+    POINT target = move_row_point(window, state, ACCESSIBLE_CATEGORY, to);
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    SendMessageW(drawer, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM((WORD)source.x, (WORD)source.y));
+    SendMessageW(drawer, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM((WORD)target.x, (WORD)target.y));
+    SendMessageW(drawer, WM_LBUTTONUP, 0, MAKELPARAM((WORD)target.x, (WORD)target.y));
+    pump(window);
+}
+
+/* #1317: the drops that did nothing. With favorites first and a star, a drop into another
+ * category moves the note to its end; while filtering, a drop says why it did nothing. */
+static void move_edit_guarded(struct folio_window *_Nonnull window,
+                              struct folio_state *_Nonnull state)
+{
+    struct note_ref starred = {0};
+    require(folio_state_selection(state, &starred) && starred.category == 0 &&
+                folio_state_toggle_favorite(state, starred) == FOLIO_STATE_READY &&
+                folio_state_set_note_order(state, NOTE_ORDER_FAVORITES_FIRST) == FOLIO_STATE_READY,
+            "the moved note has a star while favorites come first");
+    pump(window);
+    drag_rows(window, state, 0, 1);
+    struct note_ref moved = {0};
+    require(folio_state_selection(state, &moved) && moved.category == 1,
+            "a drop into another category moves the starred note in the favorites-first order");
+    require(folio_state_set_index_filter(state, u"one", 3) == FOLIO_STATE_READY,
+            "filter the index");
+    pump(window);
+    drag_rows(window, state, 1, 0);
+    expect_notice(window,
+                  L"絞り込み中はこの操作ができません。絞り込みを解いてからやり直してください。");
+    require(folio_state_selection(state, &moved) && moved.category == 1,
+            "a drop while filtering moves nothing");
+    /* Put the data back: the fixture's files outlive the run. */
+    require(folio_state_set_index_filter(state, u"", 0) == FOLIO_STATE_READY &&
+                folio_state_move_note_to_category(state, moved, 0) == FOLIO_STATE_READY &&
+                folio_state_selection(state, &moved) && moved.category == 0 &&
+                folio_state_toggle_favorite(state, moved) == FOLIO_STATE_READY &&
+                folio_state_set_note_order(state, NOTE_ORDER_MANUAL) == FOLIO_STATE_READY,
+            "the note returns without its star, in the manual order");
+    pump(window);
+}
+
 static void move_edit_roundtrip(struct folio_window *_Nonnull window,
                                 struct native_fixture *_Nonnull fixture,
                                 const struct move_snapshot *_Nonnull history)
@@ -4333,6 +6959,7 @@ static void run_move_edit_case(struct native_fixture *_Nonnull fixture)
     require(SendMessageW(body, EM_CANUNDO, 0, 0) != 0, "outward drag starts with native Undo");
     verify_history_unchanged(fixture, &history.source);
     move_edit_roundtrip(window, fixture, &history);
+    move_edit_guarded(window, fixture->state);
     require(controlled.requests == 0, "plain drag note does not request image work");
     folio_window_destroy(window);
     for (size_t version = 0; version <= note_history_depth; ++version)
@@ -4358,6 +6985,11 @@ static void run_other_fixture(struct native_fixture *_Nonnull fixture, int argc,
     if (paste_case)
     {
         run_paste_case(fixture);
+        return;
+    }
+    if (image_drop_case)
+    {
+        run_image_drop_case(fixture);
         return;
     }
     if (palette_case)
@@ -4530,7 +7162,7 @@ static void first_save_departure(struct folio_window *_Nonnull window,
     struct accessible_request create = {.item = {.kind = ACCESSIBLE_NEW_NOTE},
                                         .action = ACCESSIBLE_ACTION_INVOKE};
     require(folio_window_accessible_action(window, &create) == S_OK,
-            "invoke the public header New Note button");
+            "invoke the public New Note button");
     pump(window);
     expect_editor(window, fixture->state, L"", FOLIO_NOTE_CHANGED);
     struct note_ref selected = {0};
@@ -5262,6 +7894,7 @@ struct failure_probe
     UINT_PTR timer;
     unsigned ticks;
     unsigned closed;
+    const wchar_t *expected;
 };
 
 static struct failure_probe failure;
@@ -5277,10 +7910,15 @@ static BOOL CALLBACK close_history_failure(HWND dialog, LPARAM parameter)
     wchar_t message[512];
     require(text != nullptr && accept != nullptr && IsWindowEnabled(accept) &&
                 GetWindowTextW(text, message, 512) > 0 &&
-                wcsstr(message, L"履歴を書けなかったので保存していません。"
-                                L"編集中の本文は残っています。") != nullptr,
-            "the fixture's themed failure dialog reports the specific history refusal");
+                wcsstr(message, failure.expected) != nullptr,
+            "the fixture's themed failure dialog reports the expected refusal");
     require(KillTimer(nullptr, failure.timer), "stop the owned failure observer timer");
+    if (motion_check_modal)
+    {
+        require(!KillTimer(failure.root, 86), "native modal already destroyed the motion timer");
+        SendMessageW(failure.root, WM_TIMER, 86, 0);
+        motion_saw_modal = true;
+    }
     failure.timer = 0;
     ++failure.closed;
     SendMessageW(accept, BM_CLICK, 0, 0);
@@ -5310,12 +7948,19 @@ static HANDLE lock_native_note(struct native_fixture *_Nonnull fixture)
     return locked;
 }
 
-static void begin_history_failure(struct folio_window *_Nonnull window)
+static void begin_expected_failure(struct folio_window *_Nonnull window,
+                                   const wchar_t *_Nonnull expected)
 {
-    failure =
-        (struct failure_probe){.root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW)};
+    failure = (struct failure_probe){
+        .root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW), .expected = expected};
     failure.timer = SetTimer(nullptr, 0, 50, observe_history_failure);
     require(failure.timer != 0, "start the owned failure observer timer");
+}
+
+static void begin_history_failure(struct folio_window *_Nonnull window)
+{
+    begin_expected_failure(window, L"履歴を書けなかったので保存していません。"
+                                   L"編集中の本文は残っています。");
 }
 
 static void end_history_failure(void)
@@ -7045,6 +9690,2527 @@ static void run_export_case(struct native_fixture *_Nonnull fixture)
     release_modal_save(&files);
 }
 
+static struct accessible_item favorite_item(struct folio_window *_Nonnull window)
+{
+    struct accessible_item tree = {.kind = ACCESSIBLE_TREE};
+    struct accessible_item item = {0};
+    require(folio_window_accessible_selected(window, &tree, &item) == S_OK &&
+                item.kind == ACCESSIBLE_NOTE && item.ref.category == 0 && item.ref.note == 0,
+            "obtain the current row identity through the public tree");
+    return item;
+}
+
+static void expect_favorite_saved(struct folio_window *_Nonnull window,
+                                  struct native_fixture *_Nonnull fixture, bool expected)
+{
+    struct accessible_item item = favorite_item(window);
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &item, &view) == S_OK && view.favorite == expected,
+            "UIA exposes favorite independently of note selection");
+    struct persistence_port disk = persistence_adapter_port(fixture->files);
+    struct note_ledger *ledger = nullptr;
+    require(disk.read_note_ledger(disk.adapter, "schedule", &ledger) == PERSISTENCE_LOADED &&
+                note_ledger_favorite(ledger, 0) == expected,
+            "native operation persists the same favorite through the canonical codec");
+    note_ledger_destroy(ledger);
+}
+
+/* Click the same visible star rectangle that a pointer can reach, with cancellation as a separate
+ * case. */
+static void favorite_click(struct folio_window *_Nonnull window, bool cancel)
+{
+    struct accessible_item item = favorite_item(window);
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &item, &view) == S_OK && !view.offscreen,
+            "favorite row is on screen");
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    POINT point = {view.bounds.right - MulDiv(28, (int)GetDpiForWindow(drawer), 96),
+                   (view.bounds.top + view.bounds.bottom) / 2};
+    ScreenToClient(drawer, &point);
+    LPARAM position = MAKELPARAM(point.x, point.y);
+    SendMessageW(drawer, WM_MOUSEMOVE, 0, MAKELPARAM(point.x - 1, point.y));
+    SendMessageW(drawer, WM_MOUSEMOVE, 0, position);
+    SendMessageW(drawer, WM_LBUTTONDOWN, MK_LBUTTON, position);
+    if (cancel)
+        ReleaseCapture();
+    SendMessageW(drawer, WM_LBUTTONUP, 0, position);
+    pump(window);
+}
+
+/* #1199: the favorites chip is a Toggle whose state is the application's scope, and the clear
+ * row exists only while a condition is in effect. */
+static void expect_favorite_scope_name(struct folio_window *_Nonnull window, bool favorites)
+{
+    struct accessible_item chip = {.kind = ACCESSIBLE_FILTER_FAVORITES};
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &chip, &view) == S_OK &&
+                wcscmp(view.name, L"お気に入り") == 0 && view.selected == favorites &&
+                !view.offscreen && view.focusable,
+            "the favorites chip exposes the scope even when no row matches");
+    struct accessible_item clear = {.kind = ACCESSIBLE_FILTER_CLEAR};
+    struct accessible_view clear_view = {0};
+    HRESULT read = folio_window_accessible_read(window, &clear, &clear_view);
+    bool shown = read == S_OK && !clear_view.offscreen && !IsRectEmpty(&clear_view.bounds);
+    require(shown == favorites, "the clear row exists only while a condition is in effect");
+    if (shown)
+        require(wcscmp(clear_view.name, L"絞り込みを解除") == 0 &&
+                    clear_view.bounds.top >= view.bounds.bottom,
+                "the clear row is named and sits below the chips");
+}
+
+static LPARAM favorite_position(struct folio_window *_Nonnull window)
+{
+    struct accessible_item item = favorite_item(window);
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &item, &view) == S_OK, "visible favorite fixture");
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    POINT point = {view.bounds.right - MulDiv(28, (int)GetDpiForWindow(drawer), 96),
+                   (view.bounds.top + view.bounds.bottom) / 2};
+    ScreenToClient(drawer, &point);
+    return MAKELPARAM(point.x, point.y);
+}
+
+static uint64_t favorite_pixel_hash(HDC dc, RECT bounds)
+{
+    uint64_t value = 14695981039346656037u;
+    for (int y = bounds.top; y < bounds.bottom; ++y)
+        for (int x = bounds.left; x < bounds.right; ++x)
+            value = (value ^ GetPixel(dc, x, y)) * 1099511628211u;
+    return value;
+}
+
+/* Capture the real drawer; hashes compare the title and star without exposing product internals. */
+static uint64_t favorite_pixels(struct folio_window *_Nonnull window, const char *_Nonnull path,
+                                uint64_t *_Nonnull star)
+{
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    RECT client;
+    GetClientRect(drawer, &client);
+    HDC source = GetDC(drawer), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    require(PrintWindow(drawer, dc, PW_CLIENTONLY), "render real favorite drawer pixels");
+    struct accessible_item item = favorite_item(window);
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &item, &view) == S_OK, "measure favorite row");
+    MapWindowPoints(nullptr, drawer, (POINT *)&view.bounds, 2);
+    int dpi = (int)GetDpiForWindow(drawer);
+    RECT title = view.bounds;
+    title.left = MulDiv(40, dpi, 96);
+    title.right -= MulDiv(58, dpi, 96);
+    uint64_t title_hash = favorite_pixel_hash(dc, title);
+    RECT glyph = view.bounds;
+    glyph.left = client.right - MulDiv(42, dpi, 96);
+    glyph.right = client.right - MulDiv(14, dpi, 96);
+    *star = favorite_pixel_hash(dc, glyph);
+    printf("drawer=%ld dpi=%d row=%ld scope=28 glyph=16 target=28 title=%llu star=%llu file=%s\n",
+           client.right, dpi, view.bounds.bottom - view.bounds.top, (unsigned long long)title_hash,
+           (unsigned long long)*star, path);
+    SelectObject(dc, old);
+    save_bitmap(dc, bitmap, client, path);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(drawer, source);
+    return title_hash;
+}
+
+static void favorite_visibility_pixels(struct folio_window *_Nonnull window)
+{
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_BODY));
+    SendMessageW(drawer, WM_MOUSELEAVE, 0, 0);
+    uint64_t hidden = 0, hovered = 0, focused = 0;
+    uint64_t title = favorite_pixels(window, "favorites-hidden.bmp", &hidden);
+    SendMessageW(drawer, WM_MOUSEMOVE, 0, favorite_position(window));
+    require(favorite_pixels(window, "favorites-hover.bmp", &hovered) == title && hovered != hidden,
+            "hover reveals only the star while title pixels stay fixed");
+    SendMessageW(drawer, WM_MOUSELEAVE, 0, 0);
+    struct accessible_request request = {.item = favorite_item(window),
+                                         .action = ACCESSIBLE_ACTION_FOCUS};
+    require(folio_window_accessible_action(window, &request) == S_OK, "focus the real note cursor");
+    (void)favorite_pixels(window, "favorites-focused.bmp", &focused);
+    require(focused != hidden, "real index focus reveals the outline");
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_BODY));
+}
+
+static void favorite_label_measure(HDC dc, enum folio_language language, UINT dpi)
+{
+    wchar_t face[LF_FACESIZE];
+    ui_face_for(language, face);
+    /* #1199: the chips' lit font (bold 11). Each chip alone fits the 200 DIP drawer's row
+     * (168) with its padding and star (30). */
+    HFONT font = CreateFontW(-MulDiv(11, (int)dpi, 96), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+                             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                             CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face);
+    HGDIOBJ old = SelectObject(dc, font);
+    const enum ui_text labels[] = {UI_TEXT_TITLE_FAVORITES, UI_TEXT_TAG_FILTER_EMPTY};
+    for (size_t at = 0; at < sizeof labels / sizeof labels[0]; ++at)
+    {
+        char16_t text[64];
+        size_t count = 0;
+        require(utf16_text_fill(ui_text_line(labels[at], language), text, 64, &count) ==
+                    UTF16_TEXT_FILL_READY,
+                "scope label conversion");
+        SIZE size;
+        require(GetTextExtentPoint32W(dc, text, (int)count, &size) &&
+                    size.cx + MulDiv(30, (int)dpi, 96) <= MulDiv(168, (int)dpi, 96),
+                "each filter chip fits one row of the 200 DIP drawer");
+        printf("scope-text language=%u dpi=%u label=%u width=%ld available=%d face=%ls\n",
+               (unsigned)language, dpi, (unsigned)labels[at], size.cx, MulDiv(168, (int)dpi, 96),
+               face);
+    }
+    SelectObject(dc, old);
+    DeleteObject(font);
+}
+
+static void favorite_scaled_glyphs(HWND drawer)
+{
+    RECT client = {.right = 320, .bottom = 160};
+    HDC source = GetDC(drawer), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    FillRect(dc, &client, (HBRUSH)GetStockObject(WHITE_BRUSH));
+    const UINT scales[] = {96, 144, 192};
+    for (size_t at = 0; at < sizeof scales / sizeof scales[0]; ++at)
+    {
+        int size = MulDiv(16, (int)scales[at], 96), x = 24 + (int)at * 100;
+        RECT outline = {x, 24, x + size, 24 + size};
+        RECT filled = {x, 80, x + size, 80 + size};
+        icon_paint_fill(dc, outline, ICON_PAINT_STAR_OUTLINE, RGB(0, 0, 0));
+        icon_paint_fill(dc, filled, ICON_PAINT_STAR, RGB(0, 0, 0));
+        const enum folio_language languages[] = {FOLIO_LANGUAGE_JA, FOLIO_LANGUAGE_EN,
+                                                 FOLIO_LANGUAGE_ZH_HANS};
+        for (size_t lang = 0; lang < sizeof languages / sizeof languages[0]; ++lang)
+            favorite_label_measure(dc, languages[lang], scales[at]);
+    }
+    SelectObject(dc, old);
+    save_bitmap(dc, bitmap, client, "favorites-glyphs-96-144-192.bmp");
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(drawer, source);
+}
+
+static void favorite_visual_matrix(struct native_fixture *_Nonnull fixture)
+{
+    const enum folio_language languages[] = {FOLIO_LANGUAGE_JA, FOLIO_LANGUAGE_EN,
+                                             FOLIO_LANGUAGE_ZH_HANS};
+    for (size_t index = 0; index < 9; ++index)
+    {
+        favorite_high_contrast = index / 3 == 2;
+        require(
+            folio_state_set_language(fixture->state, languages[index % 3]) == FOLIO_STATE_READY &&
+                folio_state_refresh_theme(fixture->state) == FOLIO_STATE_READY &&
+                folio_state_set_theme(fixture->state, index / 3 == 1 ? FOLIO_THEME_CHOICE_DARK
+                                                                     : FOLIO_THEME_CHOICE_LIGHT) ==
+                    FOLIO_STATE_READY,
+            "matrix uses application language/theme and an injected OS appearance snapshot");
+        struct folio_window *window = nullptr;
+        require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY,
+                                    &window) == FOLIO_WINDOW_CREATED,
+                "visual matrix window");
+        pump(window);
+        struct accessible_request width = {.item = {.kind = ACCESSIBLE_SPLITTER},
+                                           .action = ACCESSIBLE_ACTION_SET_RANGE,
+                                           .range_value = 200};
+        require(folio_window_accessible_action(window, &width) == S_OK, "minimum drawer width");
+        SetFocus(folio_window_accessible_window(window, ACCESSIBLE_BODY));
+        char path[64];
+        int written = snprintf(path, sizeof path, "favorites-width200-%zu.bmp", index);
+        require(written > 0 && (size_t)written < sizeof path, "matrix evidence path");
+        uint64_t star = 0;
+        (void)favorite_pixels(window, path, &star);
+        if (index == 0)
+            favorite_scaled_glyphs(folio_window_accessible_window(window, ACCESSIBLE_DRAWER));
+        folio_window_destroy(window);
+    }
+    favorite_high_contrast = false;
+    require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY &&
+                folio_state_refresh_theme(fixture->state) == FOLIO_STATE_READY,
+            "restore native fixture language and appearance");
+}
+
+static void favorite_hidden_input(struct folio_window *_Nonnull window,
+                                  struct native_fixture *_Nonnull fixture)
+{
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    LPARAM point = favorite_position(window);
+    SetFocus(body);
+    SendMessageW(drawer, WM_MOUSELEAVE, 0, 0);
+    LPARAM original = SetMessageExtraInfo((LPARAM)0xFF515780u);
+    SendMessageW(drawer, WM_MOUSEMOVE, 0, point);
+    SendMessageW(drawer, WM_LBUTTONDOWN, MK_LBUTTON, point);
+    SendMessageW(drawer, WM_LBUTTONUP, 0, point);
+    SetMessageExtraInfo(original);
+    pump(window);
+    require(!folio_state_note_favorite(fixture->state, (struct note_ref){0, 0}),
+            "a touch-derived move and tap on a hidden star do not favorite the note");
+    SetFocus(body);
+    favorite_click(window, false);
+    expect_favorite_saved(window, fixture, true);
+    SendMessageW(drawer, WM_LBUTTONDOWN, MK_LBUTTON, point);
+    SendMessageW(drawer, WM_LBUTTONUP, 0, point);
+    expect_favorite_saved(window, fixture, true);
+    favorite_click(window, false);
+    expect_favorite_saved(window, fixture, false);
+}
+
+static void favorite_reordered_input(struct folio_window *_Nonnull window,
+                                     struct native_fixture *_Nonnull fixture)
+{
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    struct accessible_item first = favorite_item(window), second = {0};
+    require(folio_window_accessible_navigate(window, &first, ACCESSIBLE_NAVIGATION_NEXT, &second) ==
+                    S_OK &&
+                second.kind == ACCESSIBLE_NOTE && second.ref.note == 1,
+            "second unstarred row");
+    SendMessageW(drawer, WM_MOUSEMOVE, 0, favorite_position(window));
+    SendMessageW(drawer, WM_MOUSEMOVE, 0, MAKELPARAM(20, HIWORD(favorite_position(window))));
+    SendMessageW(drawer, WM_MOUSELEAVE, 0, 0);
+    struct accessible_request request = {.item = second, .action = ACCESSIBLE_ACTION_FOCUS};
+    require(folio_window_accessible_action(window, &request) == S_OK,
+            "focus second row without rebuilding the cached layout");
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &second, &view) == S_OK, "second row geometry");
+    POINT point = {view.bounds.right - MulDiv(28, (int)GetDpiForWindow(drawer), 96),
+                   (view.bounds.top + view.bounds.bottom) / 2};
+    ScreenToClient(drawer, &point);
+    LPARAM position = MAKELPARAM(point.x, point.y);
+    SendMessageW(drawer, WM_LBUTTONDOWN, MK_LBUTTON, position);
+    SendMessageW(drawer, WM_LBUTTONUP, 0, position);
+    require(folio_state_note_favorite(fixture->state, second.ref),
+            "actual keyboard cursor makes its outline actionable");
+    SendMessageW(drawer, WM_LBUTTONDOWN, MK_LBUTTON, position);
+    SendMessageW(drawer, WM_LBUTTONUP, 0, position);
+    require(!folio_state_note_favorite(fixture->state, first.ref) &&
+                folio_state_note_favorite(fixture->state, second.ref),
+            "repeated click cannot favorite the different row now under the same coordinate");
+    first = favorite_item(window);
+    require(folio_window_accessible_navigate(window, &first, ACCESSIBLE_NAVIGATION_PREVIOUS,
+                                             &second) == S_OK &&
+                second.kind == ACCESSIBLE_NOTE && second.ref.note == 1,
+            "starred row moved before the selected note");
+    request.item = second;
+    request.action = ACCESSIBLE_ACTION_TOGGLE_FAVORITE;
+    require(folio_window_accessible_action(window, &request) == S_OK,
+            "restore second row through UIA");
+    request.item = favorite_item(window);
+    request.action = ACCESSIBLE_ACTION_FOCUS;
+    require(folio_window_accessible_action(window, &request) == S_OK, "restore the first cursor");
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_BODY));
+}
+
+static void favorite_cancel_input(struct folio_window *_Nonnull window,
+                                  struct native_fixture *_Nonnull fixture)
+{
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    LPARAM point = favorite_position(window);
+    SendMessageW(drawer, WM_MOUSEMOVE, 0, MAKELPARAM(20, HIWORD(point)));
+    SendMessageW(drawer, WM_MOUSEMOVE, 0, point);
+    SendMessageW(drawer, WM_LBUTTONDOWN, MK_LBUTTON, point);
+    SendMessageW(drawer, WM_LBUTTONUP, 0, MAKELPARAM(1, 1));
+    expect_favorite_saved(window, fixture, false);
+    SendMessageW(drawer, WM_LBUTTONDOWN, MK_LBUTTON, point);
+    SendMessageW(drawer, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA), 0);
+    SendMessageW(drawer, WM_LBUTTONUP, 0, point);
+    expect_favorite_saved(window, fixture, false);
+    SendMessageW(drawer, WM_MOUSEMOVE, 0, point);
+    SendMessageW(drawer, WM_LBUTTONDOWN, MK_LBUTTON, point);
+    SendMessageW(drawer, WM_SIZE, 0, 0);
+    SendMessageW(drawer, WM_LBUTTONUP, 0, point);
+    expect_favorite_saved(window, fixture, false);
+}
+
+/* #1199: the scope is set through the favorites chip (UIA Toggle = the command's one path). */
+static void select_favorite_scope(struct folio_window *_Nonnull window, bool favorites)
+{
+    struct accessible_request request = {.item = {.kind = ACCESSIBLE_FILTER_FAVORITES},
+                                         .action = ACCESSIBLE_ACTION_INVOKE};
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &request.item, &view) == S_OK,
+            "the favorites chip is readable");
+    if (view.selected != favorites)
+        require(folio_window_accessible_action(window, &request) == S_OK,
+                "UIA toggles the favorites chip");
+    pump(window);
+}
+
+/* The body-only shortcut helper deliberately targets RichEdit. Scope traversal uses real focus
+ * and both key transitions, as the main message loop does. */
+static void favorite_key(struct folio_window *_Nonnull window, UINT key)
+{
+    BYTE original[256], keyboard[256] = {0};
+    require(GetKeyboardState(original), "save scope keyboard state");
+    keyboard[key] = 0x80;
+    require(SetKeyboardState(keyboard), "scope key pressed");
+    MSG message = {.hwnd = GetFocus(), .message = WM_KEYDOWN, .wParam = key, .lParam = 1};
+    if (!folio_window_translate(window, &message))
+    {
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+    }
+    pump(window);
+    keyboard[key] = 0;
+    require(SetKeyboardState(keyboard), "scope key released");
+    message = (MSG){
+        .hwnd = GetFocus(), .message = WM_KEYUP, .wParam = key, .lParam = (LPARAM)0xC0000001u};
+    if (!folio_window_translate(window, &message))
+        DispatchMessageW(&message);
+    pump(window);
+    require(SetKeyboardState(original), "restore scope keyboard state");
+}
+
+static void favorite_empty_pixels(struct folio_window *_Nonnull window, const char *_Nonnull path)
+{
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    RECT client;
+    GetClientRect(drawer, &client);
+    HDC source = GetDC(drawer), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    require(PrintWindow(drawer, dc, PW_CLIENTONLY), "render the empty favorite explanation");
+    SelectObject(dc, old);
+    save_bitmap(dc, bitmap, client, path);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(drawer, source);
+}
+
+static void favorite_empty_scope(struct folio_window *_Nonnull window,
+                                 struct native_fixture *_Nonnull fixture)
+{
+    favorite_click(window, false);
+    HWND filter = folio_window_accessible_window(window, ACCESSIBLE_FILTER);
+    SetWindowTextW(filter, L"no-favorite-match");
+    for (unsigned at = 0; at < 100 && folio_state_index_filter_pending(fixture->state); ++at)
+        folio_window_continue_idle_work(window);
+    select_favorite_scope(window, true);
+    /* #1292: the term searches all notes by default. "No matching favorites" is what the list
+     * says when the search stays inside the filter, so that scope is chosen first. */
+    struct accessible_request scope = {.item = {.kind = ACCESSIBLE_SEARCH_SCOPE_FILTERED},
+                                       .action = ACCESSIBLE_ACTION_SELECT};
+    require(folio_state_search_scope(fixture->state) == SEARCH_SCOPE_ALL &&
+                folio_window_accessible_action(window, &scope) == S_OK &&
+                folio_state_search_scope(fixture->state) == SEARCH_SCOPE_FILTERED,
+            "the search is narrowed to the favorites");
+    pump(window);
+    struct accessible_item tree = {.kind = ACCESSIBLE_TREE};
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &tree, &view) == S_OK &&
+                wcsstr(view.help, L"一致する") != nullptr &&
+                folio_state_index_filter_count(fixture->state) == 0,
+            "existing favorites with no search match have a distinct empty explanation");
+    favorite_empty_pixels(window, "favorites-no-match.bmp");
+    wchar_t term[64];
+    GetWindowTextW(filter, term, 64);
+    require(wcscmp(term, L"no-favorite-match") == 0, "scope change preserves the search term");
+    scope.item.kind = ACCESSIBLE_SEARCH_SCOPE_ALL;
+    require(folio_window_accessible_action(window, &scope) == S_OK &&
+                folio_state_search_scope(fixture->state) == SEARCH_SCOPE_ALL,
+            "the search scope goes back to all notes");
+    SetWindowTextW(filter, L"");
+    pump(window);
+    struct accessible_request request = {.item = favorite_item(window),
+                                         .action = ACCESSIBLE_ACTION_FOCUS};
+    require(folio_window_accessible_action(window, &request) == S_OK,
+            "focus the only favorite row");
+    request.action = ACCESSIBLE_ACTION_TOGGLE_FAVORITE;
+    require(folio_window_accessible_action(window, &request) == S_OK,
+            "remove the last focused favorite");
+    struct accessible_item focus = {0};
+    require(folio_window_accessible_focus(window, ACCESSIBLE_DRAWER, &focus) == S_OK &&
+                focus.kind == ACCESSIBLE_FILTER_FAVORITES,
+            "empty tree focus lands on the favorites chip");
+    select_favorite_scope(window, false);
+}
+
+/* #1291: from the search field, Tab stops on the "new note" mark beside it, and the next Tab
+ * enters the chip row. */
+static void tab_from_search_to_chips(struct folio_window *_Nonnull window)
+{
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_FILTER));
+    favorite_key(window, VK_TAB);
+    struct accessible_item focus = {0};
+    require(folio_window_accessible_focus(window, ACCESSIBLE_DRAWER, &focus) == S_OK &&
+                focus.kind == ACCESSIBLE_NEW_NOTE,
+            "Tab from the search field stops on the new-note mark");
+    favorite_key(window, VK_TAB);
+}
+
+static void favorite_scope_input(struct folio_window *_Nonnull window,
+                                 struct native_fixture *_Nonnull fixture)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    tab_from_search_to_chips(window);
+    struct accessible_item focus = {0};
+    require(folio_window_accessible_focus(window, ACCESSIBLE_DRAWER, &focus) == S_OK &&
+                focus.kind == ACCESSIBLE_FILTER_FAVORITES,
+            "Tab enters the chip row after search and the new-note mark");
+    favorite_key(window, VK_RIGHT);
+    require(folio_state_note_scope(fixture->state) == NOTE_SCOPE_ALL &&
+                folio_window_accessible_focus(window, ACCESSIBLE_DRAWER, &focus) == S_OK &&
+                focus.kind == ACCESSIBLE_TAG_FILTER,
+            "arrow moves only focus within the chip row");
+    favorite_key(window, VK_LEFT);
+    favorite_key(window, VK_SPACE);
+    expect_favorite_scope_name(window, true);
+    require(folio_window_accessible_focus(window, ACCESSIBLE_DRAWER, &focus) == S_OK &&
+                focus.kind == ACCESSIBLE_FILTER_FAVORITES,
+            "Space toggles the chip and keeps focus on it");
+    struct accessible_item tree = {.kind = ACCESSIBLE_TREE};
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &tree, &view) == S_OK && view.help[0] != 0,
+            "empty favorites have an accessible explanation");
+    favorite_empty_pixels(window, "favorites-empty.bmp");
+    favorite_key(window, VK_TAB);
+    require(folio_window_accessible_focus(window, ACCESSIBLE_DRAWER, &focus) == S_OK &&
+                focus.kind == ACCESSIBLE_FILTER_CLEAR,
+            "Tab stops once on the chip row, then on the clear row");
+    favorite_key(window, VK_TAB);
+    require(folio_window_accessible_focus(window, ACCESSIBLE_WINDOW, &focus) != S_OK ||
+                focus.kind != ACCESSIBLE_TREE,
+            "Tab skips an empty tree");
+    select_favorite_scope(window, false);
+    favorite_empty_scope(window, fixture);
+    require(IsWindow(root), "scope keeps the same window");
+}
+
+static void favorite_tooltips(struct folio_window *_Nonnull window)
+{
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    HWND tooltip = status_tooltip(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    /* #1199: the heading row's count is a tooltip and a UIA text with the same sentence. */
+    const enum accessible_kind kinds[] = {ACCESSIBLE_FILTER_FAVORITES, ACCESSIBLE_INDEX_COUNT};
+    for (size_t at = 0; at < sizeof kinds / sizeof kinds[0]; ++at)
+    {
+        wchar_t text[1024] = {0};
+        TOOLINFOW tool = {.cbSize = offsetof(TOOLINFOW, lParam) + sizeof(LPARAM),
+                          .hwnd = drawer,
+                          .uId = kinds[at],
+                          .lpszText = text};
+        require(tooltip != nullptr && SendMessageW(tooltip, TTM_GETTOOLINFOW, 0, (LPARAM)&tool),
+                "scope has a registered native tooltip");
+        tool.lpszText = text;
+        SendMessageW(tooltip, TTM_GETTEXTW, 1024, (LPARAM)&tool);
+        struct accessible_item item = {.kind = kinds[at]};
+        struct accessible_view view = {0};
+        require(folio_window_accessible_read(window, &item, &view) == S_OK &&
+                    wcscmp(text, view.name) == 0,
+                "tooltip and UIA use the same full scope name");
+        MapWindowPoints(drawer, nullptr, (POINT *)&tool.rect, 2);
+        require(EqualRect(&tool.rect, &view.bounds),
+                "tooltip and UIA share the visible scope rectangle");
+    }
+    struct accessible_item counts = {.kind = ACCESSIBLE_INDEX_COUNT};
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &counts, &view) == S_OK &&
+                wcscmp(view.name, L"カテゴリ 2 ・ ノート 2") == 0 && !view.focusable,
+            "the heading row names the numbers of categories and notes, and takes no focus");
+    struct accessible_item plus = {.kind = ACCESSIBLE_NEW_CATEGORY};
+    struct accessible_item tree = {.kind = ACCESSIBLE_TREE};
+    struct accessible_view plus_view = {0};
+    struct accessible_view tree_view = {0};
+    require(folio_window_accessible_read(window, &plus, &plus_view) == S_OK &&
+                folio_window_accessible_read(window, &tree, &tree_view) == S_OK &&
+                view.bounds.left > tree_view.bounds.left &&
+                view.bounds.right < plus_view.bounds.left && view.bounds.top < view.bounds.bottom &&
+                view.bounds.bottom <= tree_view.bounds.top,
+            "the count's rectangle is the heading row, left of the new-category button");
+}
+
+static void favorite_edit_roundtrip(struct folio_window *_Nonnull window,
+                                    struct native_fixture *_Nonnull fixture,
+                                    const struct history_snapshot *_Nonnull history)
+{
+    struct native_body_snapshot snapshot = {0};
+    capture_native_body(window, &snapshot);
+    puts("favorites body: cancel and click");
+    fflush(stdout);
+    favorite_click(window, true);
+    expect_native_body(window, &snapshot);
+    require(!folio_state_note_favorite(fixture->state, (struct note_ref){0, 0}),
+            "capture cancellation never toggles a star");
+    favorite_click(window, false);
+    expect_favorite_saved(window, fixture, true);
+    expect_native_body(window, &snapshot);
+    struct accessible_request toggle = {.item = favorite_item(window),
+                                        .action = ACCESSIBLE_ACTION_TOGGLE_FAVORITE};
+    require(folio_window_accessible_action(window, &toggle) == S_OK, "UIA toggles the same note");
+    pump(window);
+    expect_favorite_saved(window, fixture, false);
+    expect_native_body(window, &snapshot);
+    favorite_click(window, false);
+    puts("favorites body: scope via menu");
+    fflush(stdout);
+    invoke_operation(window, FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY);
+    pump(window);
+    snapshot.focus =
+        GetFocus(); /* The menu's public focus policy changes focus, not editor state. */
+    expect_native_body(window, &snapshot);
+    require(folio_state_note_scope(fixture->state) == NOTE_SCOPE_FAVORITES,
+            "favorites-only command is applied without saving the editor");
+    expect_favorite_scope_name(window, true);
+    puts("favorites body: remove last favorite");
+    fflush(stdout);
+    toggle.item = favorite_item(window);
+    require(folio_window_accessible_action(window, &toggle) == S_OK,
+            "unstar the only filtered note");
+    pump(window);
+    expect_native_body(window, &snapshot);
+    struct accessible_view hidden = {0};
+    require(folio_window_accessible_read(window, &toggle.item, &hidden) != S_OK &&
+                folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_NAMED,
+            "filtered row disappears while its edited document remains open");
+    expect_favorite_scope_name(window, true);
+    puts("favorites body: restore scope and order");
+    fflush(stdout);
+    invoke_operation(window, FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY);
+    pump(window);
+    expect_favorite_scope_name(window, false);
+    invoke_operation(window, FOLIO_COMMAND_TOGGLE_FAVORITES_FIRST);
+    pump(window);
+    snapshot.focus = GetFocus();
+    expect_native_body(window, &snapshot);
+    verify_history_unchanged(fixture, history);
+}
+
+static void prepare_favorites(struct native_fixture *_Nonnull fixture)
+{
+    require(folio_state_set_note_order(fixture->state, NOTE_ORDER_FAVORITES_FIRST) ==
+                FOLIO_STATE_READY,
+            "each favorite fixture starts with stable favorite priority");
+    require(folio_state_select_note(fixture->state, 0, 0, FOLIO_UNTITLED_PROTECT) ==
+                FOLIO_STATE_READY,
+            "select dedicated favorite note");
+    for (size_t at = 0; at < 2; ++at)
+        if (folio_state_note_favorite(fixture->state, (struct note_ref){0, at}))
+            require(folio_state_toggle_favorite(fixture->state, (struct note_ref){0, at}) ==
+                        FOLIO_STATE_READY,
+                    "prepare both unstarred rows");
+}
+
+/* The first category row, found the way a UIA client finds it: the first child of the tree. */
+static struct accessible_item first_category_item(struct folio_window *_Nonnull window)
+{
+    struct accessible_item tree = {.kind = ACCESSIBLE_TREE}, row = {0};
+    require(folio_window_accessible_navigate(window, &tree, ACCESSIBLE_NAVIGATION_FIRST, &row) ==
+                    S_OK &&
+                row.kind == ACCESSIBLE_CATEGORY && row.ref.category == 0,
+            "the tree's first child is the first category row");
+    return row;
+}
+
+/* How many pixels of a one-pixel-wide or one-pixel-high strip differ from the ground. */
+static size_t line_ink(HDC dc, RECT strip, COLORREF ground)
+{
+    size_t count = 0;
+    for (int y = strip.top; y < strip.bottom; ++y)
+        for (int x = strip.left; x < strip.right; ++x)
+            count += GetPixel(dc, x, y) != ground;
+    return count;
+}
+
+/* #1199: what one part of a drawer row shows. count is the number of pixels that differ from the
+ * drawer's ground; width and height are the numbers of columns and rows that hold such pixels. */
+struct row_ink
+{
+    size_t count;
+    uint64_t hash;
+    int width;
+    int height;
+};
+
+/* The part is given in DIPs from the left edge (or from the right edge when the numbers are
+ * negative or zero). */
+static struct row_ink row_part_ink(struct folio_window *_Nonnull window,
+                                   const struct accessible_item *_Nonnull item, int left, int right)
+{
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    RECT client;
+    GetClientRect(drawer, &client);
+    HDC source = GetDC(drawer), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    require(PrintWindow(drawer, dc, PW_CLIENTONLY), "render the real drawer for the fold mark");
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, item, &view) == S_OK && !view.offscreen,
+            "measure a visible drawer row");
+    MapWindowPoints(nullptr, drawer, (POINT *)&view.bounds, 2);
+    int dpi = (int)GetDpiForWindow(drawer);
+    RECT part = view.bounds;
+    part.left = (left < 0 ? client.right : 0) + MulDiv(left, dpi, 96);
+    part.right = (right <= 0 ? client.right : 0) + MulDiv(right, dpi, 96);
+    /* The row's own last column: nothing is drawn there on a row that is not selected. */
+    COLORREF ground = GetPixel(dc, client.right - 2, part.top + 1);
+    struct row_ink ink = {.hash = favorite_pixel_hash(dc, part)};
+    for (int x = part.left; x < part.right; ++x)
+    {
+        size_t column = line_ink(dc, (RECT){x, part.top, x + 1, part.bottom}, ground);
+        ink.count += column;
+        ink.width += column != 0;
+    }
+    for (int y = part.top; y < part.bottom; ++y)
+        ink.height += line_ink(dc, (RECT){part.left, y, part.right, y + 1}, ground) != 0;
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(drawer, source);
+    return ink;
+}
+
+static void fold_first_category(struct folio_window *_Nonnull window, enum accessible_action action)
+{
+    struct accessible_request request = {.item = first_category_item(window), .action = action};
+    require(folio_window_accessible_action(window, &request) == S_OK,
+            "fold or open the first category through the public tree");
+    pump(window);
+}
+
+/* #1199: the title of a note row starts on the same line as the category name (42 DIP), not two
+ * pixels to its left. The second note is measured: the first one is selected and has a face. */
+static void note_title_edge(struct folio_window *_Nonnull window)
+{
+    struct accessible_item category = first_category_item(window), note = {0};
+    require(folio_window_accessible_navigate(window, &category, ACCESSIBLE_NAVIGATION_FIRST,
+                                             &note) == S_OK &&
+                folio_window_accessible_navigate(window, &note, ACCESSIBLE_NAVIGATION_NEXT,
+                                                 &note) == S_OK &&
+                note.kind == ACCESSIBLE_NOTE,
+            "the second note row of the first category");
+    require(row_part_ink(window, &note, 0, 41).count == 0,
+            "nothing of a note row is drawn left of the category name's line");
+    require(row_part_ink(window, &note, 41, 48).count > 0,
+            "the note title starts at the category name's line");
+}
+
+/* #1199: the fold mark sits in the left margin of a category row (before the number), and the
+ * right column of that row is empty. An open category shows a mark that is wider than tall, a
+ * folded one a mark that is taller than wide. The cursor is put back on the note afterwards. */
+static void fold_mark_pixels(struct folio_window *_Nonnull window)
+{
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_BODY));
+    SendMessageW(folio_window_accessible_window(window, ACCESSIBLE_DRAWER), WM_MOUSELEAVE, 0, 0);
+    note_title_edge(window);
+    struct accessible_item category = first_category_item(window);
+    struct row_ink open = row_part_ink(window, &category, 0, 16);
+    require(open.count > 0 && open.width > open.height,
+            "an open category row draws a downward mark in the left margin");
+    require(row_part_ink(window, &category, -40, 0).count == 0,
+            "the right column of a category row holds no fold mark");
+    fold_first_category(window, ACCESSIBLE_ACTION_COLLAPSE);
+    category = first_category_item(window);
+    struct row_ink folded = row_part_ink(window, &category, 0, 16);
+    require(folded.count > 0 && folded.height > folded.width && folded.hash != open.hash,
+            "a folded category row draws a rightward mark in the same place");
+    require(row_part_ink(window, &category, -40, 0).count == 0,
+            "the right column stays empty when the category is folded");
+    fold_first_category(window, ACCESSIBLE_ACTION_EXPAND);
+    category = first_category_item(window);
+    struct row_ink again = row_part_ink(window, &category, 0, 16);
+    require(again.count == open.count && again.hash == open.hash,
+            "opening the category brings the first mark back");
+    struct accessible_request focus = {.item = favorite_item(window),
+                                       .action = ACCESSIBLE_ACTION_FOCUS};
+    require(folio_window_accessible_action(window, &focus) == S_OK,
+            "put the cursor back on the selected note");
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_BODY));
+    printf("fold-mark open=%dx%d folded=%dx%d ink=%zu\n", open.width, open.height, folded.width,
+           folded.height, open.count);
+}
+
+static void run_favorites_visual(struct native_fixture *_Nonnull fixture)
+{
+    prepare_favorites(fixture);
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "favorite visual fixture");
+    pump(window);
+    favorite_visibility_pixels(window);
+    folio_window_destroy(window);
+    require(folio_state_toggle_favorite(fixture->state, (struct note_ref){0, 0}) ==
+                FOLIO_STATE_READY,
+            "filled star for the language and palette matrix");
+    favorite_visual_matrix(fixture);
+}
+
+/* #1215: how far left of the count's right edge the leftmost drawn pixel is, looking no further
+ * than `reach` pixels. The count is right-aligned 8 DIP before the "new category" button. */
+static int header_count_reach(struct folio_window *_Nonnull window, int reach)
+{
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    RECT client;
+    GetClientRect(drawer, &client);
+    HDC source = GetDC(drawer), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    require(PrintWindow(drawer, dc, PW_CLIENTONLY), "render the real drawer for the count");
+    struct accessible_item button = {.kind = ACCESSIBLE_NEW_CATEGORY};
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &button, &view) == S_OK,
+            "measure the new category button");
+    MapWindowPoints(nullptr, drawer, (POINT *)&view.bounds, 2);
+    int right = view.bounds.left - MulDiv(8, (int)GetDpiForWindow(drawer), 96);
+    COLORREF ground = GetPixel(dc, right + 2, view.bounds.top + 2);
+    int found = 0;
+    for (int back = 1; back <= reach; ++back)
+        if (line_ink(dc,
+                     (RECT){right - back, view.bounds.top, right - back + 1, view.bounds.bottom},
+                     ground) != 0)
+            found = back;
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(drawer, source);
+    return found;
+}
+
+/* One font of the heading row: the face, its size in DIP and its weight. */
+struct header_font
+{
+    const wchar_t *_Nonnull face;
+    int size;
+    int weight;
+};
+
+static int header_text_width(HWND drawer, const wchar_t *_Nonnull text, struct header_font font)
+{
+    HDC dc = GetDC(drawer);
+    HFONT handle =
+        CreateFontW(-MulDiv(font.size, (int)GetDpiForWindow(drawer), 96), 0, 0, 0, font.weight,
+                    FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                    CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, font.face);
+    HGDIOBJ old = SelectObject(dc, handle);
+    SIZE size = {0};
+    require(GetTextExtentPoint32W(dc, text, (int)wcslen(text), &size) != 0, "measure header text");
+    SelectObject(dc, old);
+    DeleteObject(handle);
+    ReleaseDC(drawer, dc);
+    return size.cx;
+}
+
+/* What the heading row should show: the unit in the language's face, a 6 DIP gap, then the
+ * numbers in the monospace face. title is the heading's own text, which limits the room. */
+struct header_count
+{
+    enum folio_language language;
+    const wchar_t *_Nonnull title;
+    const wchar_t *_Nonnull unit;
+    const wchar_t *_Nonnull number;
+};
+
+/* The room the product gives the count: from 8 DIP right of the heading (which itself ends at
+ * most 80 DIP before the button) to 8 DIP left of the button. */
+static int header_count_room(struct folio_window *_Nonnull window, struct header_count expected)
+{
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    int dpi = (int)GetDpiForWindow(drawer);
+    wchar_t face[LF_FACESIZE];
+    ui_face_for(expected.language, face);
+    struct accessible_item button = {.kind = ACCESSIBLE_NEW_CATEGORY};
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &button, &view) == S_OK, "find the button");
+    MapWindowPoints(nullptr, drawer, (POINT *)&view.bounds, 2);
+    int left = MulDiv(16, dpi, 96);
+    int title = header_text_width(drawer, expected.title, (struct header_font){face, 12, FW_BOLD});
+    int limit = view.bounds.left - MulDiv(80, dpi, 96) - left;
+    return view.bounds.left - MulDiv(8, dpi, 96) -
+           (left + (title < limit ? title : limit) + MulDiv(8, dpi, 96));
+}
+
+/* The row shows the numbers, and the unit exactly when unit + gap + numbers fit the room. The
+ * leftmost drawn pixel sits one line width left of the right edge, and the 10 DIP beyond that
+ * are empty (a longer line would leave ink there). Returns whether the unit was expected. */
+static bool expect_header_count(struct folio_window *_Nonnull window, struct header_count expected,
+                                const char *_Nonnull what)
+{
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    int dpi = (int)GetDpiForWindow(drawer);
+    wchar_t face[LF_FACESIZE];
+    ui_face_for(expected.language, face);
+    wchar_t mono[LF_FACESIZE];
+    int mono_size = ui_face_mono(mono, 11);
+    int number = header_text_width(drawer, expected.number,
+                                   (struct header_font){mono, mono_size, FW_NORMAL});
+    int unit = header_text_width(drawer, expected.unit, (struct header_font){face, 11, FW_NORMAL});
+    int full = unit + MulDiv(6, dpi, 96) + number;
+    int room = header_count_room(window, expected);
+    bool with_unit = full <= room;
+    int width = with_unit ? full : number;
+    int reach = header_count_reach(window, width + MulDiv(14, dpi, 96));
+    printf("header-count %s: room=%d full=%d number=%d unit=%d drawn=%d\n", what, room, full,
+           number, (int)with_unit, reach);
+    require(reach >= width - MulDiv(4, dpi, 96) && reach <= width + MulDiv(4, dpi, 96), what);
+    return with_unit;
+}
+
+/* #1222: the main window draws the names of its buttons in the language's bundled face, not in
+ * the monospace face. The "find in this note" button is as wide as its name measured in that
+ * face (the name is not ASCII, so no tracking is added), rounded the way every command part
+ * is. The "new note" button, which this used to measure, is a mark without a name now (#1291).
+ * The name has nine full-width characters: the monospace face is chosen one size down (10
+ * against 11), so the two widths are expected to differ by about nine pixels at 96 DPI and at
+ * 120 DPI (an estimate, not a measurement at 96). The check below needs them to differ. */
+static void word_font_parts(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    UINT dpi = GetDpiForWindow(root);
+    wchar_t face[LF_FACESIZE];
+    ui_face_for(FOLIO_LANGUAGE_JA, face);
+    const wchar_t *label = L"このノート内を検索";
+    int name = header_text_width(root, label, (struct header_font){face, 11, FW_NORMAL});
+    wchar_t mono[LF_FACESIZE];
+    int mono_size = ui_face_mono(mono, 11);
+    int linked = header_text_width(root, label, (struct header_font){mono, mono_size, FW_NORMAL});
+    struct accessible_item button = {.kind = ACCESSIBLE_FIND};
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &button, &view) == S_OK && !view.offscreen,
+            "the find button is visible");
+    int width = view.bounds.right - view.bounds.left;
+    printf("word-font find width=%d word=%d mono=%d dpi=%u\n", width,
+           ui_part_command_width(name, true, dpi), ui_part_command_width(linked, true, dpi), dpi);
+    require(ui_part_command_width(name, true, dpi) != ui_part_command_width(linked, true, dpi),
+            "the name is wider or narrower in the monospace face at this DPI");
+    require(width == ui_part_command_width(name, true, dpi),
+            "the find button is sized for its name in the language's face");
+}
+
+static int breadcrumb_width(struct folio_window *_Nonnull window)
+{
+    struct accessible_item crumb = {.kind = ACCESSIBLE_BREADCRUMB};
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &crumb, &view) == S_OK && !view.offscreen,
+            "the breadcrumb is visible");
+    return view.bounds.right - view.bounds.left;
+}
+
+/* #1222: the breadcrumb measures the note's name in the language's bundled face. The two notes
+ * of the fixture are "one" and "two": the same number of letters, so in the monospace face (and
+ * with the tracking, which counts letters) the breadcrumb would be equally wide for both. In a
+ * proportional face it differs by exactly the difference of the two names. */
+static void breadcrumb_word_font(struct native_fixture *_Nonnull fixture,
+                                 struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    wchar_t face[LF_FACESIZE];
+    ui_face_for(FOLIO_LANGUAGE_JA, face);
+    struct header_font words = {face, 11, FW_NORMAL};
+    int expected = header_text_width(root, L"two", words) - header_text_width(root, L"one", words);
+    int first = breadcrumb_width(window);
+    require(folio_state_select_note(fixture->state, 0, 1, FOLIO_UNTITLED_PROTECT) ==
+                FOLIO_STATE_READY,
+            "select the second note");
+    pump(window);
+    int second = breadcrumb_width(window);
+    require(folio_state_select_note(fixture->state, 0, 0, FOLIO_UNTITLED_PROTECT) ==
+                FOLIO_STATE_READY,
+            "select the first note again");
+    pump(window);
+    /* At a DPI where the two names happen to be equally wide in the language's face, this check
+     * cannot tell the two faces apart (it still holds); the line below says which case ran. */
+    printf("breadcrumb one=%d two=%d expected-difference=%d (%s)\n", first, second, expected,
+           expected != 0 ? "tells the faces apart" : "cannot tell the faces apart at this DPI");
+    require(second - first == expected,
+            "the breadcrumb is sized for the note's name in the language's face");
+}
+
+/* #1222: the status row draws its words in the language's bundled face and the values put into
+ * the sentence (here the two key names) in the monospace face. The keys' part is right-aligned;
+ * its leftmost drawn pixel sits one line width left of its rightmost one, and the 10 DIP beyond
+ * that are empty (the note's part ends at least 24 DIP before it). */
+/* #1253: how wide the ink of a band of the main window is, from its first inked column to its
+ * last, as the window draws it. The band's top-left pixel is taken as the ground. */
+static int root_ink_width(struct folio_window *_Nonnull window, RECT band)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    RECT client;
+    GetClientRect(root, &client);
+    HDC source = GetDC(root), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    require(PrintWindow(root, dc, PW_CLIENTONLY), "render the main window for an ink width");
+    COLORREF ground = GetPixel(dc, band.left, band.top);
+    int first = band.right, last = band.left;
+    for (int x = band.left; x < band.right; ++x)
+    {
+        if (line_ink(dc, (RECT){x, band.top, x + 1, band.bottom}, ground) != 0)
+        {
+            first = x < first ? x : first;
+            last = x;
+        }
+    }
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(root, source);
+    return last >= first ? last - first + 1 : 0;
+}
+
+/* #1253: a line of words drawn inside a band is as wide as the language's face makes it, not as
+ * wide as the monospace face would. Where the two faces differ by too little to tell at this
+ * DPI, the check only reports and answers false: the caller says whether that is acceptable. */
+static bool expect_word_face(struct folio_window *_Nonnull window, RECT band,
+                             const wchar_t *_Nonnull text, const char *_Nonnull what)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    wchar_t face[LF_FACESIZE];
+    ui_face_for(FOLIO_LANGUAGE_JA, face);
+    wchar_t mono[LF_FACESIZE];
+    int mono_size = ui_face_mono(mono, 11);
+    struct header_font words = {face, 11, FW_NORMAL}, values = {mono, mono_size, FW_NORMAL};
+    int expected = header_text_width(root, text, words);
+    int monospace = header_text_width(root, text, values);
+    int drawn = root_ink_width(window, band);
+    printf("word-face %s drawn=%d expected=%d monospace=%d\n", what, drawn, expected, monospace);
+    if (monospace - expected < 5 && expected - monospace < 5)
+    {
+        return false;
+    }
+    require(drawn >= expected - 3 && drawn <= expected + 3, what);
+    return true;
+}
+
+/* #1253: the tag strip above the body says its words in the language's face. */
+static void tag_strip_word_font(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    struct accessible_item strip = {.kind = ACCESSIBLE_TAG_EDIT};
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &strip, &view) == S_OK && !view.offscreen &&
+                view.name[0] != 0,
+            "the tag strip is visible and named");
+    MapWindowPoints(nullptr, root, (POINT *)&view.bounds, 2);
+    int dpi = (int)GetDpiForWindow(root);
+    /* The note has no tags: the entry is the "+ Tag" button alone, not a field across the pane
+     * (#1263). Its name still says what it opens. The button's text sits 8 DIP inside the row,
+     * clear of the button's frame; its two faces are too close in width to tell apart, so only
+     * its presence is checked here. */
+    RECT band = {view.bounds.left + MulDiv(6, dpi, 96), view.bounds.top + MulDiv(8, dpi, 96),
+                 view.bounds.right - MulDiv(6, dpi, 96), view.bounds.bottom - MulDiv(8, dpi, 96)};
+    require(wcscmp((const wchar_t *)view.name, L"タグを追加…") == 0 &&
+                view.bounds.right - view.bounds.left < MulDiv(120, dpi, 96) &&
+                root_ink_width(window, band) > MulDiv(20, dpi, 96),
+            "a note without tags shows only the small, labelled button that adds them");
+    /* The guide marks its key names for drawing. The same sentence, as the new-note button's
+     * spoken help, carries no mark. */
+    struct accessible_item button = {.kind = ACCESSIBLE_NEW_NOTE};
+    require(folio_window_accessible_read(window, &button, &view) == S_OK &&
+                wcsstr((const wchar_t *)view.help, L"Ctrl+N") != nullptr,
+            "the new-note button's help names its key");
+    for (size_t at = 0; view.help[at] != 0; ++at)
+        require(view.help[at] != 1 && view.help[at] != 2,
+                "the marks around a key name never reach the new-note button's help");
+}
+
+static void status_keys_fonts(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    int dpi = (int)GetDpiForWindow(root);
+    wchar_t face[LF_FACESIZE];
+    ui_face_for(FOLIO_LANGUAGE_JA, face);
+    wchar_t mono[LF_FACESIZE];
+    int mono_size = ui_face_mono(mono, 11);
+    struct header_font words = {face, 11, FW_NORMAL}, values = {mono, mono_size, FW_NORMAL};
+    /* Spaces are drawn in the monospace face too, so the gaps match the key names' advance. */
+    int expected =
+        header_text_width(root, L"F1 ", values) + header_text_width(root, L"ヘルプ", words) +
+        header_text_width(root, L"  ", values) + header_text_width(root, L"·", words) +
+        header_text_width(root, L"  Ctrl+P ", values) + header_text_width(root, L"コマンド", words);
+    int all_mono = header_text_width(root, L"F1 ヘルプ  ·  Ctrl+P コマンド", values);
+    struct accessible_item notice = {.kind = ACCESSIBLE_NOTICE};
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &notice, &view) == S_OK && !view.offscreen,
+            "the status row is visible");
+    MapWindowPoints(nullptr, root, (POINT *)&view.bounds, 2);
+    RECT client;
+    GetClientRect(root, &client);
+    HDC source = GetDC(root), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    require(PrintWindow(root, dc, PW_CLIENTONLY), "render the real status row");
+    COLORREF ground = GetPixel(dc, 2, client.bottom - 12);
+    int top = view.bounds.top + 2, bottom = view.bounds.bottom;
+    int right = client.right;
+    while (right > 0 && line_ink(dc, (RECT){right - 1, top, right, bottom}, ground) == 0)
+        --right;
+    int reach = 0;
+    for (int back = 1; back <= expected + MulDiv(14, dpi, 96); ++back)
+        if (line_ink(dc, (RECT){right - back, top, right - back + 1, bottom}, ground) != 0)
+            reach = back;
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(root, source);
+    printf("status-keys drawn=%d expected=%d all-mono=%d dpi=%d\n", reach, expected, all_mono, dpi);
+    /* The check below allows three pixels: it must be able to tell the two faces apart. */
+    require(all_mono - expected > 8 || expected - all_mono > 8,
+            "words in the monospace face would be clearly narrower or wider at this DPI");
+    for (size_t at = 0; view.name[at] != 0; ++at)
+        require(view.name[at] != 1 && view.name[at] != 2,
+                "the marks around the values never reach the status row's spoken name");
+    /* Three pixels: the first and the last glyph's side bearings. Words in the monospace face
+     * are four pixels wider at 120 DPI, values in the language's face eleven narrower. */
+    require(reach >= expected - 3 && reach <= expected + 3,
+            "the keys of the status row are drawn as words in the language's face and key names "
+            "in the monospace face");
+}
+
+/* #1215: the count says what it counts ("ノート 2"), also while a filter is on ("ノート 0 / 2").
+ * Where the unit does not fit, only the numbers are drawn. The narrow English cases follow the
+ * same rule with the measured room, whichever way it falls at this DPI. */
+static void header_count_units(struct native_fixture *_Nonnull fixture)
+{
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "count fixture");
+    pump(window);
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_BODY));
+    /* #1217: the fixture registers the bundled fonts, so the monospace face is the bundled one. */
+    wchar_t mono[LF_FACESIZE];
+    require(ui_face_mono(mono, 11) == 10 && wcscmp(mono, L"IBM Plex Mono") == 0,
+            "the bundled monospace face is registered and chosen, one size down");
+    struct header_count line = {FOLIO_LANGUAGE_JA, L"カテゴリ", L"ノート", L"2"};
+    require(expect_header_count(window, line, "the count carries its unit"),
+            "the default drawer has room for the unit");
+    word_font_parts(window);
+    breadcrumb_word_font(fixture, window);
+    status_keys_fonts(window);
+    tag_strip_word_font(window);
+    invoke_operation(window, FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY);
+    pump(window);
+    line.number = L"0 / 2";
+    require(expect_header_count(window, line, "the filtered count carries its unit"),
+            "the default drawer has room for the unit of a filtered count");
+    invoke_operation(window, FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY);
+    pump(window);
+    folio_window_destroy(window);
+    require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_EN) == FOLIO_STATE_READY,
+            "English for the narrow count");
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "narrow count fixture");
+    pump(window);
+    struct accessible_request width = {.item = {.kind = ACCESSIBLE_SPLITTER},
+                                       .action = ACCESSIBLE_ACTION_SET_RANGE,
+                                       .range_value = 200};
+    require(folio_window_accessible_action(window, &width) == S_OK, "minimum drawer width");
+    pump(window);
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_BODY));
+    line = (struct header_count){FOLIO_LANGUAGE_EN, L"Categories", L"Notes", L"2"};
+    (void)expect_header_count(window, line, "the narrow English count follows the room");
+    invoke_operation(window, FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY);
+    pump(window);
+    line.number = L"0 / 2";
+    (void)expect_header_count(window, line, "the narrow filtered English count follows the room");
+    invoke_operation(window, FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY);
+    pump(window);
+    folio_window_destroy(window);
+    require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
+            "back to Japanese");
+}
+
+/* #1199: two tag conditions, nothing else. */
+static void discovery_seed_tags(struct native_fixture *_Nonnull fixture)
+{
+    struct note_tag *red = nullptr, *blue = nullptr;
+    struct note_tags *tags = nullptr;
+    require(note_tag_create("red", 3, &red) == NOTE_TAG_READY &&
+                note_tag_create("blue", 4, &blue) == NOTE_TAG_READY,
+            "create two tag conditions");
+    const struct note_tag *names[] = {red, blue};
+    require(note_tags_create(names, 2, &tags) == NOTE_TAGS_READY &&
+                folio_state_set_tag_filter(fixture->state, tags, TAG_MATCH_ANY) ==
+                    FOLIO_STATE_READY,
+            "the list owns two tag conditions");
+    note_tags_destroy(tags);
+    note_tag_destroy(red);
+    note_tag_destroy(blue);
+}
+
+/* #1199: a part of the drawer's fixed band, in the drawer's client pixels. */
+static RECT chip_bounds(struct folio_window *_Nonnull window, enum accessible_kind kind)
+{
+    struct accessible_item item = {.kind = kind};
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &item, &view) == S_OK && !view.offscreen &&
+                !IsRectEmpty(&view.bounds),
+            "a visible part of the filter band");
+    MapWindowPoints(nullptr, folio_window_accessible_window(window, ACCESSIBLE_DRAWER),
+                    (POINT *)&view.bounds, 2);
+    return view.bounds;
+}
+
+/* A real pointer press and release in the middle of the part; the pointer then leaves. */
+static void chip_click(struct folio_window *_Nonnull window, enum accessible_kind kind)
+{
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    RECT bounds = chip_bounds(window, kind);
+    LPARAM position =
+        MAKELPARAM((bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2);
+    SendMessageW(drawer, WM_MOUSEMOVE, 0, position);
+    SendMessageW(drawer, WM_LBUTTONDOWN, MK_LBUTTON, position);
+    SendMessageW(drawer, WM_LBUTTONUP, 0, position);
+    SendMessageW(drawer, WM_MOUSELEAVE, 0, 0);
+    pump(window);
+}
+
+static COLORREF drawer_pixel(struct folio_window *_Nonnull window, int x, int y)
+{
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    RECT client;
+    GetClientRect(drawer, &client);
+    HDC source = GetDC(drawer), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    require(PrintWindow(drawer, dc, PW_CLIENTONLY), "render the real drawer for the filter chips");
+    COLORREF pixel = GetPixel(dc, x, y);
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(drawer, source);
+    return pixel;
+}
+
+/* The chips with nothing lit: one row of the chip height, a 1px frame, no clear row. */
+static void filter_chips_resting(struct folio_window *_Nonnull window, RECT star, RECT tags)
+{
+    int dpi = (int)GetDpiForWindow(folio_window_accessible_window(window, ACCESSIBLE_DRAWER));
+    require(star.top == tags.top && star.right < tags.left &&
+                star.bottom - star.top == MulDiv(21, dpi, 96) &&
+                tags.bottom - tags.top == MulDiv(21, dpi, 96),
+            "the favorites chip and the tag opener share one row of 21 DIP chips");
+    require(drawer_pixel(window, star.left, star.top) !=
+                drawer_pixel(window, star.left + 3, star.top + 3),
+            "a resting chip has a frame around the drawer's ground");
+    struct accessible_item clear = {.kind = ACCESSIBLE_FILTER_CLEAR};
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &clear, &view) != S_OK || view.offscreen,
+            "no clear row while nothing is filtered");
+}
+
+/* With nothing filtered there is no clear row to stop on: Tab goes from the chip row to the
+ * new-category button. */
+static void filter_tab_without_clear(struct folio_window *_Nonnull window,
+                                     struct native_fixture *_Nonnull fixture)
+{
+    tab_from_search_to_chips(window);
+    struct accessible_item focus = {0};
+    require(!folio_state_conditions_active(fixture->state) &&
+                folio_window_accessible_focus(window, ACCESSIBLE_DRAWER, &focus) == S_OK &&
+                focus.kind == ACCESSIBLE_FILTER_FAVORITES,
+            "Tab from the search field reaches the chip row after the new-note mark");
+    favorite_key(window, VK_TAB);
+    require(folio_window_accessible_focus(window, ACCESSIBLE_DRAWER, &focus) == S_OK &&
+                focus.kind == ACCESSIBLE_NEW_CATEGORY,
+            "with nothing filtered, the next Tab skips the absent clear row");
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_BODY));
+    pump(window);
+}
+
+/* Tab reaches the clear row; Space clears, and the focus does not stay on the vanished row. */
+static void filter_clear_keyboard(struct folio_window *_Nonnull window,
+                                  struct native_fixture *_Nonnull fixture)
+{
+    tab_from_search_to_chips(window);
+    favorite_key(window, VK_SPACE);
+    favorite_key(window, VK_TAB);
+    struct accessible_item focus = {0};
+    require(folio_state_note_scope(fixture->state) == NOTE_SCOPE_FAVORITES &&
+                folio_window_accessible_focus(window, ACCESSIBLE_DRAWER, &focus) == S_OK &&
+                focus.kind == ACCESSIBLE_FILTER_CLEAR,
+            "Space lights the chip and Tab reaches the clear row");
+    favorite_key(window, VK_SPACE);
+    require(folio_state_note_scope(fixture->state) == NOTE_SCOPE_ALL &&
+                folio_window_accessible_focus(window, ACCESSIBLE_DRAWER, &focus) == S_OK &&
+                focus.kind == ACCESSIBLE_FILTER_FAVORITES,
+            "Space on the clear row clears and moves the focus to the favorites chip");
+}
+
+/* The clear row vanishes under the pointer and the "new category" button's hit area takes its
+ * place. A second press at the same point (a double click) must not reach that button. */
+static void filter_clear_twice(struct folio_window *_Nonnull window,
+                               struct native_fixture *_Nonnull fixture)
+{
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    select_favorite_scope(window, true);
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_BODY));
+    pump(window);
+    RECT clear = chip_bounds(window, ACCESSIBLE_FILTER_CLEAR);
+    size_t categories = folio_state_category_count(fixture->state);
+    LPARAM position = MAKELPARAM(clear.right - 3, clear.bottom - 3);
+    SendMessageW(drawer, WM_MOUSEMOVE, 0, position);
+    for (int press = 0; press < 2; ++press)
+    {
+        SendMessageW(drawer, WM_LBUTTONDOWN, MK_LBUTTON, position);
+        SendMessageW(drawer, WM_LBUTTONUP, 0, position);
+        pump(window);
+    }
+    RECT plus = chip_bounds(window, ACCESSIBLE_NEW_CATEGORY);
+    POINT point = {clear.right - 3, clear.bottom - 3};
+    require(PtInRect(&plus, point), "the pressed point is inside the new-category button now");
+    require(
+        folio_state_note_scope(fixture->state) == NOTE_SCOPE_ALL &&
+            folio_state_category_count(fixture->state) == categories &&
+            !IsWindowVisible(folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT)) &&
+            GetCapture() != drawer,
+        "a second press where the clear row was does not start a new category");
+    SendMessageW(drawer, WM_MOUSEMOVE, 0, MAKELPARAM(clear.right - 4, clear.bottom - 3));
+    SendMessageW(drawer, WM_MOUSELEAVE, 0, 0);
+    pump(window);
+}
+
+/* The tooltip's rectangle of a part is the rectangle UIA reports for it. */
+static void expect_tooltip_rect(struct folio_window *_Nonnull window, enum accessible_kind kind)
+{
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    HWND tooltip = status_tooltip(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    wchar_t text[1024] = {0};
+    TOOLINFOW tool = {.cbSize = offsetof(TOOLINFOW, lParam) + sizeof(LPARAM),
+                      .hwnd = drawer,
+                      .uId = kind,
+                      .lpszText = text};
+    require(tooltip != nullptr && SendMessageW(tooltip, TTM_GETTOOLINFOW, 0, (LPARAM)&tool),
+            "the filter part has a registered tooltip");
+    RECT bounds = chip_bounds(window, kind);
+    require(EqualRect(&tool.rect, &bounds), "the tooltip follows the part's rectangle");
+}
+
+/* #1247: one tag chip of the filter row, by its number, at the tag condition's revision. */
+static struct accessible_item tag_chip(const struct native_fixture *_Nonnull fixture, size_t slot)
+{
+    return (struct accessible_item){.kind = ACCESSIBLE_FILTER_TAG,
+                                    .slot = slot,
+                                    .revision = folio_state_tag_filter_revision(fixture->state)};
+}
+
+/* The chip's rectangle in the drawer's client pixels and its name. */
+static RECT tag_chip_view(struct folio_window *_Nonnull window,
+                          const struct native_fixture *_Nonnull fixture, size_t slot,
+                          struct accessible_view *_Nonnull view)
+{
+    struct accessible_item item = tag_chip(fixture, slot);
+    *view = (struct accessible_view){0};
+    require(folio_window_accessible_read(window, &item, view) == S_OK && !view->offscreen &&
+                !IsRectEmpty(&view->bounds),
+            "a placed tag chip answers");
+    RECT bounds = view->bounds;
+    MapWindowPoints(nullptr, folio_window_accessible_window(window, ACCESSIBLE_DRAWER),
+                    (POINT *)&bounds, 2);
+    return bounds;
+}
+
+static void filter_settle(struct folio_window *_Nonnull window,
+                          struct native_fixture *_Nonnull fixture)
+{
+    for (unsigned at = 0; at < 100 && folio_state_index_filter_pending(fixture->state); ++at)
+        folio_window_continue_idle_work(window);
+    InvalidateRect(folio_window_accessible_window(window, ACCESSIBLE_DRAWER), nullptr, FALSE);
+    pump(window);
+}
+
+static size_t tag_condition_count(const struct native_fixture *_Nonnull fixture)
+{
+    const struct note_tags *tags = folio_state_tag_filter(fixture->state);
+    return tags == nullptr ? 0 : note_tags_count(tags);
+}
+
+/* The tooltip of a tag chip: its own tool, the chip's rectangle, the sentence UIA names. */
+static void expect_tag_tooltip(struct folio_window *_Nonnull window,
+                               const struct native_fixture *_Nonnull fixture, size_t slot)
+{
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    HWND tooltip = status_tooltip(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    wchar_t text[1024] = {0};
+    TOOLINFOW tool = {.cbSize = offsetof(TOOLINFOW, lParam) + sizeof(LPARAM),
+                      .hwnd = drawer,
+                      .uId = 0x200 + slot,
+                      .lpszText = text};
+    require(tooltip != nullptr && SendMessageW(tooltip, TTM_GETTOOLINFOW, 0, (LPARAM)&tool),
+            "each tag chip has a registered tooltip");
+    struct accessible_view view = {0};
+    RECT bounds = tag_chip_view(window, fixture, slot, &view);
+    require(EqualRect(&tool.rect, &bounds) && wcscmp(text, view.name) == 0,
+            "the tag chip's tooltip follows its rectangle and says its name");
+}
+
+/* #1247: the row's children as UIA walks them: favorites, each tag chip, the opener. */
+static void filter_tag_walk(struct folio_window *_Nonnull window,
+                            const struct native_fixture *_Nonnull fixture)
+{
+    struct accessible_item at = {.kind = ACCESSIBLE_FILTER_FAVORITES};
+    struct accessible_item next = {0};
+    require(folio_window_accessible_navigate(window, &at, ACCESSIBLE_NAVIGATION_NEXT, &next) ==
+                    S_OK &&
+                accessible_item_equal(next, tag_chip(fixture, 0)),
+            "the favorites chip's next sibling is the first tag chip");
+    at = next;
+    require(folio_window_accessible_navigate(window, &at, ACCESSIBLE_NAVIGATION_NEXT, &next) ==
+                    S_OK &&
+                accessible_item_equal(next, tag_chip(fixture, 1)),
+            "a tag chip's next sibling is the next tag chip");
+    struct accessible_item parent = {0};
+    require(folio_window_accessible_navigate(window, &at, ACCESSIBLE_NAVIGATION_PARENT, &parent) ==
+                    S_OK &&
+                parent.kind == ACCESSIBLE_FILTER_GROUP &&
+                folio_window_accessible_navigate(window, &at, ACCESSIBLE_NAVIGATION_FIRST,
+                                                 &parent) == S_FALSE,
+            "a tag chip is a child of the filter group and has no children");
+    at = next;
+    require(folio_window_accessible_navigate(window, &at, ACCESSIBLE_NAVIGATION_NEXT, &next) ==
+                    S_OK &&
+                next.kind == ACCESSIBLE_TAG_FILTER,
+            "the last tag chip's next sibling is the opener");
+    at = next;
+    require(folio_window_accessible_navigate(window, &at, ACCESSIBLE_NAVIGATION_NEXT, &next) ==
+                    S_FALSE &&
+                folio_window_accessible_navigate(window, &at, ACCESSIBLE_NAVIGATION_PREVIOUS,
+                                                 &next) == S_OK &&
+                accessible_item_equal(next, tag_chip(fixture, 1)),
+            "the opener is last and steps back to the last tag chip");
+    at = tag_chip(fixture, 0);
+    require(folio_window_accessible_navigate(window, &at, ACCESSIBLE_NAVIGATION_PREVIOUS, &next) ==
+                    S_OK &&
+                next.kind == ACCESSIBLE_FILTER_FAVORITES,
+            "the first tag chip steps back to the favorites chip");
+    at = (struct accessible_item){.kind = ACCESSIBLE_FILTER_GROUP};
+    struct accessible_item edge = {0};
+    require(folio_window_accessible_navigate(window, &at, ACCESSIBLE_NAVIGATION_FIRST, &next) ==
+                    S_OK &&
+                next.kind == ACCESSIBLE_FILTER_FAVORITES &&
+                folio_window_accessible_navigate(window, &at, ACCESSIBLE_NAVIGATION_LAST, &edge) ==
+                    S_OK &&
+                edge.kind == ACCESSIBLE_TAG_FILTER,
+            "the group's first child is the favorites chip and its last the opener");
+    struct accessible_view view = {0};
+    struct accessible_item stale = tag_chip(fixture, 0);
+    stale.revision -= 1;
+    struct accessible_item beyond = tag_chip(fixture, 2);
+    struct accessible_item more = {.kind = ACCESSIBLE_FILTER_MORE};
+    require(folio_window_accessible_read(window, &stale, &view) != S_OK &&
+                folio_window_accessible_read(window, &beyond, &view) != S_OK &&
+                (folio_window_accessible_read(window, &more, &view) != S_OK || view.offscreen),
+            "a chip of an earlier condition, a number past the chips and an unused +N do not "
+            "answer");
+    struct accessible_request invoke = {.item = stale, .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &invoke) != S_OK &&
+                tag_condition_count(fixture) == 2,
+            "invoking a chip of an earlier condition removes nothing");
+}
+
+static bool filter_focus_is(struct folio_window *_Nonnull window, struct accessible_item expected)
+{
+    struct accessible_item focus = {0};
+    return folio_window_accessible_focus(window, ACCESSIBLE_DRAWER, &focus) == S_OK &&
+           accessible_item_equal(focus, expected);
+}
+
+/* #1247: arrows walk the chips and wrap; Enter and Space remove the chip under the keyboard and
+ * the focus stays on a chip, then on the favorites chip when no tag is left. */
+static void filter_tag_keyboard(struct folio_window *_Nonnull window,
+                                struct native_fixture *_Nonnull fixture)
+{
+    struct accessible_request focus = {.item = {.kind = ACCESSIBLE_FILTER_FAVORITES},
+                                       .action = ACCESSIBLE_ACTION_FOCUS};
+    require(folio_window_accessible_action(window, &focus) == S_OK, "focus the favorites chip");
+    pump(window);
+    favorite_key(window, VK_RIGHT);
+    require(filter_focus_is(window, tag_chip(fixture, 0)), "Right reaches the first tag chip");
+    struct accessible_view view = {0};
+    (void)tag_chip_view(window, fixture, 0, &view);
+    require(view.focused && view.focusable && view.enabled,
+            "the tag chip under the keyboard reports the focus");
+    favorite_key(window, VK_RIGHT);
+    require(filter_focus_is(window, tag_chip(fixture, 1)), "Right reaches the second tag chip");
+    favorite_key(window, VK_RIGHT);
+    require(filter_focus_is(window, (struct accessible_item){.kind = ACCESSIBLE_TAG_FILTER}),
+            "Right reaches the opener");
+    favorite_key(window, VK_RIGHT);
+    require(filter_focus_is(window, (struct accessible_item){.kind = ACCESSIBLE_FILTER_FAVORITES}),
+            "Right wraps to the favorites chip");
+    favorite_key(window, VK_LEFT);
+    favorite_key(window, VK_LEFT);
+    require(filter_focus_is(window, tag_chip(fixture, 1)), "Left wraps and walks back");
+    favorite_key(window, VK_RETURN);
+    filter_settle(window, fixture);
+    struct accessible_view left = {0};
+    (void)tag_chip_view(window, fixture, 0, &left);
+    require(tag_condition_count(fixture) == 1 && wcsstr(left.name, L"red") != nullptr &&
+                filter_focus_is(window, tag_chip(fixture, 0)),
+            "Enter removes the tag under the keyboard and the focus moves to the chip that is "
+            "left");
+    favorite_key(window, VK_SPACE);
+    filter_settle(window, fixture);
+    require(
+        tag_condition_count(fixture) == 0 && !folio_state_conditions_active(fixture->state) &&
+            filter_focus_is(window, (struct accessible_item){.kind = ACCESSIBLE_FILTER_FAVORITES}),
+        "Space removes the last tag and the focus moves to the favorites chip");
+    discovery_seed_tags(fixture);
+    filter_settle(window, fixture);
+    struct accessible_request first = {.item = tag_chip(fixture, 0),
+                                       .action = ACCESSIBLE_ACTION_FOCUS};
+    require(folio_window_accessible_action(window, &first) == S_OK &&
+                filter_focus_is(window, tag_chip(fixture, 0)),
+            "UIA focuses the first tag chip");
+    favorite_key(window, VK_RETURN);
+    filter_settle(window, fixture);
+    (void)tag_chip_view(window, fixture, 0, &left);
+    require(tag_condition_count(fixture) == 1 && wcsstr(left.name, L"blue") != nullptr &&
+                left.focused && filter_focus_is(window, tag_chip(fixture, 0)),
+            "Enter on the first chip removes it and the focus stays where the next chip came");
+    favorite_key(window, VK_RETURN);
+    filter_settle(window, fixture);
+    require(tag_condition_count(fixture) == 0, "Enter removes the chip that came");
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_BODY));
+    pump(window);
+}
+
+/* The tooltip tool of a tag chip's number has no rectangle while no chip is placed there. */
+static bool tag_tooltip_empty(struct folio_window *_Nonnull window, size_t slot)
+{
+    HWND tooltip = status_tooltip(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    wchar_t text[1024] = {0};
+    TOOLINFOW tool = {.cbSize = offsetof(TOOLINFOW, lParam) + sizeof(LPARAM),
+                      .hwnd = folio_window_accessible_window(window, ACCESSIBLE_DRAWER),
+                      .uId = 0x200 + slot,
+                      .lpszText = text};
+    return SendMessageW(tooltip, TTM_GETTOOLINFOW, 0, (LPARAM)&tool) && IsRectEmpty(&tool.rect);
+}
+
+/* #1247: the condition changes between the press and the release: the chip pressed is of the
+ * earlier condition, so the release removes nothing. */
+static void filter_tag_stale_press(struct folio_window *_Nonnull window,
+                                   struct native_fixture *_Nonnull fixture)
+{
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    discovery_seed_tags(fixture);
+    filter_settle(window, fixture);
+    struct accessible_view view = {0};
+    RECT first = tag_chip_view(window, fixture, 0, &view);
+    LPARAM position = MAKELPARAM(first.left + 4, (first.top + first.bottom) / 2);
+    SendMessageW(drawer, WM_MOUSEMOVE, 0, position);
+    SendMessageW(drawer, WM_LBUTTONDOWN, MK_LBUTTON, position);
+    uint64_t pressed = folio_state_tag_filter_revision(fixture->state);
+    discovery_seed_tags(fixture); /* the same two tags, a new revision */
+    require(folio_state_tag_filter_revision(fixture->state) != pressed,
+            "seeding the tags again is a new revision of the condition");
+    SendMessageW(drawer, WM_LBUTTONUP, 0, position);
+    filter_settle(window, fixture);
+    require(tag_condition_count(fixture) == 2 && GetCapture() != drawer,
+            "a release after the condition changed removes nothing");
+    SendMessageW(drawer, WM_MOUSEMOVE, 0, MAKELPARAM(1, 1));
+    SendMessageW(drawer, WM_MOUSELEAVE, 0, 0);
+    filter_settle(window, fixture);
+}
+
+/* #1247: a press on the second chip removes the second tag, not the first. */
+static void filter_tag_pointer_second(struct folio_window *_Nonnull window,
+                                      struct native_fixture *_Nonnull fixture)
+{
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    discovery_seed_tags(fixture);
+    filter_settle(window, fixture);
+    struct accessible_view view = {0};
+    RECT second = tag_chip_view(window, fixture, 1, &view);
+    require(wcsstr(view.name, L"blue") != nullptr, "the second chip is the second tag");
+    LPARAM position =
+        MAKELPARAM((second.left + second.right) / 2, (second.top + second.bottom) / 2);
+    SendMessageW(drawer, WM_MOUSEMOVE, 0, position);
+    SendMessageW(drawer, WM_LBUTTONDOWN, MK_LBUTTON, position);
+    SendMessageW(drawer, WM_LBUTTONUP, 0, position);
+    SendMessageW(drawer, WM_MOUSELEAVE, 0, 0);
+    filter_settle(window, fixture);
+    (void)tag_chip_view(window, fixture, 0, &view);
+    require(tag_condition_count(fixture) == 1 && wcsstr(view.name, L"red") != nullptr,
+            "a press on the second chip removes the second tag and leaves the first");
+    chip_click(window, ACCESSIBLE_FILTER_CLEAR);
+    filter_settle(window, fixture);
+    require(tag_condition_count(fixture) == 0, "the clear row removes the tag that is left");
+    SendMessageW(drawer, WM_MOUSEMOVE, 0, MAKELPARAM(1, 1));
+    SendMessageW(drawer, WM_MOUSELEAVE, 0, 0);
+    pump(window);
+}
+
+/* #1247: a press anywhere on a tag chip removes that tag. The next chip slides under the
+ * pointer, so a second press at the same point (a double click) does not remove it too. */
+static void filter_tag_pointer(struct folio_window *_Nonnull window,
+                               struct native_fixture *_Nonnull fixture)
+{
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    discovery_seed_tags(fixture);
+    filter_settle(window, fixture);
+    struct accessible_view view = {0};
+    RECT first = tag_chip_view(window, fixture, 0, &view);
+    LPARAM position = MAKELPARAM(first.right - 6, (first.top + first.bottom) / 2);
+    SendMessageW(drawer, WM_MOUSEMOVE, 0, position);
+    for (int press = 0; press < 2; ++press)
+    {
+        SendMessageW(drawer, WM_LBUTTONDOWN, MK_LBUTTON, position);
+        SendMessageW(drawer, WM_LBUTTONUP, 0, position);
+        filter_settle(window, fixture);
+    }
+    (void)tag_chip_view(window, fixture, 0, &view);
+    require(tag_condition_count(fixture) == 1 && wcsstr(view.name, L"blue") != nullptr &&
+                GetCapture() != drawer,
+            "a press on the chip's mark removes that tag; a second press at the same point "
+            "removes nothing");
+    require(tag_tooltip_empty(window, 1) && !tag_tooltip_empty(window, 0),
+            "the removed chip's tooltip has no rectangle; the chip that is left keeps its own");
+    RECT second = tag_chip_view(window, fixture, 0, &view);
+    POINT same = {first.right - 6, (first.top + first.bottom) / 2};
+    require(PtInRect(&second, same), "the chip that is left came under the pressed point");
+    SendMessageW(drawer, WM_MOUSEMOVE, 0, MAKELPARAM(same.x - 1, same.y));
+    SendMessageW(drawer, WM_MOUSEMOVE, 0, position);
+    SendMessageW(drawer, WM_LBUTTONDOWN, MK_LBUTTON, position);
+    SendMessageW(drawer, WM_LBUTTONUP, 0, position);
+    SendMessageW(drawer, WM_MOUSELEAVE, 0, 0);
+    filter_settle(window, fixture);
+    require(tag_condition_count(fixture) == 0 && !folio_state_conditions_active(fixture->state) &&
+                tag_tooltip_empty(window, 0),
+            "after the pointer moved and came back, a press at the same point removes the last "
+            "tag");
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_BODY));
+    pump(window);
+}
+
+/* #1247: twelve tag conditions, "label-00" to "label-11". */
+constexpr size_t fold_total = 12;
+
+static void filter_seed_fold(struct native_fixture *_Nonnull fixture)
+{
+    struct note_tag *made[fold_total] = {nullptr};
+    const struct note_tag *names[fold_total] = {nullptr};
+    for (size_t at = 0; at < fold_total; ++at)
+    {
+        char name[] = "label-00";
+        name[6] = (char)('0' + at / 10);
+        name[7] = (char)('0' + at % 10);
+        require(note_tag_create(name, 8, &made[at]) == NOTE_TAG_READY, "create a folded tag");
+        names[at] = made[at];
+    }
+    struct note_tags *tags = nullptr;
+    require(note_tags_create(names, fold_total, &tags) == NOTE_TAGS_READY &&
+                folio_state_set_tag_filter(fixture->state, tags, TAG_MATCH_ANY) ==
+                    FOLIO_STATE_READY,
+            "the list owns twelve tag conditions");
+    note_tags_destroy(tags);
+    for (size_t at = 0; at < fold_total; ++at)
+        note_tag_destroy(made[at]);
+}
+
+/* How many tag chips answer, counting from the first. */
+static size_t filter_tags_placed(struct folio_window *_Nonnull window,
+                                 const struct native_fixture *_Nonnull fixture)
+{
+    size_t shown = 0;
+    struct accessible_view view = {0};
+    struct accessible_item item = tag_chip(fixture, shown);
+    while (shown < fold_total && folio_window_accessible_read(window, &item, &view) == S_OK)
+    {
+        shown += 1;
+        item = tag_chip(fixture, shown);
+    }
+    return shown;
+}
+
+/* #1247: a tag with a long name is cut to a width that still shares a row with the opener, so
+ * two long tags keep to two rows and none is folded. */
+static void filter_tag_long(struct folio_window *_Nonnull window,
+                            struct native_fixture *_Nonnull fixture)
+{
+    static const char first[] = "a-very-long-tag-name-that-cannot-fit-the-row-one";
+    static const char second[] = "a-very-long-tag-name-that-cannot-fit-the-row-two";
+    struct note_tag *made[2] = {nullptr, nullptr};
+    require(note_tag_create(first, sizeof first - 1, &made[0]) == NOTE_TAG_READY &&
+                note_tag_create(second, sizeof second - 1, &made[1]) == NOTE_TAG_READY,
+            "create two long tags");
+    const struct note_tag *names[] = {made[0], made[1]};
+    struct note_tags *tags = nullptr;
+    require(note_tags_create(names, 2, &tags) == NOTE_TAGS_READY &&
+                folio_state_set_tag_filter(fixture->state, tags, TAG_MATCH_ANY) ==
+                    FOLIO_STATE_READY,
+            "the list owns two long tag conditions");
+    note_tags_destroy(tags);
+    note_tag_destroy(made[0]);
+    note_tag_destroy(made[1]);
+    filter_settle(window, fixture);
+    int dpi = (int)GetDpiForWindow(folio_window_accessible_window(window, ACCESSIBLE_DRAWER));
+    RECT group = chip_bounds(window, ACCESSIBLE_FILTER_GROUP);
+    RECT opener = chip_bounds(window, ACCESSIBLE_TAG_FILTER);
+    struct accessible_view one = {0}, two = {0}, more = {0};
+    RECT left = tag_chip_view(window, fixture, 0, &one);
+    RECT right = tag_chip_view(window, fixture, 1, &two);
+    struct accessible_item folded = {.kind = ACCESSIBLE_FILTER_MORE};
+    require(filter_tags_placed(window, fixture) == 2 &&
+                (folio_window_accessible_read(window, &folded, &more) != S_OK || more.offscreen) &&
+                group.bottom - group.top == 2 * MulDiv(21, dpi, 96) + MulDiv(5, dpi, 96) &&
+                right.top == opener.top && right.right < opener.left &&
+                opener.right <= group.right && left.right <= group.right,
+            "two long tags are cut, not folded: the second shares its row with the opener");
+    require(wcsstr(one.name, L"row-one") != nullptr && wcsstr(two.name, L"row-two") != nullptr,
+            "a cut chip still names its whole tag");
+    printf("filter-tag-long first=%ld second=%ld opener=%ld..%ld\n", left.right - left.left,
+           right.right - right.left, opener.left, opener.right);
+    chip_click(window, ACCESSIBLE_FILTER_CLEAR);
+    filter_settle(window, fixture);
+    require(tag_condition_count(fixture) == 0, "the clear row removes the long tags");
+    SendMessageW(folio_window_accessible_window(window, ACCESSIBLE_DRAWER), WM_MOUSELEAVE, 0, 0);
+    pump(window);
+}
+
+/* +N names how many tags it folds; its help and its tooltip list them. */
+static void filter_fold_names(struct folio_window *_Nonnull window, size_t shown, RECT more)
+{
+    struct accessible_item folded = {.kind = ACCESSIBLE_FILTER_MORE};
+    struct accessible_view view = {0};
+    wchar_t number[8] = {0};
+    require(swprintf(number, 8, L"%zu", fold_total - shown) > 0, "the folded count fits");
+    require(folio_window_accessible_read(window, &folded, &view) == S_OK &&
+                wcsstr(view.name, number) != nullptr && wcsstr(view.help, L"label-11") != nullptr &&
+                wcsstr(view.help, L"label-00") == nullptr,
+            "+N names how many tags it folds and lists the folded ones");
+    HWND tooltip = status_tooltip(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    wchar_t text[1024] = {0};
+    TOOLINFOW tool = {.cbSize = offsetof(TOOLINFOW, lParam) + sizeof(LPARAM),
+                      .hwnd = folio_window_accessible_window(window, ACCESSIBLE_DRAWER),
+                      .uId = ACCESSIBLE_FILTER_MORE,
+                      .lpszText = text};
+    require(SendMessageW(tooltip, TTM_GETTOOLINFOW, 0, (LPARAM)&tool) &&
+                EqualRect(&tool.rect, &more) && wcscmp(text, view.help) == 0,
+            "the +N tooltip lists the folded tags over the chip");
+}
+
+/* +N opens the tag surface; Esc closes it; the clear row removes every tag. */
+static void filter_fold_open(struct folio_window *_Nonnull window,
+                             struct native_fixture *_Nonnull fixture)
+{
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    struct accessible_request invoke = {.item = {.kind = ACCESSIBLE_FILTER_MORE},
+                                        .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &invoke) == S_OK, "invoke +N");
+    pump(window);
+    require(IsWindowVisible(folio_window_accessible_window(window, ACCESSIBLE_SURFACE)),
+            "+N opens the tag surface");
+    favorite_key(window, VK_ESCAPE);
+    require(!IsWindowVisible(folio_window_accessible_window(window, ACCESSIBLE_SURFACE)),
+            "Esc closes the tag surface");
+    chip_click(window, ACCESSIBLE_FILTER_CLEAR);
+    filter_settle(window, fixture);
+    require(tag_condition_count(fixture) == 0 && !folio_state_conditions_active(fixture->state),
+            "the clear row removes the twelve tags");
+    SendMessageW(drawer, WM_MOUSEMOVE, 0, MAKELPARAM(1, 1));
+    SendMessageW(drawer, WM_MOUSELEAVE, 0, 0);
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_BODY));
+    pump(window);
+}
+
+/* #1247: twelve tags do not fit two rows: the last ones fold into "+N", which names how many it
+ * folds, lists them as its help and tooltip, and opens the tag surface. */
+static void filter_tag_fold(struct folio_window *_Nonnull window,
+                            struct native_fixture *_Nonnull fixture)
+{
+    filter_seed_fold(fixture);
+    filter_settle(window, fixture);
+    int dpi = (int)GetDpiForWindow(folio_window_accessible_window(window, ACCESSIBLE_DRAWER));
+    RECT group = chip_bounds(window, ACCESSIBLE_FILTER_GROUP);
+    RECT more = chip_bounds(window, ACCESSIBLE_FILTER_MORE);
+    RECT opener = chip_bounds(window, ACCESSIBLE_TAG_FILTER);
+    size_t shown = filter_tags_placed(window, fixture);
+    require(shown > 0 && shown < fold_total, "some of the twelve tags are placed, some folded");
+    struct accessible_view view = {0};
+    RECT last = tag_chip_view(window, fixture, shown - 1, &view);
+    require(group.bottom - group.top == 2 * MulDiv(21, dpi, 96) + MulDiv(5, dpi, 96) &&
+                more.top == opener.top && more.right < opener.left && opener.right <= group.right &&
+                (last.top < more.top || last.right < more.left),
+            "the chips keep to two rows: the placed tags, then +N, then the opener");
+    filter_fold_names(window, shown, more);
+    struct accessible_item at = tag_chip(fixture, shown - 1);
+    struct accessible_item next = {0};
+    require(folio_window_accessible_navigate(window, &at, ACCESSIBLE_NAVIGATION_NEXT, &next) ==
+                    S_OK &&
+                next.kind == ACCESSIBLE_FILTER_MORE,
+            "the last placed tag chip's next sibling is +N");
+    printf("filter-tag-fold shown=%zu hidden=%zu more=%ld..%ld opener=%ld..%ld\n", shown,
+           fold_total - shown, more.left, more.right, opener.left, opener.right);
+    filter_fold_open(window, fixture);
+}
+
+/* Two tag conditions put two lit tag chips between the favorites chip and the opener, which
+ * stays unlit, and show the clear row. Lighting the favorites chip then keeps the band's height.
+ * Its Japanese label is full-width, so the bold face does not widen the chip and the chips stay
+ * (filter_chip_shift covers a label that widens). Clearing removes both conditions. */
+static void filter_chip_tags(struct folio_window *_Nonnull window,
+                             struct native_fixture *_Nonnull fixture)
+{
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    RECT resting = chip_bounds(window, ACCESSIBLE_TAG_FILTER);
+    COLORREF frame = drawer_pixel(window, resting.left, resting.top);
+    discovery_seed_tags(fixture);
+    filter_settle(window, fixture);
+    RECT lit = chip_bounds(window, ACCESSIBLE_TAG_FILTER);
+    RECT star = chip_bounds(window, ACCESSIBLE_FILTER_FAVORITES);
+    struct accessible_item opener = {.kind = ACCESSIBLE_TAG_FILTER};
+    struct accessible_view view = {0};
+    struct accessible_view red = {0}, blue = {0};
+    RECT first = tag_chip_view(window, fixture, 0, &red);
+    RECT second = tag_chip_view(window, fixture, 1, &blue);
+    require(folio_window_accessible_read(window, &opener, &view) == S_OK &&
+                wcsstr(view.name, L"2") != nullptr &&
+                lit.right - lit.left == resting.right - resting.left &&
+                drawer_pixel(window, lit.left, lit.top) == frame,
+            "two tag conditions keep the opener's size and frame; its name counts them");
+    require(wcsstr(red.name, L"red") != nullptr && wcsstr(blue.name, L"blue") != nullptr &&
+                first.top == star.top && first.left > star.right &&
+                first.bottom - first.top == star.bottom - star.top &&
+                (second.top > first.top || second.left > first.right) &&
+                (lit.top > second.top || lit.left > second.right) &&
+                drawer_pixel(window, first.left, first.top) != frame,
+            "each tag condition is a lit chip after the favorites chip, before the opener");
+    expect_tag_tooltip(window, fixture, 0);
+    expect_tag_tooltip(window, fixture, 1);
+    filter_tag_walk(window, fixture);
+    int tree = chip_bounds(window, ACCESSIBLE_TREE).top;
+    expect_tooltip_rect(window, ACCESSIBLE_TAG_FILTER);
+    chip_click(window, ACCESSIBLE_FILTER_FAVORITES);
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_BODY));
+    pump(window);
+    require(chip_bounds(window, ACCESSIBLE_TREE).top == tree &&
+                chip_bounds(window, ACCESSIBLE_TAG_FILTER).left == lit.left,
+            "lighting favorites keeps the band's height and a full-width label keeps the opener");
+    expect_tooltip_rect(window, ACCESSIBLE_TAG_FILTER);
+    expect_tooltip_rect(window, ACCESSIBLE_FILTER_FAVORITES);
+    chip_click(window, ACCESSIBLE_FILTER_CLEAR);
+    for (unsigned at = 0; at < 100 && folio_state_index_filter_pending(fixture->state); ++at)
+        folio_window_continue_idle_work(window);
+    pump(window);
+    const struct note_tags *tags = folio_state_tag_filter(fixture->state);
+    require(folio_state_note_scope(fixture->state) == NOTE_SCOPE_ALL &&
+                (tags == nullptr || note_tags_count(tags) == 0) &&
+                !folio_state_conditions_active(fixture->state),
+            "one press on the clear row removes the favorites scope and the tags");
+    SendMessageW(drawer, WM_MOUSEMOVE, 0, MAKELPARAM(1, 1));
+    SendMessageW(drawer, WM_MOUSELEAVE, 0, 0);
+    pump(window);
+}
+
+/* #1242: an English label is wider in the lit chip's bold face. With a tag condition already in
+ * effect the clear row is there, so lighting the favorites chip moves the opener while the band
+ * keeps its height: the tooltip rectangles must follow the chips, not the height. */
+static void filter_chip_shift(struct native_fixture *_Nonnull fixture)
+{
+    require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_EN) == FOLIO_STATE_READY,
+            "English for the widening chip");
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "widening chip fixture");
+    pump(window);
+    discovery_seed_tags(fixture);
+    for (unsigned at = 0; at < 100 && folio_state_index_filter_pending(fixture->state); ++at)
+        folio_window_continue_idle_work(window);
+    InvalidateRect(folio_window_accessible_window(window, ACCESSIBLE_DRAWER), nullptr, FALSE);
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_BODY));
+    pump(window);
+    RECT star = chip_bounds(window, ACCESSIBLE_FILTER_FAVORITES);
+    struct accessible_view view = {0};
+    RECT opener = tag_chip_view(window, fixture, 0, &view);
+    int tree = chip_bounds(window, ACCESSIBLE_TREE).top;
+    expect_tag_tooltip(window, fixture, 0);
+    chip_click(window, ACCESSIBLE_FILTER_FAVORITES);
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_BODY));
+    pump(window);
+    RECT lit = chip_bounds(window, ACCESSIBLE_FILTER_FAVORITES);
+    RECT moved = tag_chip_view(window, fixture, 0, &view);
+    require(lit.right - lit.left > star.right - star.left && moved.left > opener.left &&
+                moved.top == opener.top && chip_bounds(window, ACCESSIBLE_TREE).top == tree,
+            "a bold English label widens the lit chip and moves the tag chip on the same row");
+    expect_tag_tooltip(window, fixture, 0);
+    expect_tag_tooltip(window, fixture, 1);
+    expect_tooltip_rect(window, ACCESSIBLE_TAG_FILTER);
+    expect_tooltip_rect(window, ACCESSIBLE_FILTER_FAVORITES);
+    chip_click(window, ACCESSIBLE_FILTER_CLEAR);
+    for (unsigned at = 0; at < 100 && folio_state_index_filter_pending(fixture->state); ++at)
+        folio_window_continue_idle_work(window);
+    pump(window);
+    require(!folio_state_conditions_active(fixture->state), "the widening chip fixture is cleared");
+    printf("filter-chip-shift star=%ld lit=%ld opener=%ld moved=%ld\n", star.right - star.left,
+           lit.right - lit.left, opener.left, moved.left);
+    folio_window_destroy(window);
+    require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
+            "back to Japanese after the widening chip");
+}
+
+/* #1249: the pair "all / any" of the tag condition, on the clear row while two or more tags
+ * filter the list. */
+static bool match_part_absent(struct folio_window *_Nonnull window, enum accessible_kind kind)
+{
+    struct accessible_item item = {.kind = kind};
+    struct accessible_view view = {0};
+    return folio_window_accessible_read(window, &item, &view) != S_OK || view.offscreen;
+}
+
+/* Every pixel of a part of the drawer is the drawer's ground: nothing is drawn there. */
+static bool drawer_region_plain(struct folio_window *_Nonnull window, RECT region)
+{
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    RECT client;
+    GetClientRect(drawer, &client);
+    HDC source = GetDC(drawer), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    require(PrintWindow(drawer, dc, PW_CLIENTONLY), "render the drawer for a plain region");
+    COLORREF ground = GetPixel(dc, region.left, region.top);
+    bool plain = true;
+    for (int y = region.top; y < region.bottom && plain; ++y)
+        for (int x = region.left; x < region.right && plain; ++x)
+            plain = GetPixel(dc, x, y) == ground;
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(drawer, source);
+    return plain;
+}
+
+static bool match_selected(struct folio_window *_Nonnull window, enum accessible_kind kind)
+{
+    struct accessible_item item = {.kind = kind};
+    struct accessible_view view = {0};
+    return folio_window_accessible_read(window, &item, &view) == S_OK && view.selected;
+}
+
+/* Two tags (any): the pair sits left of the clear row's button, "any" is selected and carries
+ * the line under it, UIA reports the same selection, the tooltips follow. */
+static void match_pair_resting(struct folio_window *_Nonnull window,
+                               struct native_fixture *_Nonnull fixture)
+{
+    RECT group = chip_bounds(window, ACCESSIBLE_FILTER_GROUP);
+    RECT all = chip_bounds(window, ACCESSIBLE_FILTER_MATCH_ALL);
+    RECT any = chip_bounds(window, ACCESSIBLE_FILTER_MATCH_ANY);
+    RECT clear = chip_bounds(window, ACCESSIBLE_FILTER_CLEAR);
+    RECT pair = chip_bounds(window, ACCESSIBLE_FILTER_MATCH_GROUP);
+    require(all.left == group.left && all.top >= group.bottom && any.left > all.right &&
+                any.top == all.top && clear.top == all.top && clear.left > any.right &&
+                pair.left == all.left && pair.right == any.right,
+            "the pair sits at the left of the clear row, the clear button at its right");
+    struct accessible_item item = {.kind = ACCESSIBLE_FILTER_MATCH_GROUP};
+    struct accessible_item selected = {0};
+    require(folio_state_tag_match_mode(fixture->state) == TAG_MATCH_ANY &&
+                match_selected(window, ACCESSIBLE_FILTER_MATCH_ANY) &&
+                !match_selected(window, ACCESSIBLE_FILTER_MATCH_ALL) &&
+                folio_window_accessible_selected(window, &item, &selected) == S_OK &&
+                selected.kind == ACCESSIBLE_FILTER_MATCH_ANY,
+            "the selected radio is the condition's mode");
+    COLORREF ground = drawer_pixel(window, all.left + 1, all.bottom - 1);
+    require(drawer_pixel(window, any.left + 1, any.bottom - 1) != ground &&
+                drawer_pixel(window, any.left + 1, any.top) == ground,
+            "the selected one carries a line under it and no fill");
+    expect_tooltip_rect(window, ACCESSIBLE_FILTER_MATCH_ALL);
+    expect_tooltip_rect(window, ACCESSIBLE_FILTER_MATCH_ANY);
+}
+
+/* A press selects; the pair does not move; UIA Select selects; selecting the selected one
+ * leaves the condition's revision alone. */
+static void match_pair_select(struct folio_window *_Nonnull window,
+                              struct native_fixture *_Nonnull fixture)
+{
+    RECT all = chip_bounds(window, ACCESSIBLE_FILTER_MATCH_ALL);
+    RECT any = chip_bounds(window, ACCESSIBLE_FILTER_MATCH_ANY);
+    chip_click(window, ACCESSIBLE_FILTER_MATCH_ALL);
+    filter_settle(window, fixture);
+    RECT all_after = chip_bounds(window, ACCESSIBLE_FILTER_MATCH_ALL);
+    RECT any_after = chip_bounds(window, ACCESSIBLE_FILTER_MATCH_ANY);
+    require(folio_state_tag_match_mode(fixture->state) == TAG_MATCH_ALL &&
+                tag_condition_count(fixture) == 2 &&
+                match_selected(window, ACCESSIBLE_FILTER_MATCH_ALL) &&
+                EqualRect(&all, &all_after) && EqualRect(&any, &any_after),
+            "a press selects the other mode, keeps the tags and does not move the pair");
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    LPARAM at = MAKELPARAM((all.left + all.right) / 2, (all.top + all.bottom) / 2);
+    uint64_t before = folio_state_tag_filter_revision(fixture->state);
+    SendMessageW(drawer, WM_MOUSEMOVE, 0, at);
+    SendMessageW(drawer, WM_LBUTTONDOWN, MK_LBUTTON, at);
+    bool captured = GetCapture() == drawer;
+    SendMessageW(drawer, WM_LBUTTONUP, 0, at);
+    SendMessageW(drawer, WM_MOUSELEAVE, 0, 0);
+    filter_settle(window, fixture);
+    require(!captured && folio_state_tag_filter_revision(fixture->state) == before &&
+                folio_state_tag_match_mode(fixture->state) == TAG_MATCH_ALL,
+            "a press on the selected mode is not a press and changes nothing");
+    struct accessible_request select = {.item = {.kind = ACCESSIBLE_FILTER_MATCH_ANY},
+                                        .action = ACCESSIBLE_ACTION_SELECT};
+    require(folio_window_accessible_action(window, &select) == S_OK, "UIA Select on any");
+    filter_settle(window, fixture);
+    uint64_t revision = folio_state_tag_filter_revision(fixture->state);
+    require(folio_state_tag_match_mode(fixture->state) == TAG_MATCH_ANY &&
+                folio_window_accessible_action(window, &select) == S_OK &&
+                folio_state_tag_filter_revision(fixture->state) == revision,
+            "UIA Select selects; selecting the selected one changes nothing");
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_BODY));
+    pump(window);
+}
+
+/* Tab stops once on the pair, on the selected one; arrows move only the focus; Space selects;
+ * the next Tab reaches the clear row. */
+static void match_pair_keyboard(struct folio_window *_Nonnull window,
+                                struct native_fixture *_Nonnull fixture)
+{
+    tab_from_search_to_chips(window);
+    favorite_key(window, VK_TAB);
+    require(filter_focus_is(window, (struct accessible_item){.kind = ACCESSIBLE_FILTER_MATCH_ANY}),
+            "Tab from the chip row enters the pair on the selected mode");
+    RECT any = chip_bounds(window, ACCESSIBLE_FILTER_MATCH_ANY);
+    int dpi = (int)GetDpiForWindow(folio_window_accessible_window(window, ACCESSIBLE_DRAWER));
+    int ring = MulDiv(2, dpi, 96);
+    /* Just inside the ring's left edge and above its bottom edge: no glyph is there. */
+    COLORREF edge = drawer_pixel(window, any.left + ring, any.bottom - 1);
+    COLORREF line = drawer_pixel(window, any.left + ring, any.bottom - ring - 1);
+    favorite_key(window, VK_LEFT);
+    RECT all = chip_bounds(window, ACCESSIBLE_FILTER_MATCH_ALL);
+    require(drawer_pixel(window, all.left + ring, all.bottom - 1) == edge &&
+                drawer_pixel(window, all.left + ring, all.bottom - ring - 1) != line &&
+                drawer_pixel(window, any.left + ring, any.bottom - 1) == line,
+            "under the focus ring the selected mode still carries its line, inside the ring");
+    require(
+        filter_focus_is(window, (struct accessible_item){.kind = ACCESSIBLE_FILTER_MATCH_ALL}) &&
+            folio_state_tag_match_mode(fixture->state) == TAG_MATCH_ANY,
+        "an arrow moves only the focus within the pair");
+    favorite_key(window, VK_SPACE);
+    filter_settle(window, fixture);
+    require(
+        folio_state_tag_match_mode(fixture->state) == TAG_MATCH_ALL &&
+            filter_focus_is(window, (struct accessible_item){.kind = ACCESSIBLE_FILTER_MATCH_ALL}),
+        "Space selects the focused mode and the focus stays");
+    favorite_key(window, VK_TAB);
+    require(filter_focus_is(window, (struct accessible_item){.kind = ACCESSIBLE_FILTER_CLEAR}),
+            "the next Tab reaches the clear row");
+}
+
+/* With one tag left the pair is gone, and a focus that was on it moves to the favorites chip. */
+static void match_pair_vanishes(struct folio_window *_Nonnull window,
+                                struct native_fixture *_Nonnull fixture)
+{
+    struct accessible_request focus = {.item = {.kind = ACCESSIBLE_FILTER_MATCH_ALL},
+                                       .action = ACCESSIBLE_ACTION_FOCUS};
+    require(folio_window_accessible_action(window, &focus) == S_OK, "focus the pair");
+    pump(window);
+    struct accessible_request remove = {.item = tag_chip(fixture, 1),
+                                        .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &remove) == S_OK, "remove the second tag");
+    filter_settle(window, fixture);
+    require(
+        tag_condition_count(fixture) == 1 &&
+            match_part_absent(window, ACCESSIBLE_FILTER_MATCH_GROUP) &&
+            match_part_absent(window, ACCESSIBLE_FILTER_MATCH_ALL) &&
+            match_part_absent(window, ACCESSIBLE_FILTER_MATCH_ANY) &&
+            !match_part_absent(window, ACCESSIBLE_FILTER_CLEAR) &&
+            filter_focus_is(window, (struct accessible_item){.kind = ACCESSIBLE_FILTER_FAVORITES}),
+        "with one tag the pair is gone and its focus moves to the favorites chip");
+    struct accessible_item pair = {.kind = ACCESSIBLE_FILTER_MATCH_GROUP};
+    struct accessible_item chosen = {0};
+    RECT clear = chip_bounds(window, ACCESSIBLE_FILTER_CLEAR);
+    RECT left = chip_bounds(window, ACCESSIBLE_FILTER_GROUP);
+    require(drawer_region_plain(window, (RECT){left.left, clear.top, clear.left, clear.bottom}) &&
+                folio_window_accessible_selected(window, &pair, &chosen) != S_OK,
+            "with one tag nothing is drawn left of the clear button and no mode is reported");
+    tab_from_search_to_chips(window);
+    favorite_key(window, VK_TAB);
+    require(filter_focus_is(window, (struct accessible_item){.kind = ACCESSIBLE_FILTER_CLEAR}),
+            "with one tag, Tab goes from the chip row to the clear row");
+    chip_click(window, ACCESSIBLE_FILTER_CLEAR);
+    filter_settle(window, fixture);
+    require(tag_condition_count(fixture) == 0 &&
+                folio_state_tag_match_mode(fixture->state) == TAG_MATCH_ALL,
+            "the clear row removes the tag and the mode goes back to all");
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    SendMessageW(drawer, WM_MOUSEMOVE, 0, MAKELPARAM(1, 1));
+    SendMessageW(drawer, WM_MOUSELEAVE, 0, 0);
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_BODY));
+    pump(window);
+}
+
+static void filter_match_pair(struct folio_window *_Nonnull window,
+                              struct native_fixture *_Nonnull fixture)
+{
+    require(match_part_absent(window, ACCESSIBLE_FILTER_MATCH_GROUP) &&
+                match_part_absent(window, ACCESSIBLE_FILTER_MATCH_ALL),
+            "no pair while no tag filters the list");
+    discovery_seed_tags(fixture);
+    filter_settle(window, fixture);
+    match_pair_resting(window, fixture);
+    match_pair_select(window, fixture);
+    match_pair_keyboard(window, fixture);
+    match_pair_vanishes(window, fixture);
+}
+
+/* #1249: at the narrowest drawer, in each language, the pair stays inside the row; the clear
+ * button is on the same row when it fits and on the next one when it does not. */
+static void filter_match_narrow(struct native_fixture *_Nonnull fixture)
+{
+    const enum folio_language languages[] = {FOLIO_LANGUAGE_JA, FOLIO_LANGUAGE_EN,
+                                             FOLIO_LANGUAGE_ZH_HANS};
+    for (size_t at = 0; at < sizeof languages / sizeof languages[0]; ++at)
+    {
+        require(folio_state_set_language(fixture->state, languages[at]) == FOLIO_STATE_READY,
+                "language for the narrow pair");
+        struct folio_window *window = nullptr;
+        require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY,
+                                    &window) == FOLIO_WINDOW_CREATED,
+                "narrow pair fixture");
+        pump(window);
+        struct accessible_request width = {.item = {.kind = ACCESSIBLE_SPLITTER},
+                                           .action = ACCESSIBLE_ACTION_SET_RANGE,
+                                           .range_value = 200};
+        require(folio_window_accessible_action(window, &width) == S_OK, "minimum drawer width");
+        discovery_seed_tags(fixture);
+        filter_settle(window, fixture);
+        RECT group = chip_bounds(window, ACCESSIBLE_FILTER_GROUP);
+        RECT any = chip_bounds(window, ACCESSIBLE_FILTER_MATCH_ANY);
+        RECT clear = chip_bounds(window, ACCESSIBLE_FILTER_CLEAR);
+        int gap = MulDiv(
+            8, (int)GetDpiForWindow(folio_window_accessible_window(window, ACCESSIBLE_DRAWER)), 96);
+        bool beside = clear.top == any.top && clear.left >= any.right + gap;
+        bool below = clear.top >= any.bottom;
+        require(any.right <= group.right && clear.right <= group.right && (beside || below),
+                "the pair and the clear button stay inside the narrow row without overlapping");
+        printf("filter-match-narrow language=%u pair=%ld clear=%ld..%ld %s\n",
+               (unsigned)languages[at], any.right - group.left, clear.left - group.left,
+               clear.right - group.left, beside ? "beside" : "below");
+        int tree = chip_bounds(window, ACCESSIBLE_TREE).top;
+        require(tree >= clear.bottom, "the tree starts below the clear button, on either row");
+        chip_click(window, ACCESSIBLE_FILTER_CLEAR);
+        filter_settle(window, fixture);
+        require(!folio_state_conditions_active(fixture->state),
+                "a press on the clear button clears, on either row");
+        folio_window_destroy(window);
+    }
+    require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
+            "back to Japanese after the narrow pair");
+}
+
+/* #1199 / ADR0122: the two-way scope choice and the tag button are one row of chips. A lit chip
+ * changes its frame, not its fill; the clear row appears below while a condition
+ * is in effect and moves the tree down; pointer, keyboard and UIA end in the same state. */
+static void filter_chip_row(struct folio_window *_Nonnull window,
+                            struct native_fixture *_Nonnull fixture)
+{
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_BODY));
+    SendMessageW(drawer, WM_MOUSELEAVE, 0, 0);
+    pump(window);
+    RECT star = chip_bounds(window, ACCESSIBLE_FILTER_FAVORITES);
+    RECT tags = chip_bounds(window, ACCESSIBLE_TAG_FILTER);
+    int tree = chip_bounds(window, ACCESSIBLE_TREE).top;
+    filter_chips_resting(window, star, tags);
+    COLORREF resting = drawer_pixel(window, star.left, star.top);
+    COLORREF ground = drawer_pixel(window, star.left + 3, star.top + 3);
+    chip_click(window, ACCESSIBLE_FILTER_FAVORITES);
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_BODY));
+    pump(window);
+    RECT lit = chip_bounds(window, ACCESSIBLE_FILTER_FAVORITES);
+    require(
+        folio_state_note_scope(fixture->state) == NOTE_SCOPE_FAVORITES &&
+            lit.right - lit.left >= star.right - star.left &&
+            chip_bounds(window, ACCESSIBLE_TAG_FILTER).top == lit.top,
+        "a press lights the chip: its bold label never narrows it and the opener stays on the row");
+    require(drawer_pixel(window, lit.left, lit.top) != resting &&
+                drawer_pixel(window, lit.left + 3, lit.top + 3) == ground,
+            "a lit chip changes the colour of its frame and is not filled");
+    RECT clear = chip_bounds(window, ACCESSIBLE_FILTER_CLEAR);
+    int lowered = chip_bounds(window, ACCESSIBLE_TREE).top;
+    require(clear.top >= lit.bottom && clear.bottom <= lowered && lowered > tree,
+            "the clear row sits between the chips and the tree, which moves down");
+    favorite_tooltips(window);
+    chip_click(window, ACCESSIBLE_FILTER_CLEAR);
+    struct accessible_item focus = {0};
+    require(folio_state_note_scope(fixture->state) == NOTE_SCOPE_ALL &&
+                chip_bounds(window, ACCESSIBLE_TREE).top == tree &&
+                (folio_window_accessible_focus(window, ACCESSIBLE_DRAWER, &focus) != S_OK ||
+                 focus.kind != ACCESSIBLE_FILTER_CLEAR),
+            "a press on the clear row clears, moves the tree back and leaves no focus behind");
+    favorite_tooltips(window);
+    select_favorite_scope(window, true);
+    struct accessible_request request = {.item = {.kind = ACCESSIBLE_FILTER_CLEAR},
+                                         .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &request) == S_OK &&
+                folio_state_note_scope(fixture->state) == NOTE_SCOPE_ALL,
+            "UIA Invoke on the clear row clears");
+    pump(window);
+    filter_tab_without_clear(window, fixture);
+    filter_clear_keyboard(window, fixture);
+    filter_clear_twice(window, fixture);
+    filter_chip_tags(window, fixture);
+    discovery_seed_tags(fixture);
+    filter_settle(window, fixture);
+    filter_tag_keyboard(window, fixture);
+    filter_tag_stale_press(window, fixture);
+    filter_tag_pointer_second(window, fixture);
+    filter_tag_pointer(window, fixture);
+    filter_tag_fold(window, fixture);
+    filter_tag_long(window, fixture);
+    filter_match_pair(window, fixture);
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_BODY));
+    pump(window);
+    printf("filter-chips star=%ld lit=%ld opener=%ld tree=%d lowered=%d\n", star.right - star.left,
+           lit.right - lit.left, tags.right - tags.left, tree, lowered);
+}
+
+/* #1246: the search field's clear mark empties the term, so it is there only while the field
+ * has text. The favorites scope alone used to draw it over the empty field's shortcut hint.
+ * The field paints the mark straight to its window DC after WM_PAINT, so PrintWindow does not
+ * see it: the pixels are read from the window. */
+constexpr int filter_mark_limit = 64;
+
+struct filter_mark
+{
+    COLORREF pixels[filter_mark_limit * filter_mark_limit];
+    int size;
+    int strokes; /* pixels that differ from the field's ground while a short term is shown */
+};
+
+static RECT filter_mark_rect(HWND input)
+{
+    RECT client;
+    GetClientRect(input, &client);
+    int size = MulDiv(20, (int)GetDpiForWindow(input), 96);
+    size = size < client.bottom ? size : client.bottom;
+    int middle = client.bottom / 2;
+    return (RECT){client.right - size, middle - size / 2, client.right, middle - size / 2 + size};
+}
+
+/* The reference: with a one-letter term nothing but the mark is inside its box. */
+static void filter_mark_learn(HWND input, struct filter_mark *_Nonnull mark)
+{
+    RECT box = filter_mark_rect(input);
+    mark->size = box.right - box.left;
+    require(mark->size > 0 && mark->size <= filter_mark_limit, "the clear mark's box fits");
+    HDC dc = GetDC(input);
+    COLORREF ground = GetPixel(dc, box.left, box.top);
+    mark->strokes = 0;
+    for (int y = 0; y < mark->size; ++y)
+        for (int x = 0; x < mark->size; ++x)
+        {
+            COLORREF pixel = GetPixel(dc, box.left + x, box.top + y);
+            mark->pixels[y * filter_mark_limit + x] = pixel;
+            mark->strokes += pixel != ground && pixel != CLR_INVALID;
+        }
+    ReleaseDC(input, dc);
+    for (int at = 0; at < mark->size * mark->size; ++at)
+        if (mark->pixels[(at / mark->size) * filter_mark_limit + at % mark->size] == ground)
+            mark->pixels[(at / mark->size) * filter_mark_limit + at % mark->size] = CLR_INVALID;
+}
+
+/* How many of the learned stroke pixels are on the window now. */
+static int filter_mark_shown(HWND input, const struct filter_mark *_Nonnull mark)
+{
+    RECT box = filter_mark_rect(input);
+    HDC dc = GetDC(input);
+    /* A window whose pixels cannot be read would pass every "the mark is gone" check. */
+    require(GetPixel(dc, box.left, box.top) != CLR_INVALID, "the field's pixels can be read");
+    int shown = 0;
+    for (int y = 0; y < mark->size; ++y)
+        for (int x = 0; x < mark->size; ++x)
+        {
+            COLORREF stroke = mark->pixels[y * filter_mark_limit + x];
+            shown += stroke != CLR_INVALID && GetPixel(dc, box.left + x, box.top + y) == stroke;
+        }
+    ReleaseDC(input, dc);
+    return shown;
+}
+
+static void filter_mark_settle(struct folio_window *_Nonnull window,
+                               struct native_fixture *_Nonnull fixture)
+{
+    pump(window);
+    for (unsigned at = 0; at < 100 && folio_state_index_filter_pending(fixture->state); ++at)
+        folio_window_continue_idle_work(window);
+    pump(window);
+    UpdateWindow(folio_window_accessible_window(window, ACCESSIBLE_FILTER));
+}
+
+/* Typed input: the EDIT repaints only its text for a keystroke, so the field itself has to
+ * erase and repaint when the mark comes and goes. */
+static void filter_mark_type(struct folio_window *_Nonnull window,
+                             struct native_fixture *_Nonnull fixture, wchar_t unit)
+{
+    SendMessageW(folio_window_accessible_window(window, ACCESSIBLE_FILTER), WM_CHAR, unit, 0);
+    filter_mark_settle(window, fixture);
+}
+
+/* #1267: the EDIT repaints its own line for every keystroke, over the mark. While a term is in
+ * the field the mark is there after each one: a second and a third character, and a deletion
+ * that leaves characters. The field ends with the one character it started with. */
+static void filter_mark_stays(struct folio_window *_Nonnull window,
+                              struct native_fixture *_Nonnull fixture,
+                              const struct filter_mark *_Nonnull mark)
+{
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_FILTER);
+    const wchar_t typed[] = {L'b', L'c', L'\b', L'\b'};
+    for (size_t at = 0; at < sizeof typed / sizeof typed[0]; ++at)
+    {
+        filter_mark_type(window, fixture, typed[at]);
+        int shown = filter_mark_shown(input, mark);
+        printf("filter-mark-stays key=%zu length=%d shown=%d of %d\n", at,
+               GetWindowTextLengthW(input), shown, mark->strokes);
+        require(GetWindowTextLengthW(input) >= 1 && shown == mark->strokes,
+                "the clear mark stays while the term changes and is not empty");
+    }
+    require(GetWindowTextLengthW(input) == 1, "the term is back to its first character");
+    /* Messages that change nothing must not thicken the mark: its edge is blended, so drawing
+     * it again over itself would darken the edge pixels (the learned colours would not match).
+     * Selecting, moving the caret and replacing the selection keep it too. */
+    for (int at = 0; at < 50; ++at)
+        SendMessageW(input, WM_MOUSEMOVE, 0, MAKELPARAM(4, 4));
+    require(filter_mark_shown(input, mark) == mark->strokes,
+            "pointer moves over the field leave the mark as it was drawn");
+    SendMessageW(input, EM_SETSEL, 0, -1);
+    require(filter_mark_shown(input, mark) == mark->strokes, "selecting all keeps the mark");
+    SendMessageW(input, EM_REPLACESEL, TRUE, (LPARAM)L"xy");
+    require(filter_mark_shown(input, mark) == mark->strokes,
+            "replacing the selection keeps the mark, read before any repaint is pumped");
+    SendMessageW(input, WM_KEYDOWN, VK_LEFT, 0);
+    SendMessageW(input, WM_KEYDOWN, VK_DELETE, 0);
+    require(GetWindowTextLengthW(input) == 1 && filter_mark_shown(input, mark) == mark->strokes,
+            "the Delete key keeps the mark while a character is left");
+    filter_mark_settle(window, fixture);
+}
+
+static void filter_mark_needs_a_term(struct native_fixture *_Nonnull fixture)
+{
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "filter mark fixture");
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_FILTER);
+    SetFocus(input);
+    filter_mark_settle(window, fixture);
+    static struct filter_mark mark;
+    filter_mark_type(window, fixture, L'a');
+    filter_mark_learn(input, &mark);
+    require(GetWindowTextLengthW(input) == 1 && mark.strokes > 8,
+            "a typed term shows the clear mark");
+    filter_mark_stays(window, fixture, &mark);
+    filter_mark_type(window, fixture, L'\b');
+    int bare = filter_mark_shown(input, &mark);
+    require(GetWindowTextLengthW(input) == 0 && 2 * bare < mark.strokes,
+            "deleting the typed term erases the mark");
+    invoke_operation(window, FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY);
+    filter_mark_settle(window, fixture);
+    int scoped = filter_mark_shown(input, &mark);
+    require(folio_state_note_scope(fixture->state) == NOTE_SCOPE_FAVORITES &&
+                folio_state_filtering(fixture->state) && 2 * scoped < mark.strokes,
+            "the favorites scope alone leaves the empty search field without a clear mark");
+    filter_mark_type(window, fixture, L'a');
+    require(filter_mark_shown(input, &mark) == mark.strokes,
+            "a term typed under the favorites scope shows the whole mark");
+    filter_mark_type(window, fixture, L'\b');
+    require(folio_state_filtering(fixture->state) &&
+                2 * filter_mark_shown(input, &mark) < mark.strokes,
+            "deleting the term erases the mark while the favorites scope stays");
+    filter_mark_type(window, fixture, L'a');
+    RECT box = filter_mark_rect(input);
+    LPARAM at = MAKELPARAM((box.left + box.right) / 2, (box.top + box.bottom) / 2);
+    SendMessageW(input, WM_LBUTTONDOWN, MK_LBUTTON, at);
+    SendMessageW(input, WM_LBUTTONUP, 0, at);
+    filter_mark_settle(window, fixture);
+    require(GetWindowTextLengthW(input) == 0 &&
+                folio_state_note_scope(fixture->state) == NOTE_SCOPE_FAVORITES &&
+                2 * filter_mark_shown(input, &mark) < mark.strokes,
+            "a press on the mark empties the term, keeps the scope and removes the mark");
+    invoke_operation(window, FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY);
+    filter_mark_settle(window, fixture);
+    require(folio_state_note_scope(fixture->state) == NOTE_SCOPE_ALL &&
+                !folio_state_filtering(fixture->state),
+            "back to every note, with no term left in the state");
+    printf("filter-mark strokes=%d bare=%d scoped=%d\n", mark.strokes, bare, scoped);
+    folio_window_destroy(window);
+}
+
+/* #1291: the "new note" mark sits right of the search field, in the field's band: a 28 DIP
+ * square that ends 16 DIP before the drawer's edge. The field ends 8 DIP and its frame before
+ * the mark, so the two never overlap. Sizes follow the DPI (the required CI runs at 96). */
+static void new_note_mark_place(struct folio_window *_Nonnull window, const char *_Nonnull what)
+{
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    int dpi = (int)GetDpiForWindow(drawer);
+    RECT client, edit;
+    GetClientRect(drawer, &client);
+    GetWindowRect(folio_window_accessible_window(window, ACCESSIBLE_FILTER), &edit);
+    MapWindowPoints(nullptr, drawer, (POINT *)&edit, 2);
+    RECT mark = chip_bounds(window, ACCESSIBLE_NEW_NOTE);
+    int gap = mark.left - edit.right;
+    printf("new-note mark: field=%ld..%ld mark=%ld..%ld drawer=%ld dpi=%d\n", edit.left, edit.right,
+           mark.left, mark.right, client.right, dpi);
+    require(mark.right - mark.left == MulDiv(28, dpi, 96) &&
+                mark.bottom - mark.top == MulDiv(28, dpi, 96) &&
+                mark.right == client.right - MulDiv(16, dpi, 96),
+            what);
+    require(edit.right > edit.left && gap >= MulDiv(8, dpi, 96) && gap <= MulDiv(12, dpi, 96) &&
+                mark.top <= edit.top && mark.bottom >= edit.bottom,
+            what);
+}
+
+/* The mark draws its picture, says its name and its key, and has a tooltip that says the key
+ * too. The top band no longer holds it. */
+static void new_note_mark_named(struct folio_window *_Nonnull window)
+{
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    RECT mark = chip_bounds(window, ACCESSIBLE_NEW_NOTE);
+    int inset = MulDiv(4, (int)GetDpiForWindow(drawer), 96);
+    require(!drawer_region_plain(window, (RECT){mark.left + inset, mark.top + inset,
+                                                mark.right - inset, mark.bottom - inset}),
+            "the new-note mark draws its picture");
+    struct accessible_view view = header_part(window, ACCESSIBLE_NEW_NOTE);
+    require(!view.offscreen && wcscmp((const wchar_t *)view.name, L"新しいノート") == 0 &&
+                wcsstr((const wchar_t *)view.help, L"Ctrl+N") != nullptr,
+            "the new-note mark says its name and its key");
+    struct accessible_view band = header_part(window, ACCESSIBLE_HEADER);
+    RECT shared;
+    require(!IntersectRect(&shared, &band.bounds, &view.bounds),
+            "the top band does not hold the new-note mark");
+    expect_tooltip_rect(window, ACCESSIBLE_NEW_NOTE);
+    wchar_t text[1024] = {0};
+    TOOLINFOW tool = {.cbSize = offsetof(TOOLINFOW, lParam) + sizeof(LPARAM),
+                      .hwnd = drawer,
+                      .uId = ACCESSIBLE_NEW_NOTE,
+                      .lpszText = text};
+    HWND tooltip = status_tooltip(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    SendMessageW(tooltip, TTM_GETTEXTW, 1024, (LPARAM)&tool);
+    require(wcsstr(text, L"新しいノート") != nullptr && wcsstr(text, L"Ctrl+N") != nullptr,
+            "the new-note mark's tooltip says its name and its key");
+}
+
+/* With the note alone there is no drawer, and so no mark; it comes back with the drawer. */
+static void new_note_mark_note_only(struct folio_window *_Nonnull window,
+                                    struct native_fixture *_Nonnull fixture)
+{
+    action(window, ACCESSIBLE_LAYOUT_NOTE);
+    require(folio_state_layout_mode(fixture->state) == FOLIO_LAYOUT_NOTE &&
+                header_part(window, ACCESSIBLE_NEW_NOTE).offscreen,
+            "with the note alone the new-note mark is off screen");
+    action(window, ACCESSIBLE_LAYOUT_BOTH);
+    require(folio_state_layout_mode(fixture->state) == FOLIO_LAYOUT_BOTH &&
+                !header_part(window, ACCESSIBLE_NEW_NOTE).offscreen,
+            "the new-note mark comes back with the drawer");
+}
+
+static void new_note_mark_case(struct native_fixture *_Nonnull fixture)
+{
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "new-note mark fixture");
+    pump(window);
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_BODY));
+    pump(window);
+    new_note_mark_place(window, "the new-note mark sits right of the search field");
+    new_note_mark_named(window);
+    new_note_mark_note_only(window, fixture);
+    struct accessible_request width = {.item = {.kind = ACCESSIBLE_SPLITTER},
+                                       .action = ACCESSIBLE_ACTION_SET_RANGE,
+                                       .range_value = 200};
+    require(folio_window_accessible_action(window, &width) == S_OK, "minimum drawer width");
+    pump(window);
+    new_note_mark_place(window, "at the narrowest drawer the mark still sits right of the field");
+    /* A real press on the mark takes the same path as Ctrl+N: an untitled note opens. */
+    chip_click(window, ACCESSIBLE_NEW_NOTE);
+    require(folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_UNTITLED &&
+                GetFocus() == folio_window_accessible_window(window, ACCESSIBLE_BODY),
+            "a press on the new-note mark opens an untitled note in the editor");
+    folio_window_destroy(window);
+}
+
+/* #1440: 窓を作る前の寸法の確認と、「新しいノート」の印（それぞれ自分の窓を作って捨てる）。 */
+static void run_favorites_layout(struct native_fixture *_Nonnull fixture)
+{
+    prepare_favorites(fixture);
+    header_count_units(fixture);
+    filter_chip_shift(fixture);
+    filter_match_narrow(fixture);
+    filter_mark_needs_a_term(fixture);
+    puts("favorites layout: new-note mark");
+    fflush(stdout);
+    new_note_mark_case(fixture);
+}
+
+static void run_favorites_ui(struct native_fixture *_Nonnull fixture)
+{
+    if (favorites_layout_case)
+    {
+        run_favorites_layout(fixture);
+        return;
+    }
+    prepare_favorites(fixture);
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "favorite interaction fixture");
+    pump(window);
+    fold_mark_pixels(window);
+    favorite_tooltips(window);
+    puts("favorites UI: filter chips");
+    fflush(stdout);
+    filter_chip_row(window, fixture);
+    puts("favorites UI: hidden star and touch");
+    fflush(stdout);
+    favorite_hidden_input(window, fixture);
+    puts("favorites UI: reordered rows");
+    fflush(stdout);
+    favorite_reordered_input(window, fixture);
+    puts("favorites UI: cancellation");
+    fflush(stdout);
+    favorite_cancel_input(window, fixture);
+    puts("favorites UI: scope, keyboard and empty results");
+    fflush(stdout);
+    favorite_scope_input(window, fixture);
+    folio_window_destroy(window);
+}
+
+static void run_favorites_case(struct native_fixture *_Nonnull fixture)
+{
+    prepare_favorites(fixture);
+    struct history_snapshot history = {0};
+    capture_history(fixture, &history);
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "real window for favorites");
+    pump(window);
+    action(window, ACCESSIBLE_EDIT);
+    append_switch_text(window);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SendMessageW(body, EM_SETSEL, 10, 12);
+    favorite_edit_roundtrip(window, fixture, &history);
+    expect_editor(window, fixture->state, switch_edited, FOLIO_NOTE_CHANGED);
+    history_undo(window);
+    expect_editor(window, fixture->state, switch_original, FOLIO_NOTE_SAME);
+    SendMessageW(body, EM_SETSEL, 10, 12);
+    favorite_edit_roundtrip(window, fixture, &history);
+    require(SendMessageW(body, EM_REDO, 0, 0) != 0,
+            "Redo remains available after favorites operations");
+    pump(window);
+    expect_editor(window, fixture->state, switch_edited, FOLIO_NOTE_CHANGED);
+    history_undo(window);
+    expect_editor(window, fixture->state, switch_original, FOLIO_NOTE_SAME);
+    verify_history_unchanged(fixture, &history);
+    invoke_operation(window, FOLIO_COMMAND_TOGGLE_FAVORITE);
+    pump(window);
+    expect_favorite_saved(window, fixture, true);
+    expect_editor(window, fixture->state, switch_original, FOLIO_NOTE_SAME);
+    verify_history_unchanged(fixture, &history);
+    folio_state_set_note_scope(fixture->state, NOTE_SCOPE_FAVORITES);
+    enum note_order saved_order = folio_state_note_order(fixture->state);
+    folio_window_destroy(window);
+    for (size_t version = 0; version <= note_history_depth; ++version)
+        note_text_destroy(history.files[version]);
+    destroy_fixture(fixture);
+    *fixture = (struct native_fixture){0};
+    create_fixture(fixture);
+    require(folio_state_note_favorite(fixture->state, (struct note_ref){0, 0}) &&
+                folio_state_note_order(fixture->state) == saved_order &&
+                folio_state_note_scope(fixture->state) == NOTE_SCOPE_ALL,
+            "fresh application reads the star and preference but resets the transient scope");
+}
+
 static void run_extended_fixture(struct native_fixture *_Nonnull fixture, int argc,
                                  char *_Nonnull *_Nonnull argv)
 {
@@ -7104,7 +12270,19 @@ static void run_extended_fixture(struct native_fixture *_Nonnull fixture, int ar
 static void run_remaining_fixture(struct native_fixture *_Nonnull fixture, int argc,
                                   char *_Nonnull *_Nonnull argv)
 {
-    if (export_case)
+    if (favorites_visual_case)
+    {
+        run_favorites_visual(fixture);
+        return;
+    }
+    if (favorites_ui_case)
+    {
+        run_favorites_ui(fixture);
+        return;
+    }
+    if (favorites_case)
+        run_favorites_case(fixture);
+    else if (export_case)
         run_export_case(fixture);
     else if (close_modal_case)
         run_close_modal_case(fixture);
@@ -7120,8 +12298,7425 @@ static void run_remaining_fixture(struct native_fixture *_Nonnull fixture, int a
         run_extended_fixture(fixture, argc, argv);
 }
 
-static void run_fixture(struct native_fixture *_Nonnull fixture, int argc,
-                        char *_Nonnull *_Nonnull argv)
+/* The lines under a surface's rows are measured in the face that draws them: between the foot's
+ * text and the buttons below it, nothing is drawn. A foot measured in a lower face would let its
+ * last lines run into that gap. The rectangles are screen rectangles, as UIA reports them. */
+static void surface_foot_fits(struct folio_window *_Nonnull window, RECT foot, RECT button)
+{
+    HWND layer = folio_window_accessible_window(window, ACCESSIBLE_SURFACE);
+    MapWindowPoints(nullptr, layer, (POINT *)&foot, 2);
+    MapWindowPoints(nullptr, layer, (POINT *)&button, 2);
+    RECT client;
+    GetClientRect(layer, &client);
+    HDC source = GetDC(layer), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    require(PrintWindow(layer, dc, PW_CLIENTONLY), "render the surface's own window for its foot");
+    COLORREF ground = GetPixel(dc, foot.right - 1, foot.bottom);
+    size_t text = line_ink(dc, foot, ground);
+    size_t gap = line_ink(dc, (RECT){foot.left, foot.bottom, foot.right, button.top}, ground);
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(layer, source);
+    printf("surface-foot text=%zu gap-ink=%zu gap=%ld\n", text, gap, button.top - foot.bottom);
+    require(button.top - foot.bottom >= 4 && text > 0,
+            "the foot has text and a gap above the buttons, so the check can tell");
+    require(gap == 0, "the foot's lines stay inside the height measured for them");
+}
+
+static bool ascii_only(const wchar_t *_Nonnull text)
+{
+    for (const wchar_t *unit = text; *unit != L'\0'; ++unit)
+        if (*unit >= 0x80)
+            return false;
+    return true;
+}
+
+/* The inked columns of text drawn by DrawTextW in a face, as the surface draws it (the same
+ * font linking for glyphs the face lacks). Advance widths include the side bearings and differ by
+ * machine where a glyph falls back (an emoji measured 47 against 48 at 96 DPI on the CI runner);
+ * ink widths match what the surface draws to the pixel. */
+static int text_ink_width(HWND root, const wchar_t *_Nonnull text, struct header_font font)
+{
+    int dpi = (int)GetDpiForWindow(root);
+    int width = header_text_width(root, text, font) + MulDiv(40, dpi, 96) + (int)wcslen(text);
+    int height = MulDiv(40, dpi, 96);
+    HDC source = GetDC(root), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, width, height);
+    HGDIOBJ old_bitmap = SelectObject(dc, bitmap);
+    require(PatBlt(dc, 0, 0, width, height, WHITENESS), "clear the ink measure");
+    HFONT handle = CreateFontW(-MulDiv(font.size, dpi, 96), 0, 0, 0, font.weight, FALSE, FALSE,
+                               FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, font.face);
+    HGDIOBJ old_font = SelectObject(dc, handle);
+    SetBkMode(dc, TRANSPARENT);
+    /* The product tracks ASCII-only text by 1 DIP and draws text with any other unit untracked,
+     * as font linking needs (ADR 0018, #260). */
+    SetTextCharacterExtra(dc, ascii_only(text) ? MulDiv(1, dpi, 96) : 0);
+    RECT box = {MulDiv(10, dpi, 96), 0, width, height};
+    DrawTextW(dc, text, -1, &box, DT_SINGLELINE | DT_NOPREFIX);
+    int first = width, last = -1;
+    for (int x = 0; x < width; ++x)
+    {
+        if (line_ink(dc, (RECT){x, 0, x + 1, height}, RGB(255, 255, 255)) != 0)
+        {
+            first = x < first ? x : first;
+            last = x;
+        }
+    }
+    SelectObject(dc, old_font);
+    DeleteObject(handle);
+    SelectObject(dc, old_bitmap);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(root, source);
+    require(first > 0 && last >= first && last < width - 1,
+            "the ink measure has text and room around it");
+    return last - first + 1;
+}
+
+/* A row of a surface says its words in the language's face. The row is read from the surface's
+ * own window. Since #1316 the filter row draws its name in a framed "# name" chip 28 DIP in, and
+ * the count at the row's right end: the band starts inside the chip's left edge, stays inside its
+ * top and bottom edges, and ends before its right edge, so the inked columns are the text. The
+ * surface draws without tracking, as the text is measured here, and the window must be in
+ * Japanese. */
+static void surface_row_word_font(struct folio_window *_Nonnull window, struct accessible_view row,
+                                  const wchar_t *_Nonnull text)
+{
+    HWND layer = folio_window_accessible_window(window, ACCESSIBLE_SURFACE);
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    int dpi = (int)GetDpiForWindow(root);
+    wchar_t face[LF_FACESIZE];
+    ui_face_for(FOLIO_LANGUAGE_JA, face);
+    wchar_t mono[LF_FACESIZE];
+    int mono_size = ui_face_mono(mono, 11);
+    struct header_font words = {face, 11, FW_NORMAL}, values = {mono, mono_size, FW_NORMAL};
+    int expected = text_ink_width(root, text, words);
+    int monospace = text_ink_width(root, text, values);
+    MapWindowPoints(nullptr, layer, (POINT *)&row.bounds, 2);
+    RECT client;
+    GetClientRect(layer, &client);
+    HDC source = GetDC(layer), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    require(PrintWindow(layer, dc, PW_CLIENTONLY), "render the surface's own window");
+    /* #1342: the mark's box ends 24 DIP in and the text starts 8 DIP further, with no frame
+     * around it. The band starts 4 DIP before the text (past the box) and ends 4 DIP past the
+     * expected ink, so text in the wider face runs into the band's end and is measured too wide. */
+    int text_left = row.bounds.left + MulDiv(32, dpi, 96);
+    int middle = (row.bounds.top + row.bounds.bottom) / 2;
+    RECT band = {text_left - MulDiv(4, dpi, 96), middle - MulDiv(7, dpi, 96),
+                 text_left + MulDiv(4, dpi, 96) + expected, middle + MulDiv(7, dpi, 96)};
+    COLORREF ground = GetPixel(dc, band.right - 1, band.top);
+    int first = band.right, last = band.left;
+    for (int x = band.left; x < band.right; ++x)
+    {
+        if (line_ink(dc, (RECT){x, band.top, x + 1, band.bottom}, ground) != 0)
+        {
+            first = x < first ? x : first;
+            last = x;
+        }
+    }
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(layer, source);
+    int drawn = last >= first ? last - first + 1 : 0;
+    printf("surface-row-face drawn=%d expected=%d monospace=%d\n", drawn, expected, monospace);
+    /* Ink against ink: one DIP and a pixel for the rasterizer's rounding. The two faces must
+     * differ by at least twice that for the check to tell them apart (measured for "# green":
+     * 35 against 42 at 96 DPI, 47 against 55 at 120). */
+    int slack = MulDiv(1, dpi, 96) + 1;
+    require(monospace - expected >= 2 * slack || expected - monospace >= 2 * slack,
+            "the row's text tells the two faces apart");
+    require(drawn >= expected - slack && drawn <= expected + slack,
+            "a surface row's words are drawn in the language's face");
+}
+
+static void tags_open(struct folio_window *_Nonnull window, enum accessible_kind kind)
+{
+    struct accessible_request request = {.item = {.kind = kind},
+                                         .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &request) == S_OK,
+            "open tag surface from its visible entry");
+    pump(window);
+}
+
+static void tags_settle(struct folio_window *_Nonnull window,
+                        const struct folio_state *_Nonnull state)
+{
+    for (size_t step = 0; step < 1000 && folio_window_idle_work_ready(window); ++step)
+    {
+        folio_window_continue_idle_work(window);
+        pump(window);
+    }
+    require(!folio_state_index_work_pending(state),
+            "shared idle completes tag catalog and matching");
+}
+
+static struct accessible_item tags_row(struct folio_window *_Nonnull window,
+                                       const wchar_t *_Nonnull name)
+{
+    uint64_t revision = folio_window_accessible_surface_revision(window);
+    for (size_t slot = 0; slot < 32; ++slot)
+    {
+        struct accessible_item item = {
+            .kind = ACCESSIBLE_SURFACE_TOGGLE, .slot = slot, .revision = revision};
+        struct accessible_view view = {0};
+        if (folio_window_accessible_read(window, &item, &view) != S_OK)
+            break;
+        if (wcsncmp(view.name, name, wcslen(name)) == 0)
+            return item;
+    }
+    require(false, "tag name exists in the public checklist");
+    return (struct accessible_item){0};
+}
+
+static void tags_toggle(struct folio_window *_Nonnull window, const wchar_t *_Nonnull name)
+{
+    struct accessible_request request = {.item = tags_row(window, name),
+                                         .action = ACCESSIBLE_ACTION_SELECT};
+    require(folio_window_accessible_action(window, &request) == S_OK, "toggle the public tag row");
+    pump(window);
+}
+
+static void tags_type(struct folio_window *_Nonnull window, const wchar_t *_Nonnull name)
+{
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    require(input != nullptr && SetWindowTextW(input, name), "enter an exact Unicode tag name");
+    SetFocus(input);
+    pump(window);
+}
+
+/* #1469: Enter in the field attaches at once, and the surface comes back empty for the next. */
+static void tags_attach(struct folio_window *_Nonnull window,
+                        struct native_fixture *_Nonnull fixture)
+{
+    tags_settle(window, fixture->state); /* Enter waits for the catalog */
+    tags_type(window, L"新規 😀");
+    favorite_key(window, VK_RETURN);
+    pump(window);
+}
+
+/* #1469: the attach surface has no Cancel. Escape clears a typed name first, then closes. */
+static void tags_close(struct folio_window *_Nonnull window)
+{
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    for (size_t press = 0; press < 2 && IsWindowVisible(input); ++press)
+    {
+        SetFocus(input);
+        favorite_key(window, VK_ESCAPE);
+    }
+    require(!IsWindowVisible(input), "Escape closes the attach surface");
+}
+
+static bool tags_saved_is(struct native_fixture *_Nonnull fixture, const char *_Nonnull expected)
+{
+    struct persistence_port disk = persistence_adapter_port(fixture->files);
+    struct note_text *body = nullptr;
+    bool same = disk.read_note(disk.adapter, "schedule", "one", &body) == PERSISTENCE_LOADED &&
+                note_text_length(body) == strlen(expected) &&
+                memcmp(note_text_bytes(body), expected, strlen(expected)) == 0;
+    note_text_destroy(body);
+    return same;
+}
+
+/* #1469: while the catalog is still being built, the surface cannot tell an existing tag from a
+ * new name, so Enter attaches nothing and no new-tag row is offered. */
+static void tags_attach_waits(struct folio_window *_Nonnull window,
+                              struct native_fixture *_Nonnull fixture)
+{
+    tags_open(window, ACCESSIBLE_TAG_EDIT);
+    require(folio_state_tag_catalog_status(fixture->state) == TAG_CATALOG_PREPARING,
+            "a freshly opened attach surface is still building its catalog");
+    tags_type(window, L"新規 😀");
+    struct accessible_item offer = {.kind = ACCESSIBLE_SURFACE_BUTTON,
+                                    .slot = ACCESSIBLE_SURFACE_TAG_ADD,
+                                    .revision = folio_window_accessible_surface_revision(window)};
+    struct accessible_view view = {0};
+    require(FAILED(folio_window_accessible_read(window, &offer, &view)) || view.offscreen,
+            "no new-tag row is offered before the catalog is ready");
+    favorite_key(window, VK_RETURN);
+    pump(window);
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    require(IsWindowVisible(input) && GetWindowTextLengthW(input) != 0 &&
+                note_tags_count(folio_state_edit_tags(fixture->state)) == 2 &&
+                tags_saved_is(fixture, tags_current),
+            "Enter before the catalog is ready attaches nothing and keeps the typed name");
+    tags_close(window);
+}
+
+static bool tags_attach_ready(struct folio_window *_Nonnull window)
+{
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    return IsWindowVisible(input) && GetFocus() == input && GetWindowTextLengthW(input) == 0;
+}
+
+static void tags_expect_text(struct folio_window *_Nonnull window, const wchar_t *_Nonnull expected)
+{
+    struct native_body_snapshot snapshot = {0};
+    capture_native_body(window, &snapshot);
+    if (wcscmp(snapshot.text, expected) != 0)
+        fwprintf(stderr, L"tag actual=[%ls] expected=[%ls]\n", snapshot.text, expected);
+    require(wcscmp(snapshot.text, expected) == 0,
+            "tag edit preserves complete original metadata and body");
+}
+
+static void tags_expect_saved(struct native_fixture *_Nonnull fixture,
+                              const char *_Nonnull expected)
+{
+    struct persistence_port disk = persistence_adapter_port(fixture->files);
+    struct note_text *body = nullptr;
+    require(disk.read_note(disk.adapter, "schedule", "one", &body) == PERSISTENCE_LOADED &&
+                note_text_length(body) == strlen(expected) &&
+                memcmp(note_text_bytes(body), expected, strlen(expected)) == 0,
+            "saved source exactly retains unrelated metadata, comments and body");
+    note_text_destroy(body);
+}
+
+/* An attached name typed again changes nothing: the body, and native Redo, stay as they were. */
+static void tags_edit_unchanged(struct folio_window *_Nonnull window,
+                                struct native_fixture *_Nonnull fixture, HWND body)
+{
+    struct native_body_snapshot before = {0};
+    capture_native_body(window, &before);
+    tags_open(window, ACCESSIBLE_TAG_EDIT);
+    tags_settle(window, fixture->state);
+    tags_type(window, L"red");
+    favorite_key(window, VK_RETURN);
+    pump(window);
+    require(tags_attach_ready(window), "an attached name typed again changes nothing and clears");
+    tags_close(window);
+    expect_native_body(window, &before);
+    require(SendMessageW(body, EM_REDO, 0, 0), "an unchanged attach preserves native Redo");
+    pump(window);
+    tags_expect_text(window, tags_added);
+    require(SendMessageW(body, EM_UNDO, 0, 0), "restore original source before VIEW save");
+    pump(window);
+}
+
+static void tags_edit_roundtrip(struct folio_window *_Nonnull window,
+                                struct native_fixture *_Nonnull fixture)
+{
+    action(window, ACCESSIBLE_EDIT);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SetFocus(body);
+    SendMessageW(body, EM_SETSEL, 3, 8);
+    struct native_body_snapshot before = {0};
+    capture_native_body(window, &before);
+    tags_open(window, ACCESSIBLE_TAG_EDIT);
+    tags_settle(window, fixture->state);
+    const struct tag_catalog *catalog = folio_state_tag_catalog(fixture->state);
+    require(tag_catalog_count(catalog) == 3 && tag_catalog_unavailable(catalog) == 1,
+            "catalog distinguishes unsupported metadata from known empty tags");
+    struct accessible_item stale = tags_row(window, L"red");
+    tags_attach(window, fixture);
+    require(tags_attach_ready(window) && folio_state_edit_tags(fixture->state) != nullptr &&
+                note_tags_count(folio_state_edit_tags(fixture->state)) == 3,
+            "after one attach the surface is open again, empty, focused, with the new set");
+    struct accessible_view view = {0};
+    require(FAILED(folio_window_accessible_read(window, &stale, &view)),
+            "changed candidates invalidate old UIA row generations");
+    tags_expect_text(window, tags_added);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT &&
+                SendMessageW(body, EM_GETMODIFY, 0, 0),
+            "EDIT tag attach goes into the unsaved body at once");
+    tags_expect_saved(fixture, tags_current);
+    pump(window);
+    require((HIWORD(GetQueueStatus(QS_PAINT | QS_POSTMESSAGE)) & (QS_PAINT | QS_POSTMESSAGE)) == 0,
+            "the reopened attach surface leaves nothing repainting or posting to itself");
+    tags_attach(window, fixture);
+    require(tags_attach_ready(window) &&
+                note_tags_count(folio_state_edit_tags(fixture->state)) == 3,
+            "attaching an attached name is idempotent");
+    tags_expect_text(window, tags_added);
+    tags_close(window);
+    require(folio_state_edit_tags(fixture->state) == nullptr, "closing ends the tag session");
+    tags_expect_text(window, tags_added);
+    require(SendMessageW(body, EM_UNDO, 0, 0), "one native Undo removes the one attached tag");
+    pump(window);
+    tags_expect_text(window, tags_original);
+    tags_edit_unchanged(window, fixture, body);
+}
+
+static void tags_view_refusal(struct folio_window *_Nonnull window,
+                              struct native_fixture *_Nonnull fixture)
+{
+    tags_open(window, ACCESSIBLE_TAG_EDIT);
+    tags_settle(window, fixture->state);
+    tags_type(window, L"新規 😀");
+    HANDLE locked = lock_native_note(fixture);
+    begin_history_failure(window);
+    favorite_key(window, VK_RETURN);
+    pump(window);
+    end_history_failure();
+    require(CloseHandle(locked), "release dedicated tag save lock");
+    require(!IsWindowVisible(folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT)),
+            "a refused save does not bring the attach surface back");
+    require(failure.closed == 1 && folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT,
+            "VIEW tag save refusal reports once and retains the changed editor");
+    tags_expect_text(window, tags_added);
+    tags_expect_saved(fixture, tags_current);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    require(SendMessageW(body, EM_UNDO, 0, 0), "failed VIEW save retains one native Undo");
+    pump(window);
+    tags_expect_text(window, tags_original);
+    action(window, ACCESSIBLE_VIEW);
+}
+
+static void tags_view_save(struct folio_window *_Nonnull window,
+                           struct native_fixture *_Nonnull fixture)
+{
+    action(window, ACCESSIBLE_VIEW);
+    struct native_body_snapshot rendered = {0};
+    capture_native_body(window, &rendered);
+    require(wcsstr(rendered.text, L"title:") == nullptr &&
+                wcsstr(rendered.text, L"Note 日本語") != nullptr,
+            "VIEW hides supported front matter while showing the body");
+    tags_view_refusal(window, fixture);
+    tags_open(window, ACCESSIBLE_TAG_EDIT);
+    tags_attach(window, fixture);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW,
+            "VIEW tag attach returns after common save");
+    tags_expect_saved(fixture, tags_saved);
+    struct accessible_view entry = header_part(window, ACCESSIBLE_TAG_EDIT);
+    require(tags_attach_ready(window) &&
+                wcscmp((const wchar_t *)entry.name, L"タグ 3 個を編集…") == 0,
+            "after a VIEW attach the surface is open again and the header carries three tags");
+    tags_close(window);
+}
+
+/* #1333: a control without visible bounds failed once and never again (body_discovery_96,
+ * 2026-12-04). Say which one, and how the window looked, before the check stops the run. */
+static void tags_view_report(struct folio_window *_Nonnull window, struct accessible_item item,
+                             HRESULT read, struct accessible_view view)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    RECT frame = {0};
+    (void)GetWindowRect(root, &frame);
+    printf("tags-view kind=%d slot=%zu revision=%llu hr=0x%08lx offscreen=%d "
+           "bounds=%ld,%ld,%ld,%ld window=%ld,%ld,%ld,%ld iconic=%d visible=%d foreground=%d\n",
+           (int)item.kind, item.slot, (unsigned long long)item.revision, (unsigned long)read,
+           view.offscreen, view.bounds.left, view.bounds.top, view.bounds.right, view.bounds.bottom,
+           frame.left, frame.top, frame.right, frame.bottom, IsIconic(root), IsWindowVisible(root),
+           GetForegroundWindow() == root);
+    fflush(stdout);
+}
+
+static struct accessible_view tags_view(struct folio_window *_Nonnull window,
+                                        enum accessible_kind kind, size_t slot)
+{
+    struct accessible_item item = {
+        .kind = kind, .slot = slot, .revision = folio_window_accessible_surface_revision(window)};
+    struct accessible_view view = {0};
+    HRESULT read = folio_window_accessible_read(window, &item, &view);
+    if (read != S_OK || view.offscreen)
+        tags_view_report(window, item, read, view);
+    require(read == S_OK && !view.offscreen, "tag control has visible public bounds");
+    return view;
+}
+
+/* #1316: the two tag surfaces say what they act on, and their rows read their own state. The
+ * edit surface names the note and drops the saved count; the filter surface names the note list. */
+struct tag_surface_words
+{
+    enum accessible_kind entry;
+    const wchar_t *_Nonnull heading;
+    const wchar_t *_Nonnull on;
+    const wchar_t *_Nonnull off;
+};
+
+static void tags_surface_reads(struct folio_window *_Nonnull window,
+                               struct native_fixture *_Nonnull fixture,
+                               struct tag_surface_words words)
+{
+    tags_open(window, words.entry);
+    tags_settle(window, fixture->state);
+    struct accessible_view surface = tags_view(window, ACCESSIBLE_SURFACE, 0);
+    size_t length = wcslen(words.heading);
+    if (wcsncmp(surface.name, words.heading, length) != 0 || wcslen(surface.name) < length)
+        fwprintf(stderr, L"tag surface name=[%ls]\n", surface.name);
+    require(wcsncmp(surface.name, words.heading, length) == 0,
+            "the tag surface's name says what it acts on");
+    bool edit = words.entry == ACCESSIBLE_TAG_EDIT;
+    require(!edit || wcslen(surface.name) > length, "the edit surface's name carries the note");
+    for (size_t slot = 0; slot < 2; ++slot)
+    {
+        struct accessible_view row = tags_view(window, ACCESSIBLE_SURFACE_TOGGLE, slot);
+        require(wcscmp(row.status, row.selected ? words.on : words.off) == 0,
+                "a tag row reads its own state in the surface's words");
+        require((wcsstr(row.name, L" — ") == nullptr) == edit,
+                "only the filter surface reads the saved count with the name");
+    }
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    SetFocus(input);
+    favorite_key(window, VK_ESCAPE);
+    require(!IsWindowVisible(input), "Escape closes the tag surface");
+}
+
+static void tags_surfaces_told_apart(struct folio_window *_Nonnull window,
+                                     struct native_fixture *_Nonnull fixture)
+{
+    tags_surface_reads(window, fixture,
+                       (struct tag_surface_words){ACCESSIBLE_TAG_EDIT, L"このノートのタグ — ",
+                                                  L"付いている", L"付いていない"});
+    tags_surface_reads(window, fixture,
+                       (struct tag_surface_words){ACCESSIBLE_TAG_FILTER,
+                                                  L"タグで絞り込み — ノートの一覧", L"絞り込み中",
+                                                  L"絞り込んでいない"});
+}
+
+/* #1469: the row "attach as a new tag" appears for a typed name no tag has. Down past the last
+ * row reaches it, Up returns, and the first Escape clears the name and returns to the field. */
+static void tags_new_row(struct folio_window *_Nonnull window, HWND input)
+{
+    struct accessible_view offer =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_TAG_ADD);
+    require(wcsstr((const wchar_t *)offer.name, L"未確定") != nullptr,
+            "the row that attaches a new tag carries the typed name");
+    require(offer.bounds.top >= tags_view(window, ACCESSIBLE_SURFACE_LIST, 0).bounds.bottom &&
+                offer.bounds.bottom <= tags_view(window, ACCESSIBLE_SURFACE, 0).bounds.bottom,
+            "the new-tag row sits under the tag rows, inside the surface");
+    /* The note's own tags stay listed above (#1352), so Down passes them first. */
+    struct accessible_item focus = {0};
+    for (size_t press = 0; press < 8 && focus.kind != ACCESSIBLE_SURFACE_BUTTON; ++press)
+    {
+        favorite_key(window, VK_DOWN);
+        (void)folio_window_accessible_focus(window, ACCESSIBLE_WINDOW, &focus);
+    }
+    require(focus.kind == ACCESSIBLE_SURFACE_BUTTON && focus.slot == ACCESSIBLE_SURFACE_TAG_ADD,
+            "Down past the last row reaches the new-tag row");
+    favorite_key(window, VK_UP);
+    require(folio_window_accessible_focus(window, ACCESSIBLE_WINDOW, &focus) == S_OK &&
+                focus.kind == ACCESSIBLE_SURFACE_TOGGLE,
+            "Up from the new-tag row returns to the rows");
+    favorite_key(window, VK_ESCAPE);
+    require(IsWindowVisible(input) && GetWindowTextLengthW(input) == 0,
+            "the first Escape clears the typed name and keeps the surface");
+    require(GetFocus() == input, "clearing the name returns to the field");
+    struct accessible_item gone = {.kind = ACCESSIBLE_SURFACE_BUTTON,
+                                   .slot = ACCESSIBLE_SURFACE_TAG_ADD,
+                                   .revision = folio_window_accessible_surface_revision(window)};
+    struct accessible_view view = {0};
+    require(FAILED(folio_window_accessible_read(window, &gone, &view)) || view.offscreen,
+            "an empty field offers no new-tag row");
+}
+
+/* The first row whose tag the note does not carry (the fixture's other notes carry one). */
+static size_t tags_free_row(struct folio_window *_Nonnull window, wchar_t *_Nonnull name)
+{
+    for (size_t slot = 0; slot < 8; ++slot)
+    {
+        struct accessible_view row = tags_view(window, ACCESSIBLE_SURFACE_TOGGLE, slot);
+        if (!row.selected)
+        {
+            wcscpy_s(name, 64, (const wchar_t *)row.name);
+            return slot;
+        }
+    }
+    require(false, "the catalog has a tag this note does not carry");
+    return 0;
+}
+
+/* Space on a focused row attaches or detaches at once. slot is the row's place in the list. */
+static void tags_space_row(struct folio_window *_Nonnull window,
+                           struct native_fixture *_Nonnull fixture, size_t slot)
+{
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT));
+    favorite_key(window, VK_TAB);
+    for (size_t step = 0; step < slot; ++step)
+        favorite_key(window, VK_DOWN);
+    struct accessible_item focus = {0};
+    require(folio_window_accessible_focus(window, ACCESSIBLE_WINDOW, &focus) == S_OK &&
+                focus.kind == ACCESSIBLE_SURFACE_TOGGLE && focus.slot == slot,
+            "Tab and Down reach the tag row");
+    favorite_key(window, VK_SPACE);
+    pump(window);
+    tags_settle(window, fixture->state);
+    require(tags_attach_ready(window), "Space on a row applies at once and reopens the surface");
+}
+
+static void tags_keyboard(struct folio_window *_Nonnull window,
+                          struct native_fixture *_Nonnull fixture)
+{
+    tags_open(window, ACCESSIBLE_TAG_EDIT);
+    tags_settle(window, fixture->state);
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    tags_type(window, L"未確定");
+    SendMessageW(input, WM_IME_STARTCOMPOSITION, 0, 0);
+    favorite_key(window, VK_RETURN);
+    favorite_key(window, VK_ESCAPE);
+    require(IsWindowVisible(input) && GetFocus() == input && GetWindowTextLengthW(input) != 0,
+            "synthetic IME owns Enter and Escape");
+    tags_expect_saved(fixture, tags_saved);
+    SendMessageW(input, WM_IME_ENDCOMPOSITION, 0, 0);
+    tags_new_row(window, input);
+    wchar_t name[64] = {0};
+    size_t slot = tags_free_row(window, name);
+    tags_space_row(window, fixture, slot);
+    struct accessible_view attached =
+        tags_view(window, ACCESSIBLE_SURFACE_TOGGLE, tags_row(window, name).slot);
+    require(attached.selected && folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW &&
+                note_tags_count(folio_state_edit_tags(fixture->state)) == 4,
+            "Space attaches the focused tag and returns to VIEW");
+    require(!tags_saved_is(fixture, tags_saved), "the attach from VIEW is saved at once");
+    tags_space_row(window, fixture, tags_row(window, name).slot);
+    require(!tags_view(window, ACCESSIBLE_SURFACE_TOGGLE, tags_row(window, name).slot).selected,
+            "Space on the attached row detaches it");
+    favorite_key(window, VK_ESCAPE);
+    require(!IsWindowVisible(input) && folio_state_edit_tags(fixture->state) == nullptr,
+            "Escape on an empty field closes the surface and ends the session");
+    tags_expect_saved(fixture, tags_saved);
+}
+
+static void tags_capture(HWND root, const char *_Nonnull path)
+{
+    RECT client;
+    require(GetClientRect(root, &client), "tag screenshot bounds");
+    HDC source = GetDC(root), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    require(PrintWindow(root, dc, PW_CLIENTONLY), "render the real tag window and native input");
+    SelectObject(dc, old);
+    save_bitmap(dc, bitmap, client, path);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(root, source);
+}
+
+static struct accessible_view tags_footer_before(struct folio_window *_Nonnull window)
+{
+    if (!tags_metrics_case)
+        return tags_view(window, ACCESSIBLE_SURFACE_STATUS, 0);
+    struct accessible_item item = {.kind = ACCESSIBLE_SURFACE_STATUS,
+                                   .revision = folio_window_accessible_surface_revision(window)};
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &item, &view) == S_OK && view.offscreen &&
+                view.name[0] == 0,
+            "a clean catalog has no accessible failure announcement before rejection");
+    return view;
+}
+
+/* #1469: the attach surface has no action buttons: the field, then the rows, then the guidance,
+ * all inside the surface. floor is the surface's bottom edge. */
+static void tags_regions(struct folio_window *_Nonnull window,
+                         const struct accessible_view *_Nonnull footer)
+{
+    struct accessible_view input = tags_view(window, ACCESSIBLE_COMMAND_INPUT, 0);
+    struct accessible_view list = tags_view(window, ACCESSIBLE_SURFACE_LIST, 0);
+    LONG floor = tags_view(window, ACCESSIBLE_SURFACE, 0).bounds.bottom;
+    require(input.bounds.bottom <= list.bounds.top && list.bounds.bottom <= floor &&
+                list.bounds.bottom > list.bounds.top,
+            "input and a usable tag row do not overlap and stay inside the surface");
+    if (!footer->offscreen)
+        require(list.bounds.bottom <= footer->bounds.top && footer->bounds.bottom <= floor,
+                "a visible footer fits under the tag rows, inside the surface");
+    require(list.checklist && !list.selection_required, "tag list exposes independent toggles");
+    struct accessible_item apply = {.kind = ACCESSIBLE_SURFACE_BUTTON,
+                                    .slot = ACCESSIBLE_SURFACE_TAG_APPLY,
+                                    .revision = folio_window_accessible_surface_revision(window)};
+    struct accessible_view view = {0};
+    require(FAILED(folio_window_accessible_read(window, &apply, &view)) || view.offscreen,
+            "the attach surface has no Apply button");
+}
+
+/* #1347: an input error is shown right under the field (a gap of 4 under the drawn box, which
+ * is\n
+ * * a little outside the edit control UIA reports), above a usable tag row, not in the footer
+ * with the guidance. Its status element is the band the error is drawn in. */
+static void tags_field_error_placed(struct folio_window *_Nonnull window,
+                                    const struct accessible_view *_Nonnull error_band)
+{
+    struct accessible_view input = tags_view(window, ACCESSIBLE_COMMAND_INPUT, 0);
+    struct accessible_view list = tags_view(window, ACCESSIBLE_SURFACE_LIST, 0);
+    LONG floor = tags_view(window, ACCESSIBLE_SURFACE, 0).bounds.bottom;
+    int dpi = (int)GetDpiForWindow(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    printf("tag-field-error input=%ld error=%ld-%ld list=%ld-%ld\n", input.bounds.bottom,
+           error_band->bounds.top, error_band->bounds.bottom, list.bounds.top, list.bounds.bottom);
+    require(error_band->bounds.top >= input.bounds.bottom &&
+                error_band->bounds.top <= input.bounds.bottom + MulDiv(16, dpi, 96) &&
+                error_band->bounds.bottom > error_band->bounds.top &&
+                error_band->bounds.bottom <= list.bounds.top,
+            "an input error sits right under the field and above the tag rows");
+    require(list.bounds.bottom > list.bounds.top && list.bounds.bottom <= floor,
+            "a usable tag row remains under an input error, inside the surface");
+}
+
+static void tags_geometry(struct folio_window *_Nonnull window, size_t index)
+{
+    struct accessible_view footer = tags_footer_before(window);
+    tags_regions(window, &footer);
+    /* A name no tag can have (U+FEFF): Enter reports it under the field. */
+    tags_type(window, L"a\xfeff");
+    favorite_key(window, VK_RETURN);
+    pump(window);
+    struct accessible_view failure_text = tags_view(window, ACCESSIBLE_SURFACE_STATUS, 0);
+    require(failure_text.name[0] != 0, "an invalid tag name has an accessible failure reason");
+    tags_field_error_placed(window, &failure_text);
+    struct accessible_view list = tags_view(window, ACCESSIBLE_SURFACE_LIST, 0);
+    printf("tag geometry %zu: list=%ld footer=%ld failure=%ld\n", index,
+           list.bounds.bottom - list.bounds.top, footer.bounds.bottom - footer.bounds.top,
+           failure_text.bounds.bottom - failure_text.bounds.top);
+    char path[64];
+    require(snprintf(path, sizeof path, "tags-error-%zu.bmp", index) > 0, "tag screenshot name");
+    tags_capture(folio_window_accessible_window(window, ACCESSIBLE_WINDOW), path);
+}
+
+struct ink_span
+{
+    int first;
+    int last;
+};
+
+static struct ink_span ink_columns(HDC dc, RECT area, COLORREF ground)
+{
+    struct ink_span span = {-1, -1};
+    for (int x = area.left; x < area.right; ++x)
+        if (line_ink(dc, (RECT){x, area.top, x + 1, area.bottom}, ground) != 0)
+            span = (struct ink_span){span.first < 0 ? x : span.first, x};
+    return span;
+}
+
+static struct ink_span ink_lines(HDC dc, RECT area, COLORREF ground)
+{
+    struct ink_span span = {-1, -1};
+    for (int y = area.top; y < area.bottom; ++y)
+        if (line_ink(dc, (RECT){area.left, y, area.right, y + 1}, ground) != 0)
+            span = (struct ink_span){span.first < 0 ? y : span.first, y};
+    return span;
+}
+
+/* The rows of ink in a band of the surface's own window. band is a screen rectangle. */
+static struct ink_span surface_ink_lines(struct folio_window *_Nonnull window, RECT band)
+{
+    HWND layer = folio_window_accessible_window(window, ACCESSIBLE_SURFACE);
+    MapWindowPoints(nullptr, layer, (POINT *)&band, 2);
+    RECT client;
+    GetClientRect(layer, &client);
+    HDC source = GetDC(layer), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    require(PrintWindow(layer, dc, PW_CLIENTONLY), "render the surface's own window for a band");
+    struct ink_span down = ink_lines(dc, band, GetPixel(dc, band.right - 1, band.top));
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(layer, source);
+    return down;
+}
+
+/* #1348: in the minimum window, when the labels fit on one line, the two choices are as tall as
+ * Close (they were measured at the padded width and took two lines' height), and the notice
+ * about the catalog is shown whole on two lines, not cut to one. */
+static void tags_filter_footer_whole(struct folio_window *_Nonnull window)
+{
+    struct accessible_view all =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_TAG_ALL);
+    struct accessible_view done =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_DONE);
+    struct accessible_view footer = tags_view(window, ACCESSIBLE_SURFACE_STATUS, 0);
+    RECT band = {footer.bounds.left, footer.bounds.top, footer.bounds.right, done.bounds.top};
+    struct ink_span down = surface_ink_lines(window, band);
+    int dpi = (int)GetDpiForWindow(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    printf("tags-filter-footer all=%ld done=%ld notice=%d..%d\n",
+           all.bounds.bottom - all.bounds.top, done.bounds.bottom - done.bounds.top, down.first,
+           down.last);
+    require(all.bounds.bottom - all.bounds.top == done.bounds.bottom - done.bounds.top,
+            "the filter choices are as tall as Close when their labels fit on one line");
+    require(down.first >= 0 && down.last - down.first > MulDiv(24, dpi, 96),
+            "the footer's lines are not cut down to one: the notice is shown whole");
+}
+
+static void tags_filter_geometry(struct folio_window *_Nonnull window,
+                                 struct native_fixture *_Nonnull fixture, size_t at)
+{
+    tags_close(window);
+    action(window, ACCESSIBLE_LAYOUT_DRAWER);
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    require(SetWindowPos(root, nullptr, 20, 20, 320, 360, SWP_NOZORDER | SWP_NOACTIVATE),
+            "minimum drawer-only tag filter window");
+    tags_open(window, ACCESSIBLE_TAG_FILTER);
+    tags_settle(window, fixture->state);
+    struct accessible_view input = tags_view(window, ACCESSIBLE_COMMAND_INPUT, 0);
+    struct accessible_view list = tags_view(window, ACCESSIBLE_SURFACE_LIST, 0);
+    struct accessible_view footer = tags_view(window, ACCESSIBLE_SURFACE_STATUS, 0);
+    struct accessible_view button =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_TAG_CLEAR);
+    struct accessible_view done =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_DONE);
+    /* #1283: the rows, then the three filter controls, then the lines and the bottom row that
+     * holds the counts at its left and Close at its right. */
+    require(input.bounds.bottom <= list.bounds.top && list.bounds.bottom <= button.bounds.top &&
+                button.bounds.bottom <= footer.bounds.top && list.bounds.bottom > list.bounds.top,
+            "minimum drawer filter retains separated input, one row and all actions");
+    require(footer.bounds.right <= done.bounds.left && done.bounds.bottom == footer.bounds.bottom &&
+                done.bounds.top >= button.bounds.bottom && done.bounds.top >= footer.bounds.top,
+            "Close sits at the bottom right, beside the counts and under the filter controls");
+    tags_filter_footer_whole(window);
+    char path[64];
+    require(snprintf(path, sizeof path, "tags-filter-%zu.bmp", at) > 0, "filter screenshot path");
+    tags_capture(root, path);
+}
+
+static void tags_visual_matrix(struct native_fixture *_Nonnull fixture)
+{
+    const enum folio_language languages[] = {FOLIO_LANGUAGE_JA, FOLIO_LANGUAGE_EN,
+                                             FOLIO_LANGUAGE_ZH_HANS};
+    for (size_t at = 0; at < 9; ++at)
+    {
+        favorite_high_contrast = at / 3 == 2;
+        require(folio_state_set_language(fixture->state, languages[at % 3]) == FOLIO_STATE_READY &&
+                    folio_state_refresh_theme(fixture->state) == FOLIO_STATE_READY &&
+                    folio_state_set_theme(fixture->state, at / 3 == 1 ? FOLIO_THEME_CHOICE_DARK
+                                                                      : FOLIO_THEME_CHOICE_LIGHT) ==
+                        FOLIO_STATE_READY,
+                "tag matrix language and palette");
+        struct folio_window *window = nullptr;
+        require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY,
+                                    &window) == FOLIO_WINDOW_CREATED,
+                "tag matrix window");
+        HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+        require(SetWindowPos(root, nullptr, 20, 20, 420, 360, SWP_NOZORDER | SWP_NOACTIVATE),
+                "minimum tag window size");
+        pump(window);
+        tags_open(window, ACCESSIBLE_TAG_EDIT);
+        tags_settle(window, fixture->state);
+        tags_geometry(window, at);
+        tags_filter_geometry(window, fixture, at);
+        folio_window_destroy(window);
+        folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_BOTH);
+    }
+    favorite_high_contrast = false;
+}
+
+/* #1281: the filter surface says how many tags are chosen and how many notes match, at the
+ * start of its status (a notice about the catalog may follow it). */
+static void tags_filter_counts(struct folio_window *_Nonnull window,
+                               const wchar_t *_Nonnull expected)
+{
+    struct accessible_view status = tags_view(window, ACCESSIBLE_SURFACE_STATUS, 0);
+    const wchar_t *name = (const wchar_t *)status.name;
+    printf("tag-filter-counts %ls\n", name);
+    require(wcsncmp(name, expected, wcslen(expected)) == 0 && status.live,
+            "the filter surface's status starts with the chosen tags and the matching notes");
+}
+
+/* #1283: the filter surface takes effect at once, so its way out is Close at the bottom right
+ * (no OK or Apply). It is the last stop of the Tab cycle: the field, the rows, All, Any, Clear,
+ * Close. Enter on it closes the surface and leaves the filter as it is. */
+static void tags_filter_done(struct folio_window *_Nonnull window,
+                             struct native_fixture *_Nonnull fixture)
+{
+    tags_open(window, ACCESSIBLE_TAG_FILTER);
+    tags_settle(window, fixture->state);
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    SetFocus(input);
+    for (size_t step = 0; step < 5; ++step)
+        favorite_key(window, VK_TAB);
+    struct accessible_item focus = {0};
+    require(folio_window_accessible_focus(window, ACCESSIBLE_WINDOW, &focus) == S_OK &&
+                focus.kind == ACCESSIBLE_SURFACE_BUTTON && focus.slot == ACCESSIBLE_SURFACE_DONE,
+            "the fifth Tab reaches Close at the bottom right");
+    struct accessible_view done = tags_view(window, focus.kind, focus.slot);
+    require(wcscmp((const wchar_t *)done.name, L"閉じる") == 0 && done.focused,
+            "the bottom right button is named Close and holds the focus");
+    surface_done_shown(window, done.bounds);
+    /* The lines above the bottom row stay in the height measured for them (#1258): nothing is
+     * drawn in the 8 DIP between them and the bottom row. */
+    int dpi = (int)GetDpiForWindow(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    RECT foot = tags_view(window, ACCESSIBLE_SURFACE_STATUS, 0).bounds;
+    foot.bottom = done.bounds.top - MulDiv(8, dpi, 96);
+    surface_foot_fits(window, foot, done.bounds);
+    favorite_key(window, VK_TAB);
+    require(GetFocus() == input, "Tab after Close returns to the field");
+    favorite_key(window, VK_TAB);
+    favorite_key(window, VK_TAB);
+    require(folio_window_accessible_focus(window, ACCESSIBLE_WINDOW, &focus) == S_OK &&
+                focus.kind == ACCESSIBLE_SURFACE_BUTTON && focus.slot == ACCESSIBLE_SURFACE_TAG_ALL,
+            "the cycle still passes the filter controls");
+    for (size_t step = 0; step < 3; ++step)
+        favorite_key(window, VK_TAB);
+    size_t shown = folio_state_index_filter_count(fixture->state);
+    favorite_key(window, VK_RETURN);
+    require(!IsWindowVisible(input) && folio_state_index_filter_count(fixture->state) == shown,
+            "Enter on Close closes the filter surface and leaves the filter as it is");
+}
+
+static HWND backdrop_window(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    HWND backdrop = FindWindowExW(root, nullptr, L"NeNeFolioSettingsBackdrop", nullptr);
+    require(backdrop != nullptr, "the main window owns a backdrop");
+    return backdrop;
+}
+
+/* #1285: the ways a press on the backdrop is given up without closing the open surface. The
+ * backdrop captures the mouse from the press to the release and never keeps it afterwards.
+ * outside and inside are points of the main window's client area. */
+static void backdrop_press_cancels(struct folio_window *_Nonnull window, HWND input, POINT outside,
+                                   POINT inside)
+{
+    HWND backdrop = backdrop_window(window);
+    LPARAM out = MAKELPARAM(outside.x, outside.y), in = MAKELPARAM(inside.x, inside.y);
+    SendMessageW(backdrop, WM_LBUTTONDOWN, MK_LBUTTON, out);
+    require(GetCapture() == backdrop, "a press on the backdrop captures the mouse");
+    SendMessageW(backdrop, WM_LBUTTONUP, 0, in);
+    pump(window);
+    require(GetCapture() == nullptr && IsWindowVisible(input),
+            "a release over the surface frees the mouse and keeps the surface open");
+    SendMessageW(backdrop, WM_LBUTTONDOWN, MK_LBUTTON, out);
+    ReleaseCapture();
+    SendMessageW(backdrop, WM_LBUTTONUP, 0, out);
+    pump(window);
+    require(IsWindowVisible(input), "a press that lost the mouse does not close on its release");
+    SendMessageW(backdrop, WM_LBUTTONUP, 0, out);
+    SendMessageW(backdrop, WM_RBUTTONDOWN, MK_RBUTTON, out);
+    SendMessageW(backdrop, WM_RBUTTONUP, 0, out);
+    pump(window);
+    require(IsWindowVisible(input) && GetCapture() == nullptr,
+            "a release alone and the right button do not close the surface");
+    SendMessageW(backdrop, WM_LBUTTONDOWN, MK_LBUTTON, out);
+    SendMessageW(backdrop, WM_LBUTTONUP, 0, MAKELPARAM((WORD)-5, (WORD)-5));
+    pump(window);
+    require(IsWindowVisible(input) && GetCapture() == nullptr,
+            "a release outside the main window does not close the surface");
+    SendMessageW(backdrop, WM_LBUTTONDOWN, MK_LBUTTON, out);
+    favorite_key(window, VK_ESCAPE);
+    require(!IsWindowVisible(input) && GetCapture() != backdrop,
+            "a surface closed by Escape during a press does not leave the mouse captured");
+    SendMessageW(backdrop, WM_LBUTTONUP, 0, out);
+    pump(window);
+}
+
+/* #1285: a press and a release on the backdrop, at these points of the main window's client
+ * area. The backdrop is the main window's own child that dims what is behind a surface. */
+static void backdrop_click(struct folio_window *_Nonnull window, POINT down, POINT up)
+{
+    HWND backdrop = backdrop_window(window);
+    require(IsWindowVisible(backdrop), "a framed surface shows its backdrop");
+    SendMessageW(backdrop, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(down.x, down.y));
+    SendMessageW(backdrop, WM_LBUTTONUP, 0, MAKELPARAM(up.x, up.y));
+    pump(window);
+}
+
+static BYTE backdrop_opacity(struct folio_window *_Nonnull window)
+{
+    BYTE alpha = 0;
+    DWORD flags = 0;
+    require(GetLayeredWindowAttributes(backdrop_window(window), nullptr, &alpha, &flags) &&
+                (flags & LWA_ALPHA) != 0,
+            "the backdrop has one opacity");
+    return alpha;
+}
+
+/* The open surface's rectangle in the main window's client area. */
+static RECT tags_surface_rect(struct folio_window *_Nonnull window)
+{
+    RECT layer = tags_view(window, ACCESSIBLE_SURFACE, 0).bounds;
+    MapWindowPoints(nullptr, folio_window_accessible_window(window, ACCESSIBLE_WINDOW),
+                    (POINT *)&layer, 2);
+    return layer;
+}
+
+/* #1469: this note's tags opens where the note header's "+ Tag" button is, with its field over
+ * the button, and the window behind is not dimmed. Where no tag row is shown (a collapsed header)
+ * there is no button to stand at, so the same surface opens centred over a dimmed window. */
+static void tags_attach_place(struct folio_window *_Nonnull window,
+                              struct native_fixture *_Nonnull fixture)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    RECT client;
+    GetClientRect(root, &client);
+    RECT strip = header_part(window, ACCESSIBLE_TAG_EDIT).bounds;
+    MapWindowPoints(nullptr, root, (POINT *)&strip, 2);
+    tags_open(window, ACCESSIBLE_TAG_EDIT);
+    tags_settle(window, fixture->state);
+    RECT beside = tags_surface_rect(window);
+    RECT field = tags_view(window, ACCESSIBLE_COMMAND_INPUT, 0).bounds;
+    MapWindowPoints(nullptr, root, (POINT *)&field, 2);
+    LONG middle = (strip.top + strip.bottom) / 2;
+    printf("tag-attach strip=%ld..%ld,%ld..%ld field=%ld..%ld,%ld..%ld surface=%ld..%ld\n",
+           strip.left, strip.right, strip.top, strip.bottom, field.left, field.right, field.top,
+           field.bottom, beside.left, beside.right);
+    /* The tag row's element ends at the button's right edge; the button is under 96 DIP wide. */
+    int dpi = (int)GetDpiForWindow(root);
+    require(field.left < strip.right && strip.right - field.left <= MulDiv(96, dpi, 96) &&
+                field.top <= middle && field.bottom >= middle,
+            "the attach field stands over the header's tag button");
+    require(beside.left >= 0 && beside.right <= client.right && beside.bottom <= client.bottom,
+            "the attach surface is inside the window");
+    require(backdrop_opacity(window) == 1, "the window behind the attach surface is not dimmed");
+    pump(window);
+    require((HIWORD(GetQueueStatus(QS_PAINT | QS_POSTMESSAGE)) & (QS_PAINT | QS_POSTMESSAGE)) == 0,
+            "the open attach surface leaves nothing repainting or posting to itself");
+    tags_close(window);
+    /* A collapsed note header shows neither the tag row nor the operations menu: the palette
+     * is the way in. */
+    header_toggle(window);
+    palette_query(window, L"タグを編集", S_OK);
+    favorite_key(window, VK_RETURN);
+    pump(window);
+    tags_settle(window, fixture->state);
+    require(folio_state_edit_tags(fixture->state) != nullptr,
+            "the palette opens this note's tags while the note header is collapsed");
+    RECT centred = tags_surface_rect(window);
+    require(abs(centred.left + centred.right - client.right) <= 1 && backdrop_opacity(window) > 1,
+            "with no tag row shown, the attach surface opens centred over a dimmed window");
+    require(centred.left != beside.left, "the centred surface is not where the button was");
+    tags_close(window);
+    header_toggle(window);
+}
+
+/* #1200: with the left column and the note both shown, the tag filter opens beside the column,
+ * not over it, and the window behind is not dimmed: the backdrop stays only to take the press
+ * that closes the surface. With the note alone there is no column to stand beside, so it opens
+ * centred over a dimmed window, as before. */
+static void tags_filter_place(struct folio_window *_Nonnull window,
+                              struct native_fixture *_Nonnull fixture)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    RECT column;
+    RECT client;
+    GetWindowRect(folio_window_accessible_window(window, ACCESSIBLE_DRAWER), &column);
+    MapWindowPoints(nullptr, root, (POINT *)&column, 2);
+    GetClientRect(root, &client);
+    POINT outside = {client.right - 6, client.bottom - 6};
+    tags_open(window, ACCESSIBLE_TAG_FILTER);
+    tags_settle(window, fixture->state);
+    RECT beside = tags_surface_rect(window);
+    require(beside.left >= column.right && beside.right <= client.right &&
+                beside.top >= column.top && beside.bottom <= client.bottom,
+            "the tag filter opens beside the left column, inside the window");
+    require(beside.left - column.right <= 32 && beside.top - column.top <= 32,
+            "the tag filter starts right at the column's edge, near its top");
+    require(backdrop_opacity(window) == 1, "the window behind the tag filter is not dimmed");
+    pump(window);
+    require((HIWORD(GetQueueStatus(QS_PAINT | QS_POSTMESSAGE)) & (QS_PAINT | QS_POSTMESSAGE)) == 0,
+            "the open tag filter leaves nothing repainting or posting to itself");
+    backdrop_click(window, outside, outside);
+    require(!IsWindowVisible(input), "a press outside still closes the tag filter");
+    native_key_input(window, '3', FCONTROL | FSHIFT);
+    require(folio_state_layout_mode(fixture->state) == FOLIO_LAYOUT_NOTE,
+            "the note alone is shown");
+    invoke_operation(window, FOLIO_COMMAND_FILTER_TAGS);
+    pump(window);
+    tags_settle(window, fixture->state);
+    RECT centred = tags_surface_rect(window);
+    GetClientRect(root, &client);
+    require(abs(centred.left + centred.right - client.right) <= 1 && backdrop_opacity(window) > 1,
+            "with the note alone, the tag filter opens centred over a dimmed window");
+    require(beside.right - beside.left < centred.right - centred.left,
+            "the surface beside the column is narrower than the centred one");
+    backdrop_click(window, (POINT){client.right - 6, client.bottom - 6},
+                   (POINT){client.right - 6, client.bottom - 6});
+    native_key_input(window, '2', FCONTROL | FSHIFT);
+    require(!IsWindowVisible(input) && folio_state_layout_mode(fixture->state) == FOLIO_LAYOUT_BOTH,
+            "the surface is closed and both parts are shown again");
+    tags_attach_place(window, fixture);
+}
+
+/* #1285: pressing outside a surface closes it when closing loses nothing (the tag filter, the
+ * settings, and since #1469 this note's tags, whose every change is already in the note). Both
+ * the press and the release must be on the backdrop: a release over the surface does not close
+ * it. */
+static void tags_outside_press(struct folio_window *_Nonnull window,
+                               struct native_fixture *_Nonnull fixture)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    tags_open(window, ACCESSIBLE_TAG_FILTER);
+    tags_settle(window, fixture->state);
+    struct accessible_view surface = tags_view(window, ACCESSIBLE_SURFACE, 0);
+    RECT layer = surface.bounds;
+    MapWindowPoints(nullptr, root, (POINT *)&layer, 2);
+    RECT client;
+    GetClientRect(root, &client);
+    POINT outside = {client.right - 6, client.bottom - 6};
+    POINT inside = {(layer.left + layer.right) / 2, layer.top + 6};
+    require(!PtInRect(&layer, outside) && PtInRect(&layer, inside),
+            "the test's points are outside and inside the surface");
+    size_t shown = folio_state_index_filter_count(fixture->state);
+    backdrop_press_cancels(window, input, outside, inside);
+    tags_open(window, ACCESSIBLE_TAG_FILTER);
+    tags_settle(window, fixture->state);
+    backdrop_click(window, outside, inside);
+    require(IsWindowVisible(input), "a release over the surface keeps the filter surface open");
+    POINT header = {outside.x, 6};
+    backdrop_click(window, outside, header);
+    require(IsWindowVisible(input), "a release over the common header keeps the surface open");
+    backdrop_click(window, outside, outside);
+    require(!IsWindowVisible(input) && folio_state_index_filter_count(fixture->state) == shown,
+            "a press and a release outside close the filter surface and leave the filter");
+    tags_open(window, ACCESSIBLE_TAG_EDIT);
+    tags_settle(window, fixture->state);
+    backdrop_click(window, outside, outside);
+    require(!IsWindowVisible(input) && folio_state_edit_tags(fixture->state) == nullptr,
+            "pressing outside closes this note's tags: every change is already in the note");
+}
+
+/* #1292: one of the two search scopes, selected through UIA. */
+static void scope_select(struct folio_window *_Nonnull window,
+                         struct native_fixture *_Nonnull fixture, enum accessible_kind kind)
+{
+    struct accessible_request select = {.item = {.kind = kind}, .action = ACCESSIBLE_ACTION_SELECT};
+    require(folio_window_accessible_action(window, &select) == S_OK,
+            "UIA Select on a search scope");
+    tags_settle(window, fixture->state);
+    filter_settle(window, fixture);
+}
+
+static void scope_term(struct folio_window *_Nonnull window,
+                       struct native_fixture *_Nonnull fixture, const wchar_t *_Nonnull term)
+{
+    require(SetWindowTextW(folio_window_accessible_window(window, ACCESSIBLE_FILTER), term),
+            "set the search term");
+    tags_settle(window, fixture->state);
+    filter_settle(window, fixture);
+}
+
+/* #1292: the search term and the conditions are ANDed only inside the filter. The condition is
+ * "red or green" (notes one and two). By default the term reaches every note: "Unsupported" is
+ * only in note three, outside the condition. */
+static void tags_filter_scoped(struct folio_window *_Nonnull window,
+                               struct native_fixture *_Nonnull fixture)
+{
+    scope_term(window, fixture, L"Unsupported");
+    require(folio_state_search_scope(fixture->state) == SEARCH_SCOPE_ALL &&
+                folio_state_index_filter_count(fixture->state) == 1,
+            "by default the search reaches a note outside the tag query");
+    scope_select(window, fixture, ACCESSIBLE_SEARCH_SCOPE_FILTERED);
+    require(folio_state_index_filter_count(fixture->state) == 0,
+            "inside the filter a term found only outside the tag query matches nothing");
+    scope_term(window, fixture, L"Other");
+    require(folio_state_search_scope(fixture->state) == SEARCH_SCOPE_FILTERED &&
+                folio_state_index_filter_count(fixture->state) == 1,
+            "global text is ANDed with the tag query");
+    require(folio_state_toggle_favorite(fixture->state, (struct note_ref){0, 0}) ==
+                FOLIO_STATE_READY,
+            "mark only the different saved source as favorite");
+    select_favorite_scope(window, true);
+    require(folio_state_index_filter_count(fixture->state) == 0,
+            "favorite scope is ANDed with text and tag conditions");
+    scope_select(window, fixture, ACCESSIBLE_SEARCH_SCOPE_ALL);
+    require(folio_state_index_filter_count(fixture->state) == 1 &&
+                folio_state_note_scope(fixture->state) == NOTE_SCOPE_FAVORITES &&
+                tag_condition_count(fixture) == 2,
+            "over all notes the term alone decides, and the conditions stay as they were");
+}
+
+static bool scope_row_absent(struct folio_window *_Nonnull window)
+{
+    return match_part_absent(window, ACCESSIBLE_SEARCH_SCOPE_GROUP) &&
+           match_part_absent(window, ACCESSIBLE_SEARCH_SCOPE_ALL) &&
+           match_part_absent(window, ACCESSIBLE_SEARCH_SCOPE_FILTERED);
+}
+
+/* The row sits below the condition row (the pair and the clear button) and above the heading
+ * row, inside the chip row's width, and its two choices do not overlap. Returns whether the
+ * caption "search in" is on the row too. */
+static bool scope_row_place(struct folio_window *_Nonnull window, const char *_Nonnull message)
+{
+    RECT group = chip_bounds(window, ACCESSIBLE_FILTER_GROUP);
+    RECT clear = chip_bounds(window, ACCESSIBLE_FILTER_CLEAR);
+    RECT any = chip_bounds(window, ACCESSIBLE_FILTER_MATCH_ANY);
+    RECT all = chip_bounds(window, ACCESSIBLE_SEARCH_SCOPE_ALL);
+    RECT filtered = chip_bounds(window, ACCESSIBLE_SEARCH_SCOPE_FILTERED);
+    RECT pair = chip_bounds(window, ACCESSIBLE_SEARCH_SCOPE_GROUP);
+    RECT heading = chip_bounds(window, ACCESSIBLE_INDEX_COUNT);
+    int gap = MulDiv(
+        8, (int)GetDpiForWindow(folio_window_accessible_window(window, ACCESSIBLE_DRAWER)), 96);
+    require(all.top >= clear.bottom && all.top >= any.bottom && filtered.top == all.top &&
+                filtered.left >= all.right + gap && pair.left >= group.left &&
+                pair.left <= all.left && pair.right == filtered.right &&
+                filtered.right <= group.right && heading.top >= all.bottom &&
+                chip_bounds(window, ACCESSIBLE_TREE).top >= heading.bottom,
+            message);
+    expect_tooltip_rect(window, ACCESSIBLE_SEARCH_SCOPE_ALL);
+    expect_tooltip_rect(window, ACCESSIBLE_SEARCH_SCOPE_FILTERED);
+    bool captioned = pair.left < all.left;
+    require(!captioned || (all.left - pair.left > gap &&
+                           !drawer_region_plain(
+                               window, (RECT){pair.left, all.top, all.left - gap, all.bottom})),
+            "the caption, when it fits, is drawn left of the two choices");
+    return captioned;
+}
+
+/* Conditions alone show no row. With a term the row appears, "all notes" is selected and the
+ * list counts every note the term finds: "e" is in all three, the condition holds two. */
+static void scope_row_resting(struct folio_window *_Nonnull window,
+                              struct native_fixture *_Nonnull fixture)
+{
+    discovery_seed_tags(fixture);
+    filter_settle(window, fixture);
+    require(scope_row_absent(window) && folio_state_index_filter_count(fixture->state) == 2,
+            "conditions without a search term show no search scope row");
+    scope_term(window, fixture, L"e");
+    struct accessible_item group = {.kind = ACCESSIBLE_SEARCH_SCOPE_GROUP};
+    struct accessible_item selected = {0};
+    require(folio_state_search_scope(fixture->state) == SEARCH_SCOPE_ALL &&
+                match_selected(window, ACCESSIBLE_SEARCH_SCOPE_ALL) &&
+                !match_selected(window, ACCESSIBLE_SEARCH_SCOPE_FILTERED) &&
+                folio_window_accessible_selected(window, &group, &selected) == S_OK &&
+                selected.kind == ACCESSIBLE_SEARCH_SCOPE_ALL,
+            "with a condition and a term the row is there and all notes is selected");
+    require(folio_state_index_filter_count(fixture->state) == 3 &&
+                tag_condition_count(fixture) == 2,
+            "over all notes the list counts what the term finds, and the conditions stay");
+    (void)scope_row_place(window, "the search scope row sits between the conditions and the tree");
+    RECT all = chip_bounds(window, ACCESSIBLE_SEARCH_SCOPE_ALL);
+    RECT filtered = chip_bounds(window, ACCESSIBLE_SEARCH_SCOPE_FILTERED);
+    COLORREF ground = drawer_pixel(window, filtered.left + 1, filtered.bottom - 1);
+    require(drawer_pixel(window, all.left + 1, all.bottom - 1) != ground &&
+                drawer_pixel(window, all.left + 1, all.top) == ground,
+            "the selected scope carries a line under it and no fill");
+    struct accessible_item item = {.kind = ACCESSIBLE_SEARCH_SCOPE_ALL};
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &item, &view) == S_OK &&
+                wcscmp((const wchar_t *)view.name, L"すべてのノート") == 0 &&
+                wcsstr((const wchar_t *)view.help, L"すべてのノートから探します") != nullptr,
+            "the choice is named as it is drawn and its help says what it searches");
+}
+
+/* A press selects "in the filter": the count becomes the AND, the row does not move, the tags
+ * stay. UIA Select goes back; selecting the selected one changes nothing. */
+static void scope_row_select(struct folio_window *_Nonnull window,
+                             struct native_fixture *_Nonnull fixture)
+{
+    RECT all = chip_bounds(window, ACCESSIBLE_SEARCH_SCOPE_ALL);
+    RECT filtered = chip_bounds(window, ACCESSIBLE_SEARCH_SCOPE_FILTERED);
+    uint64_t revision = folio_state_tag_filter_revision(fixture->state);
+    chip_click(window, ACCESSIBLE_SEARCH_SCOPE_FILTERED);
+    tags_settle(window, fixture->state);
+    filter_settle(window, fixture);
+    RECT all_after = chip_bounds(window, ACCESSIBLE_SEARCH_SCOPE_ALL);
+    RECT filtered_after = chip_bounds(window, ACCESSIBLE_SEARCH_SCOPE_FILTERED);
+    require(folio_state_search_scope(fixture->state) == SEARCH_SCOPE_FILTERED &&
+                folio_state_index_filter_count(fixture->state) == 2 &&
+                match_selected(window, ACCESSIBLE_SEARCH_SCOPE_FILTERED) &&
+                !match_selected(window, ACCESSIBLE_SEARCH_SCOPE_ALL),
+            "a press selects the filter as the scope and the count is term AND conditions");
+    require(EqualRect(&all, &all_after) && EqualRect(&filtered, &filtered_after) &&
+                tag_condition_count(fixture) == 2 &&
+                folio_state_tag_filter_revision(fixture->state) == revision,
+            "selecting a scope does not move the row and leaves the tag condition alone");
+    scope_select(window, fixture, ACCESSIBLE_SEARCH_SCOPE_ALL);
+    require(folio_state_search_scope(fixture->state) == SEARCH_SCOPE_ALL &&
+                folio_state_index_filter_count(fixture->state) == 3,
+            "UIA Select goes back to all notes");
+    scope_select(window, fixture, ACCESSIBLE_SEARCH_SCOPE_ALL);
+    require(folio_state_search_scope(fixture->state) == SEARCH_SCOPE_ALL &&
+                folio_state_index_filter_count(fixture->state) == 3,
+            "selecting the selected scope changes nothing");
+}
+
+/* Tab stops once on the row, after the clear button, on the selected scope; arrows move only
+ * the focus; Space and Enter select; the next Tab reaches the new-category button. */
+static void scope_row_keyboard(struct folio_window *_Nonnull window,
+                               struct native_fixture *_Nonnull fixture)
+{
+    const struct accessible_item all = {.kind = ACCESSIBLE_SEARCH_SCOPE_ALL};
+    const struct accessible_item filtered = {.kind = ACCESSIBLE_SEARCH_SCOPE_FILTERED};
+    tab_from_search_to_chips(window);
+    favorite_key(window, VK_TAB);
+    favorite_key(window, VK_TAB);
+    require(filter_focus_is(window, (struct accessible_item){.kind = ACCESSIBLE_FILTER_CLEAR}),
+            "Tab goes from the chip row over the pair to the clear button");
+    favorite_key(window, VK_TAB);
+    require(filter_focus_is(window, all), "the next Tab enters the row on the selected scope");
+    favorite_key(window, VK_RIGHT);
+    require(filter_focus_is(window, filtered) &&
+                folio_state_search_scope(fixture->state) == SEARCH_SCOPE_ALL,
+            "an arrow moves only the focus within the row");
+    favorite_key(window, VK_SPACE);
+    tags_settle(window, fixture->state);
+    require(filter_focus_is(window, filtered) &&
+                folio_state_search_scope(fixture->state) == SEARCH_SCOPE_FILTERED &&
+                folio_state_index_filter_count(fixture->state) == 2,
+            "Space selects the focused scope and the focus stays");
+    favorite_key(window, VK_LEFT);
+    favorite_key(window, VK_RETURN);
+    tags_settle(window, fixture->state);
+    require(filter_focus_is(window, all) &&
+                folio_state_search_scope(fixture->state) == SEARCH_SCOPE_ALL &&
+                folio_state_index_filter_count(fixture->state) == 3,
+            "Enter selects the focused scope");
+    favorite_key(window, VK_TAB);
+    require(filter_focus_is(window, (struct accessible_item){.kind = ACCESSIBLE_NEW_CATEGORY}),
+            "the next Tab reaches the new-category button");
+}
+
+/* Without a term the row is gone and the conditions stay; without conditions the row is gone
+ * and the term stays. A focus that was on the row moves to the favorites chip. */
+static void scope_row_vanishes(struct folio_window *_Nonnull window,
+                               struct native_fixture *_Nonnull fixture)
+{
+    const struct accessible_item chip = {.kind = ACCESSIBLE_FILTER_FAVORITES};
+    struct accessible_request focus = {.item = {.kind = ACCESSIBLE_SEARCH_SCOPE_FILTERED},
+                                       .action = ACCESSIBLE_ACTION_FOCUS};
+    require(folio_window_accessible_action(window, &focus) == S_OK, "focus the search scope");
+    pump(window);
+    scope_term(window, fixture, L"");
+    struct accessible_item group = {.kind = ACCESSIBLE_SEARCH_SCOPE_GROUP};
+    struct accessible_item selected = {0};
+    require(scope_row_absent(window) && tag_condition_count(fixture) == 2 &&
+                !match_part_absent(window, ACCESSIBLE_FILTER_CLEAR) &&
+                folio_state_index_filter_count(fixture->state) == 2 &&
+                folio_window_accessible_selected(window, &group, &selected) != S_OK,
+            "without a term the row is gone and the conditions are still in effect");
+    require(filter_focus_is(window, chip), "the focus on the vanished row moves to the chip row");
+    scope_term(window, fixture, L"e");
+    focus.item.kind = ACCESSIBLE_SEARCH_SCOPE_ALL;
+    require(!scope_row_absent(window) && folio_window_accessible_action(window, &focus) == S_OK,
+            "the row is back with the term");
+    pump(window);
+    struct accessible_request clear = {.item = {.kind = ACCESSIBLE_FILTER_CLEAR},
+                                       .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &clear) == S_OK, "clear the conditions");
+    tags_settle(window, fixture->state);
+    filter_settle(window, fixture);
+    require(scope_row_absent(window) && !folio_state_conditions_active(fixture->state) &&
+                strcmp(folio_state_index_filter_term(fixture->state), "e") == 0 &&
+                filter_focus_is(window, chip),
+            "without conditions the row is gone, the term stays, the focus moves to the chips");
+    scope_term(window, fixture, L"");
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_BODY));
+    pump(window);
+}
+
+static bool tree_help_has(struct folio_window *_Nonnull window, const wchar_t *_Nonnull words)
+{
+    struct accessible_item tree = {.kind = ACCESSIBLE_TREE};
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &tree, &view) == S_OK, "read the tree");
+    return wcsstr((const wchar_t *)view.help, words) != nullptr;
+}
+
+/* The favorites chip is lit and the term matches nothing. Over all notes the empty list says
+ * nothing about favorites (it is the plain no-match list); inside the filter it says that no
+ * favorite matches. */
+static void scope_row_empty(struct folio_window *_Nonnull window,
+                            struct native_fixture *_Nonnull fixture)
+{
+    select_favorite_scope(window, true);
+    scope_term(window, fixture, L"no-such-note-zz");
+    require(folio_state_search_scope(fixture->state) == SEARCH_SCOPE_ALL &&
+                folio_state_note_scope(fixture->state) == NOTE_SCOPE_FAVORITES &&
+                folio_state_favorite_count(fixture->state) > 0 &&
+                folio_state_index_filter_count(fixture->state) == 0,
+            "a lit favorites chip, a term over all notes, nothing found");
+    require(!tree_help_has(window, L"お気に入り") && !tree_help_has(window, L"解除"),
+            "over all notes the empty list does not blame the favorites");
+    scope_select(window, fixture, ACCESSIBLE_SEARCH_SCOPE_FILTERED);
+    require(tree_help_has(window, L"一致するお気に入りはありません"),
+            "inside the filter the empty list says that no favorite matches");
+    scope_select(window, fixture, ACCESSIBLE_SEARCH_SCOPE_ALL);
+    scope_term(window, fixture, L"");
+    select_favorite_scope(window, false);
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_BODY));
+    pump(window);
+}
+
+/* #1292 / ADR0122 decision 6: while a condition and a search term are both in effect, the
+ * drawer offers where the term searches. */
+static void search_scope_row(struct folio_window *_Nonnull window,
+                             struct native_fixture *_Nonnull fixture)
+{
+    require(scope_row_absent(window), "no search scope row while nothing filters the list");
+    scope_row_resting(window, fixture);
+    scope_row_select(window, fixture);
+    scope_row_keyboard(window, fixture);
+    scope_row_vanishes(window, fixture);
+    scope_row_empty(window, fixture);
+}
+
+/* One language at one drawer width: the row keeps its place and its two choices fit. */
+static bool scope_narrow_width(struct folio_window *_Nonnull window,
+                               struct native_fixture *_Nonnull fixture, int width)
+{
+    struct accessible_request request = {.item = {.kind = ACCESSIBLE_SPLITTER},
+                                         .action = ACCESSIBLE_ACTION_SET_RANGE,
+                                         .range_value = width};
+    require(folio_window_accessible_action(window, &request) == S_OK, "drawer width for the row");
+    filter_settle(window, fixture);
+    bool captioned =
+        scope_row_place(window, "the search scope row fits the drawer without overlapping");
+    RECT group = chip_bounds(window, ACCESSIBLE_FILTER_GROUP);
+    RECT all = chip_bounds(window, ACCESSIBLE_SEARCH_SCOPE_ALL);
+    RECT filtered = chip_bounds(window, ACCESSIBLE_SEARCH_SCOPE_FILTERED);
+    printf(
+        "search-scope-row language=%u width=%d row=%ld caption=%d all=%ld..%ld filtered=%ld..%ld\n",
+        (unsigned)folio_state_language(fixture->state), width, group.right - group.left,
+        captioned ? 1 : 0, all.left - group.left, all.right - group.left,
+        filtered.left - group.left, filtered.right - group.left);
+    return captioned;
+}
+
+/* #1292: at the default and at the narrowest drawer, in each language, the two choices stay
+ * inside the row; the caption is there only when it fits beside them. */
+static void search_scope_narrow(struct native_fixture *_Nonnull fixture)
+{
+    const enum folio_language languages[] = {FOLIO_LANGUAGE_JA, FOLIO_LANGUAGE_EN,
+                                             FOLIO_LANGUAGE_ZH_HANS};
+    for (size_t at = 0; at < sizeof languages / sizeof languages[0]; ++at)
+    {
+        require(folio_state_set_language(fixture->state, languages[at]) == FOLIO_STATE_READY,
+                "language for the search scope row");
+        struct folio_window *window = nullptr;
+        require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY,
+                                    &window) == FOLIO_WINDOW_CREATED,
+                "search scope row fixture");
+        pump(window);
+        discovery_seed_tags(fixture);
+        scope_term(window, fixture, L"e");
+        /* The Japanese caption is two full-width glyphs so that it fits the default width:
+         * at 96 DPI 22 + 8 + 81 + 8 + 70 = 189 of the row's 208 (at 120 DPI 240 of 260). */
+        bool captioned = scope_narrow_width(window, fixture, 240);
+        require(captioned || languages[at] != FOLIO_LANGUAGE_JA,
+                "at the default width the Japanese row carries its caption");
+        (void)scope_narrow_width(window, fixture, 200);
+        scope_term(window, fixture, L"");
+        require(folio_state_clear_conditions(fixture->state) == FOLIO_STATE_READY,
+                "clear the conditions of the search scope row");
+        folio_window_destroy(window);
+    }
+    require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
+            "back to Japanese after the search scope row");
+}
+
+/* #1323: in the smallest drawer-only window, with the catalog's notice that counts are
+ * incomplete, the filter surface still shows a tag row (the notice is cut to one line). Before
+ * the fix the notice wrapped to two lines and the rows had no room at all. */
+/* The first and last columns (or rows) of a rectangle that hold ink; -1 when none do. */
+/* #1341: a tag surface's wrapped button keeps the 12 DIP of ADR 0060 on its right as on its
+ * left, and its lines stay inside it. Before, the wrap ran to the frame (「清除全部筛选」 touched
+ * it). Measured on the surface's own window, inside the frame and a focus ring. */
+static void surface_button_padded(struct folio_window *_Nonnull window,
+                                  enum accessible_surface_button slot)
+{
+    struct accessible_view cell = tags_view(window, ACCESSIBLE_SURFACE_BUTTON, slot);
+    HWND layer = folio_window_accessible_window(window, ACCESSIBLE_SURFACE);
+    MapWindowPoints(nullptr, layer, (POINT *)&cell.bounds, 2);
+    int dpi = (int)GetDpiForWindow(layer), edge = MulDiv(4, dpi, 96);
+    RECT inside = {cell.bounds.left + edge, cell.bounds.top + edge, cell.bounds.right - edge,
+                   cell.bounds.bottom - edge};
+    RECT client;
+    GetClientRect(layer, &client);
+    HDC source = GetDC(layer), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    require(PrintWindow(layer, dc, PW_CLIENTONLY), "render the surface's own window for a button");
+    COLORREF ground = GetPixel(dc, inside.left, inside.top);
+    struct ink_span across = ink_columns(dc, inside, ground);
+    struct ink_span down = ink_lines(dc, inside, ground);
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(layer, source);
+    int left = across.first - (int)cell.bounds.left,
+        right = (int)cell.bounds.right - 1 - across.last;
+    printf("surface-button slot=%d cell=%ld..%ld ink=%d..%d left=%d right=%d rows=%d..%d\n",
+           (int)slot, cell.bounds.left, cell.bounds.right, across.first, across.last, left, right,
+           down.first, down.last);
+    require(across.first >= 0, "the button has a label to measure");
+    require(right >= MulDiv(12, dpi, 96), "the button's label keeps 12 DIP on its right");
+    require(down.first > (int)cell.bounds.top + 1 && down.last < (int)cell.bounds.bottom - 2,
+            "the button's lines stay inside it");
+}
+
+static void tags_filter_minimum(struct native_fixture *_Nonnull fixture)
+{
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "minimum filter window");
+    pump(window);
+    action(window, ACCESSIBLE_LAYOUT_DRAWER);
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    require(SetWindowPos(root, nullptr, 20, 20, 320, 360, SWP_NOZORDER | SWP_NOACTIVATE),
+            "minimum drawer-only window");
+    pump(window);
+    tags_open(window, ACCESSIBLE_TAG_FILTER);
+    tags_settle(window, fixture->state);
+    struct accessible_view status = tags_view(window, ACCESSIBLE_SURFACE_STATUS, 0);
+    require(wcsstr((const wchar_t *)status.name, L"件のタグを取得できません") != nullptr,
+            "the case has the catalog's notice, so the cut is exercised");
+    struct accessible_view list = tags_view(window, ACCESSIBLE_SURFACE_LIST, 0);
+    struct accessible_view row = tags_view(window, ACCESSIBLE_SURFACE_TOGGLE, 0);
+    require(list.bounds.bottom > list.bounds.top && row.bounds.top >= list.bounds.top &&
+                row.bounds.bottom <= list.bounds.bottom,
+            "the smallest filter surface keeps a whole tag row");
+    surface_button_padded(window, ACCESSIBLE_SURFACE_TAG_CLEAR);
+    folio_window_destroy(window);
+    folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_BOTH);
+}
+
+/* #1339: the label of a choice in the S group sits in the middle of its cell, as the other choice
+ * groups' labels do. Measured on the surface's own window, between the cell's edges, inside the
+ * one-pixel rules and above the selected bar. The choice measured is the one not chosen. */
+/* #1342: a tag row's box is 16 DIP, 8 DIP in from the row's left, centred on the row, and 8 DIP
+ * of nothing separate it from the row's text. Before, the box was 24 DIP, 4 DIP in, and the
+ * label's frame touched it. Measured on the surface's own window. */
+static void tag_row_mark_spacing(struct folio_window *_Nonnull window, const wchar_t *_Nonnull name)
+{
+    struct accessible_item item = tags_row(window, name);
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &item, &view) == S_OK, "read a tag row");
+    HWND layer = folio_window_accessible_window(window, ACCESSIBLE_SURFACE);
+    MapWindowPoints(nullptr, layer, (POINT *)&view.bounds, 2);
+    RECT row = view.bounds;
+    int dpi = (int)GetDpiForWindow(layer);
+    RECT client;
+    GetClientRect(layer, &client);
+    HDC source = GetDC(layer), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    require(PrintWindow(layer, dc, PW_CLIENTONLY), "render the surface's own window for a row");
+    int middle = (row.top + row.bottom) / 2;
+    COLORREF ground = GetPixel(dc, row.left + MulDiv(4, dpi, 96), middle);
+    int edge = MulDiv(3, dpi, 96); /* past a focus ring on the row's edge */
+    RECT inner = {row.left + edge, row.top + edge, row.left + MulDiv(30, dpi, 96),
+                  row.bottom - edge};
+    struct ink_span across = ink_columns(dc, inner, ground);
+    int first = across.first, last = across.last;
+    struct ink_span down =
+        first >= 0 ? ink_lines(dc, (RECT){first, inner.top, first + 1, inner.bottom}, ground)
+                   : (struct ink_span){-1, -1};
+    int top = down.first, bottom = down.last;
+    size_t gap = line_ink(dc,
+                          (RECT){row.left + MulDiv(24, dpi, 96) + 1, inner.top,
+                                 row.left + MulDiv(32, dpi, 96) - 1, inner.bottom},
+                          ground);
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(layer, source);
+    int box = MulDiv(16, dpi, 96), slack = 1;
+    printf("tag-row-mark row=%ld..%ld box=%d..%d/%d..%d gap-ink=%zu\n", row.left, row.top, first,
+           last, top, bottom, gap);
+    require(first >= 0 && abs(first - ((int)row.left + MulDiv(8, dpi, 96))) <= slack,
+            "the row's box starts 8 DIP in");
+    require(abs(last - first + 1 - box) <= slack && abs(bottom - top + 1 - box) <= slack,
+            "the row's box is 16 DIP square");
+    require(abs((top + bottom + 1) / 2 - middle) <= slack,
+            "the row's box sits on the row's middle");
+    require(gap == 0, "nothing is drawn between the box and the row's text");
+}
+
+static void surface_choice_centered(struct folio_window *_Nonnull window,
+                                    enum accessible_surface_button slot)
+{
+    struct accessible_view cell = tags_view(window, ACCESSIBLE_SURFACE_BUTTON, slot);
+    HWND layer = folio_window_accessible_window(window, ACCESSIBLE_SURFACE);
+    MapWindowPoints(nullptr, layer, (POINT *)&cell.bounds, 2);
+    int dpi = (int)GetDpiForWindow(layer), rule = MulDiv(2, dpi, 96) + 1;
+    RECT inside = {cell.bounds.left + rule, cell.bounds.top + rule, cell.bounds.right - rule,
+                   cell.bounds.bottom - MulDiv(4, dpi, 96)};
+    RECT client;
+    GetClientRect(layer, &client);
+    HDC source = GetDC(layer), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    require(PrintWindow(layer, dc, PW_CLIENTONLY), "render the surface's own window for a choice");
+    COLORREF ground = GetPixel(dc, inside.left, inside.top);
+    int first = -1, last = -1;
+    for (int x = inside.left; x < inside.right; ++x)
+        if (line_ink(dc, (RECT){x, inside.top, x + 1, inside.bottom}, ground) != 0)
+        {
+            first = first < 0 ? x : first;
+            last = x;
+        }
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(layer, source);
+    int left = first - (int)cell.bounds.left, right = (int)cell.bounds.right - 1 - last;
+    printf("surface-choice slot=%d cell=%ld..%ld ink=%d..%d left=%d right=%d\n", (int)slot,
+           cell.bounds.left, cell.bounds.right, first, last, left, right);
+    require(first >= 0, "the choice has a label to measure");
+    require(abs(left - right) <= MulDiv(2, dpi, 96) + 1,
+            "the choice's label sits in the middle of its cell");
+}
+
+static void surface_button_help_is(struct folio_window *_Nonnull window,
+                                   enum accessible_surface_button slot,
+                                   const wchar_t *_Nonnull expected)
+{
+    struct accessible_view view = tags_view(window, ACCESSIBLE_SURFACE_BUTTON, slot);
+    require(wcscmp((const wchar_t *)view.help, expected) == 0,
+            "a tag filter button's help explains what it does");
+}
+
+/* #1352: a chosen tag outside the search term stays first in the list, before the matches. */
+static void tags_row_at(struct folio_window *_Nonnull window, size_t slot,
+                        const wchar_t *_Nonnull name)
+{
+    struct accessible_item item = {.kind = ACCESSIBLE_SURFACE_TOGGLE,
+                                   .slot = slot,
+                                   .revision = folio_window_accessible_surface_revision(window)};
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &item, &view) == S_OK &&
+                wcsncmp(view.name, name, wcslen(name)) == 0,
+            "the checklist row at the slot carries the tag");
+}
+
+static void tags_filter_pinned(struct folio_window *_Nonnull window,
+                               struct native_fixture *_Nonnull fixture)
+{
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    require(input != nullptr && SetWindowTextW(input, L"BLU"), "search the tags for blue");
+    pump(window);
+    tags_settle(window, fixture->state);
+    /* red, then green: the order they were chosen in. blue is the one match. */
+    tags_row_at(window, 0, L"red");
+    tags_row_at(window, 1, L"green");
+    tags_row_at(window, 2, L"blue");
+    if (tags_visual_case)
+        tags_capture(folio_window_accessible_window(window, ACCESSIBLE_WINDOW),
+                     "tags-filter-pinned.bmp");
+    require(SetWindowTextW(input, L""), "clear the tag search");
+    pump(window);
+    tags_settle(window, fixture->state);
+}
+
+static void tags_filter_roundtrip(struct folio_window *_Nonnull window,
+                                  struct native_fixture *_Nonnull fixture)
+{
+    tags_outside_press(window, fixture);
+    tags_filter_place(window, fixture);
+    tags_filter_done(window, fixture);
+    tags_open(window, ACCESSIBLE_TAG_FILTER);
+    tags_settle(window, fixture->state);
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_ANY);
+    require(folio_state_tag_match_mode(fixture->state) == TAG_MATCH_ANY,
+            "OR can be chosen before selecting any tag");
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_ALL);
+    surface_choice_centered(window, ACCESSIBLE_SURFACE_TAG_ANY);
+    surface_button_padded(window, ACCESSIBLE_SURFACE_TAG_CLEAR);
+    /* #1345: the short labels are explained on hover and to readers, from one source. */
+    surface_button_help_is(window, ACCESSIBLE_SURFACE_TAG_CLEAR,
+                           L"タグ・検索語・お気に入りの条件をまとめて外します");
+    surface_button_help_is(window, ACCESSIBLE_SURFACE_TAG_ALL,
+                           L"選んだタグをすべて持つノートだけを出します");
+    surface_button_help_is(window, ACCESSIBLE_SURFACE_TAG_ANY,
+                           L"選んだタグのどれかを持つノートを出します");
+    /* #1258: the surface's rows say their words in the language's face. */
+    struct accessible_item first = tags_row(window, L"green");
+    struct accessible_view row = {0};
+    require(folio_window_accessible_read(window, &first, &row) == S_OK, "read the green tag's row");
+    /* No CJK or emoji: the monospace face lacks them, so they fall back to the same glyphs. */
+    surface_row_word_font(window, row, L"# green");
+    tags_filter_counts(window, L"選択中 0 個 ・ 該当 3 件");
+    tag_row_mark_spacing(window, L"green");
+    tags_toggle(window, L"red");
+    tags_settle(window, fixture->state);
+    tag_row_mark_spacing(window, L"red");
+    require(folio_state_index_filter_count(fixture->state) == 1,
+            "one tag matches its saved source");
+    tags_filter_counts(window, L"選択中 1 個 ・ 該当 1 件");
+    tags_toggle(window, L"green");
+    tags_settle(window, fixture->state);
+    require(folio_state_index_filter_count(fixture->state) == 0,
+            "ALL tags produce an explicit empty result");
+    tags_filter_counts(window, L"選択中 2 個 ・ 該当 0 件");
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_ANY);
+    tags_settle(window, fixture->state);
+    require(folio_state_index_filter_count(fixture->state) == 2,
+            "ANY tags match either saved source");
+    tags_filter_counts(window, L"選択中 2 個 ・ 該当 2 件");
+    tags_filter_pinned(window, fixture);
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+    tags_filter_scoped(window, fixture);
+    tags_open(window, ACCESSIBLE_TAG_FILTER);
+    tags_settle(window, fixture->state);
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_CLEAR);
+    tags_settle(window, fixture->state);
+    require(folio_state_index_filter_count(fixture->state) == 3 &&
+                folio_state_note_scope(fixture->state) == NOTE_SCOPE_ALL &&
+                strlen(folio_state_index_filter_term(fixture->state)) == 0,
+            "clear all conditions restores even the unsupported source");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+    tags_expect_saved(fixture, tags_saved);
+}
+
+static void tags_metrics_regression(struct native_fixture *_Nonnull fixture)
+{
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "tag notice metrics fixture");
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    require(SetWindowPos(root, nullptr, 20, 20, 420, 360, SWP_NOZORDER | SWP_NOACTIVATE),
+            "minimum notice regression window");
+    pump(window);
+    tags_open(window, ACCESSIBLE_TAG_EDIT);
+    tags_settle(window, fixture->state);
+    require(tag_catalog_unavailable(folio_state_tag_catalog(fixture->state)) == 0,
+            "no existing notice reserves error height");
+    tags_geometry(window, 9);
+    folio_window_destroy(window);
+}
+
+/* The note's tags stand above the body as luggage labels (#1263): a point at the left instead
+ * of a square corner, the name in the language's face, then the "+ Tag" button. The fixture's
+ * note carries [red, blue]. The row is 28 DIP high and a label 20, so a label starts 4 DIP
+ * below the row's top; its text starts 18 DIP in. */
+static void note_tag_labels(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    int dpi = (int)GetDpiForWindow(root);
+    struct accessible_item entry = {.kind = ACCESSIBLE_TAG_EDIT};
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &entry, &view) == S_OK && !view.offscreen &&
+                wcscmp((const wchar_t *)view.name, L"タグ 2 個を編集…") == 0,
+            "the tag row is visible and its name carries the count");
+    RECT row = view.bounds;
+    MapWindowPoints(nullptr, root, (POINT *)&row, 2);
+    int middle = (row.top + row.bottom) / 2;
+    wchar_t face[LF_FACESIZE];
+    ui_face_for(FOLIO_LANGUAGE_JA, face);
+    struct header_font words = {face, 11, FW_NORMAL};
+    int red = header_text_width(root, L"red", words);
+    int blue = header_text_width(root, L"blue", words);
+    int ends = MulDiv(18 + 9, dpi, 96);
+    require(row.right - row.left > 2 * ends + red + blue + MulDiv(6, dpi, 96),
+            "the row holds both labels and the button after them");
+    RECT text = {row.left + MulDiv(15, dpi, 96), row.top + MulDiv(7, dpi, 96),
+                 row.left + MulDiv(18 + 8, dpi, 96) + red, row.bottom - MulDiv(7, dpi, 96)};
+    /* "red" is too short to tell the two faces apart by width (22 against 24 px at 120 DPI);
+     * the check is that the name stands where a label's text starts, as wide as the language's
+     * face makes it, less the side bearings. */
+    int drawn = root_ink_width(window, text);
+    printf("tag-label name drawn=%d expected=%d\n", drawn, red);
+    require(drawn >= red - MulDiv(4, dpi, 96) && drawn <= red + MulDiv(1, dpi, 96),
+            "a tag label shows its name where its text starts");
+    /* The point: on the middle line the label is inked from its left end; just under its top
+     * edge the first 4 DIP are cut away. Both bands start 4 px left of the label, on the pane. */
+    RECT tip = {row.left - 4, middle - 1, row.left + MulDiv(9, dpi, 96), middle + 1};
+    RECT corner = {row.left - 4, row.top + MulDiv(5, dpi, 96), row.left + MulDiv(4, dpi, 96),
+                   row.top + MulDiv(6, dpi, 96)};
+    int pointed = root_ink_width(window, tip);
+    int cut = root_ink_width(window, corner);
+    printf("tag-label tip=%d corner=%d\n", pointed, cut);
+    require(pointed >= MulDiv(6, dpi, 96) && cut == 0,
+            "a tag label has a point at its left, not a square corner");
+    /* The second label starts one gap (6 DIP) after the first, with its own point; the button
+     * comes after both and the whole entry stays inside the pane. The point is searched in a
+     * band around where the first label's measured width puts it. */
+    int second = row.left + ends + red + MulDiv(6, dpi, 96);
+    RECT next = {second - MulDiv(4, dpi, 96), middle - 1, second + MulDiv(9, dpi, 96), middle + 1};
+    int following = root_ink_width(window, next);
+    RECT client;
+    GetClientRect(root, &client);
+    printf("tag-label second=%d right=%ld of %ld\n", following, row.right, client.right);
+    require(following >= MulDiv(5, dpi, 96), "the second tag has its own label after a gap");
+    require(row.right <= client.right - MulDiv(16, dpi, 96),
+            "the row's button ends inside the pane's edge");
+}
+
+/* #1309: each tag label above the note, and the folded "+N", is an element of its own. */
+constexpr size_t note_tag_child_limit = 40;
+
+/* The tag row's children as UIA walks them, first to last. */
+static size_t note_tag_children(struct folio_window *_Nonnull window,
+                                struct accessible_item *_Nonnull out)
+{
+    struct accessible_item group = {.kind = ACCESSIBLE_NOTE_TAG_GROUP};
+    struct accessible_item child = {0};
+    size_t count = 0;
+    HRESULT result =
+        folio_window_accessible_navigate(window, &group, ACCESSIBLE_NAVIGATION_FIRST, &child);
+    while (result == S_OK && count < note_tag_child_limit)
+    {
+        out[count++] = child;
+        result =
+            folio_window_accessible_navigate(window, &child, ACCESSIBLE_NAVIGATION_NEXT, &child);
+    }
+    return count;
+}
+
+static struct accessible_view note_tag_view(struct folio_window *_Nonnull window,
+                                            struct accessible_item item)
+{
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &item, &view) == S_OK && !view.offscreen,
+            "an element of the tag row answers while the row shows it");
+    return view;
+}
+
+static bool note_tag_gone(struct folio_window *_Nonnull window, struct accessible_item item)
+{
+    struct accessible_view view = {0};
+    return folio_window_accessible_read(window, &item, &view) == accessibility_node_unavailable;
+}
+
+/* The element under the middle of a rectangle in screen coordinates. */
+static struct accessible_item note_tag_under(struct folio_window *_Nonnull window, RECT bounds)
+{
+    POINT middle = {(bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2};
+    struct accessible_item hit = {0};
+    require(folio_window_accessible_at(window, ACCESSIBLE_WINDOW, middle, &hit) == S_OK,
+            "a point on the tag row has an element under it");
+    return hit;
+}
+
+/* Invoking an element of the row opens the tag editor, as pressing the row does (#1263). */
+static void note_tag_opens(struct folio_window *_Nonnull window,
+                           struct native_fixture *_Nonnull fixture, struct accessible_item item)
+{
+    struct accessible_request request = {.item = item, .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_state_edit_tags(fixture->state) == nullptr &&
+                folio_window_accessible_action(window, &request) == S_OK,
+            "an element of the tag row accepts Invoke");
+    pump(window);
+    tags_settle(window, fixture->state);
+    require(folio_state_edit_tags(fixture->state) != nullptr,
+            "invoking an element of the tag row opens the tag editor");
+    tags_close(window);
+    require(folio_state_edit_tags(fixture->state) == nullptr, "the tag editor closes again");
+}
+
+/* The names of the row's first two labels, and that the entry follows them. */
+static void note_tag_names(struct folio_window *_Nonnull window, const wchar_t *_Nonnull first,
+                           const wchar_t *_Nonnull second)
+{
+    struct accessible_item items[note_tag_child_limit];
+    require(note_tag_children(window, items) == 3 && items[0].kind == ACCESSIBLE_NOTE_TAG &&
+                items[1].kind == ACCESSIBLE_NOTE_TAG && items[2].kind == ACCESSIBLE_TAG_EDIT,
+            "the tag row's children are its two labels and the entry, in that order");
+    struct accessible_view one = note_tag_view(window, items[0]);
+    struct accessible_view two = note_tag_view(window, items[1]);
+    require(wcscmp((const wchar_t *)one.name, first) == 0 &&
+                wcscmp((const wchar_t *)two.name, second) == 0 && one.position == 1 &&
+                two.position == 2 && one.set_size == 2,
+            "a tag label is named by its tag and knows its place among the note's tags");
+}
+
+/* Where the labels are: the rectangles the row draws them in (note_tag_labels measures the
+ * ink at the same places), inside the group, left to right, one gap apart. */
+static void note_tag_places(struct folio_window *_Nonnull window,
+                            const struct accessible_item *_Nonnull items)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    int dpi = (int)GetDpiForWindow(root);
+    struct accessible_view group =
+        note_tag_view(window, (struct accessible_item){.kind = ACCESSIBLE_NOTE_TAG_GROUP});
+    struct accessible_view red = note_tag_view(window, items[0]);
+    struct accessible_view blue = note_tag_view(window, items[1]);
+    wchar_t face[LF_FACESIZE];
+    ui_face_for(FOLIO_LANGUAGE_JA, face);
+    struct header_font words = {face, 11, FW_NORMAL};
+    int width = MulDiv(18 + 9, dpi, 96) + header_text_width(root, L"red", words);
+    printf("tag-element red=%ld..%ld blue=%ld..%ld expected-width=%d\n", red.bounds.left,
+           red.bounds.right, blue.bounds.left, blue.bounds.right, width);
+    require(wcscmp((const wchar_t *)group.name, L"このノートのタグ") == 0 && !group.focusable &&
+                red.bounds.left == group.bounds.left && blue.bounds.right < group.bounds.right &&
+                group.bounds.top < red.bounds.top && red.bounds.bottom < group.bounds.bottom,
+            "the group is the row; its labels start at its left end and stay inside it");
+    require(red.bounds.right - red.bounds.left >= width - 2 &&
+                red.bounds.right - red.bounds.left <= width + 2 &&
+                red.bounds.bottom - red.bounds.top == MulDiv(20, dpi, 96) &&
+                blue.bounds.left - red.bounds.right == MulDiv(6, dpi, 96) &&
+                blue.bounds.top == red.bounds.top && blue.bounds.bottom == red.bounds.bottom,
+            "a label's rectangle is the drawn label: its lead, name and trail wide, 20 DIP high, "
+            "the next one a gap after it");
+    RECT gap = {red.bounds.right, red.bounds.top, blue.bounds.left, red.bounds.bottom};
+    require(accessible_item_equal(note_tag_under(window, red.bounds), items[0]) &&
+                accessible_item_equal(note_tag_under(window, blue.bounds), items[1]) &&
+                note_tag_under(window, gap).kind == ACCESSIBLE_TAG_EDIT,
+            "a point on a label is that label; between two labels it is the row's entry");
+}
+
+/* What a label is to UIA: a button that is not a keyboard stop, a child of the row's group. */
+static void note_tag_role(struct folio_window *_Nonnull window,
+                          const struct accessible_item *_Nonnull items)
+{
+    struct accessible_view red = note_tag_view(window, items[0]);
+    struct accessible_item up = {0};
+    struct accessible_item back = {0};
+    require(red.enabled && !red.focusable && !red.focused &&
+                wcscmp((const wchar_t *)red.help, L"タグを編集") == 0,
+            "a label is enabled, says what invoking it does, and is not a keyboard stop");
+    require(folio_window_accessible_navigate(window, &items[0], ACCESSIBLE_NAVIGATION_PARENT,
+                                             &up) == S_OK &&
+                up.kind == ACCESSIBLE_NOTE_TAG_GROUP &&
+                folio_window_accessible_navigate(window, &up, ACCESSIBLE_NAVIGATION_PARENT, &up) ==
+                    S_OK &&
+                up.kind == ACCESSIBLE_PANE_TOOLS,
+            "a label's parent is the row's group, a child of the note's tools");
+    require(folio_window_accessible_navigate(window, &items[1], ACCESSIBLE_NAVIGATION_PREVIOUS,
+                                             &back) == S_OK &&
+                accessible_item_equal(back, items[0]) &&
+                folio_window_accessible_navigate(window, &items[0], ACCESSIBLE_NAVIGATION_PREVIOUS,
+                                                 &back) == S_FALSE,
+            "the labels walk backwards too, and the first has nothing before it");
+    struct accessible_request entry = {.item = {.kind = ACCESSIBLE_TAG_EDIT},
+                                       .action = ACCESSIBLE_ACTION_FOCUS};
+    struct accessible_request label = {.item = items[0], .action = ACCESSIBLE_ACTION_FOCUS};
+    struct accessible_item focus = {0};
+    require(folio_window_accessible_action(window, &entry) == S_OK &&
+                FAILED(folio_window_accessible_action(window, &label)) &&
+                folio_window_accessible_focus(window, ACCESSIBLE_WINDOW, &focus) == S_OK &&
+                focus.kind == ACCESSIBLE_TAG_EDIT,
+            "a label refuses the keyboard focus; it stays on the row's entry");
+}
+
+/* The tree around the row: the entry is the group's last child and no longer a child of the
+ * note's tools, whose last child is the group. */
+static void note_tag_tree(struct folio_window *_Nonnull window,
+                          const struct accessible_item *_Nonnull items, size_t count)
+{
+    struct accessible_item tools = {.kind = ACCESSIBLE_PANE_TOOLS};
+    struct accessible_item child = {0};
+    struct accessible_item up = {0};
+    require(folio_window_accessible_navigate(window, &tools, ACCESSIBLE_NAVIGATION_LAST, &child) ==
+                    S_OK &&
+                child.kind == ACCESSIBLE_NOTE_TAG_GROUP,
+            "the tag row's group is the last child of the note's tools");
+    HRESULT result =
+        folio_window_accessible_navigate(window, &tools, ACCESSIBLE_NAVIGATION_FIRST, &child);
+    for (size_t step = 0; result == S_OK && step < 20; ++step)
+    {
+        require(child.kind != ACCESSIBLE_TAG_EDIT && child.kind != ACCESSIBLE_NOTE_TAG &&
+                    child.kind != ACCESSIBLE_NOTE_TAG_MORE,
+                "the row's elements are not direct children of the note's tools");
+        result =
+            folio_window_accessible_navigate(window, &child, ACCESSIBLE_NAVIGATION_NEXT, &child);
+    }
+    for (size_t at = count - 2; at < count; ++at)
+    {
+        require(folio_window_accessible_navigate(window, &items[at], ACCESSIBLE_NAVIGATION_PARENT,
+                                                 &up) == S_OK &&
+                    up.kind == ACCESSIBLE_NOTE_TAG_GROUP,
+                "the parent of the row's last two elements is the row's group");
+    }
+    require(folio_window_accessible_navigate(window, &items[count - 2], ACCESSIBLE_NAVIGATION_NEXT,
+                                             &child) == S_OK &&
+                child.kind == ACCESSIBLE_TAG_EDIT && items[count - 1].kind == ACCESSIBLE_TAG_EDIT &&
+                folio_window_accessible_navigate(window, &items[count - 1],
+                                                 ACCESSIBLE_NAVIGATION_NEXT, &child) == S_FALSE,
+            "the entry follows the last label or the folded element, and nothing follows it");
+}
+
+/* A label belongs to one note's tags: after another note is opened, the labels of the note
+ * before do not answer, even where the new note has a label with the same number. */
+static void note_tag_other_note(struct folio_window *_Nonnull window,
+                                struct native_fixture *_Nonnull fixture,
+                                const struct accessible_item *_Nonnull old)
+{
+    uint64_t watched = folio_window_accessible_note_tag_revision(window);
+    choose_note(window, fixture->state, 1, ACCESSIBLE_ACTION_SELECT);
+    require(note_tag_gone(window, old[0]) && note_tag_gone(window, old[1]),
+            "the labels of the note before do not answer for the note now open");
+    require(watched != 0 && folio_window_accessible_note_tag_revision(window) != 0 &&
+                folio_window_accessible_note_tag_revision(window) != watched,
+            "the value the host watches changes when another note's tags are shown");
+    note_tag_names(window, L"blue", L"green");
+    choose_note(window, fixture->state, 0, ACCESSIBLE_ACTION_SELECT);
+    require(note_tag_gone(window, old[0]) && note_tag_gone(window, old[1]),
+            "coming back makes new labels; the old ones stay gone");
+    note_tag_names(window, L"red", L"blue");
+}
+
+/* While the note's top is collapsed (#1264) the row is not drawn, so it has no elements. */
+static void note_tag_collapsed(struct folio_window *_Nonnull window)
+{
+    struct accessible_item items[note_tag_child_limit];
+    require(note_tag_children(window, items) == 3, "the open note header shows the tag row");
+    RECT place = note_tag_view(window, items[0]).bounds;
+    uint64_t watched = folio_window_accessible_note_tag_revision(window);
+    header_toggle(window);
+    require(watched != 0 && folio_window_accessible_note_tag_revision(window) == 0,
+            "the value the host watches is 0 while the row is not shown");
+    struct accessible_item shown[note_tag_child_limit];
+    struct accessible_view group = {0};
+    struct accessible_item row = {.kind = ACCESSIBLE_NOTE_TAG_GROUP};
+    require(note_tag_gone(window, items[0]) && note_tag_gone(window, items[1]) &&
+                note_tag_children(window, shown) == 0 &&
+                folio_window_accessible_read(window, &row, &group) == S_OK && group.offscreen,
+            "a collapsed note header has no tag labels and no tag row");
+    POINT middle = {(place.left + place.right) / 2, (place.top + place.bottom) / 2};
+    struct accessible_item hit = {0};
+    (void)folio_window_accessible_at(window, ACCESSIBLE_WINDOW, middle, &hit);
+    enum accessible_kind under = hit.kind;
+    require(under != ACCESSIBLE_NOTE_TAG && under != ACCESSIBLE_NOTE_TAG_MORE &&
+                under != ACCESSIBLE_TAG_EDIT,
+            "where a label was, a collapsed note header has no element of the row");
+    header_toggle(window);
+    require(wcscmp((const wchar_t *)note_tag_view(window, items[0]).name, L"red") == 0 &&
+                folio_window_accessible_note_tag_revision(window) == watched,
+            "the same labels answer again when the note header is shown again");
+}
+
+/* Eight tags, each as wide as a label gets: more than a row holds at any window width here. */
+static const wchar_t note_tag_many[] =
+    L"---\rtags: [alphaalphaalphaalphaalpha1, alphaalphaalphaalphaalpha2, "
+    L"alphaalphaalphaalphaalpha3, alphaalphaalphaalphaalpha4, alphaalphaalphaalphaalpha5, "
+    L"alphaalphaalphaalphaalpha6, alphaalphaalphaalphaalpha7, omegaomegaomegaomegaomega8]\r---\r"
+    L"Body";
+
+/* The folded "+N": after the labels that fit, named by how many it folds, its help the folded
+ * names; a point on it is it. Returns it for the caller to invoke. */
+static struct accessible_item note_tag_more(struct folio_window *_Nonnull window)
+{
+    struct accessible_item items[note_tag_child_limit];
+    size_t count = note_tag_children(window, items);
+    require(count >= 2 && count < 9 && items[count - 2].kind == ACCESSIBLE_NOTE_TAG_MORE &&
+                items[count - 1].kind == ACCESSIBLE_TAG_EDIT,
+            "a row that cannot hold every label ends with the folded element and the entry");
+    size_t placed = count - 2;
+    struct accessible_view more = note_tag_view(window, items[placed]);
+    wchar_t name[64];
+    swprintf(name, 64, L"ほか %zu 個のタグ", 8 - placed);
+    printf("tag-element placed=%zu folded=%ls\n", placed, (const wchar_t *)more.name);
+    require(wcscmp((const wchar_t *)more.name, name) == 0 && !more.focusable && more.enabled &&
+                wcsstr((const wchar_t *)more.help, L"omegaomegaomegaomegaomega8") != nullptr &&
+                wcsstr((const wchar_t *)more.help, L"alphaalphaalphaalphaalpha1") == nullptr,
+            "the folded element counts the tags it folds and lists them, not the placed ones");
+    for (size_t at = 0; at < placed; ++at)
+    {
+        struct accessible_view label = note_tag_view(window, items[at]);
+        require(items[at].kind == ACCESSIBLE_NOTE_TAG && items[at].slot == at &&
+                    label.bounds.right < more.bounds.left && label.set_size == 8,
+                "the placed labels come first, left of the folded element");
+    }
+    require(note_tag_under(window, more.bounds).kind == ACCESSIBLE_NOTE_TAG_MORE,
+            "a point on the folded element is the folded element");
+    note_tag_tree(window, items, count);
+    return items[placed];
+}
+
+/* A narrower window holds fewer labels: the value the host watches changes with the number
+ * placed, and comes back with the width. */
+static void note_tag_narrower(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    int dpi = (int)GetDpiForWindow(root);
+    RECT before;
+    require(GetWindowRect(root, &before), "the window's place before narrowing");
+    struct accessible_item items[note_tag_child_limit];
+    size_t wide = note_tag_children(window, items);
+    uint64_t watched = folio_window_accessible_note_tag_revision(window);
+    UINT flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+    require(
+        SetWindowPos(root, nullptr, 0, 0, MulDiv(560, dpi, 96), before.bottom - before.top, flags),
+        "narrow the window to its least width");
+    pump(window);
+    size_t narrow = note_tag_children(window, items);
+    printf("tag-element children wide=%zu narrow=%zu\n", wide, narrow);
+    require(narrow < wide && folio_window_accessible_note_tag_revision(window) != watched,
+            "a narrower row places fewer labels and the watched value changes");
+    require(SetWindowPos(root, nullptr, 0, 0, before.right - before.left,
+                         before.bottom - before.top, flags),
+            "the window's width again");
+    pump(window);
+    require(note_tag_children(window, items) == wide &&
+                folio_window_accessible_note_tag_revision(window) == watched,
+            "the width back, the same labels and the same watched value");
+}
+
+/* A note whose tags do not fit the row. The text is typed in EDIT and undone again, so the
+ * cases after this one start from the fixture's note. */
+static void note_tag_fold(struct folio_window *_Nonnull window,
+                          struct native_fixture *_Nonnull fixture)
+{
+    struct accessible_item before[note_tag_child_limit];
+    require(note_tag_children(window, before) == 3, "the fixture's note shows its two labels");
+    action(window, ACCESSIBLE_EDIT);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SendMessageW(body, EM_SETSEL, 0, -1);
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)note_tag_many);
+    pump(window);
+    require(note_tag_gone(window, before[0]), "typed tags replace the labels of the saved text");
+    note_tag_opens(window, fixture, note_tag_more(window));
+    note_tag_narrower(window);
+    require(SendMessageW(body, EM_UNDO, 0, 0), "undo the typed tags");
+    pump(window);
+    tags_expect_text(window, tags_original);
+    action(window, ACCESSIBLE_VIEW);
+    note_tag_names(window, L"red", L"blue");
+}
+
+/* #1309: the tag row is a group; its children are one element per placed label, the folded
+ * "+N" when labels are folded, and the entry that was the row's only element before. */
+static void note_tag_elements(struct folio_window *_Nonnull window,
+                              struct native_fixture *_Nonnull fixture)
+{
+    struct accessible_item items[note_tag_child_limit];
+    note_tag_names(window, L"red", L"blue");
+    require(note_tag_children(window, items) == 3, "two labels and the entry");
+    note_tag_places(window, items);
+    note_tag_role(window, items);
+    note_tag_tree(window, items, 3);
+    note_tag_opens(window, fixture, items[1]);
+    /* The pointer does the same: a press on a label opens the tag editor (#1263). */
+    header_click(window, note_tag_view(window, items[0]).bounds);
+    tags_settle(window, fixture->state);
+    require(folio_state_edit_tags(fixture->state) != nullptr,
+            "a press on a label opens the tag editor");
+    tags_close(window);
+    note_tag_other_note(window, fixture, items);
+    note_tag_collapsed(window);
+    note_tag_fold(window, fixture);
+}
+
+/* #1473: while the attach surface is open, a press on one of the note header's labels removes
+ * that tag (press and release on the same label). A release elsewhere removes nothing and keeps
+ * the surface. Where a label was removed, the next press is not taken until the pointer moves:
+ * the next label slides under the pointer, and a double click must not remove two. EDIT mode,
+ * so one native Undo restores the source. */
+static void tags_chip_detaches(struct folio_window *_Nonnull window,
+                               struct native_fixture *_Nonnull fixture)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    struct accessible_item items[note_tag_child_limit];
+    require(note_tag_children(window, items) == 3, "two labels and the entry before detaching");
+    RECT label = note_tag_view(window, items[0]).bounds;
+    MapWindowPoints(nullptr, root, (POINT *)&label, 2);
+    POINT chip = {(label.left + label.right) / 2, (label.top + label.bottom) / 2};
+    RECT second = note_tag_view(window, items[1]).bounds;
+    MapWindowPoints(nullptr, root, (POINT *)&second, 2);
+    POINT other = {(second.left + second.right) / 2, (second.top + second.bottom) / 2};
+    RECT client;
+    GetClientRect(root, &client);
+    POINT outside = {client.right - 6, client.bottom - 6};
+    tags_open(window, ACCESSIBLE_TAG_EDIT);
+    tags_settle(window, fixture->state);
+    backdrop_click(window, chip, outside);
+    require(IsWindowVisible(input), "a press on a label released elsewhere keeps the surface");
+    tags_expect_text(window, tags_original);
+    backdrop_click(window, chip, other);
+    tags_settle(window, fixture->state);
+    require(IsWindowVisible(input), "a press released on another label keeps the surface");
+    tags_expect_text(window, tags_original);
+    backdrop_click(window, chip, chip);
+    tags_settle(window, fixture->state);
+    struct native_body_snapshot once = {0};
+    capture_native_body(window, &once);
+    require(tags_attach_ready(window) && wcsstr(once.text, L"red") == nullptr &&
+                wcsstr(once.text, L"blue") != nullptr,
+            "a press on a label removes that tag at once and reopens the surface");
+    backdrop_click(window, chip, chip);
+    tags_settle(window, fixture->state);
+    expect_native_body(window, &once);
+    require(IsWindowVisible(input),
+            "a second press at the same point removes nothing until the pointer moves");
+    SendMessageW(backdrop_window(window), WM_MOUSEMOVE, 0, MAKELPARAM(chip.x + 1, chip.y));
+    backdrop_click(window, chip, chip);
+    tags_settle(window, fixture->state);
+    struct native_body_snapshot twice = {0};
+    capture_native_body(window, &twice);
+    require(tags_attach_ready(window) && wcsstr(twice.text, L"blue") == nullptr,
+            "once the pointer has moved, the label that slid under it can be removed");
+    tags_close(window);
+    require(SendMessageW(body, EM_UNDO, 0, 0) && SendMessageW(body, EM_UNDO, 0, 0),
+            "each removal is one native Undo unit");
+    pump(window);
+    tags_expect_text(window, tags_original);
+}
+
+static void run_tags_case(struct native_fixture *_Nonnull fixture)
+{
+    require(folio_state_select_note(fixture->state, 0, 0, FOLIO_UNTITLED_PROTECT) ==
+                FOLIO_STATE_READY,
+            "select dedicated tagged note");
+    if (tags_reload_case)
+    {
+        tags_expect_saved(fixture, tags_current);
+        size_t count = 0;
+        require(folio_state_note_tag_count(fixture->state, u"", 0, &count) == FOLIO_STATE_READY &&
+                    count == 2,
+                "fresh process reads retained Markdown tags without reseeding");
+        return;
+    }
+    if (tags_visual_case)
+    {
+        tags_visual_matrix(fixture);
+        return;
+    }
+    if (tags_metrics_case)
+    {
+        tags_metrics_regression(fixture);
+        return;
+    }
+    if (folio_state_note_favorite(fixture->state, (struct note_ref){0, 0}))
+        require(folio_state_toggle_favorite(fixture->state, (struct note_ref){0, 0}) ==
+                    FOLIO_STATE_READY,
+                "restore unstarred initial tag fixture");
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "tag native window on dedicated desktop");
+    pump(window);
+    note_tag_labels(window);
+    note_tag_elements(window, fixture);
+    tags_attach_waits(window, fixture);
+    tags_edit_roundtrip(window, fixture);
+    tags_chip_detaches(window, fixture);
+    tags_view_save(window, fixture);
+    tags_surfaces_told_apart(window, fixture);
+    tags_keyboard(window, fixture);
+    tags_filter_roundtrip(window, fixture);
+    search_scope_row(window, fixture);
+    require(controlled.requests == 0, "tag fixtures start no unrelated media work");
+    folio_window_destroy(window);
+    search_scope_narrow(fixture);
+    tags_filter_minimum(fixture);
+}
+
+static void management_set_input(struct folio_window *_Nonnull window, const wchar_t *_Nonnull text)
+{
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    require(input != nullptr && SetWindowTextW(input, text), "enter a management name");
+    pump(window);
+}
+
+static void management_open(struct folio_window *_Nonnull window,
+                            struct native_fixture *_Nonnull fixture, const wchar_t *_Nonnull source)
+{
+    invoke_operation(window, FOLIO_COMMAND_MANAGE_TAGS);
+    pump(window);
+    tags_settle(window, fixture->state);
+    management_set_input(window, source);
+    uint64_t revision = folio_window_accessible_surface_revision(window);
+    struct accessible_item list = {.kind = ACCESSIBLE_SURFACE_LIST, .revision = revision};
+    struct accessible_item selected = {0};
+    require(folio_window_accessible_selected(window, &list, &selected) == S_OK &&
+                selected.kind == ACCESSIBLE_SURFACE_CHOICE && selected.slot == 0,
+            "management exposes the selected choice through SelectionPattern");
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &selected, &view) == S_OK && view.selected &&
+                wcsncmp(view.name, source, wcslen(source)) == 0,
+            "the selection provider and selected row agree");
+}
+
+static void management_preview(struct folio_window *_Nonnull window,
+                               struct native_fixture *_Nonnull fixture)
+{
+    for (size_t step = 0;
+         step < 100 && folio_state_tag_management_phase(fixture->state) == TAG_MANAGEMENT_PREPARING;
+         ++step)
+    {
+        require(folio_window_idle_work_ready(window), "management preparation is scheduled");
+        folio_window_continue_idle_work(window);
+        pump(window);
+    }
+    struct tag_management_summary summary = folio_state_tag_management_summary(fixture->state);
+    require(summary.phase == TAG_MANAGEMENT_PREVIEW && summary.pending == 2 &&
+                summary.skipped == 1 && summary.changed == 0,
+            "fresh preview distinguishes two changes and one unsupported note");
+    struct accessible_request row = {
+        .item = {.kind = ACCESSIBLE_SURFACE_TEXT,
+                 .slot = 0,
+                 .revision = folio_window_accessible_surface_revision(window)},
+        .action = ACCESSIBLE_ACTION_FOCUS};
+    require(folio_window_accessible_action(window, &row) == S_OK,
+            "preview rows are focusable read-only text");
+    favorite_key(window, VK_RETURN);
+    require(folio_state_tag_management_phase(fixture->state) == TAG_MANAGEMENT_PREVIEW,
+            "Enter on a preview row cannot publish changes");
+}
+
+static void management_finish(struct folio_window *_Nonnull window,
+                              struct native_fixture *_Nonnull fixture)
+{
+    for (size_t step = 0;
+         step < 100 && folio_state_tag_management_phase(fixture->state) == TAG_MANAGEMENT_APPLYING;
+         ++step)
+    {
+        folio_window_continue_idle_work(window);
+        pump(window);
+    }
+    require(folio_state_tag_management_phase(fixture->state) == TAG_MANAGEMENT_RESULT,
+            "one-file idle writes finish at the result surface");
+}
+
+static void management_external_source(struct native_fixture *_Nonnull fixture,
+                                       const char *_Nonnull text)
+{
+    wchar_t path[storage_native_capacity];
+    native_file_path(fixture, L"\\schedule\\one.md", path);
+    require(file_bytes_store(path, text, strlen(text)) == PERSISTENCE_STORED,
+            "external fixture changes only its own Markdown file");
+}
+
+static void management_history_snapshot(struct native_fixture *_Nonnull fixture,
+                                        struct history_snapshot *_Nonnull snapshot)
+{
+    struct persistence_port disk = persistence_adapter_port(fixture->files);
+    snapshot->store_revision = folio_state_store_revision(fixture->state);
+    for (size_t version = 0; version <= note_history_depth; ++version)
+    {
+        enum persistence_outcome result = history_file(disk, version, &snapshot->files[version]);
+        require(result == PERSISTENCE_LOADED || result == PERSISTENCE_ABSENT,
+                "management captures present and absent history slots");
+    }
+}
+
+static HANDLE management_lock(struct native_fixture *_Nonnull fixture, const wchar_t *_Nonnull leaf,
+                              DWORD sharing)
+{
+    wchar_t path[storage_native_capacity];
+    native_file_path(fixture, leaf, path);
+    HANDLE handle = CreateFileW(path, GENERIC_READ, sharing, nullptr, OPEN_EXISTING,
+                                FILE_ATTRIBUTE_NORMAL, nullptr);
+    require(handle != INVALID_HANDLE_VALUE, "lock only the dedicated management fixture");
+    return handle;
+}
+
+static void management_port_refusals(struct native_fixture *_Nonnull fixture,
+                                     const struct note_store_request *_Nonnull request)
+{
+    struct persistence_port disk = persistence_adapter_port(fixture->files);
+    HANDLE locked = management_lock(fixture, L"\\schedule\\one.md", 0);
+    require(disk.store_note(disk.adapter, request) == NOTE_STORE_SOURCE_UNREADABLE,
+            "locked expected source is refused before history");
+    require(CloseHandle(locked), "release source read lock");
+    management_external_source(fixture, "\xFF");
+    require(disk.store_note(disk.adapter, request) == NOTE_STORE_SOURCE_UNREADABLE,
+            "invalid UTF-8 expected source is never overwritten");
+    wchar_t path[storage_native_capacity];
+    native_file_path(fixture, L"\\schedule\\one.md", path);
+    require(DeleteFileW(path),
+            "remove only the dedicated fixture to simulate an external deletion");
+    require(disk.store_note(disk.adapter, request) == NOTE_STORE_SOURCE_CHANGED,
+            "missing expected source is not recreated");
+    management_external_source(fixture, tags_current);
+}
+
+static void management_port_publication(struct native_fixture *_Nonnull fixture,
+                                        const struct note_store_request *_Nonnull request)
+{
+    struct persistence_port disk = persistence_adapter_port(fixture->files);
+    require(fixture_store(disk, "schedule", "one", request->expected) == NOTE_STORE_STORED,
+            "seed a history slot through the sole save entry");
+    HANDLE history = management_lock(fixture, L"\\.history\\schedule\\one\\1.md", FILE_SHARE_READ);
+    require(disk.store_note(disk.adapter, request) == NOTE_STORE_HISTORY_FAILED,
+            "history rotation failure prevents note publication");
+    require(CloseHandle(history), "release fixture history lock");
+    tags_expect_saved(fixture, tags_current);
+    HANDLE note = management_lock(fixture, L"\\schedule\\one.md", FILE_SHARE_READ);
+    require(disk.store_note(disk.adapter, request) == NOTE_STORE_WRITE_FAILED,
+            "publication lock is distinguished from history failure");
+    require(CloseHandle(note), "release fixture publication lock");
+    tags_expect_saved(fixture, tags_current);
+    require(disk.store_note(disk.adapter, request) == NOTE_STORE_STORED,
+            "the same checked request can retry the actual write");
+    tags_expect_saved(fixture, "---\ntags: [managed]\n---\nPublished");
+    expect_history_file(disk, 1, request->expected);
+    management_external_source(fixture, tags_current);
+}
+
+static void management_port_boundaries(struct native_fixture *_Nonnull fixture)
+{
+    struct note_text *expected = nullptr;
+    struct note_text *replacement = nullptr;
+    const char target[] = "---\ntags: [managed]\n---\nPublished";
+    require(note_text_create(tags_current, sizeof tags_current - 1, &expected) ==
+                    NOTE_TEXT_ACCEPTED &&
+                note_text_create(target, sizeof target - 1, &replacement) == NOTE_TEXT_ACCEPTED,
+            "actual persistence uses immutable expected and replacement sources");
+    struct persistence_port disk = persistence_adapter_port(fixture->files);
+    struct note_store_request request = {"schedule", "one", expected, expected, false};
+    struct history_snapshot history = {0};
+    management_history_snapshot(fixture, &history);
+    require(disk.store_note(disk.adapter, &request) == NOTE_STORE_UNCHANGED,
+            "checked equal bytes do not archive or publish");
+    verify_history_unchanged(fixture, &history);
+    for (size_t version = 0; version <= note_history_depth; ++version)
+        note_text_destroy(history.files[version]);
+    request.body = replacement;
+    management_port_refusals(fixture, &request);
+    management_port_publication(fixture, &request);
+    note_text_destroy(expected);
+    note_text_destroy(replacement);
+}
+
+/* Reject the real native boundary without a production-only test seam. */
+static LRESULT CALLBACK management_reject_stream(HWND window, UINT message, WPARAM wparam,
+                                                 LPARAM lparam)
+{
+    if (message == EM_STREAMIN)
+    {
+        EDITSTREAM *stream = (EDITSTREAM *)lparam;
+        stream->dwError = ERROR_READ_FAULT;
+        management_rejected_streams += 1;
+        return 0;
+    }
+    return CallWindowProcW(management_body_procedure, window, message, wparam, lparam);
+}
+
+static void management_save_refused(struct folio_window *_Nonnull window,
+                                    struct native_fixture *_Nonnull fixture)
+{
+    struct history_snapshot history = {0};
+    management_history_snapshot(fixture, &history);
+    begin_expected_failure(window, L"本文読込失敗。同じモードで再試行。");
+    struct accessible_request save = {.item = {.kind = ACCESSIBLE_SAVE},
+                                      .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &save) == S_OK,
+            "invoke ordinary Save against an unavailable native body");
+    end_history_failure();
+    require(failure.closed == 1, "Save rejects the unavailable body with the existing failure");
+    verify_history_unchanged(fixture, &history);
+    for (size_t version = 0; version <= note_history_depth; ++version)
+        note_text_destroy(history.files[version]);
+}
+
+static void management_failed_pane(struct folio_window *_Nonnull window,
+                                   struct native_fixture *_Nonnull fixture)
+{
+    management_open(window, fixture, L"blue");
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_SECONDARY);
+    management_preview(window, fixture);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    management_body_procedure =
+        (WNDPROC)SetWindowLongPtrW(body, GWLP_WNDPROC, (LONG_PTR)management_reject_stream);
+    require(management_body_procedure != nullptr, "observe the actual native publication boundary");
+    uint64_t revision = folio_state_store_revision(fixture->state);
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_PRIMARY);
+    folio_window_continue_idle_work(window);
+    SetWindowLongPtrW(body, GWLP_WNDPROC, (LONG_PTR)management_body_procedure);
+    pump(window);
+    struct tag_management_summary summary = folio_state_tag_management_summary(fixture->state);
+    require(management_rejected_streams == 1 && summary.phase == TAG_MANAGEMENT_RESULT &&
+                summary.changed == 1 && summary.pending == 1 && summary.failed == 0 &&
+                folio_state_store_revision(fixture->state) == revision + 1,
+            "failed native adoption retains the publication and stops remaining writes");
+    tags_expect_saved(fixture,
+                      "---\ntitle: 'Keep' # unknown\ntags: [red] # keep\n---\n# Note 日本語 😀");
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_SECONDARY);
+    management_save_refused(window, fixture);
+    tags_settle(window, fixture->state);
+    require(folio_state_store_revision(fixture->state) == revision + 1,
+            "ordinary idle cannot restart the stopped publication");
+    struct accessible_request recover = {.item = {.kind = ACCESSIBLE_EDIT},
+                                         .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &recover) == S_OK,
+            "invoke the existing native recovery action");
+    pump(window);
+    tags_expect_text(window,
+                     L"---\rtitle: 'Keep' # unknown\rtags: [red] # keep\r---\r# Note 日本語 😀");
+    require(SendMessageW(body, EM_CANUNDO, 0, 0) == 0 &&
+                SendMessageW(body, EM_GETMODIFY, 0, 0) == 0,
+            "retrying native adoption uses the already published saved baseline");
+}
+
+static void management_native_failure(struct native_fixture *_Nonnull fixture)
+{
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "separate window for native failure and recovery");
+    pump(window);
+    action(window, ACCESSIBLE_EDIT);
+    management_failed_pane(window, fixture);
+    action(window, ACCESSIBLE_VIEW);
+    folio_window_destroy(window);
+    management_external_source(fixture, tags_current);
+    require(folio_state_select_note(fixture->state, 0, 0, FOLIO_UNTITLED_PROTECT) ==
+                FOLIO_STATE_READY,
+            "restore and reload the dedicated source after failure verification");
+}
+
+static void management_entry_refusal(struct folio_window *_Nonnull window,
+                                     struct native_fixture *_Nonnull fixture,
+                                     const struct history_snapshot *_Nonnull history)
+{
+    struct native_body_snapshot before = {0};
+    capture_native_body(window, &before);
+    invoke_operation(window, FOLIO_COMMAND_MANAGE_TAGS);
+    pump(window);
+    struct accessible_view notice = tags_view(window, ACCESSIBLE_NOTICE, 0);
+    require(folio_state_tag_management_phase(fixture->state) == TAG_MANAGEMENT_CLOSED &&
+                wcsstr(notice.name, L"外部で変更されたため、保存していません。") != nullptr,
+            "external conflict refuses entry and exposes its inline reason");
+    expect_native_body(window, &before);
+    verify_history_unchanged(fixture, history);
+}
+
+static void management_checked_entry(struct folio_window *_Nonnull window,
+                                     struct native_fixture *_Nonnull fixture)
+{
+    management_external_source(fixture, "---\ntags: [external]\n---\nChanged outside");
+    struct history_snapshot history = {0};
+    management_history_snapshot(fixture, &history);
+    management_entry_refusal(window, fixture, &history);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SendMessageW(body, EM_SETSEL, (WPARAM)-1, -1);
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L" local");
+    pump(window);
+    management_entry_refusal(window, fixture, &history);
+    require(SendMessageW(body, EM_UNDO, 0, 0), "entry conflict retains the real undo record");
+    pump(window);
+    tags_expect_text(window, tags_original);
+    management_external_source(fixture, tags_current);
+    for (size_t version = 0; version <= note_history_depth; ++version)
+        note_text_destroy(history.files[version]);
+}
+
+static void management_rename_current(struct folio_window *_Nonnull window,
+                                      struct native_fixture *_Nonnull fixture)
+{
+    management_open(window, fixture, L"blue");
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_PRIMARY);
+    management_set_input(window, L"green");
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    SetFocus(input);
+    SendMessageW(input, WM_IME_STARTCOMPOSITION, 0, 0);
+    favorite_key(window, VK_RETURN);
+    favorite_key(window, VK_ESCAPE);
+    require(IsWindowVisible(input) && GetFocus() == input &&
+                folio_state_tag_management_phase(fixture->state) == TAG_MANAGEMENT_CLOSED,
+            "synthetic management IME owns Enter and Escape before preparation");
+    SendMessageW(input, WM_IME_ENDCOMPOSITION, 0, 0);
+    struct accessible_view notice = tags_view(window, ACCESSIBLE_SURFACE_STATUS, 0);
+    require(wcsstr(notice.name, L"統合") != nullptr, "existing destination makes merging explicit");
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_PRIMARY);
+    management_preview(window, fixture);
+    tags_expect_saved(fixture, tags_current);
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_PRIMARY);
+    require(folio_state_tag_management_phase(fixture->state) == TAG_MANAGEMENT_APPLYING,
+            "only explicit apply starts publication");
+    folio_window_continue_idle_work(window);
+    pump(window);
+    struct tag_management_summary summary = folio_state_tag_management_summary(fixture->state);
+    require(summary.changed == 1 && summary.pending == 1, "one idle publishes at most one target");
+    tags_expect_text(
+        window,
+        L"---\rtitle: 'Keep' # unknown\rtags: [red, \"green\"] # keep\r---\r# Note 日本語 😀");
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    require(SendMessageW(body, EM_CANUNDO, 0, 0) == 0 &&
+                SendMessageW(body, EM_GETMODIFY, 0, 0) == 0,
+            "selected published source becomes the native saved baseline immediately");
+    management_finish(window, fixture);
+    summary = folio_state_tag_management_summary(fixture->state);
+    require(summary.changed == 2 && summary.skipped == 1 && summary.failed == 0,
+            "merge reports two publications and the unsupported source");
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_SECONDARY);
+    tags_expect_saved(
+        fixture,
+        "---\ntitle: 'Keep' # unknown\ntags: [red, \"green\"] # keep\n---\n# Note 日本語 😀");
+}
+
+static void management_preview_conflict(struct folio_window *_Nonnull window,
+                                        struct native_fixture *_Nonnull fixture)
+{
+    management_open(window, fixture, L"blue");
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_PRIMARY);
+    management_set_input(window, L"green");
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_PRIMARY);
+    management_preview(window, fixture);
+    const char external[] = "---\ntags: [external]\n---\nChanged after review";
+    management_external_source(fixture, external);
+    struct history_snapshot history = {0};
+    management_history_snapshot(fixture, &history);
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_PRIMARY);
+    folio_window_continue_idle_work(window);
+    pump(window);
+    require(folio_state_tag_management_status(fixture->state, 0) == TAG_APPLY_CONFLICT,
+            "real persistence rechecks the prepared source before history or publication");
+    verify_history_unchanged(fixture, &history);
+    management_finish(window, fixture);
+    struct tag_management_summary summary = folio_state_tag_management_summary(fixture->state);
+    require(summary.changed == 1 && summary.skipped == 2 && summary.failed == 0,
+            "one external conflict does not block the independent valid note");
+    tags_expect_text(window, tags_original);
+    tags_expect_saved(fixture, external);
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_SECONDARY);
+    management_external_source(fixture, tags_current);
+    wchar_t path[storage_native_capacity];
+    native_file_path(fixture, L"\\schedule\\two.md", path);
+    const char other[] = "---\ntags: [blue, green]\n---\nOther";
+    require(file_bytes_store(path, other, sizeof other - 1) == PERSISTENCE_STORED,
+            "restore the independent fixture after conflict verification");
+    for (size_t version = 0; version <= note_history_depth; ++version)
+        note_text_destroy(history.files[version]);
+}
+
+static void management_stop_retry(struct folio_window *_Nonnull window,
+                                  struct native_fixture *_Nonnull fixture)
+{
+    management_open(window, fixture, L"green");
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_SECONDARY);
+    management_preview(window, fixture);
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_PRIMARY);
+    folio_window_continue_idle_work(window);
+    pump(window);
+    favorite_key(window, VK_ESCAPE);
+    struct tag_management_summary summary = folio_state_tag_management_summary(fixture->state);
+    require(summary.phase == TAG_MANAGEMENT_RESULT && summary.changed == 1 && summary.pending == 1,
+            "Escape stops remaining writes without undoing the published note");
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_PRIMARY);
+    tags_settle(window, fixture->state);
+    summary = folio_state_tag_management_summary(fixture->state);
+    require(summary.phase == TAG_MANAGEMENT_PREVIEW && summary.pending == 1 && summary.changed == 0,
+            "retry scans again and excludes the already changed note");
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_PRIMARY);
+    management_finish(window, fixture);
+    require(folio_state_tag_management_summary(fixture->state).changed == 1,
+            "fresh retry publishes only the remaining note");
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_SECONDARY);
+    tags_expect_saved(fixture,
+                      "---\ntitle: 'Keep' # unknown\ntags: [red] # keep\n---\n# Note 日本語 😀");
+}
+
+static void management_close_cancel(struct folio_window *_Nonnull window,
+                                    struct native_fixture *_Nonnull fixture)
+{
+    struct accessible_request create = {.item = {.kind = ACCESSIBLE_NEW_NOTE},
+                                        .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &create) == S_OK,
+            "invoke a new untitled note before close cancellation");
+    pump(window);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"unsaved management note");
+    pump(window);
+    management_open(window, fixture, L"red");
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_SECONDARY);
+    tags_settle(window, fixture->state);
+    require(folio_state_tag_management_summary(fixture->state).pending == 1,
+            "untitled body is excluded from the all-note preview");
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_PRIMARY);
+    start_name_dialog(window, (struct name_dialog_request){.title = L"無題のノート",
+                                                           .name = cancelled_name,
+                                                           .discard = true,
+                                                           .action = NAME_DIALOG_CANCEL});
+    SendMessageW(folio_window_accessible_window(window, ACCESSIBLE_WINDOW), WM_CLOSE, 0, 0);
+    pump_refused_close(window, folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    require(name_dialog.timer == 0 && name_dialog.closed == 1 && !IsWindow(name_dialog.dialog) &&
+                IsWindow(name_dialog.root) && IsWindowEnabled(name_dialog.root) &&
+                !IsWindowEnabled(name_dialog.body),
+            "cancelled close restores the management surface and keeps its background blocked");
+    pump(window);
+    struct tag_management_summary summary = folio_state_tag_management_summary(fixture->state);
+    require(summary.phase == TAG_MANAGEMENT_RESULT && summary.changed == 0 && summary.pending == 1,
+            "cancelled root close cannot resume queued tag publications");
+    tags_settle(window, fixture->state);
+    require(folio_state_tag_management_summary(fixture->state).changed == 0,
+            "later idle work does not restart the stopped batch");
+    tags_expect_text(window, L"unsaved management note");
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_SECONDARY);
+}
+
+static void management_capture(struct folio_window *_Nonnull window, size_t index, size_t phase)
+{
+    struct accessible_view list = tags_view(window, ACCESSIBLE_SURFACE_LIST, 0);
+    struct accessible_view footer = tags_view(window, ACCESSIBLE_SURFACE_STATUS, 0);
+    struct accessible_view primary =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_TAG_PRIMARY);
+    struct accessible_view secondary =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_TAG_SECONDARY);
+    require(list.bounds.bottom > list.bounds.top && list.bounds.bottom <= footer.bounds.top &&
+                footer.bounds.bottom <= primary.bounds.top &&
+                primary.bounds.right <= secondary.bounds.left &&
+                primary.bounds.bottom == secondary.bounds.bottom,
+            "minimum management geometry keeps list, status and both actions separate");
+    char path[96];
+    require(sprintf_s(path, sizeof path, "tag-management-%zu-%zu.bmp", index, phase) > 0,
+            "management screenshot name");
+    tags_capture(folio_window_accessible_window(window, ACCESSIBLE_WINDOW), path);
+    if (phase == 3 && index < 2)
+    {
+        HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+        require(
+            RedrawWindow(root, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW),
+            "complete pending redraw before the diagnostic second capture");
+        require(sprintf_s(path, sizeof path, "tag-management-repaint-%zu.bmp", index) > 0,
+                "management repaint screenshot name");
+        tags_capture(root, path);
+    }
+}
+
+static void management_visual_flow(struct folio_window *_Nonnull window,
+                                   struct native_fixture *_Nonnull fixture, size_t index)
+{
+    management_open(window, fixture, L"blue");
+    management_capture(window, index, 0);
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_PRIMARY);
+    management_set_input(window, L"green");
+    management_capture(window, index, 1);
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_PRIMARY);
+    management_preview(window, fixture);
+    management_capture(window, index, 2);
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_PRIMARY);
+    favorite_key(window, VK_ESCAPE);
+    require(folio_state_tag_management_summary(fixture->state).changed == 0,
+            "visual result comes from stopping before the first write");
+    management_capture(window, index, 3);
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_SECONDARY);
+}
+
+static void run_management_visual(struct native_fixture *_Nonnull fixture)
+{
+    const enum folio_language languages[] = {FOLIO_LANGUAGE_JA, FOLIO_LANGUAGE_EN,
+                                             FOLIO_LANGUAGE_ZH_HANS};
+    for (size_t at = 0; at < 9; ++at)
+    {
+        favorite_high_contrast = at / 3 == 2;
+        require(folio_state_set_language(fixture->state, languages[at % 3]) == FOLIO_STATE_READY &&
+                    folio_state_refresh_theme(fixture->state) == FOLIO_STATE_READY &&
+                    folio_state_set_theme(fixture->state, at / 3 == 1 ? FOLIO_THEME_CHOICE_DARK
+                                                                      : FOLIO_THEME_CHOICE_LIGHT) ==
+                        FOLIO_STATE_READY,
+                "management matrix language and palette");
+        struct folio_window *window = nullptr;
+        require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY,
+                                    &window) == FOLIO_WINDOW_CREATED,
+                "management matrix window");
+        HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+        require(SetWindowPos(root, nullptr, 20, 20, 420, 360, SWP_NOZORDER | SWP_NOACTIVATE),
+                "minimum management window size");
+        pump(window);
+        management_visual_flow(window, fixture, at);
+        folio_window_destroy(window);
+    }
+    favorite_high_contrast = false;
+}
+
+static void management_measure_phase(const char *_Nonnull phase, size_t sample)
+{
+    printf("{\"phase\":\"%s\",\"sample\":%zu}\n", phase, sample);
+    require(fflush(stdout) == 0 && getchar() == '\n',
+            "external stopwatch acknowledges the deterministic management phase");
+}
+
+static void management_measure_sample(struct folio_window *_Nonnull window,
+                                      struct native_fixture *_Nonnull fixture, size_t sample)
+{
+    management_open(window, fixture, L"blue");
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_PRIMARY);
+    management_set_input(window, L"green");
+    management_measure_phase("ready", sample);
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_PRIMARY);
+    for (size_t step = 0;
+         step < 100 && folio_state_tag_management_phase(fixture->state) == TAG_MANAGEMENT_PREPARING;
+         ++step)
+    {
+        folio_window_continue_idle_work(window);
+        pump(window);
+    }
+    require(folio_state_tag_management_phase(fixture->state) == TAG_MANAGEMENT_PREVIEW,
+            "measured preparation finishes the complete preview");
+    management_measure_phase("prepared", sample);
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_PRIMARY);
+    folio_window_continue_idle_work(window);
+    pump(window);
+    require(folio_state_tag_management_summary(fixture->state).changed == 1,
+            "measured first step publishes and adopts the current note");
+    management_measure_phase("current", sample);
+    management_finish(window, fixture);
+    require(folio_state_tag_management_summary(fixture->state).changed == 2,
+            "measured completion publishes the independent target");
+    management_measure_phase("finished", sample);
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_SECONDARY);
+}
+
+static void run_management_measure(struct native_fixture *_Nonnull fixture)
+{
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "measured management window");
+    pump(window);
+    for (size_t sample = 0; sample < 7; ++sample)
+    {
+        management_measure_sample(window, fixture, sample);
+        management_external_source(fixture, tags_current);
+        wchar_t path[storage_native_capacity];
+        native_file_path(fixture, L"\\schedule\\two.md", path);
+        const char other[] = "---\ntags: [blue, green]\n---\nOther";
+        require(file_bytes_store(path, other, sizeof other - 1) == PERSISTENCE_STORED,
+                "restore measurement fixtures outside timed intervals");
+    }
+    folio_window_destroy(window);
+}
+
+static void run_tag_management_case(struct native_fixture *_Nonnull fixture)
+{
+    require(folio_state_select_note(fixture->state, 0, 0, FOLIO_UNTITLED_PROTECT) ==
+                FOLIO_STATE_READY,
+            "select the managed note");
+    if (tag_management_measure_case)
+    {
+        run_management_measure(fixture);
+        return;
+    }
+    if (tag_management_visual_case)
+    {
+        run_management_visual(fixture);
+        return;
+    }
+    management_port_boundaries(fixture);
+    management_native_failure(fixture);
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "management window on isolated desktop");
+    pump(window);
+    action(window, ACCESSIBLE_EDIT);
+    management_checked_entry(window, fixture);
+    management_preview_conflict(window, fixture);
+    management_rename_current(window, fixture);
+    management_stop_retry(window, fixture);
+    management_close_cancel(window, fixture);
+    require(controlled.requests == 0, "management starts no unrelated media work");
+    folio_window_destroy(window);
+}
+
+/* #839 / ADR0098: the copy action of a fenced code block in the real window.
+ * --code-copy runs on the isolated clipboard station with the real adapter (clicks only: that
+ * station never shows a window, and the product accepts keys only on a visible body).
+ * --code-copy-keys and --code-copy-visual run on the private desktop with a recording port, so
+ * no case can reach the interactive clipboard. */
+static enum clipboard_outcome code_copy_record(struct clipboard_adapter *_Nonnull adapter,
+                                               const char *_Nonnull bytes, size_t length)
+{
+    (void)adapter;
+    require(length < sizeof code_copy_recorded, "recorded block fits the fixture buffer");
+    memcpy(code_copy_recorded, bytes, length);
+    code_copy_recorded[length] = '\0';
+    ++code_copy_records;
+    return code_copy_result;
+}
+
+static bool code_copy_text(HWND _Nonnull owner, wchar_t *_Nonnull out, size_t capacity)
+{
+    require(OpenClipboard(owner), "inspect the isolated clipboard");
+    HANDLE data = GetClipboardData(CF_UNICODETEXT);
+    if (data != nullptr)
+    {
+        const wchar_t *text = GlobalLock(data);
+        require(text != nullptr && wcscpy_s(out, capacity, text) == 0,
+                "isolated clipboard text fits the fixture buffer");
+        GlobalUnlock(data);
+    }
+    require(CloseClipboard(), "release the isolated clipboard");
+    return data != nullptr;
+}
+
+static void code_copy_clear(HWND _Nonnull owner)
+{
+    require(OpenClipboard(owner) && EmptyClipboard() && CloseClipboard(),
+            "empty the isolated clipboard");
+}
+
+static void code_copy_expect(HWND _Nonnull owner, const wchar_t *_Nullable expected)
+{
+    wchar_t text[128] = L"";
+    bool present = code_copy_text(owner, text, 128);
+    if (expected == nullptr)
+    {
+        require(!present, "nothing reached the isolated clipboard");
+        return;
+    }
+    require(present && wcscmp(text, expected) == 0,
+            "the isolated clipboard holds exactly the block: CRLF lines, no trailing newline");
+}
+
+/* The isolated station never makes a window visible, so the line is read as the live notice. */
+static void code_copy_notice(struct folio_window *_Nonnull window, const wchar_t *_Nonnull expected)
+{
+    struct accessible_item item = {.kind = ACCESSIBLE_NOTICE};
+    struct accessible_view view;
+    require(folio_window_accessible_read(window, &item, &view) == S_OK && view.live &&
+                !IsRectEmpty(&view.bounds) && wcscmp(view.name, expected) == 0,
+            "the result is the live notice line below the body");
+}
+
+static LONG code_copy_word(HWND _Nonnull body, size_t nth)
+{
+    FINDTEXTEXW find = {{0, -1}, L"コピー", {0, 0}};
+    for (size_t at = 0; at <= nth; ++at)
+    {
+        require(SendMessageW(body, EM_FINDTEXTEXW, FR_DOWN | FR_MATCHCASE, (LPARAM)&find) >= 0,
+                "the copy word occurrence exists in the native document");
+        find.chrg.cpMin = find.chrgText.cpMax;
+    }
+    return find.chrgText.cpMin;
+}
+
+struct code_copy_state
+{
+    struct native_body_snapshot body;
+    POINT scroll;
+    uint64_t revision;
+};
+
+static void code_copy_capture(struct folio_window *_Nonnull window,
+                              struct native_fixture *_Nonnull fixture,
+                              struct code_copy_state *_Nonnull out)
+{
+    capture_native_body(window, &out->body);
+    SendMessageW(folio_window_accessible_window(window, ACCESSIBLE_BODY), EM_GETSCROLLPOS, 0,
+                 (LPARAM)&out->scroll);
+    out->revision = folio_state_store_revision(fixture->state);
+}
+
+/* Text, dirty, Undo/Redo, scroll, mode and storage. The caller compares the selection. */
+static void code_copy_unchanged(struct folio_window *_Nonnull window,
+                                struct native_fixture *_Nonnull fixture,
+                                const struct code_copy_state *_Nonnull before)
+{
+    struct code_copy_state after = {0};
+    code_copy_capture(window, fixture, &after);
+    require(wcscmp(after.body.text, before->body.text) == 0 &&
+                after.body.modified == before->body.modified &&
+                after.body.undo == before->body.undo && after.body.redo == before->body.redo,
+            "copying preserves all native text units, dirty, Undo and Redo");
+    require(after.scroll.x == before->scroll.x && after.scroll.y == before->scroll.y &&
+                after.revision == before->revision &&
+                folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW,
+            "copying preserves scroll, storage revision and the view mode");
+    struct persistence_port disk = persistence_adapter_port(fixture->files);
+    struct note_text *stored = nullptr;
+    require(
+        disk.read_note(disk.adapter, "schedule", "one", &stored) == PERSISTENCE_LOADED &&
+            stored != nullptr && note_text_file_length(stored) == strlen(code_copy_current) &&
+            memcmp(note_text_file_bytes(stored), code_copy_current, strlen(code_copy_current)) == 0,
+        "copying never rewrites the stored Markdown");
+    note_text_destroy(stored);
+}
+
+static void code_copy_click(struct folio_window *_Nonnull window, LONG position)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    POINTL point = {0};
+    SendMessageW(body, EM_POSFROMCHAR, (WPARAM)&point, position + 1);
+    LPARAM where = MAKELPARAM(point.x + 2, point.y + 6);
+    SendMessageW(body, WM_MOUSEMOVE, 0, where);
+    SendMessageW(body, WM_LBUTTONDOWN, MK_LBUTTON, where);
+    SendMessageW(body, WM_LBUTTONUP, 0, where);
+    pump(window);
+}
+
+static void code_copy_key(struct folio_window *_Nonnull window, LONG caret)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SetFocus(body);
+    SendMessageW(body, EM_SETSEL, (WPARAM)caret, caret);
+    native_key_input(window, VK_RETURN, FCONTROL);
+}
+
+static void code_copy_pointer_case(struct folio_window *_Nonnull window)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    LONG label = code_copy_word(body, 1);
+    CHARRANGE range = {label, label + 3};
+    SendMessageW(body, EM_EXSETSEL, 0, (LPARAM)&range);
+    CHARFORMAT2W format = {.cbSize = sizeof format};
+    SendMessageW(body, EM_GETCHARFORMAT, SCF_SELECTION, (LPARAM)&format);
+    require((format.dwEffects & CFE_LINK) != 0,
+            "the action is a native link, so RichEdit raises EN_LINK for the pointer");
+    ENLINK hover = {
+        .nmhdr = {.hwndFrom = body, .idFrom = (UINT_PTR)GetDlgCtrlID(body), .code = EN_LINK},
+        .msg = WM_SETCURSOR,
+        .chrg = range};
+    require(SendMessageW(GetParent(body), WM_NOTIFY, hover.nmhdr.idFrom, (LPARAM)&hover) == 1 &&
+                GetCursor() == LoadCursorW(nullptr, IDC_HAND),
+            "the native link pointer notification shows the action pointer");
+}
+
+/* A click on the button copies without leaving the caret in it: the selection is as before. */
+static void code_copy_selection(HWND _Nonnull body, CHARRANGE expected)
+{
+    CHARRANGE selected = {0};
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&selected);
+    require(selected.cpMin == expected.cpMin && selected.cpMax == expected.cpMax,
+            "a click-activated copy restores the selection held before the press");
+}
+
+static void code_copy_click_case(struct folio_window *_Nonnull window,
+                                 struct native_fixture *_Nonnull fixture)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    LONG label = code_copy_word(body, 1);
+    SendMessageW(body, EM_SETSEL, 2, 2);
+    struct code_copy_state before = {0};
+    code_copy_capture(window, fixture, &before);
+    code_copy_clear(root);
+    code_copy_click(window, label);
+    code_copy_expect(root, L"int a;\r\n\tb;");
+    code_copy_notice(window, L"コードをコピーしました。");
+    code_copy_unchanged(window, fixture, &before);
+    code_copy_selection(body, before.body.selection);
+    /* A range selected before the click survives it too, and the view does not scroll. */
+    CHARRANGE range = {2, 5};
+    SendMessageW(body, EM_EXSETSEL, 0, (LPARAM)&range);
+    code_copy_capture(window, fixture, &before);
+    code_copy_click(window, label);
+    code_copy_expect(root, L"int a;\r\n\tb;");
+    code_copy_unchanged(window, fixture, &before);
+    code_copy_selection(body, before.body.selection);
+    SendMessageW(body, EM_SETSEL, 2, 2);
+    code_copy_capture(window, fixture, &before);
+    code_copy_click(window, code_copy_word(body, 2));
+    code_copy_expect(root, L"引用 😀\r\n  二行");
+    code_copy_unchanged(window, fixture, &before);
+    /* The same word in prose is body text, not an action. */
+    code_copy_clear(root);
+    code_copy_click(window, code_copy_word(body, 0));
+    code_copy_click(window, code_copy_word(body, 3));
+    code_copy_expect(root, nullptr);
+    /* A drag that starts on the action is a selection, not an activation. */
+    POINTL point = {0};
+    SendMessageW(body, EM_POSFROMCHAR, (WPARAM)&point, label + 1);
+    SendMessageW(body, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(point.x + 2, point.y + 6));
+    SendMessageW(body, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(point.x + 60, point.y + 40));
+    SendMessageW(body, WM_LBUTTONUP, 0, MAKELPARAM(point.x + 60, point.y + 40));
+    pump(window);
+    code_copy_expect(root, nullptr);
+    code_copy_unchanged(window, fixture, &before);
+    /* A native range copy keeps the visible words, as for the label: no field instruction. */
+    SendMessageW(body, EM_SETSEL, 0, -1);
+    SendMessageW(body, WM_COPY, 0, 0);
+    code_copy_expect(
+        root,
+        L"コピー "
+        L"前文\r\nc\x2003\xA0\xA0\xA0\xA0\xA0\xA0\xA0\xA0\xA0\xA0\xA0\xA0コピー\xA0\xA0\xA0\xA0\r\n"
+        L"int "
+        L"a;\r\n\tb;\r\n" /* #1205: the row between the two code blocks is an empty line */
+        L"\r\n\xA0\xA0\xA0\xA0\xA0\xA0\xA0\xA0\xA0\xA0\xA0\xA0コピー\xA0\xA0\xA0\xA0\r\n引用 😀\r\n"
+        L"  二行"
+        L"\r\n終わり コピー");
+    code_copy_clear(root);
+    SendMessageW(body, EM_SETSEL, 2, 2);
+}
+
+/* Another window keeps the clipboard open: the reason is shown inline and nothing changes. */
+static void code_copy_busy_case(struct folio_window *_Nonnull window,
+                                struct native_fixture *_Nonnull fixture)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    HWND holder = CreateWindowExW(0, L"STATIC", nullptr, 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr,
+                                  GetModuleHandleW(nullptr), nullptr);
+    require(holder != nullptr, "a second clipboard user on the isolated station");
+    code_copy_clear(root);
+    LONG label = code_copy_word(body, 1);
+    struct code_copy_state before = {0};
+    code_copy_capture(window, fixture, &before);
+    require(OpenClipboard(holder), "the second user holds the isolated clipboard open");
+    code_copy_click(window, label);
+    require(CloseClipboard(), "the second user releases the isolated clipboard");
+    DestroyWindow(holder);
+    code_copy_notice(window, L"ほかのアプリがクリップボードを使用中です。もう一度お試しください。");
+    code_copy_expect(root, nullptr);
+    code_copy_unchanged(window, fixture, &before);
+    code_copy_click(window, label);
+    code_copy_expect(root, L"int a;\r\n\tb;");
+    code_copy_notice(window, L"コードをコピーしました。");
+}
+
+static void code_copy_recorded_expect(const char *_Nullable expected, unsigned records)
+{
+    if (code_copy_records != records)
+        fprintf(stderr, "code copy port calls=%u expected=%u\n", code_copy_records, records);
+    require(code_copy_records == records, "the port was reached the expected number of times");
+    if (expected != nullptr)
+        require(strcmp(code_copy_recorded, expected) == 0,
+                "the port received exactly the block: LF lines, no trailing newline");
+}
+
+/* In-note search sees the two prose words only, and an open surface accepts no activation. */
+static void code_copy_search_case(struct folio_window *_Nonnull window)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    LONG first = code_copy_word(body, 0);
+    LONG label = code_copy_word(body, 1);
+    LONG last = code_copy_word(body, 3);
+    SetFocus(body);
+    CHARRANGE initial = {0};
+    SendMessageW(body, EM_EXSETSEL, 0, (LPARAM)&initial);
+    invoke_operation(window, FOLIO_COMMAND_FIND);
+    pump(window);
+    search_term(window, L"コピー");
+    expect_search_result(window, first, first + 3, L"1 / 2 件");
+    surface_button(window, ACCESSIBLE_SURFACE_NEXT);
+    expect_search_result(window, last, last + 3, L"2 / 2 件");
+    surface_button(window, ACCESSIBLE_SURFACE_NEXT);
+    expect_search_result(window, first, first + 3, L"1 / 2 件");
+    search_term(window, L"int a");
+    LONG code = label + 8; /* the word, four no-break spaces and the paragraph mark */
+    expect_search_result(window, code, code + 5, L"1 / 1 件");
+    /* The native link notifications arrive while the surface is open and are not accepted. */
+    unsigned records = code_copy_records;
+    ENLINK notice = {
+        .nmhdr = {.hwndFrom = body, .idFrom = (UINT_PTR)GetDlgCtrlID(body), .code = EN_LINK},
+        .msg = WM_SETCURSOR,
+        .chrg = {label, label + 3}};
+    require(SendMessageW(GetParent(body), WM_NOTIFY, notice.nmhdr.idFrom, (LPARAM)&notice) == 1 &&
+                GetCursor() == LoadCursorW(nullptr, IDC_IBEAM),
+            "an open surface shows the text pointer over the action");
+    notice.msg = WM_LBUTTONDOWN;
+    SendMessageW(GetParent(body), WM_NOTIFY, notice.nmhdr.idFrom, (LPARAM)&notice);
+    notice.msg = WM_LBUTTONUP;
+    SendMessageW(GetParent(body), WM_NOTIFY, notice.nmhdr.idFrom, (LPARAM)&notice);
+    pump(window);
+    code_copy_recorded_expect(nullptr, records);
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+}
+
+static void code_copy_edit_case(struct folio_window *_Nonnull window,
+                                struct native_fixture *_Nonnull fixture)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    action(window, ACCESSIBLE_EDIT);
+    expect_editor(window, fixture->state, code_copy_source, FOLIO_NOTE_SAME);
+    code_copy_clear(root);
+    code_copy_click(window, 12);
+    code_copy_click(window, 0);
+    code_copy_expect(root, nullptr);
+    expect_editor(window, fixture->state, code_copy_source, FOLIO_NOTE_SAME);
+    action(window, ACCESSIBLE_VIEW);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW,
+            "an unchanged note returns to the view");
+    code_copy_click(window, code_copy_word(body, 1));
+    code_copy_expect(root, L"int a;\r\n\tb;");
+}
+
+/* Ctrl+Enter with the caret on the action, on a visible body with the recording port. */
+static void code_copy_keys_case(struct folio_window *_Nonnull window,
+                                struct native_fixture *_Nonnull fixture)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    LONG label = code_copy_word(body, 2);
+    SetFocus(body);
+    SendMessageW(body, EM_SETSEL, (WPARAM)(label + 1), label + 1);
+    struct code_copy_state before = {0};
+    code_copy_capture(window, fixture, &before);
+    require(native_key_input(window, VK_RETURN, FCONTROL),
+            "Ctrl+Enter is handled by the product link accelerator");
+    code_copy_recorded_expect("引用 😀\n  二行", 1);
+    expect_notice(window, L"コードをコピーしました。");
+    code_copy_unchanged(window, fixture, &before);
+    expect_native_body(window, &before.body);
+    code_copy_key(window, code_copy_word(body, 0) + 1);
+    code_copy_key(window, code_copy_word(body, 3) + 1);
+    code_copy_recorded_expect(nullptr, 1);
+    code_copy_result = CLIPBOARD_UNAVAILABLE;
+    code_copy_key(window, code_copy_word(body, 1));
+    code_copy_recorded_expect("int a;\n\tb;", 2);
+    expect_notice(window, L"クリップボードへコピーできませんでした。");
+    code_copy_result = CLIPBOARD_OUT_OF_MEMORY;
+    code_copy_key(window, code_copy_word(body, 1) + 2);
+    code_copy_recorded_expect("int a;\n\tb;", 3);
+    expect_notice(window, L"記憶域が足りません。");
+    code_copy_result = CLIPBOARD_WRITTEN;
+    action(window, ACCESSIBLE_EDIT);
+    expect_editor(window, fixture->state, code_copy_source, FOLIO_NOTE_SAME);
+    /* While editing, Ctrl+Enter is the editor's own key and never a copy. */
+    code_copy_key(window, 12);
+    code_copy_recorded_expect(nullptr, 3);
+    invoke_operation(window, FOLIO_COMMAND_DISCARD_EDITS);
+    pump(window);
+    expect_editor(window, fixture->state, code_copy_source, FOLIO_NOTE_SAME);
+    action(window, ACCESSIBLE_VIEW);
+}
+
+static size_t code_copy_count(const DWORD *_Nonnull pixels, RECT client, RECT area, DWORD wanted)
+{
+    RECT shared;
+    if (!IntersectRect(&shared, &client, &area))
+        return 0;
+    size_t count = 0;
+    for (LONG y = shared.top; y < shared.bottom; ++y)
+        for (LONG x = shared.left; x < shared.right; ++x)
+            count += (pixels[(size_t)y * (size_t)client.right + (size_t)x] & 0xFFFFFF) == wanted;
+    return count;
+}
+
+/* One print of the top-level window (it prints its children). Several areas can be counted in
+ * the same frame while nothing repaints in between (#948). */
+struct code_copy_frame
+{
+    HWND _Nullable root;
+    RECT client;
+    HDC _Nullable screen;
+    HDC _Nullable memory;
+    HBITMAP _Nullable bitmap;
+    HGDIOBJ _Nullable old;
+    const DWORD *_Nullable bits;
+};
+
+static struct code_copy_frame code_copy_frame_begin(HWND _Nonnull body)
+{
+    struct code_copy_frame frame = {.root = GetAncestor(body, GA_ROOT)};
+    GetClientRect(frame.root, &frame.client);
+    BITMAPINFO info = {.bmiHeader = {.biSize = sizeof(BITMAPINFOHEADER),
+                                     .biWidth = frame.client.right,
+                                     .biHeight = -frame.client.bottom,
+                                     .biPlanes = 1,
+                                     .biBitCount = 32,
+                                     .biCompression = BI_RGB}};
+    void *bits = nullptr;
+    frame.screen = GetDC(frame.root);
+    frame.memory = CreateCompatibleDC(frame.screen);
+    frame.bitmap = CreateDIBSection(frame.screen, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    require(frame.memory != nullptr && frame.bitmap != nullptr && bits != nullptr,
+            "body capture surface");
+    frame.bits = bits;
+    frame.old = SelectObject(frame.memory, frame.bitmap);
+    require(PrintWindow(frame.root, frame.memory, PW_CLIENTONLY),
+            "print the window with its decoration");
+    return frame;
+}
+
+/* Pixels of one colour inside a client rectangle of the body; the area is moved into the
+ * top-level window's client coordinates. */
+static size_t code_copy_frame_count(const struct code_copy_frame *_Nonnull frame,
+                                    HWND _Nonnull body, RECT area, struct rgb_color color)
+{
+    MapWindowPoints(body, frame->root, (POINT *)&area, 2);
+    DWORD wanted = ((DWORD)color.red << 16) | ((DWORD)color.green << 8) | color.blue;
+    return frame->bits == nullptr ? 0 : code_copy_count(frame->bits, frame->client, area, wanted);
+}
+
+static void code_copy_frame_end(struct code_copy_frame *_Nonnull frame)
+{
+    if (frame->root == nullptr)
+        return;
+    SelectObject(frame->memory, frame->old);
+    DeleteObject(frame->bitmap);
+    DeleteDC(frame->memory);
+    ReleaseDC(frame->root, frame->screen);
+    *frame = (struct code_copy_frame){0};
+}
+
+/* Pixels of one colour inside a client rectangle of the body, as the window prints itself. */
+static size_t code_copy_pixels(HWND _Nonnull body, RECT area, struct rgb_color color)
+{
+    struct code_copy_frame frame = code_copy_frame_begin(body);
+    size_t count = code_copy_frame_count(&frame, body, area, color);
+    code_copy_frame_end(&frame);
+    return count;
+}
+
+static RECT code_copy_button_rect(HWND _Nonnull body, LONG word)
+{
+    POINTL left = {0}, right = {0}, below = {0};
+    SendMessageW(body, EM_POSFROMCHAR, (WPARAM)&left, word - 12);
+    SendMessageW(body, EM_POSFROMCHAR, (WPARAM)&right, word + 7);
+    SendMessageW(body, EM_POSFROMCHAR, (WPARAM)&below, word + 8);
+    return (RECT){left.x, left.y, right.x, below.y};
+}
+
+/* #839 round 6: the painted button over the in-document tab. Rest shows the icon on the code
+ * surface, the pointer adds the border and the label, a successful copy shows the done colour
+ * until the pane's timer, and repeated loads keep the GDI object count. */
+static void code_copy_decoration_case(struct folio_window *_Nonnull window,
+                                      struct native_fixture *_Nonnull fixture)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    struct rtf_palette colors = folio_state_palette(fixture->state)->rtf;
+    RECT button = code_copy_button_rect(body, code_copy_word(body, 1));
+    size_t area = (size_t)(button.right - button.left) * (size_t)(button.bottom - button.top);
+    RECT top = {button.left, button.top, button.right, button.top + 1};
+    require(area > 0 && code_copy_pixels(body, button, colors.code_background) > area / 2 &&
+                code_copy_pixels(body, button, colors.code_comment) < area / 4 &&
+                code_copy_pixels(body, top, colors.code_comment) == 0,
+            "at rest the button covers the fallback tab with the code surface and no border");
+    LPARAM inside = MAKELPARAM(button.left + 3, button.top + 3);
+    SendMessageW(body, WM_MOUSEMOVE, 0, inside);
+    require(code_copy_pixels(body, top, colors.code_comment) ==
+                    (size_t)(button.right - button.left) &&
+                code_copy_pixels(body, button, colors.code_text) > 0,
+            "the pointer adds the border and the label");
+    SendMessageW(body, WM_MOUSELEAVE, 0, 0);
+    require(code_copy_pixels(body, top, colors.code_comment) == 0 &&
+                code_copy_pixels(body, button, colors.code_text) == 0,
+            "leaving returns the quiet icon");
+    unsigned records = code_copy_records;
+    code_copy_click(window, code_copy_word(body, 1));
+    require(code_copy_records == records + 1 &&
+                code_copy_pixels(body, button, colors.code_string) > 0,
+            "a successful copy shows the done look");
+    SendMessageW(body, WM_TIMER, note_pane_code_button_timer_id, 0);
+    require(code_copy_pixels(body, button, colors.code_string) == 0,
+            "the done look ends with the pane's timer");
+    code_copy_result = CLIPBOARD_BUSY;
+    code_copy_click(window, code_copy_word(body, 1));
+    code_copy_result = CLIPBOARD_WRITTEN;
+    require(code_copy_pixels(body, button, colors.code_string) == 0,
+            "a failed copy keeps the normal look");
+    SendMessageW(body, WM_MOUSELEAVE, 0, 0);
+    DWORD before = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    for (unsigned round = 0; round < 5; ++round)
+    {
+        action(window, ACCESSIBLE_EDIT);
+        action(window, ACCESSIBLE_VIEW);
+        SendMessageW(body, WM_MOUSEMOVE, 0, inside);
+        SendMessageW(body, WM_MOUSELEAVE, 0, 0);
+        require(code_copy_pixels(body, button, colors.code_background) > area / 2,
+                "the decoration returns after every reload");
+    }
+    require(GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) <= before,
+            "repeated loads and paints keep the GDI object count");
+}
+
+/* One synthetic click at a client point of the body; true when the recording port was reached. */
+static bool code_copy_hit(struct folio_window *_Nonnull window, LONG x, LONG y)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    unsigned before = code_copy_records;
+    LPARAM where = MAKELPARAM(x, y);
+    SendMessageW(body, WM_MOUSEMOVE, 0, where);
+    SendMessageW(body, WM_LBUTTONDOWN, MK_LBUTTON, where);
+    SendMessageW(body, WM_LBUTTONUP, 0, where);
+    pump(window);
+    return code_copy_records == before + 1;
+}
+
+/* The chip of the first block: its extent in the document, and the pixels that activate it. */
+static void code_copy_target_case(struct folio_window *_Nonnull window, int zoom)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    LONG word = code_copy_word(body, 1);
+    POINTL left = {0}, right = {0}, text = {0};
+    /* Bring the whole row into view: an earlier case may have scrolled the narrow window. */
+    POINT origin = {0};
+    SendMessageW(body, EM_SETSCROLLPOS, 0, (LPARAM)&origin);
+    pump(window);
+    SendMessageW(body, EM_POSFROMCHAR, (WPARAM)&left, word - 12);
+    SendMessageW(body, EM_POSFROMCHAR, (WPARAM)&right, word + 7);
+    SendMessageW(body, EM_POSFROMCHAR, (WPARAM)&text, word);
+    RECT client;
+    GetClientRect(body, &client);
+    require(SendMessageW(body, EM_EXLINEFROMCHAR, 0, word - 12) ==
+                    SendMessageW(body, EM_EXLINEFROMCHAR, 0, word + 6) &&
+                right.x > left.x && right.x > client.right / 2,
+            "the chip stays on one row at the right side of the block");
+    LONG middle = (left.x + right.x) / 2;
+    LONG top = left.y;
+    while (top > left.y - 40 && code_copy_hit(window, middle, top - 1))
+        --top;
+    LONG bottom = left.y;
+    while (bottom < left.y + 80 && code_copy_hit(window, middle, bottom + 1))
+        ++bottom;
+    printf("code copy chip target: zoom=%d dpi=%u width=%ld height=%ld text_inset=%ld "
+           "right_gap=%ld\n",
+           zoom, GetDpiForWindow(body), right.x - left.x, bottom - top + 1, text.x - left.x,
+           client.right - right.x);
+    fflush(stdout);
+    require(code_copy_hit(window, left.x + 1, left.y + 2) &&
+                code_copy_hit(window, right.x - 2, left.y + 2),
+            "the padding on both sides of the word activates the copy");
+    require(code_copy_hit(window, middle, top) && code_copy_hit(window, middle, bottom) &&
+                bottom - top + 1 >= 12,
+            "the row activates the copy from its top edge to its bottom edge");
+    require(!code_copy_hit(window, left.x - 6, left.y + 2),
+            "the gap between the label and the chip is not part of the action");
+}
+
+/* The same chip pressed repeatedly reports every time, also after a different result line. */
+static void code_copy_repeat_case(struct folio_window *_Nonnull window)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    LONG word = code_copy_word(body, 1);
+    unsigned records = code_copy_records;
+    code_copy_click(window, word);
+    expect_notice(window, L"コードをコピーしました。");
+    code_copy_click(window, word);
+    code_copy_recorded_expect("int a;\n\tb;", records + 2);
+    expect_notice(window, L"コードをコピーしました。");
+    code_copy_result = CLIPBOARD_BUSY;
+    code_copy_click(window, word);
+    expect_notice(window, L"ほかのアプリがクリップボードを使用中です。もう一度お試しください。");
+    code_copy_result = CLIPBOARD_WRITTEN;
+    code_copy_click(window, word);
+    code_copy_recorded_expect("int a;\n\tb;", records + 4);
+    expect_notice(window, L"コードをコピーしました。");
+    /* The document order read by assistive technology stays label, action, code. */
+    FINDTEXTEXW label = {{0, -1}, L"c\x2003", {0, 0}};
+    FINDTEXTEXW code = {{0, -1}, L"int a;", {0, 0}};
+    require(SendMessageW(body, EM_FINDTEXTEXW, FR_DOWN | FR_MATCHCASE, (LPARAM)&label) >= 0 &&
+                SendMessageW(body, EM_FINDTEXTEXW, FR_DOWN, (LPARAM)&code) >= 0 &&
+                label.chrgText.cpMin < word && word < code.chrgText.cpMin,
+            "the document order is language label, copy action, code");
+}
+
+static void code_copy_zoom_case(struct folio_window *_Nonnull window,
+                                struct native_fixture *_Nonnull fixture)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    wchar_t before[192], after[192];
+    GetWindowTextW(body, before, 192);
+    require(SetWindowPos(root, nullptr, 20, 20, 420, 360, SWP_NOZORDER | SWP_NOACTIVATE),
+            "minimum window size");
+    pump(window);
+    zoom_wheel(window, 5 * WHEEL_DELTA, 150);
+    GetWindowTextW(body, after, 192);
+    LONG label = code_copy_word(body, 1);
+    FINDTEXTEXW find = {{0, -1}, L"int a;", {0, 0}};
+    require(wcscmp(before, after) == 0 &&
+                SendMessageW(body, EM_FINDTEXTEXW, FR_DOWN, (LPARAM)&find) >= 0 &&
+                SendMessageW(body, EM_EXLINEFROMCHAR, 0, label) <
+                    SendMessageW(body, EM_EXLINEFROMCHAR, 0, find.chrgText.cpMin),
+            "narrow enlarged layout keeps the header row above its code without losing text");
+    unsigned records = code_copy_records;
+    code_copy_click(window, label);
+    code_copy_recorded_expect("int a;\n\tb;", records + 1);
+    code_copy_key(window, code_copy_word(body, 2) + 2);
+    code_copy_recorded_expect("引用 😀\n  二行", records + 2);
+    code_copy_target_case(window, 150);
+    /* Scrolling keeps the button on its block: the fallback tab never shows at the new place. */
+    struct rtf_palette colors = folio_state_palette(fixture->state)->rtf;
+    RECT still = code_copy_button_rect(body, label);
+    POINT scrolled = {0, 24};
+    SendMessageW(body, EM_SETSCROLLPOS, 0, (LPARAM)&scrolled);
+    pump(window);
+    RECT moved = code_copy_button_rect(body, label);
+    size_t area = (size_t)(moved.right - moved.left) * (size_t)(moved.bottom - moved.top);
+    require(moved.top == still.top - 24 &&
+                code_copy_pixels(body, moved, colors.code_background) > area / 2 &&
+                code_copy_pixels(body, moved, colors.code_comment) < area / 4,
+            "after a scroll the button is painted at the block's new position");
+    LONG quoted = code_copy_word(body, 2);
+    POINTL edge = {0};
+    SendMessageW(body, EM_POSFROMCHAR, (WPARAM)&edge, quoted + 7);
+    RECT client;
+    GetClientRect(body, &client);
+    require(SendMessageW(body, EM_EXLINEFROMCHAR, 0, quoted - 12) ==
+                    SendMessageW(body, EM_EXLINEFROMCHAR, 0, quoted + 6) &&
+                edge.x > client.right / 2,
+            "the chip of a quoted block is not split and stays at the right at 420px and 150%");
+    zoom_wheel(window, -5 * WHEEL_DELTA, 100);
+}
+
+/* Quote and list blocks at the minimum width, at 100% and enlarged. */
+static void code_copy_narrow_visual(struct native_fixture *_Nonnull fixture)
+{
+    require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY &&
+                folio_state_refresh_theme(fixture->state) == FOLIO_STATE_READY &&
+                folio_state_set_theme(fixture->state, FOLIO_THEME_CHOICE_LIGHT) ==
+                    FOLIO_STATE_READY,
+            "narrow copy action language and palette");
+    /* The window minimum is wider than 420px, so the drawer stays open to narrow the body. */
+    folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_BOTH);
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "narrow copy action window");
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    require(SetWindowPos(root, nullptr, 20, 20, 420, 1000, SWP_NOZORDER | SWP_NOACTIVATE),
+            "narrow copy action size");
+    pump(window);
+    tags_capture(root, "code-copy-narrow-ja-light.bmp");
+    zoom_wheel(window, 5 * WHEEL_DELTA, 150);
+    tags_capture(root, "code-copy-narrow-150-ja-light.bmp");
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    FINDTEXTEXW find = {{0, -1}, L"コピー", {0, 0}};
+    require(SendMessageW(body, EM_FINDTEXTEXW, FR_DOWN | FR_MATCHCASE, (LPARAM)&find) >= 0,
+            "the first copy action at narrow width");
+    POINTL point = {0};
+    SendMessageW(body, EM_POSFROMCHAR, (WPARAM)&point, find.chrgText.cpMin);
+    SendMessageW(body, WM_MOUSEMOVE, 0, MAKELPARAM(point.x + 2, point.y + 6));
+    tags_capture(root, "code-copy-hover-narrow-150-ja-light.bmp");
+    code_copy_click(window, find.chrgText.cpMin);
+    tags_capture(root, "code-copy-done-narrow-150-ja-light.bmp");
+    SendMessageW(body, WM_TIMER, note_pane_code_button_timer_id, 0);
+    zoom_wheel(window, -5 * WHEEL_DELTA, 100);
+    folio_window_destroy(window);
+    folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_BOTH);
+}
+
+static void code_copy_capture_state(HWND root, const char *_Nonnull state,
+                                    const char *_Nonnull language, const char *_Nonnull look)
+{
+    char path[64];
+    require(snprintf(path, sizeof path, "code-copy-%s-%s-%s.bmp", state, language, look) > 0,
+            "copy action screenshot path");
+    tags_capture(root, path);
+}
+
+/* Rest, pointer over the first button, and the done look after a recorded copy. High contrast
+ * is not decorated, so only its rest look is captured. */
+static void code_copy_state_captures(struct folio_window *_Nonnull window,
+                                     const char *_Nonnull language, const char *_Nonnull look,
+                                     size_t at)
+{
+    static const wchar_t *const words[] = {L"コピー", L"Copy", L"复制"};
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    code_copy_capture_state(root, "rest", language, look);
+    if (at / 3 == 2)
+        return;
+    FINDTEXTEXW find = {{0, -1}, words[at % 3], {0, 0}};
+    require(SendMessageW(body, EM_FINDTEXTEXW, FR_DOWN | FR_MATCHCASE, (LPARAM)&find) >= 0,
+            "the first copy action of the gallery");
+    POINTL point = {0};
+    SendMessageW(body, EM_POSFROMCHAR, (WPARAM)&point, find.chrgText.cpMin);
+    /* No pump here: the real pointer is elsewhere, so the queued WM_MOUSELEAVE would clear it. */
+    SendMessageW(body, WM_MOUSEMOVE, 0, MAKELPARAM(point.x + 2, point.y + 6));
+    code_copy_capture_state(root, "hover", language, look);
+    code_copy_click(window, find.chrgText.cpMin);
+    code_copy_capture_state(root, "done", language, look);
+}
+
+static void code_copy_visual(struct native_fixture *_Nonnull fixture)
+{
+    const enum folio_language languages[] = {FOLIO_LANGUAGE_JA, FOLIO_LANGUAGE_EN,
+                                             FOLIO_LANGUAGE_ZH_HANS};
+    const char *const names[] = {"ja", "en", "zh"};
+    const char *const looks[] = {"light", "dark", "contrast"};
+    for (size_t at = 0; at < 9; ++at)
+    {
+        favorite_high_contrast = at / 3 == 2;
+        require(folio_state_set_language(fixture->state, languages[at % 3]) == FOLIO_STATE_READY &&
+                    folio_state_refresh_theme(fixture->state) == FOLIO_STATE_READY &&
+                    folio_state_set_theme(fixture->state, at / 3 == 1 ? FOLIO_THEME_CHOICE_DARK
+                                                                      : FOLIO_THEME_CHOICE_LIGHT) ==
+                        FOLIO_STATE_READY,
+                "copy action matrix language and palette");
+        folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_NOTE);
+        struct folio_window *window = nullptr;
+        require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY,
+                                    &window) == FOLIO_WINDOW_CREATED,
+                "copy action matrix window");
+        HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+        require(SetWindowPos(root, nullptr, 20, 20, 640, 1000, SWP_NOZORDER | SWP_NOACTIVATE),
+                "copy action matrix size");
+        pump(window);
+        code_copy_state_captures(window, names[at % 3], looks[at / 3], at);
+        folio_window_destroy(window);
+        folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_BOTH);
+    }
+    favorite_high_contrast = false;
+    code_copy_narrow_visual(fixture);
+}
+
+/* #850: the bare URL gallery in light, dark and high contrast, for the record's screenshots.
+ * Every link, including one that shows its own URL, takes the theme's link colour (ADR0100). */
+static void bare_url_visual(struct native_fixture *_Nonnull fixture)
+{
+    const char *const looks[] = {"light", "dark", "contrast"};
+    for (size_t at = 0; at < 3; ++at)
+    {
+        favorite_high_contrast = at == 2;
+        require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY &&
+                    folio_state_refresh_theme(fixture->state) == FOLIO_STATE_READY &&
+                    folio_state_set_theme(fixture->state, at == 1 ? FOLIO_THEME_CHOICE_DARK
+                                                                  : FOLIO_THEME_CHOICE_LIGHT) ==
+                        FOLIO_STATE_READY,
+                "bare URL gallery palette");
+        folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_NOTE);
+        struct folio_window *window = nullptr;
+        require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY,
+                                    &window) == FOLIO_WINDOW_CREATED,
+                "bare URL gallery window");
+        HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+        require(SetWindowPos(root, nullptr, 20, 20, 760, 720, SWP_NOZORDER | SWP_NOACTIVATE),
+                "bare URL gallery size");
+        pump(window);
+        char path[64];
+        require(snprintf(path, sizeof path, "bare-url-%s.bmp", looks[at]) > 0,
+                "bare URL screenshot path");
+        tags_capture(root, path);
+        /* #869: the footnotes are at the end of the note. */
+        SendMessageW(folio_window_accessible_window(window, ACCESSIBLE_BODY), WM_VSCROLL, SB_BOTTOM,
+                     0);
+        pump(window);
+        require(snprintf(path, sizeof path, "bare-url-%s-end.bmp", looks[at]) > 0,
+                "bare URL end screenshot path");
+        tags_capture(root, path);
+        folio_window_destroy(window);
+        folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_BOTH);
+    }
+    favorite_high_contrast = false;
+}
+
+/* #891 / ADR0108: the main window opens at the recorded place when that can be used, at the
+ * initial place otherwise, and records its place when it closes. */
+static RECT window_place_open(struct native_fixture *_Nonnull fixture,
+                              struct window_placement recorded, bool *_Nonnull maximized)
+{
+    require(storage_state_set_window_restore(fixture->location, true) == STORAGE_READY &&
+                storage_state_record_window(fixture->location, &recorded) == STORAGE_READY,
+            "a recorded place");
+    if (!recorded.restore)
+        require(storage_state_set_window_restore(fixture->location, false) == STORAGE_READY,
+                "the choice is off");
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "window for the recorded place");
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    pump(window);
+    RECT bounds;
+    GetWindowRect(root, &bounds);
+    *maximized = IsZoomed(root) != 0;
+    folio_window_destroy(window);
+    return bounds;
+}
+
+static void window_place_closes(struct native_fixture *_Nonnull fixture)
+{
+    require(storage_state_set_window_restore(fixture->location, true) == STORAGE_READY,
+            "carry the place over");
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "window to close");
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    require(SetWindowPos(root, nullptr, 90, 70, 700, 480, SWP_NOZORDER | SWP_NOACTIVATE),
+            "the place before closing");
+    pump(window);
+    SendMessageW(root, WM_CLOSE, 0, 0);
+    pump(window);
+    require(!IsWindow(root), "the window closed");
+    struct window_placement recorded = storage_state_window(fixture->location);
+    require(recorded.restore && recorded.placed && recorded.x == 90 && recorded.y == 70 &&
+                recorded.width == 700 && recorded.height == 480 && !recorded.maximized,
+            "closing records the place the window had");
+    folio_window_destroy(window);
+}
+
+/* #904: the list-only layout narrows the window; closing in it records the width the window
+ * returns to, so the next start can use the record. */
+/* #936: a width that a round trip through 96-DPI units would change at this DPI (any width at 96
+ * DPI, where nothing rounds). */
+static int window_place_odd_width(UINT dpi)
+{
+    for (int width = 760; width < 800; ++width)
+        if (MulDiv(MulDiv(width, 96, (int)dpi), (int)dpi, 96) != width)
+            return width;
+    return 760;
+}
+
+static int window_place_width(HWND root)
+{
+    RECT bounds;
+    GetWindowRect(root, &bounds);
+    return bounds.right - bounds.left;
+}
+
+static void window_place_closes_narrow(struct native_fixture *_Nonnull fixture)
+{
+    require(storage_state_set_window_restore(fixture->location, true) == STORAGE_READY,
+            "carry the place over");
+    folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_BOTH);
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "window to narrow and close");
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    int wide = window_place_odd_width(GetDpiForWindow(root));
+    require(SetWindowPos(root, nullptr, 90, 70, wide, 480, SWP_NOZORDER | SWP_NOACTIVATE),
+            "the wide place");
+    pump(window);
+    action(window, ACCESSIBLE_LAYOUT_DRAWER);
+    require(window_place_width(root) < wide, "the list-only layout narrows the window");
+    const struct layout_step both = {FOLIO_LAYOUT_BOTH, ACCESSIBLE_LAYOUT_BOTH,
+                                     FOLIO_COMMAND_LAYOUT_BOTH, ACCESSIBLE_LAYOUT_BOTH,
+                                     ACCESSIBLE_LAYOUT_BOTH};
+    (void)select_layout(window, &both);
+    pump(window);
+    int back = window_place_width(root);
+    action(window, ACCESSIBLE_LAYOUT_DRAWER);
+    SendMessageW(root, WM_CLOSE, 0, 0);
+    pump(window);
+    require(!IsWindow(root), "the narrow window closed");
+    struct window_placement recorded = storage_state_window(fixture->location);
+    printf("list-only width: dpi %u wide %d back %d recorded %d\n", GetDpiForSystem(), wide, back,
+           recorded.width);
+    fflush(stdout);
+    require(back == wide, "returning from the list-only layout restores the exact width (#936)");
+    require(recorded.placed && recorded.width == wide && recorded.height == 480,
+            "closing in the list-only layout records the exact wide width");
+    folio_window_destroy(window);
+    folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_BOTH);
+}
+
+static void window_place(struct native_fixture *_Nonnull fixture)
+{
+    UINT dpi = GetDpiForSystem();
+    bool maximized = false;
+    struct window_placement recorded = {
+        .restore = true, .placed = true, .x = 60, .y = 50, .width = 720, .height = 500, .dpi = dpi};
+    RECT bounds = window_place_open(fixture, recorded, &maximized);
+    require(bounds.left == 60 && bounds.top == 50 && bounds.right - bounds.left == 720 &&
+                bounds.bottom - bounds.top == 500 && !maximized,
+            "the window opens at the recorded place and size");
+    recorded.maximized = true;
+    (void)window_place_open(fixture, recorded, &maximized);
+    require(maximized, "a maximized window opens maximized");
+    recorded.maximized = false;
+    recorded.x = 30000;
+    bounds = window_place_open(fixture, recorded, &maximized);
+    require(bounds.left != 30000 && bounds.right - bounds.left == MulDiv(960, (int)dpi, 96) &&
+                bounds.bottom - bounds.top == MulDiv(640, (int)dpi, 96),
+            "a place off every screen opens at the initial place and size");
+    recorded.x = 60;
+    recorded.y = -30;
+    bounds = window_place_open(fixture, recorded, &maximized);
+    require(bounds.top != -30 && bounds.right - bounds.left == MulDiv(960, (int)dpi, 96),
+            "a header above the screen opens at the initial place");
+    recorded.y = 50;
+    recorded.restore = false;
+    bounds = window_place_open(fixture, recorded, &maximized);
+    require(bounds.right - bounds.left == MulDiv(960, (int)dpi, 96) &&
+                !(bounds.left == 60 && bounds.top == 50),
+            "with the choice off the recorded place is not used");
+    window_place_closes(fixture);
+    window_place_closes_narrow(fixture);
+    require(storage_state_set_window_restore(fixture->location, false) == STORAGE_READY,
+            "leave the fixture at the initial place");
+}
+
+/* #883: the body's context menu through the real window: its rows, which are enabled, the
+ * edit a row runs, and the screenshots for the record. Nothing writes the clipboard. */
+static struct accessible_view text_menu_row(struct folio_window *_Nonnull window, size_t slot)
+{
+    struct accessible_item item = {.kind = ACCESSIBLE_SURFACE_CHOICE,
+                                   .slot = slot,
+                                   .revision = folio_window_accessible_surface_revision(window)};
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &item, &view) == S_OK, "context menu row");
+    return view;
+}
+
+static void text_menu_open(struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    SetFocus(body);
+    SendMessageW(body, EM_SETSEL, 2, 9);
+    SendMessageW(body, WM_CONTEXTMENU, (WPARAM)body, -1);
+    pump(window);
+}
+
+static void text_menu_edit_rows(struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    text_menu_open(window, body);
+    struct accessible_view cut = text_menu_row(window, 1);
+    struct accessible_view copy = text_menu_row(window, 2);
+    struct accessible_view all = text_menu_row(window, 4);
+    require(cut.set_size == 5 && cut.enabled && copy.enabled && all.enabled &&
+                wcscmp((const wchar_t *)cut.name, L"切り取り") == 0 &&
+                wcscmp((const wchar_t *)copy.accelerator, L"Ctrl+C") == 0 &&
+                wcscmp((const wchar_t *)all.access_key, L"A") == 0,
+            "editing offers Undo, Cut, Copy, Paste and Select all with their keys");
+    require(!text_menu_row(window, 0).enabled, "nothing to undo in an unchanged note");
+}
+
+/* A row that starts with its name says the name in the language's face; what is drawn at the
+ * row's right (a key, an alias) stays monospace. The row is read from the surface's own window:
+ * the name's ink is as wide as the language's face makes it. The band ends just past the name
+ * (it starts `start` DIP into the row), before what is drawn at the right. bounds is a screen
+ * rectangle. The window must be in Japanese. */
+static void surface_label_word_font(struct folio_window *_Nonnull window, RECT bounds,
+                                    const wchar_t *_Nonnull label, int start)
+{
+    HWND layer = folio_window_accessible_window(window, ACCESSIBLE_SURFACE);
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    wchar_t face[LF_FACESIZE];
+    ui_face_for(FOLIO_LANGUAGE_JA, face);
+    wchar_t mono[LF_FACESIZE];
+    int mono_size = ui_face_mono(mono, 11);
+    struct header_font words = {face, 11, FW_NORMAL}, values = {mono, mono_size, FW_NORMAL};
+    int expected = header_text_width(root, label, words);
+    int monospace = header_text_width(root, label, values);
+    MapWindowPoints(nullptr, layer, (POINT *)&bounds, 2);
+    RECT client;
+    GetClientRect(layer, &client);
+    HDC source = GetDC(layer), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    require(PrintWindow(layer, dc, PW_CLIENTONLY), "render the surface's own window for a label");
+    int inset = MulDiv(6, (int)GetDpiForWindow(root), 96);
+    RECT band = {bounds.left + inset, bounds.top + inset,
+                 bounds.left + MulDiv(start, (int)GetDpiForWindow(root), 96) + expected + 4,
+                 bounds.bottom - inset};
+    COLORREF ground = GetPixel(dc, band.left, band.top);
+    int first = band.right, last = band.left;
+    for (int x = band.left; x < band.right; ++x)
+    {
+        if (line_ink(dc, (RECT){x, band.top, x + 1, band.bottom}, ground) != 0)
+        {
+            first = x < first ? x : first;
+            last = x;
+        }
+    }
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(layer, source);
+    int drawn = last >= first ? last - first + 1 : 0;
+    printf("label-word-face drawn=%d expected=%d monospace=%d\n", drawn, expected, monospace);
+    /* The band ends just past the expected width, so a wider drawing would be cut and could
+     * pass: the check holds only while the monospace drawing is the narrower one. */
+    require(expected - monospace >= 5,
+            "the row's label is clearly narrower in the monospace face, so the check can tell");
+    require(drawn >= expected - 3 && drawn <= expected + 3,
+            "a row's name is drawn in the language's face");
+}
+
+/* A menu row's name is "name (key)"; it starts 16 DIP in. */
+static void menu_row_word_font(struct folio_window *_Nonnull window, size_t slot)
+{
+    struct accessible_view row = text_menu_row(window, slot);
+    wchar_t label[128];
+    require(swprintf(label, 128, L"%ls (%ls)", (const wchar_t *)row.name,
+                     (const wchar_t *)row.access_key) > 0,
+            "the menu row's label fits");
+    surface_label_word_font(window, row.bounds, label, 16);
+}
+
+static void palette_alias_monospace(struct folio_window *_Nonnull window, RECT row);
+
+/* The palette's rows say the command's name in the language's face (the aliases at the right
+ * stay monospace). The first row whose name is long enough to tell the faces apart is read; a
+ * row's name starts 12 DIP in. */
+static void palette_row_word_font(struct folio_window *_Nonnull window)
+{
+    struct accessible_request open = {.item = {.kind = ACCESSIBLE_HELP},
+                                      .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &open) == S_OK, "open the palette for its rows");
+    pump(window);
+    struct accessible_item list = {.kind = ACCESSIBLE_SURFACE_LIST,
+                                   .revision = folio_window_accessible_surface_revision(window)};
+    struct accessible_item row;
+    struct accessible_view view = {0};
+    HRESULT found =
+        folio_window_accessible_navigate(window, &list, ACCESSIBLE_NAVIGATION_FIRST, &row);
+    while (found == S_OK)
+    {
+        require(folio_window_accessible_read(window, &row, &view) == S_OK, "read a palette row");
+        if (wcslen((const wchar_t *)view.name) >= 8 && !view.offscreen)
+            break;
+        found = folio_window_accessible_navigate(window, &row, ACCESSIBLE_NAVIGATION_NEXT, &row);
+    }
+    require(found == S_OK, "the palette shows a row with a long name");
+    surface_label_word_font(window, view.bounds, (const wchar_t *)view.name, 12);
+    found = folio_window_accessible_navigate(window, &list, ACCESSIBLE_NAVIGATION_FIRST, &row);
+    while (found == S_OK)
+    {
+        require(folio_window_accessible_read(window, &row, &view) == S_OK, "read a palette row");
+        if (wcscmp((const wchar_t *)view.name, L"編集") == 0)
+            break;
+        found = folio_window_accessible_navigate(window, &row, ACCESSIBLE_NAVIGATION_NEXT, &row);
+    }
+    require(found == S_OK && !view.offscreen, "the palette shows the Edit row");
+    palette_alias_monospace(window, view.bounds);
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+}
+
+/* The width of the ink in a band of the surface's own window: from the first inked column to
+ * the last. band is a screen rectangle whose top left pixel is ground. */
+static int surface_ink_span(struct folio_window *_Nonnull window, RECT band)
+{
+    HWND layer = folio_window_accessible_window(window, ACCESSIBLE_SURFACE);
+    MapWindowPoints(nullptr, layer, (POINT *)&band, 2);
+    RECT client;
+    GetClientRect(layer, &client);
+    HDC source = GetDC(layer), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    require(PrintWindow(layer, dc, PW_CLIENTONLY), "render the surface's own window for a band");
+    COLORREF ground = GetPixel(dc, band.left, band.top);
+    int first = band.right, last = band.left;
+    for (int x = band.left; x < band.right; ++x)
+    {
+        if (line_ink(dc, (RECT){x, band.top, x + 1, band.bottom}, ground) != 0)
+        {
+            first = x < first ? x : first;
+            last = x;
+        }
+    }
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(layer, source);
+    return last >= first ? last - first + 1 : 0;
+}
+
+/* The alias at a palette row's right stays monospace. The "Edit" row has one alias; it is drawn
+ * in the 96 DIP at the row's right, with the layer's tracking (1 DIP a character). */
+static void palette_alias_monospace(struct folio_window *_Nonnull window, RECT row)
+{
+    static const wchar_t alias[] = L"startinsert";
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    int dpi = (int)GetDpiForWindow(root);
+    wchar_t face[LF_FACESIZE];
+    ui_face_for(FOLIO_LANGUAGE_JA, face);
+    wchar_t mono[LF_FACESIZE];
+    int mono_size = ui_face_mono(mono, 11);
+    struct header_font words = {face, 11, FW_NORMAL}, values = {mono, mono_size, FW_NORMAL};
+    int tracking = ((int)wcslen(alias) - 1) * MulDiv(1, dpi, 96);
+    int expected = header_text_width(root, alias, values) + tracking;
+    int wordy = header_text_width(root, alias, words) + tracking;
+    int inset = MulDiv(6, dpi, 96);
+    int drawn = surface_ink_span(window, (RECT){row.right - MulDiv(96, dpi, 96), row.top + inset,
+                                                row.right - inset, row.bottom - inset});
+    printf("alias-mono-face drawn=%d expected=%d words=%d\n", drawn, expected, wordy);
+    int slack = MulDiv(3, dpi, 96);
+    require(expected - wordy >= 2 * slack || wordy - expected >= 2 * slack,
+            "the alias tells the two faces apart");
+    require(drawn >= expected - slack && drawn <= expected + slack,
+            "a palette row's alias stays in the monospace face");
+}
+
+/* A history row starts with the version's number in the monospace face (with the spaces after
+ * it), then says the note's first line in the language's face. The ink from the row's first
+ * inked column to its last is as wide as that mix. An all-ASCII run is drawn with the layer's
+ * tracking (1 DIP a character); the first line holds a non-ASCII character and is not. */
+static void history_row_fonts(struct folio_window *_Nonnull window, struct accessible_item row)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    int dpi = (int)GetDpiForWindow(root);
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &row, &view) == S_OK, "read a history row");
+    const wchar_t *text = (const wchar_t *)view.name;
+    wchar_t number[16] = {0};
+    size_t split = wcsspn(text, L"0123456789");
+    split += wcsspn(text + split, L" ");
+    require(split > 0 && split < 16 && text[split] != L'\0',
+            "a history row is a number and a line");
+    wmemcpy(number, text, split);
+    wchar_t face[LF_FACESIZE];
+    ui_face_for(FOLIO_LANGUAGE_JA, face);
+    wchar_t mono[LF_FACESIZE];
+    int mono_size = ui_face_mono(mono, 11);
+    struct header_font words = {face, 11, FW_NORMAL}, values = {mono, mono_size, FW_NORMAL};
+    int expected = header_text_width(root, number, values) + (int)split * MulDiv(1, dpi, 96) +
+                   header_text_width(root, text + split, words);
+    int monospace = header_text_width(root, text, values);
+    int inset = MulDiv(6, dpi, 96);
+    int drawn =
+        surface_ink_span(window, (RECT){view.bounds.left + inset, view.bounds.top + inset,
+                                        view.bounds.right - inset, view.bounds.bottom - inset});
+    printf("history-row-face drawn=%d expected=%d monospace=%d\n", drawn, expected, monospace);
+    /* Four DIP: the side bearings of the first and last glyph (the last is an emoji or a
+     * backtick from a linked face). */
+    int slack = MulDiv(4, dpi, 96);
+    require(monospace - expected >= 2 * slack || expected - monospace >= 2 * slack,
+            "the row's text tells the two faces apart");
+    require(drawn >= expected - slack && drawn <= expected + slack,
+            "a history row draws its number monospace and its line in the language's face");
+}
+
+/* A theme row says the theme's name in the language's face. "solarized-light" is all ASCII,
+ * so it is drawn with the layer's tracking (1 DIP a character). Its narrow letters make the
+ * monospace face the wider one by 9 DIP or more at every scale ("ubuntu-aubergine" was as wide
+ * in both faces at 96 DPI, where the required CI runs). The name starts 32 DIP in; the samples
+ * take the 156 DIP at the row's right when the row is wide enough. */
+static void theme_filter(struct folio_window *_Nonnull window, const wchar_t *_Nonnull text)
+{
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    require(input != nullptr && SetWindowTextW(input, text), "the theme filter takes the text");
+    pump(window);
+}
+
+/* The list shows few rows in the test's window, so the name is typed into the filter: the named
+ * theme becomes the first row. The filter is emptied again afterwards. */
+static void theme_row_word_font(struct folio_window *_Nonnull window)
+{
+    static const wchar_t name[] = L"solarized-light";
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    int dpi = (int)GetDpiForWindow(root);
+    theme_filter(window, name);
+    struct accessible_item list = {.kind = ACCESSIBLE_SURFACE_LIST,
+                                   .revision = folio_window_accessible_surface_revision(window)};
+    struct accessible_item row;
+    struct accessible_view view = {0};
+    require(folio_window_accessible_navigate(window, &list, ACCESSIBLE_NAVIGATION_FIRST, &row) ==
+                    S_OK &&
+                folio_window_accessible_read(window, &row, &view) == S_OK && !view.offscreen &&
+                wcscmp((const wchar_t *)view.name, name) == 0,
+            "the filtered theme list shows the named theme first");
+    wchar_t face[LF_FACESIZE];
+    ui_face_for(FOLIO_LANGUAGE_JA, face);
+    wchar_t mono[LF_FACESIZE];
+    int mono_size = ui_face_mono(mono, 11);
+    struct header_font words = {face, 11, FW_NORMAL}, values = {mono, mono_size, FW_NORMAL};
+    int tracking = ((int)wcslen(name) - 1) * MulDiv(1, dpi, 96);
+    int expected = header_text_width(root, name, words) + tracking;
+    int monospace = header_text_width(root, name, values) + tracking;
+    int inset = MulDiv(6, dpi, 96), slack = MulDiv(3, dpi, 96);
+    RECT band = {view.bounds.left + MulDiv(30, dpi, 96), view.bounds.top + inset,
+                 view.bounds.right - MulDiv(160, dpi, 96), view.bounds.bottom - inset};
+    int drawn = surface_ink_span(window, band);
+    theme_filter(window, L"");
+    printf("theme-row-face drawn=%d expected=%d monospace=%d\n", drawn, expected, monospace);
+    /* The ink is within 2 DIP of the advances on either side (side bearings, and a last letter
+     * that overhangs its advance), so a monospace drawing shows once the faces differ by 6 DIP. */
+    require(monospace - expected >= MulDiv(6, dpi, 96),
+            "the theme's name is wider in monospace by more than its bearings");
+    require(band.right - band.left > monospace, "the band holds either drawing");
+    require(drawn >= expected - 2 * slack && drawn <= expected + MulDiv(2, dpi, 96),
+            "a theme row's name is drawn in the language's face");
+}
+
+/* The settings row with this name, read through the surface's list. */
+static struct accessible_view settings_row_named(struct folio_window *_Nonnull window,
+                                                 const wchar_t *_Nonnull name)
+{
+    struct accessible_item list = {.kind = ACCESSIBLE_SURFACE_LIST,
+                                   .revision = folio_window_accessible_surface_revision(window)};
+    struct accessible_item row;
+    struct accessible_view view = {0};
+    HRESULT found =
+        folio_window_accessible_navigate(window, &list, ACCESSIBLE_NAVIGATION_FIRST, &row);
+    while (found == S_OK)
+    {
+        require(folio_window_accessible_read(window, &row, &view) == S_OK, "read a settings row");
+        if (wcscmp((const wchar_t *)view.name, name) == 0)
+            break;
+        found = folio_window_accessible_navigate(window, &row, ACCESSIBLE_NAVIGATION_NEXT, &row);
+    }
+    require(found == S_OK && !view.offscreen, "the settings surface shows the named row");
+    return view;
+}
+
+/* The ink of one drawn line, column by column from its first inked column: how many pixels of
+ * each column differ from the ground. Two drawings of the same text in the same face and size
+ * give the same columns wherever they start; another face gives other columns even when the
+ * line is as wide (CJK names are as wide in every face of one size). */
+constexpr int profile_limit = 400;
+
+struct ink_profile
+{
+    int width;
+    int total;
+    COLORREF ground;
+    COLORREF ink; /* the pixel furthest from the ground */
+    SIZE band;    /* the size of the band it was read from */
+    int columns[profile_limit];
+};
+
+static int colour_distance(COLORREF left, COLORREF right)
+{
+    return abs(GetRValue(left) - GetRValue(right)) + abs(GetGValue(left) - GetGValue(right)) +
+           abs(GetBValue(left) - GetBValue(right));
+}
+
+static void profile_column(HDC dc, RECT column, struct ink_profile *_Nonnull profile, int at)
+{
+    for (int y = column.top; y < column.bottom; ++y)
+    {
+        COLORREF pixel = GetPixel(dc, column.left, y);
+        if (pixel == profile->ground)
+            continue;
+        profile->columns[at] += 1;
+        profile->total += 1;
+        profile->width = at + 1;
+        if (colour_distance(pixel, profile->ground) >
+            colour_distance(profile->ink, profile->ground))
+            profile->ink = pixel;
+    }
+}
+
+/* band's top left pixel is ground. */
+static struct ink_profile profile_of(HDC dc, RECT band)
+{
+    struct ink_profile profile = {.ground = GetPixel(dc, band.left, band.top),
+                                  .band = {band.right - band.left, band.bottom - band.top}};
+    profile.ink = profile.ground;
+    int first = -1;
+    for (int x = band.left; x < band.right; ++x)
+    {
+        if (first < 0 && line_ink(dc, (RECT){x, band.top, x + 1, band.bottom}, profile.ground) == 0)
+            continue;
+        first = first < 0 ? x : first;
+        if (x - first >= profile_limit)
+            break;
+        profile_column(dc, (RECT){x, band.top, x + 1, band.bottom}, &profile, x - first);
+    }
+    return profile;
+}
+
+/* The profile of a band of the surface's own window. band is a screen rectangle. */
+static struct ink_profile surface_profile(struct folio_window *_Nonnull window, RECT band)
+{
+    HWND layer = folio_window_accessible_window(window, ACCESSIBLE_SURFACE);
+    MapWindowPoints(nullptr, layer, (POINT *)&band, 2);
+    RECT client;
+    GetClientRect(layer, &client);
+    HDC source = GetDC(layer), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    require(PrintWindow(layer, dc, PW_CLIENTONLY), "render the surface's own window for a profile");
+    struct ink_profile profile = profile_of(dc, band);
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(layer, source);
+    return profile;
+}
+
+/* The layer draws a line with tracking only when every character of it is ASCII. */
+static bool reference_tracked(const wchar_t *_Nonnull text)
+{
+    for (; *text != L'\0'; ++text)
+        if (*text >= 0x80)
+            return false;
+    return true;
+}
+
+static void reference_line(HDC dc, const wchar_t *_Nonnull text, struct header_font font, int dpi)
+{
+    RECT line = {0};
+    GetClipBox(dc, &line);
+    line.left = MulDiv(4, dpi, 96);
+    HFONT handle = CreateFontW(-MulDiv(font.size, dpi, 96), 0, 0, 0, font.weight, FALSE, FALSE,
+                               FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, font.face);
+    HGDIOBJ previous = SelectObject(dc, handle);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextCharacterExtra(dc, reference_tracked(text) ? MulDiv(1, dpi, 96) : 0);
+    DrawTextW(dc, text, -1, &line, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+    SelectObject(dc, previous);
+    DeleteObject(handle);
+}
+
+/* What the layer draws for a one-line name: the text in this face, in a band of this size, on
+ * the drawn ground in the drawn ink. An all-ASCII name has the layer's tracking (1 DIP a
+ * character). */
+static struct ink_profile reference_profile(HWND root, const wchar_t *_Nonnull text,
+                                            struct header_font font,
+                                            const struct ink_profile *_Nonnull drawn)
+{
+    SIZE band = drawn->band;
+    int dpi = (int)GetDpiForWindow(root);
+    HDC source = GetDC(root), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, band.cx, band.cy);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    RECT all = {0, 0, band.cx, band.cy};
+    HBRUSH ground = CreateSolidBrush(drawn->ground);
+    FillRect(dc, &all, ground);
+    DeleteObject(ground);
+    SetTextColor(dc, drawn->ink);
+    reference_line(dc, text, font, dpi);
+    struct ink_profile profile = profile_of(dc, all);
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(root, source);
+    return profile;
+}
+
+/* How far two profiles are apart, in thousandths of the first one's ink. */
+static int profile_distance(const struct ink_profile *_Nonnull left,
+                            const struct ink_profile *_Nonnull right)
+{
+    int width = left->width > right->width ? left->width : right->width;
+    int apart = 0;
+    for (int at = 0; at < width; ++at)
+        apart += abs(left->columns[at] - right->columns[at]);
+    return left->total == 0 ? 1000 : MulDiv(apart, 1000, left->total);
+}
+
+/* One language row: its name is drawn in that language's face, whatever the window's language
+ * is (#1279). other is a language whose face the name must not be drawn in. */
+struct language_row
+{
+    const wchar_t *_Nonnull name;
+    enum folio_language language;
+    enum folio_language other;
+};
+
+/* The thresholds come from how far the two samples are apart, not from fixed numbers: the
+ * fallback faces differ between machines, and "日本語" is only 60 to 110 thousandths apart
+ * between the Japanese and the Chinese face. The drawing is within a quarter of that distance
+ * of its own sample and at least half of it away from the other one. */
+static void require_face(const struct ink_profile *_Nonnull drawn,
+                         const struct ink_profile *_Nonnull own,
+                         const struct ink_profile *_Nonnull other, const char *_Nonnull message)
+{
+    int between = profile_distance(own, other);
+    int close = profile_distance(drawn, own);
+    int apart = profile_distance(drawn, other);
+    printf("language-row-face %s: between=%d own=%d other=%d\n", message, between, close, apart);
+    require(between >= 40, "the two samples tell the faces apart");
+    require(close * 4 <= between && apart * 2 >= between, message);
+}
+
+static void language_row_face(struct folio_window *_Nonnull window, struct language_row expected)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    int dpi = (int)GetDpiForWindow(root);
+    RECT row = settings_row_named(window, expected.name).bounds;
+    int inset = MulDiv(6, dpi, 96);
+    RECT band = {row.left + MulDiv(30, dpi, 96), row.top + inset, row.right - inset,
+                 row.bottom - inset};
+    struct ink_profile drawn = surface_profile(window, band);
+    wchar_t own[LF_FACESIZE], foreign[LF_FACESIZE], mono[LF_FACESIZE];
+    ui_face_for(expected.language, own);
+    ui_face_for(expected.other, foreign);
+    int mono_size = ui_face_mono(mono, 11);
+    struct ink_profile same =
+        reference_profile(root, expected.name, (struct header_font){own, 11, FW_NORMAL}, &drawn);
+    struct ink_profile monospace = reference_profile(
+        root, expected.name, (struct header_font){mono, mono_size, FW_NORMAL}, &drawn);
+    struct ink_profile strange = reference_profile(
+        root, expected.name, (struct header_font){foreign, 11, FW_NORMAL}, &drawn);
+    printf("language-row-face language=%u dpi=%d ink=%d\n", (unsigned)expected.language, dpi,
+           drawn.total);
+    require(drawn.total > 0, "the language row shows its name");
+    require_face(&drawn, &same, &monospace, "a language row's name is not monospace");
+    if (expected.other != expected.language)
+        require_face(&drawn, &same, &strange, "a language row's name is in its own face");
+}
+
+static void japanese_row_face(struct folio_window *_Nonnull window)
+{
+    language_row_face(window,
+                      (struct language_row){L"日本語", FOLIO_LANGUAGE_JA, FOLIO_LANGUAGE_ZH_HANS});
+}
+
+/* A settings row says its words in the language's face. Each language row says its name in
+ * that row's own language's face (the Japanese face has no glyph for one character of
+ * "简体中文"; #1279). A row's text starts 32 DIP in, after its mark's box (which ends 28 DIP
+ * in); the band starts between the two. The window is in Japanese. */
+static void settings_row_fonts(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    int dpi = (int)GetDpiForWindow(root);
+    wchar_t face[LF_FACESIZE];
+    ui_face_for(FOLIO_LANGUAGE_JA, face);
+    wchar_t mono[LF_FACESIZE];
+    int mono_size = ui_face_mono(mono, 11);
+    struct header_font words = {face, 11, FW_NORMAL}, values = {mono, mono_size, FW_NORMAL};
+    int inset = MulDiv(6, dpi, 96), slack = MulDiv(3, dpi, 96);
+    /* The row is one that stays in view: the surface's fixed lines are a little higher since
+     * Close sits in their bottom band (#1283), and the test's window shows fewer rows. */
+    static const wchar_t toggle[] = L"ミニマップを表示";
+    RECT row = settings_row_named(window, toggle).bounds;
+    int expected = header_text_width(root, toggle, words);
+    int other = header_text_width(root, toggle, values);
+    int drawn = surface_ink_span(window, (RECT){row.left + MulDiv(30, dpi, 96), row.top + inset,
+                                                row.right - inset, row.bottom - inset});
+    printf("settings-row-face drawn=%d expected=%d monospace=%d\n", drawn, expected, other);
+    require(expected - other >= 2 * slack || other - expected >= 2 * slack,
+            "the toggle's label tells the two faces apart");
+    require(drawn >= expected - slack && drawn <= expected + slack,
+            "a settings row's words are drawn in the language's face");
+    language_row_face(window,
+                      (struct language_row){L"日本語", FOLIO_LANGUAGE_JA, FOLIO_LANGUAGE_JA});
+    language_row_face(window,
+                      (struct language_row){L"English", FOLIO_LANGUAGE_EN, FOLIO_LANGUAGE_EN});
+    language_row_face(
+        window, (struct language_row){L"简体中文", FOLIO_LANGUAGE_ZH_HANS, FOLIO_LANGUAGE_JA});
+}
+
+/* The reading view's menu: Copy, Copy as Markdown | Edit here | Select all (#1012). */
+static void text_menu_view_rows(struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    text_menu_open(window, body);
+    struct accessible_view copy = text_menu_row(window, 0);
+    struct accessible_view markdown = text_menu_row(window, 1);
+    struct accessible_view here = text_menu_row(window, 2);
+    require(copy.set_size == 4 && copy.enabled &&
+                wcscmp((const wchar_t *)copy.name, L"コピー") == 0 &&
+                wcscmp((const wchar_t *)markdown.name, L"Markdownとしてコピー") == 0 &&
+                wcscmp((const wchar_t *)here.name, L"ここを編集") == 0 && markdown.enabled &&
+                here.enabled,
+            "viewing offers Copy, Copy as Markdown, Edit here and Select all (#1012)");
+    menu_row_word_font(window, 1);
+}
+
+/* #1012 review: when the reading view no longer agrees with the source map (here one more
+ * paragraph mark is put into it), both source items are greyed and nothing else is. */
+static void text_menu_mismatch(struct folio_window *_Nonnull window)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SendMessageW(body, EM_SETSEL, 0, 0);
+    SETTEXTEX insert = {ST_SELECTION | ST_KEEPUNDO | ST_UNICODE, 1200};
+    SendMessageW(body, EM_SETTEXTEX, (WPARAM)&insert, (LPARAM)L"\r");
+    text_menu_open(window, body);
+    struct accessible_view copy = text_menu_row(window, 0);
+    struct accessible_view markdown = text_menu_row(window, 1);
+    struct accessible_view here = text_menu_row(window, 2);
+    struct accessible_view all = text_menu_row(window, 3);
+    require(copy.enabled && all.enabled && !markdown.enabled && !here.enabled,
+            "a view that disagrees with the source map greys both source items");
+    SendMessageW(folio_window_accessible_window(window, ACCESSIBLE_WINDOW), WM_KEYDOWN, VK_ESCAPE,
+                 0);
+    pump(window);
+    action(window, ACCESSIBLE_EDIT); /* render the note again */
+    action(window, ACCESSIBLE_VIEW);
+}
+
+/* #1012: 「ここを編集」 opens the editing view with the caret on the line that holds the text
+ * selected in the reading view. 「Markdownとしてコピー」 is only checked as offered: the tests do
+ * not write the user's clipboard (ADR0106). */
+static void text_menu_edit_here(struct folio_window *_Nonnull window,
+                                struct native_fixture *_Nonnull fixture)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    text_menu_open(window, body);
+    wchar_t chosen[64] = {0};
+    SendMessageW(body, EM_GETSELTEXT, 0, (LPARAM)chosen);
+    for (size_t at = 0; chosen[at] != L'\0'; ++at)
+        if (chosen[at] == L'\r' || chosen[at] == L'\v')
+            chosen[at] = L'\0'; /* the clicked paragraph's part of the selection */
+    struct accessible_request request = {
+        .item = {.kind = ACCESSIBLE_SURFACE_CHOICE,
+                 .slot = 2,
+                 .revision = folio_window_accessible_surface_revision(window)},
+        .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &request) == S_OK, "invoke Edit here");
+    pump(window);
+    body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    CHARRANGE caret = {0, 0};
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&caret);
+    LRESULT line = SendMessageW(body, EM_EXLINEFROMCHAR, 0, caret.cpMin);
+    wchar_t text[512] = {0};
+    text[0] = (wchar_t)(sizeof text / sizeof text[0] - 1);
+    LRESULT copied = SendMessageW(body, EM_GETLINE, (WPARAM)line, (LPARAM)text);
+    text[copied >= 0 && copied < 511 ? copied : 0] = L'\0';
+    printf("edit here: mode %d, focus %d, chosen %zu units, caret %ld..%ld, line %lld (%zu units), "
+           "found %d\n",
+           (int)folio_state_pane_mode(fixture->state), GetFocus() == body, wcslen(chosen),
+           caret.cpMin, caret.cpMax, (long long)line, wcslen(text),
+           wcsstr(text, chosen) != nullptr);
+    fflush(stdout);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT && GetFocus() == body &&
+                caret.cpMin == caret.cpMax && chosen[0] != L'\0' && wcsstr(text, chosen) != nullptr,
+            "Edit here opens the editing view on the chosen text's line");
+    action(window, ACCESSIBLE_VIEW);
+}
+
+static size_t body_line(HWND body, LRESULT line, wchar_t *_Nonnull text, size_t capacity)
+{
+    text[0] = (wchar_t)(capacity - 1);
+    LRESULT copied = SendMessageW(body, EM_GETLINE, (WPARAM)line, (LPARAM)text);
+    size_t length = copied >= 0 && (size_t)copied < capacity ? (size_t)copied : 0;
+    text[length] = L'\0';
+    for (size_t at = 0; at < length; ++at)
+        if (text[at] == L'\r' || text[at] == L'\v' || text[at] == L'\a')
+            text[at] = L'\0';
+    return wcslen(text);
+}
+
+/* #1390: the caret put in a later paragraph of the reading view is on that paragraph's
+ * source line when the editing view opens (not back at the top). */
+static void mode_keeps_caret(struct folio_window *_Nonnull window,
+                             struct native_fixture *_Nonnull fixture)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    wchar_t text[512] = {0};
+    LRESULT line = SendMessageW(body, EM_GETLINECOUNT, 0, 0) - 1;
+    while (line > 0 &&
+           (body_line(body, line, text, 512) < 3 || wcsstr(text, L"HYPERLINK") != nullptr))
+        --line;
+    require(line > 0, "the reading view has a later line with text");
+    wchar_t chosen[4] = {0};
+    for (size_t at = 0; at < 3 && text[at] != L'\t'; ++at)
+        chosen[at] = text[at]; /* a table row's cells are tab-separated in the reading view */
+    LRESULT start = SendMessageW(body, EM_LINEINDEX, (WPARAM)line, 0);
+    CHARRANGE at = {.cpMin = (LONG)start + 1, .cpMax = (LONG)start + 1};
+    SendMessageW(body, EM_EXSETSEL, 0, (LPARAM)&at);
+    action(window, ACCESSIBLE_EDIT);
+    body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    CHARRANGE caret = {0, 0};
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&caret);
+    LRESULT edited = SendMessageW(body, EM_EXLINEFROMCHAR, 0, caret.cpMin);
+    (void)body_line(body, edited, text, 512);
+    printf("keep caret: view line %lld, edit line %lld, chosen %ls, found %d\n", (long long)line,
+           (long long)edited, chosen, wcsstr(text, chosen) != nullptr);
+    fflush(stdout);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT && edited > 0 &&
+                wcsstr(text, chosen) != nullptr,
+            "the editing view opens with the caret on the paragraph read last");
+    action(window, ACCESSIBLE_VIEW);
+}
+
+/* #1390 (hide): reading at the end with the caret left at the top, the editing view opens
+ * where it was being read, not back at the top. */
+static void mode_starts_where_read(struct folio_window *_Nonnull window,
+                                   struct native_fixture *_Nonnull fixture)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SendMessageW(body, EM_SETSEL, 0, 0);
+    SendMessageW(body, WM_VSCROLL, SB_BOTTOM, 0);
+    pump(window);
+    action(window, ACCESSIBLE_EDIT);
+    body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    CHARRANGE caret = {0, 0};
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&caret);
+    LRESULT edited = SendMessageW(body, EM_EXLINEFROMCHAR, 0, caret.cpMin);
+    POINTL place = {0};
+    SendMessageW(body, EM_POSFROMCHAR, (WPARAM)&place, caret.cpMin);
+    RECT client = {0};
+    GetClientRect(body, &client);
+    printf("start where read: edit line %lld at %ld of %ld\n", (long long)edited, place.y,
+           client.bottom);
+    fflush(stdout);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT && edited > 0,
+            "the editing view opens where the reading view was read");
+    require(place.y >= 0 && place.y < client.bottom / 4,
+            "the line read at the top of the reading view is at the top of the editing view");
+    action(window, ACCESSIBLE_VIEW);
+}
+
+/* #1052: the reading view's menu is as wide as its longest row, up to a ceiling (360 at 96
+ * DPI) past which text would be cut. In every language its rows stay under that ceiling. */
+static void text_menu_languages(struct native_fixture *_Nonnull fixture)
+{
+    /* Japanese is the language of text_menu_visual above. */
+    const enum folio_language languages[] = {FOLIO_LANGUAGE_EN, FOLIO_LANGUAGE_ZH_HANS};
+    const char *const names[] = {"en", "zh"};
+    for (size_t at = 0; at < 2; ++at)
+    {
+        require(folio_state_set_language(fixture->state, languages[at]) == FOLIO_STATE_READY,
+                "menu language");
+        folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_NOTE);
+        struct folio_window *window = nullptr;
+        require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY,
+                                    &window) == FOLIO_WINDOW_CREATED,
+                "menu language window");
+        HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+        require(SetWindowPos(root, nullptr, 20, 20, 760, 520, SWP_NOZORDER | SWP_NOACTIVATE),
+                "menu language window size");
+        pump(window);
+        text_menu_open(window, folio_window_accessible_window(window, ACCESSIBLE_BODY));
+        struct accessible_view row = text_menu_row(window, 1);
+        int width = row.bounds.right - row.bounds.left;
+        int ceiling = MulDiv(360, (int)GetDpiForWindow(root), 96);
+        printf("text menu %s: rows %d wide, ceiling %d\n", names[at], width, ceiling);
+        fflush(stdout);
+        require(row.set_size == 4 && width > 0 && width < ceiling - 4,
+                "the reading view's menu is under its ceiling in this language");
+        char path[64];
+        require(snprintf(path, sizeof path, "text-menu-view-%s.bmp", names[at]) > 0, "path");
+        tags_capture(root, path);
+        SendMessageW(root, WM_KEYDOWN, VK_ESCAPE, 0);
+        pump(window);
+        folio_window_destroy(window);
+        folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_BOTH);
+    }
+    require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
+            "back to Japanese");
+}
+
+/* #1101: a key sent bare is matched against the modifiers this thread's key state holds
+ * (`pressed_shortcut_modifiers` reads GetKeyState). A Ctrl, Shift or Alt that is down when the
+ * case runs makes the menu key another shortcut, and the menu stays open. The case states the
+ * modifiers it means, none, and says so when it found some held: that is the evidence the
+ * next time the full run fails here. */
+/* Leaves no Ctrl, Shift or Alt held in this thread's key state, keeps what was there in
+ * `original` for the caller to restore, and says so when one was held (`where` names the case). */
+static void release_modifiers(BYTE original[256], const char *_Nonnull where)
+{
+    static const int modifiers[] = {VK_SHIFT,    VK_CONTROL,  VK_MENU,  VK_LSHIFT, VK_RSHIFT,
+                                    VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU};
+    BYTE neutral[256];
+    require(GetKeyboardState(original), "save the keyboard state");
+    memcpy(neutral, original, sizeof neutral);
+    bool held = false;
+    for (size_t at = 0; at < sizeof modifiers / sizeof modifiers[0]; ++at)
+    {
+        held = held || (original[modifiers[at]] & 0x80) != 0;
+        neutral[modifiers[at]] = 0;
+    }
+    if (held)
+        printf("%s: a modifier was held (shift=%d ctrl=%d alt=%d)\n", where,
+               original[VK_SHIFT] >> 7, original[VK_CONTROL] >> 7, original[VK_MENU] >> 7);
+    fflush(stdout);
+    require(SetKeyboardState(neutral), "no modifier is held for the plain key");
+}
+
+static void menu_key_closes(struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    BYTE original[256];
+    release_modifiers(original, "text menu, the menu key");
+    /* The key goes to the open menu; a focus that is nowhere, or still in the body, would fail
+     * below for another reason, and is told apart here. */
+    HWND focus = GetFocus();
+    require(focus != nullptr && focus != body,
+            "the body's menu holds the focus before the menu key");
+    PostMessageW(focus, WM_KEYDOWN, VK_APPS, 0);
+    pump(window);
+    bool closed = GetFocus() == body;
+    require(SetKeyboardState(original), "restore the keyboard state");
+    require(closed, "the menu key closes the body's menu");
+}
+
+static void text_menu_visual(struct native_fixture *_Nonnull fixture)
+{
+    const char *const looks[] = {"light", "dark"};
+    for (size_t at = 0; at < 2; ++at)
+    {
+        require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY &&
+                    folio_state_set_theme(fixture->state, at == 1 ? FOLIO_THEME_CHOICE_DARK
+                                                                  : FOLIO_THEME_CHOICE_LIGHT) ==
+                        FOLIO_STATE_READY,
+                "context menu palette");
+        folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_NOTE);
+        struct folio_window *window = nullptr;
+        require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY,
+                                    &window) == FOLIO_WINDOW_CREATED,
+                "context menu window");
+        HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+        require(SetWindowPos(root, nullptr, 20, 20, 760, 520, SWP_NOZORDER | SWP_NOACTIVATE),
+                "context menu window size");
+        pump(window);
+        HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+        text_menu_view_rows(window, body);
+        char path[64];
+        require(snprintf(path, sizeof path, "text-menu-view-%s.bmp", looks[at]) > 0, "path");
+        tags_capture(root, path);
+        struct accessible_request request = {
+            .item = {.kind = ACCESSIBLE_SURFACE_CHOICE,
+                     .slot = 3,
+                     .revision = folio_window_accessible_surface_revision(window)},
+            .action = ACCESSIBLE_ACTION_INVOKE};
+        require(folio_window_accessible_action(window, &request) == S_OK, "invoke Select all");
+        pump(window);
+        CHARRANGE all = {0, 0};
+        SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&all);
+        require(all.cpMin == 0 && all.cpMax > 9 && GetFocus() == body,
+                "Select all runs in the body and the focus returns to it");
+        text_menu_edit_here(window, fixture);
+        mode_keeps_caret(window, fixture);
+        mode_starts_where_read(window, fixture);
+        text_menu_mismatch(window);
+        action(window, ACCESSIBLE_EDIT);
+        body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+        text_menu_edit_rows(window, body);
+        require(snprintf(path, sizeof path, "text-menu-edit-%s.bmp", looks[at]) > 0, "path");
+        tags_capture(root, path);
+        /* #908: with the body's menu open, the menu key closes it and the focus returns to the
+         * body; it must not swap in the list's menu. */
+        menu_key_closes(window, body);
+        SendMessageW(root, WM_KEYDOWN, VK_ESCAPE, 0);
+        pump(window);
+        /* Leave the session viewing, so the next window starts from the same state. */
+        action(window, ACCESSIBLE_VIEW);
+        folio_window_destroy(window);
+        folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_BOTH);
+    }
+}
+
+/* #945: the native position of `text` at or after `from` in the viewed note. */
+static LONG footnote_find(HWND _Nonnull body, const wchar_t *_Nonnull text, LONG from)
+{
+    FINDTEXTEXW find = {.chrg = {from, -1}, .lpstrText = text};
+    LONG found = (LONG)SendMessageW(body, EM_FINDTEXTEXW, FR_DOWN | FR_MATCHCASE, (LPARAM)&find);
+    require(found >= 0, "the fixture text is in the viewed note");
+    return found;
+}
+
+/* Ctrl+Enter from wherever the caret is now; returns the caret the activation left. */
+static LONG footnote_key(struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    SetFocus(body);
+    native_key_input(window, VK_RETURN, FCONTROL);
+    CHARRANGE range = {0, 0};
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&range);
+    require(range.cpMin == range.cpMax, "a jump leaves a caret, not a selection");
+    return range.cpMin;
+}
+
+/* A real pointer click on the character at `position`; returns the caret it left. */
+static LONG footnote_click(struct folio_window *_Nonnull window, HWND _Nonnull body, LONG position)
+{
+    POINTL from = {0}, to = {0};
+    SendMessageW(body, EM_POSFROMCHAR, (WPARAM)&from, position);
+    SendMessageW(body, EM_POSFROMCHAR, (WPARAM)&to, position + 1);
+    LPARAM where = MAKELPARAM((from.x + to.x) / 2, from.y + 6);
+    SendMessageW(body, WM_MOUSEMOVE, 0, where);
+    SendMessageW(body, WM_LBUTTONDOWN, MK_LBUTTON, where);
+    SendMessageW(body, WM_LBUTTONUP, 0, where);
+    pump(window);
+    CHARRANGE range = {0, 0};
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&range);
+    return range.cpMin;
+}
+
+static bool footnote_in_view(HWND _Nonnull body, LONG position)
+{
+    POINTL point = {0};
+    SendMessageW(body, EM_POSFROMCHAR, (WPARAM)&point, position);
+    RECT client = {0};
+    GetClientRect(body, &client);
+    return point.y >= 0 && point.y < client.bottom;
+}
+
+static bool footnote_text_at(HWND _Nonnull body, LONG position, const wchar_t *_Nonnull expected)
+{
+    wchar_t text[8] = L"";
+    TEXTRANGEW range = {.chrg = {position, position + (LONG)wcslen(expected)}, .lpstrText = text};
+    SendMessageW(body, EM_GETTEXTRANGE, 0, (LPARAM)&range);
+    return wcscmp(text, expected) == 0;
+}
+
+/* #945: a footnote's raised number goes to its footnote and the footnote's number comes back to
+ * the first reference, by Ctrl+Enter and by a click, each from where the last jump landed. The
+ * links are internal, so the body's menu stays the plain viewing one. */
+static void footnote_jump(struct native_fixture *_Nonnull fixture)
+{
+    require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
+            "footnote fixture language");
+    folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_NOTE);
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "footnote window");
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    int width = MulDiv(620, (int)GetDpiForWindow(root), 96);
+    int height = MulDiv(380, (int)GetDpiForWindow(root), 96);
+    require(SetWindowPos(root, nullptr, 20, 20, width, height, SWP_NOZORDER | SWP_NOACTIVATE),
+            "a short footnote window");
+    pump(window);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    LONG sentence = footnote_find(body, L"脚注の例", 0);
+    LONG first = footnote_find(body, L"と", sentence) - 1;
+    LONG second = footnote_find(body, L"（#869）", sentence) - 1;
+    LONG notes = footnote_find(body, L"一つ目の脚注", second);
+    require(!footnote_in_view(body, notes), "the footnotes start below the short window");
+    SendMessageW(body, EM_SETSEL, (WPARAM)first, first);
+    LONG at = footnote_key(window, body);
+    printf("footnote jump: ref %ld -> note %ld (text at %ld) in view %d\n", first, at, notes,
+           footnote_in_view(body, at));
+    fflush(stdout);
+    require(footnote_text_at(body, at, L"1.") && at > second && at < notes &&
+                footnote_in_view(body, at),
+            "Ctrl+Enter on the first raised number goes to footnote 1 and scrolls it into view");
+    LONG back = footnote_key(window, body);
+    printf("footnote jump: back %ld in view %d\n", back, footnote_in_view(body, back));
+    fflush(stdout);
+    require(back == first && footnote_in_view(body, back),
+            "Ctrl+Enter where the jump landed comes back to the first reference");
+    at = footnote_click(window, body, second);
+    printf("footnote click: ref %ld -> note %ld\n", second, at);
+    fflush(stdout);
+    require(footnote_text_at(body, at, L"2.") && at > notes,
+            "a click on the second raised number goes to footnote 2, after footnote 1");
+    back = footnote_click(window, body, at);
+    require(back == second, "a click on footnote 2's number comes back to its reference");
+    SendMessageW(body, EM_SETSEL, (WPARAM)first, first);
+    SendMessageW(body, WM_CONTEXTMENU, (WPARAM)body, -1);
+    pump(window);
+    struct accessible_view copy = text_menu_row(window, 0);
+    require(copy.set_size == 4 && wcscmp((const wchar_t *)copy.name, L"コピー") == 0,
+            "a footnote number is not a web link: the menu offers no open or copy-link");
+    SendMessageW(root, WM_KEYDOWN, VK_ESCAPE, 0);
+    pump(window);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW && controlled.requests == 0,
+            "moving between footnotes keeps the reading view and requests nothing");
+    folio_window_destroy(window);
+    folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_BOTH);
+}
+
+/* #855: the list's search field with its key at the right of the placeholder, in each language
+ * and both themes, for the record's screenshots. */
+static void search_key_visual(struct native_fixture *_Nonnull fixture)
+{
+    const enum folio_language languages[] = {FOLIO_LANGUAGE_JA, FOLIO_LANGUAGE_EN,
+                                             FOLIO_LANGUAGE_ZH_HANS};
+    const char *const names[] = {"ja", "en", "zh"};
+    for (size_t at = 0; at < 6; ++at)
+    {
+        require(folio_state_set_language(fixture->state, languages[at % 3]) == FOLIO_STATE_READY &&
+                    folio_state_set_theme(fixture->state, at < 3 ? FOLIO_THEME_CHOICE_LIGHT
+                                                                 : FOLIO_THEME_CHOICE_DARK) ==
+                        FOLIO_STATE_READY,
+                "search key palette and language");
+        folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_BOTH);
+        struct folio_window *window = nullptr;
+        require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY,
+                                    &window) == FOLIO_WINDOW_CREATED,
+                "search key window");
+        HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+        require(SetWindowPos(root, nullptr, 20, 20, 980, 420, SWP_NOZORDER | SWP_NOACTIVATE),
+                "search key window size");
+        pump(window);
+        char path[64];
+        require(snprintf(path, sizeof path, "search-key-%s-%s.bmp", names[at % 3],
+                         at < 3 ? "light" : "dark") > 0,
+                "search key screenshot path");
+        tags_capture(root, path);
+        folio_window_destroy(window);
+    }
+}
+
+/* What a failed icon check needs to be diagnosed from a remote log: geometry, DPI, zoom, the
+ * place that was read and how many pixels of each role it holds. */
+static void code_copy_scroll_report(HWND _Nonnull body, const struct rtf_palette *_Nonnull colors,
+                                    const char *_Nonnull path, RECT place)
+{
+    RECT window;
+    RECT client;
+    GetWindowRect(GetAncestor(body, GA_ROOT), &window);
+    GetClientRect(body, &client);
+    int numerator = 0, denominator = 0;
+    SendMessageW(body, EM_GETZOOM, (WPARAM)&numerator, (LPARAM)&denominator);
+    fprintf(stderr,
+            "scroll path %s: window %ldx%ld pane %ldx%ld dpi %u zoom %d/%d place %ld,%ld,%ld,%ld "
+            "surface %zu comment %zu text %zu\n",
+            path, window.right - window.left, window.bottom - window.top, client.right,
+            client.bottom, GetDpiForWindow(body), numerator, denominator, place.left, place.top,
+            place.right, place.bottom, code_copy_pixels(body, place, colors->code_background),
+            code_copy_pixels(body, place, colors->code_comment),
+            code_copy_pixels(body, place, colors->code_text));
+}
+
+/* #839 round 8: every header row that is fully inside the pane shows its icon after any scroll
+ * path. The expected place comes from the row's own first and last character only: the square
+ * at the row's right end, which the document leaves blank (non-breaking spaces), so anything
+ * there that is not the code surface is the painted icon. The icon is antialiased, so its exact
+ * colour is not counted: at 96 DPI the 14 px strokes hold only a few pixels of it (round 9). */
+static unsigned code_copy_scroll_rows(struct folio_window *_Nonnull window,
+                                      struct native_fixture *_Nonnull fixture,
+                                      const char *_Nonnull path)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    const struct rtf_palette *colors = &folio_state_palette(fixture->state)->rtf;
+    RECT client;
+    GetClientRect(body, &client);
+    int numerator = 0, denominator = 0;
+    SendMessageW(body, EM_GETZOOM, (WPARAM)&numerator, (LPARAM)&denominator);
+    int zoom = denominator != 0 ? MulDiv(100, numerator, denominator) : 100;
+    LONG row = MulDiv(MulDiv(360, (int)GetDpiForWindow(body), 1440), zoom, 100);
+    LONG icon = MulDiv(MulDiv(20, (int)GetDpiForWindow(body), 96), zoom, 100);
+    unsigned visible = 0;
+    /* #948: the window is printed once for this scroll position and every visible header row is
+     * counted in that frame; nothing repaints between the rows. */
+    struct code_copy_frame frame = {0};
+    for (size_t block = 0; block < 5; ++block)
+    {
+        LONG word = code_copy_word(body, block);
+        POINTL start = {0}, end = {0};
+        SendMessageW(body, EM_POSFROMCHAR, (WPARAM)&start, word - 12);
+        SendMessageW(body, EM_POSFROMCHAR, (WPARAM)&end, word + 7);
+        if (start.y < 0 || start.y + row > client.bottom || end.y != start.y)
+            continue;
+        if (visible++ == 0)
+            frame = code_copy_frame_begin(body);
+        RECT place = {end.x - icon, start.y, end.x, start.y + row};
+        size_t area = (size_t)(place.right - place.left) * (size_t)(place.bottom - place.top);
+        size_t surface = code_copy_frame_count(&frame, body, place, colors->code_background);
+        if (surface + 20 > area || surface < area / 2)
+        {
+            code_copy_scroll_report(body, colors, path, place);
+            require(false, "a fully visible header row shows its copy icon");
+        }
+    }
+    code_copy_frame_end(&frame);
+    return visible;
+}
+
+static void code_copy_scroll_bar(struct folio_window *_Nonnull window,
+                                 struct native_fixture *_Nonnull fixture, WPARAM request,
+                                 const char *_Nonnull path)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    unsigned seen = 0;
+    for (unsigned step = 0; step < 25; ++step)
+    {
+        SendMessageW(body, WM_VSCROLL, request, 0);
+        pump(window);
+        seen += code_copy_scroll_rows(window, fixture, path);
+    }
+    require(seen > 0, "the scroll path showed header rows to check");
+}
+
+static void code_copy_scroll_keys(struct folio_window *_Nonnull window,
+                                  struct native_fixture *_Nonnull fixture)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SetFocus(body);
+    const UINT keys[] = {VK_NEXT, VK_NEXT, VK_PRIOR, VK_DOWN, VK_DOWN,
+                         VK_DOWN, VK_UP,   VK_END,   VK_HOME};
+    const BYTE modifiers[] = {0, 0, 0, 0, 0, 0, 0, FCONTROL, FCONTROL};
+    for (size_t at = 0; at < sizeof keys / sizeof keys[0]; ++at)
+    {
+        native_key_input(window, keys[at], modifiers[at]);
+        (void)code_copy_scroll_rows(window, fixture, "keys");
+    }
+}
+
+static void code_copy_scroll_positions(struct folio_window *_Nonnull window,
+                                       struct native_fixture *_Nonnull fixture)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    unsigned seen = 0;
+    for (LONG y = 0; y < 900; y += 31)
+    {
+        POINT origin = {0, y};
+        SendMessageW(body, EM_SETSCROLLPOS, 0, (LPARAM)&origin);
+        pump(window);
+        seen += code_copy_scroll_rows(window, fixture, "EM_SETSCROLLPOS");
+    }
+    require(seen > 0, "pixel scrolling showed header rows to check");
+    POINT top = {0, 0};
+    SendMessageW(body, EM_SETSCROLLPOS, 0, (LPARAM)&top);
+    pump(window);
+}
+
+static void run_code_copy_scroll(struct native_fixture *_Nonnull fixture)
+{
+    /* The hosted CI desktop is 96 DPI and a developer desktop often is not: the -96 selector makes
+     * this thread's windows 96 DPI wherever it runs, so both geometries are checked locally. */
+    if (code_copy_scroll_96)
+        require(SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE) != nullptr,
+                "96 DPI windows for the scroll case");
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "code copy scroll window");
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    require(SetWindowPos(root, nullptr, 20, 20, 900, 560, SWP_NOZORDER | SWP_NOACTIVATE),
+            "short code copy window");
+    pump(window);
+    require(code_copy_scroll_rows(window, fixture, "load") > 0, "the first rows are decorated");
+    code_copy_scroll_bar(window, fixture, SB_LINEDOWN, "SB_LINEDOWN");
+    code_copy_scroll_bar(window, fixture, SB_LINEUP, "SB_LINEUP");
+    code_copy_scroll_bar(window, fixture, SB_PAGEDOWN, "SB_PAGEDOWN");
+    code_copy_scroll_bar(window, fixture, SB_PAGEUP, "SB_PAGEUP");
+    SendMessageW(body, WM_VSCROLL, SB_BOTTOM, 0);
+    pump(window);
+    (void)code_copy_scroll_rows(window, fixture, "SB_BOTTOM");
+    SendMessageW(body, WM_VSCROLL, SB_TOP, 0);
+    pump(window);
+    (void)code_copy_scroll_rows(window, fixture, "SB_TOP");
+    code_copy_scroll_positions(window, fixture);
+    code_copy_scroll_keys(window, fixture);
+    zoom_wheel(window, 5 * WHEEL_DELTA, 150);
+    code_copy_scroll_positions(window, fixture);
+    code_copy_scroll_bar(window, fixture, SB_LINEDOWN, "SB_LINEDOWN at 150%");
+    zoom_wheel(window, -5 * WHEEL_DELTA, 100);
+    require(SetWindowPos(root, nullptr, 20, 20, 1100, 420, SWP_NOZORDER | SWP_NOACTIVATE),
+            "resized code copy window");
+    pump(window);
+    code_copy_scroll_positions(window, fixture);
+    action(window, ACCESSIBLE_LAYOUT_NOTE);
+    code_copy_scroll_positions(window, fixture);
+    action(window, ACCESSIBLE_LAYOUT_BOTH);
+    code_copy_scroll_bar(window, fixture, SB_LINEDOWN, "SB_LINEDOWN after layout switch");
+    folio_window_destroy(window);
+}
+
+/* Where the text is in the viewed note, or -1. */
+static LONG definition_find(HWND _Nonnull body, const wchar_t *_Nonnull text)
+{
+    FINDTEXTEXW find = {.chrg = {0, -1}, .lpstrText = text};
+    return (LONG)SendMessageW(body, EM_FINDTEXTEXW, FR_DOWN | FR_MATCHCASE, (LPARAM)&find);
+}
+
+/* What the reading view holds for the gallery, whatever the look. */
+static void definition_checks(HWND _Nonnull body, const char *_Nonnull look)
+{
+    LONG term = definition_find(body, L"閲覧表示");
+    LONG first = definition_find(body, L"Markdownを整えて");
+    LONG second = definition_find(body, L"保存は自動。");
+    require(term >= 0 && first > term && second > first,
+            "the term, then its descriptions, in the order written");
+    require(definition_find(body, L": Markdown") < 0 && definition_find(body, L": 保存") < 0 &&
+                definition_find(body, L": 原文") < 0,
+            "a description's colon is not shown");
+    require(definition_find(body, L"続きの行は同じ説明。") > second,
+            "a line under a description continues it");
+    require(definition_find(body, L": 用語の無い行は段落のまま。") >= 0 &&
+                definition_find(body, L": リストの中は従来どおり") >= 0,
+            "a colon line without a term, or inside a list, stays ordinary text");
+    int columns = 0;
+    LONG row = first;
+    while (row > term && note_pane_table_columns(body, row, &columns) != NOTE_PANE_TABLE_PRESENT)
+        --row;
+    printf("definition list (%s): term %ld, first description %ld in a row at %ld of %d "
+           "column(s)\n",
+           look, term, first, row, columns);
+    fflush(stdout);
+    require(row > term && columns == 1, "a description is a native row of one cell");
+}
+
+/* #971 / ADR0113: a term and its descriptions in the reading view, in each look. A description
+ * is a one-cell native row the pane fits to its width; its colon is not shown. */
+static void definition_list(struct native_fixture *_Nonnull fixture)
+{
+    const char *const looks[] = {"light", "dark", "contrast"};
+    for (size_t at = 0; at < 3; ++at)
+    {
+        favorite_high_contrast = at == 2;
+        require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY &&
+                    folio_state_refresh_theme(fixture->state) == FOLIO_STATE_READY &&
+                    folio_state_set_theme(fixture->state, at == 1 ? FOLIO_THEME_CHOICE_DARK
+                                                                  : FOLIO_THEME_CHOICE_LIGHT) ==
+                        FOLIO_STATE_READY,
+                "definition list palette");
+        folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_NOTE);
+        struct folio_window *window = nullptr;
+        require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY,
+                                    &window) == FOLIO_WINDOW_CREATED,
+                "definition list window");
+        HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+        require(SetWindowPos(root, nullptr, 20, 20, 620, 900, SWP_NOZORDER | SWP_NOACTIVATE),
+                "definition list size");
+        pump(window);
+        definition_checks(folio_window_accessible_window(window, ACCESSIBLE_BODY), looks[at]);
+        char path[64];
+        require(snprintf(path, sizeof path, "definition-%s.bmp", looks[at]) > 0,
+                "definition list screenshot path");
+        tags_capture(root, path);
+        folio_window_destroy(window);
+        folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_BOTH);
+    }
+    favorite_high_contrast = false;
+}
+
+/* #1071 / ADR0118: what the reading view has selected. */
+static void expect_link_selection(HWND _Nonnull body, const wchar_t *_Nonnull holds,
+                                  const wchar_t *_Nullable lacks, const char *_Nonnull message)
+{
+    wchar_t text[256] = L"";
+    CHARRANGE range = {0};
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&range);
+    require(range.cpMax - range.cpMin < 250, "the selection fits the test's buffer");
+    SendMessageW(body, EM_GETSELTEXT, 0, (LPARAM)text);
+    bool same =
+        wcsstr(text, holds) != nullptr && (lacks == nullptr || wcsstr(text, lacks) == nullptr);
+    if (!same)
+        printf("open link: selection %ld..%ld (%zu units)\n", range.cpMin, range.cpMax,
+               wcslen(text));
+    fflush(stdout);
+    require(same, message);
+}
+
+/* The selection is exactly the paragraph's own text: not its mark, not its neighbours. */
+static void expect_link_exact(HWND _Nonnull body, const wchar_t *_Nonnull expected)
+{
+    wchar_t text[256] = L"";
+    CHARRANGE range = {0};
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&range);
+    require(range.cpMax - range.cpMin < 250, "the selection fits the test's buffer");
+    SendMessageW(body, EM_GETSELTEXT, 0, (LPARAM)text);
+    require(wcscmp(text, expected) == 0, "the selection is the paragraph's text and no more");
+}
+
+static void open_link_send(struct folio_window *_Nonnull window, const char *_Nonnull link)
+{
+    folio_window_open_link(window, link, strlen(link));
+    pump(window);
+}
+
+static void open_link_places(struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    open_link_send(window,
+                   "nenefolio://open?category=schedule&note=one&lines=5&text=%E7%9B%AE%E5%8D%B0");
+    expect_link_selection(body, L"二つ目の段落に目印の文がある。", L"最後",
+                          "the paragraph near the given line that holds the text is selected");
+    expect_link_exact(body, L"二つ目の段落に目印の文がある。");
+    open_link_send(window, "nenefolio://open?category=SCHEDULE&note=One.md&lines=10&text=absent");
+    expect_link_selection(body, L"最後の段落にも目印がある。", L"項目",
+                          "without the text, the given line's paragraph is selected");
+    expect_notice(window, L"指定の文は見つかりませんでした。指定の行を選んでいます。");
+    open_link_send(window,
+                   "nenefolio://open?category=schedule&note=one&lines=1&text=%E9%A0%85%E7%9B%AEB");
+    expect_link_selection(body, L"項目B", L"項目A",
+                          "a text found away from the given line is selected where it is");
+    expect_notice(window, L"指定の行の近くには無く、ノート内の別の場所の文を選んでいます。");
+    open_link_send(window, "nenefolio://open?category=schedule&note=one&lines=7-8");
+    expect_link_selection(body, L"項目A", nullptr,
+                          "a range of lines selects its paragraphs: the first");
+    expect_link_selection(body, L"項目B", L"最後", "and the last, and no more");
+    open_link_send(window, "nenefolio://open?category=schedule&note=one&lines=40&text=nowhere");
+    expect_notice(window, L"指定の箇所は見つかりませんでした。ノートを開きました。");
+}
+
+static void open_link_refusals(struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    open_link_send(window, "nenefolio://open?category=schedule&note=one&lines=3");
+    expect_link_selection(body, L"最初の段落。", L"二つ目", "a known place before the refusals");
+    open_link_send(window, "nenefolio://open?category=nowhere&note=one&lines=5");
+    expect_notice(window, L"リンクのカテゴリが見つかりません。何も開いていません。");
+    open_link_send(window, "nenefolio://open?category=schedule&note=nothing&lines=5");
+    expect_notice(window, L"リンクのノートが見つかりません。何も開いていません。");
+    open_link_send(window, "nenefolio://open?category=schedule&note=..%2Fsecret");
+    expect_notice(window, L"リンクの形が正しくないため、開けませんでした。");
+    open_link_send(window, "nenefolio://open?category=nowhere&note=one");
+    expect_notice(window, L"リンクのカテゴリが見つかりません。何も開いていません。");
+    open_link_send(window, "nenefolio://delete?category=schedule&note=one");
+    expect_notice(window, L"リンクの形が正しくないため、開けませんでした。");
+    expect_link_selection(body, L"最初の段落。", L"二つ目",
+                          "a refused link leaves the selection alone");
+    struct accessible_request settings = {.item = {.kind = ACCESSIBLE_SETTINGS},
+                                          .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &settings) == S_OK,
+            "the settings surface opens");
+    pump(window);
+    open_link_send(window, "nenefolio://open?category=schedule&note=one&lines=10");
+    expect_link_selection(body, L"最初の段落。", L"最後",
+                          "a link does not open while a surface is open");
+    expect_notice(window, L"ほかの操作の途中です。終えてから、もう一度リンクを開いてください。");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+    pump(window);
+}
+
+/* A second start hands the link to the running window with WM_COPYDATA. */
+static LRESULT open_link_hand(struct native_fixture *_Nonnull fixture,
+                              struct folio_window *_Nonnull window, bool own,
+                              const char *_Nonnull link)
+{
+    char data[1024];
+    const struct storage_path *place = storage_state_directory(fixture->location);
+    int written = snprintf(data, sizeof data, "%s%s", storage_path_text(place), own ? "" : "x");
+    require(written > 0 && (size_t)written + strlen(link) + 1 < sizeof data, "hand-over fits");
+    memcpy(data + written + 1, link, strlen(link));
+    COPYDATASTRUCT copy = {.dwData = folio_open_link_data,
+                           .cbData = (DWORD)((size_t)written + 1 + strlen(link)),
+                           .lpData = data};
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    LRESULT taken = SendMessageW(root, WM_COPYDATA, 0, (LPARAM)&copy);
+    pump(window);
+    return taken;
+}
+
+static void open_link_handed(struct native_fixture *_Nonnull fixture,
+                             struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    require(open_link_hand(fixture, window, false,
+                           "nenefolio://open?category=schedule&note=one&lines=10") == FALSE,
+            "a hand-over for another data folder is not taken");
+    expect_link_selection(body, L"最初の段落。", L"最後", "and it changes nothing");
+    require(open_link_hand(fixture, window, true,
+                           "nenefolio://open?category=schedule&note=one&lines=10") == TRUE,
+            "a hand-over for this window's data folder is taken");
+    expect_link_selection(body, L"最後の段落にも目印がある。", L"項目", "and it opens the place");
+    char unsplit[] = "no separator between the folder and the link";
+    COPYDATASTRUCT whole = {
+        .dwData = folio_open_link_data, .cbData = (DWORD)(sizeof unsplit - 1), .lpData = unsplit};
+    require(SendMessageW(folio_window_accessible_window(window, ACCESSIBLE_WINDOW), WM_COPYDATA, 0,
+                         (LPARAM)&whole) == FALSE,
+            "a hand-over without the separator is not taken");
+    COPYDATASTRUCT other = {.dwData = 1, .cbData = 4, .lpData = "abc"};
+    require(SendMessageW(folio_window_accessible_window(window, ACCESSIBLE_WINDOW), WM_COPYDATA, 0,
+                         (LPARAM)&other) == FALSE,
+            "other WM_COPYDATA is not taken");
+}
+
+/* The entry's side: reading the argument, and handing it to the running window. */
+static void expect_launch_link(const wchar_t *_Nonnull arguments, const char *_Nullable expected)
+{
+    struct utf8_text *link = folio_launch_link_read(arguments);
+    bool same = expected == nullptr
+                    ? link == nullptr
+                    : link != nullptr && strcmp(utf8_text_bytes(link), expected) == 0;
+    utf8_text_destroy(link);
+    require(same, "the launch argument is read as a link, or not at all");
+}
+
+static void open_link_launch(struct native_fixture *_Nonnull fixture,
+                             struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    expect_launch_link(L"", nullptr);
+    expect_launch_link(L"C:\\notes\\file.md", nullptr);
+    expect_launch_link(L"--help", nullptr);
+    expect_launch_link(L"nenefolio://open?category=a&note=b", "nenefolio://open?category=a&note=b");
+    expect_launch_link(L"  \"NeneFolio://open?category=a&note=b\"  ",
+                       "NeneFolio://open?category=a&note=b");
+    expect_launch_link(L"nenefolio://open?category=仕事&note=b",
+                       "nenefolio://open?category=仕事&note=b");
+    static const char link[] = "nenefolio://open?category=schedule&note=one&lines=3";
+    struct storage_path *elsewhere = nullptr;
+    require(storage_path_create("Z:/another/data", 15, &elsewhere) == STORAGE_PATH_READY,
+            "another data folder");
+    require(!folio_launch_link_hand_over(elsewhere, link, sizeof link - 1),
+            "no running window has that data folder: nothing takes the link");
+    storage_path_destroy(elsewhere);
+    expect_link_selection(body, L"最後の段落にも目印がある。", L"最初", "and nothing changed");
+    require(folio_launch_link_hand_over(storage_state_directory(fixture->location), link,
+                                        sizeof link - 1),
+            "the running window with this data folder takes the link");
+    pump(window);
+    expect_link_selection(body, L"最初の段落。", L"二つ目", "and opens the place");
+}
+
+/* A link to another note while this one has unsaved edits: the edit is saved, as when a note
+ * is clicked in the drawer, and the other note opens in the reading view. */
+static void open_link_departs(struct native_fixture *_Nonnull fixture,
+                              struct folio_window *_Nonnull window)
+{
+    action(window, ACCESSIBLE_EDIT);
+    append_switch_text(window);
+    open_link_send(window, "nenefolio://open?category=schedule&note=two&text=Other");
+    require(strcmp(folio_state_document_name(fixture->state), "two") == 0 &&
+                folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW,
+            "the other note is open in the reading view");
+    expect_link_selection(folio_window_accessible_window(window, ACCESSIBLE_BODY), L"Other",
+                          nullptr, "and its place is selected");
+    struct persistence_port disk = persistence_adapter_port(fixture->files);
+    struct note_text *saved = nullptr;
+    require(disk.read_note(disk.adapter, "schedule", "one", &saved) == PERSISTENCE_LOADED &&
+                saved != nullptr && strstr(note_text_bytes(saved), "追記") != nullptr,
+            "the edit that was open is saved before the link's note opens");
+    note_text_destroy(saved);
+}
+
+/* The link's note is read again even when it is the open one: the file may have just been
+ * written by whoever made the link. */
+static void open_link_rereads(struct native_fixture *_Nonnull fixture,
+                              struct folio_window *_Nonnull window)
+{
+    static const char changed[] = "> Other 別ノート 🐾\n\n外で足した段落。\n";
+    struct persistence_port disk = persistence_adapter_port(fixture->files);
+    struct note_text *body = nullptr;
+    require(note_text_create(changed, sizeof changed - 1, &body) == NOTE_TEXT_ACCEPTED &&
+                fixture_store(disk, "schedule", "two", body) == NOTE_STORE_STORED,
+            "the open note's file is written outside");
+    note_text_destroy(body);
+    open_link_send(window, "nenefolio://open?category=schedule&note=two&lines=3");
+    expect_link_exact(folio_window_accessible_window(window, ACCESSIBLE_BODY), L"外で足した段落。");
+}
+
+/* #1442 / ADR0133: 閉じて、状態と窓を作り直す（次の起動と同じ）。 */
+static struct folio_window *_Nonnull restart_window(struct native_fixture *_Nonnull fixture,
+                                                    struct folio_window *_Nonnull window)
+{
+    close_theme_window(window);
+    folio_window_destroy(window);
+    destroy_fixture(fixture);
+    *fixture = (struct native_fixture){0};
+    create_fixture(fixture);
+    require(folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_NONE,
+            "a fresh start holds no note until something opens one");
+    struct folio_window *next = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &next) ==
+                FOLIO_WINDOW_CREATED,
+            "the next start's window");
+    pump(next);
+    folio_window_reopen_last(next);
+    pump(next);
+    return next;
+}
+
+/* #1442 / ADR0133: 閉じたときに開いていたノートを、次の起動で開く。無くなっていれば黙って開かず、
+ * 何も開かずに閉じたら、次は何も開かない。 */
+static struct folio_window *_Nonnull reopen_last_note_cycle(struct native_fixture *_Nonnull fixture,
+                                                            struct folio_window *_Nonnull window)
+{
+    open_link_send(window, "nenefolio://open?category=schedule&note=two");
+    window = restart_window(fixture, window);
+    struct pane_title_view title = folio_state_pane_title(fixture->state);
+    require(folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_NAMED && title.any &&
+                strcmp(title.category, "schedule") == 0 && strcmp(title.note, "two") == 0 &&
+                folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW,
+            "the note open at closing is open again after the next start, in the reading view");
+    require(GetFocus() == folio_window_accessible_window(window, ACCESSIBLE_BODY),
+            "and the keyboard is in its text");
+    /* A request that opened a note first wins: the recorded note does not replace it. */
+    open_link_send(window, "nenefolio://open?category=schedule&note=one");
+    folio_window_reopen_last(window);
+    pump(window);
+    require(strcmp(folio_state_pane_title(fixture->state).note, "one") == 0,
+            "the note already open stays when the recorded one is asked for");
+    open_link_send(window, "nenefolio://open?category=schedule&note=two");
+    close_theme_window(window);
+    folio_window_destroy(window);
+    destroy_fixture(fixture);
+    *fixture = (struct native_fixture){0};
+    create_fixture(fixture); /* the fixture puts its notes back, so the note goes after this */
+    wchar_t path[storage_native_capacity];
+    native_file_path(fixture, L"\\schedule\\two.md", path);
+    require(DeleteFileW(path) != 0, "the note is removed outside before the next start reads");
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "a start after the note went away");
+    pump(window);
+    folio_window_reopen_last(window);
+    pump(window);
+    require(folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_NONE &&
+                !folio_state_pane_title(fixture->state).any,
+            "a note that is gone is not opened, and nothing else is opened in its place");
+    /* Nothing is open now, so this close removes the record; the fixture puts the note back. */
+    window = restart_window(fixture, window);
+    require(folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_NONE,
+            "closing with no note open leaves nothing to reopen, though the note exists again");
+    return window;
+}
+
+static void expect_place(struct native_fixture *_Nonnull fixture, const char *_Nonnull note,
+                         const char *_Nonnull reason)
+{
+    struct pane_title_view title = folio_state_pane_title(fixture->state);
+    require(folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_NAMED && title.any &&
+                strcmp(title.note, note) == 0,
+            reason);
+}
+
+static void invoke_part(struct folio_window *_Nonnull window, enum accessible_kind kind)
+{
+    struct accessible_request request = {.item = {.kind = kind},
+                                         .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &request) == S_OK, "the part is invoked");
+}
+
+/* #1450: 戻る・進むのボタンのツールチップ。移る先があれば、行き先のノートの名前を含む。 */
+static void expect_visit_tip(struct folio_window *_Nonnull window, enum accessible_kind kind,
+                             const wchar_t *_Nullable note)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    HWND tooltip = status_tooltip(root);
+    wchar_t text[1024] = {0};
+    TOOLINFOW tool = {.cbSize = offsetof(TOOLINFOW, lParam) + sizeof(LPARAM),
+                      .hwnd = root,
+                      .uId = kind,
+                      .lpszText = text};
+    require(tooltip != nullptr, "the main window has a native tooltip");
+    SendMessageW(tooltip, TTM_GETTEXTW, 1024, (LPARAM)&tool);
+    bool keyed = wcsstr(text, L"Alt+") != nullptr;
+    if (note == nullptr)
+        require(keyed && wcsstr(text, L"one") == nullptr && wcsstr(text, L"two") == nullptr,
+                "a button with nowhere to go keeps the command's name and key");
+    else
+        require(keyed && wcsstr(text, note) != nullptr,
+                "a button with a place to go names the note it goes to");
+}
+
+/* #1447: 上の帯のボタン。いちばん新しい所（two）に居て、1 つ前が one のときに呼ぶ。 */
+static void press_visit_buttons(struct native_fixture *_Nonnull fixture,
+                                struct folio_window *_Nonnull window)
+{
+    /* 上の帯のボタン。移る先がある向きだけ押せる。 */
+    struct accessible_view back = {0};
+    struct accessible_view ahead = {0};
+    struct accessible_item back_item = {.kind = ACCESSIBLE_GO_BACK};
+    struct accessible_item ahead_item = {.kind = ACCESSIBLE_GO_FORWARD};
+    require(SUCCEEDED(folio_window_accessible_read(window, &back_item, &back)) &&
+                SUCCEEDED(folio_window_accessible_read(window, &ahead_item, &ahead)) &&
+                back.enabled && !ahead.enabled && back.bounds.right == ahead.bounds.left &&
+                back.bounds.right > back.bounds.left,
+            "the back button can be pressed at the newest place, the forward one cannot");
+    expect_visit_tip(window, ACCESSIBLE_GO_BACK, L"one");
+    expect_visit_tip(window, ACCESSIBLE_GO_FORWARD, nullptr);
+    invoke_part(window, ACCESSIBLE_GO_BACK);
+    pump(window);
+    expect_place(fixture, "one", "the back button goes back");
+    expect_visit_tip(window, ACCESSIBLE_GO_FORWARD, L"two");
+    require(SUCCEEDED(folio_window_accessible_read(window, &ahead_item, &ahead)) && ahead.enabled,
+            "and the forward button can be pressed after it");
+    invoke_part(window, ACCESSIBLE_GO_FORWARD);
+    pump(window);
+    expect_place(fixture, "two", "the forward button goes forward");
+}
+
+/* #1447 / ADR 0134: 戻る／進む。ノートを替えた所と、リンクで跳んだ行を覚え、戻ると離れた所へ
+ * 帰り、進むと元の所へ行く。途中から別の所へ行くと、進む先は無くなる。 */
+static void go_back_and_forward(struct native_fixture *_Nonnull fixture,
+                                struct folio_window *_Nonnull window)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    open_link_send(window, "nenefolio://open?category=schedule&note=one&lines=5");
+    CHARRANGE marked = {0, 0};
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&marked);
+    open_link_send(window, "nenefolio://open?category=schedule&note=two");
+    expect_place(fixture, "two", "another note is open");
+    invoke_operation(window, FOLIO_COMMAND_GO_BACK);
+    pump(window);
+    expect_place(fixture, "one", "back returns to the note read before");
+    CHARRANGE caret = {0, 0};
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&caret);
+    LRESULT marked_line = SendMessageW(body, EM_EXLINEFROMCHAR, 0, marked.cpMin);
+    require(SendMessageW(body, EM_EXLINEFROMCHAR, 0, caret.cpMin) == marked_line && marked_line > 0,
+            "and to the line it was left at");
+    require(GetFocus() == body, "the keyboard is in the text after going back");
+    invoke_operation(window, FOLIO_COMMAND_GO_FORWARD);
+    pump(window);
+    expect_place(fixture, "two", "forward goes to the note left by going back");
+    invoke_operation(window, FOLIO_COMMAND_GO_FORWARD);
+    pump(window);
+    expect_place(fixture, "two", "forward at the newest place stays");
+    /* マウスの横のボタン（WM_APPCOMMAND）も同じ命令へ行く。 */
+    HWND root = GetAncestor(body, GA_ROOT);
+    SendMessageW(root, WM_APPCOMMAND, (WPARAM)body,
+                 MAKELPARAM(0, APPCOMMAND_BROWSER_BACKWARD | FAPPCOMMAND_MOUSE));
+    pump(window);
+    expect_place(fixture, "one", "the mouse's back button goes back");
+    SendMessageW(root, WM_APPCOMMAND, (WPARAM)body,
+                 MAKELPARAM(0, APPCOMMAND_BROWSER_FORWARD | FAPPCOMMAND_MOUSE));
+    pump(window);
+    expect_place(fixture, "two", "the mouse's forward button goes forward");
+    require(SendMessageW(root, WM_APPCOMMAND, (WPARAM)body,
+                         MAKELPARAM(0, APPCOMMAND_VOLUME_MUTE | FAPPCOMMAND_KEY)) == 0,
+            "other requests are left to the system");
+    press_visit_buttons(fixture, window);
+    /* 戻ってから別の所へ行くと、進む先は無くなる。 */
+    invoke_operation(window, FOLIO_COMMAND_GO_BACK);
+    pump(window);
+    open_link_send(window, "nenefolio://open?category=schedule&note=one&lines=1");
+    invoke_operation(window, FOLIO_COMMAND_GO_FORWARD);
+    pump(window);
+    expect_place(fixture, "one", "a new place drops what was ahead");
+    invoke_operation(window, FOLIO_COMMAND_GO_BACK);
+    pump(window);
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&caret);
+    require(SendMessageW(body, EM_EXLINEFROMCHAR, 0, caret.cpMin) == marked_line,
+            "back inside one note returns to the line left");
+}
+
+static void open_link(struct native_fixture *_Nonnull fixture)
+{
+    require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
+            "open link language");
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "open link window");
+    pump(window);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    puts("open link: places");
+    fflush(stdout);
+    open_link_places(window, body);
+    puts("open link: refusals");
+    fflush(stdout);
+    open_link_refusals(window, body);
+    puts("open link: hand-over");
+    fflush(stdout);
+    open_link_handed(fixture, window, body);
+    puts("open link: the launch argument");
+    fflush(stdout);
+    open_link_launch(fixture, window, body);
+    puts("open link: from the editing view");
+    fflush(stdout);
+    action(window, ACCESSIBLE_EDIT);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT, "the note is being edited");
+    open_link_send(window, "nenefolio://open?category=schedule&note=one&lines=5");
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW,
+            "a link shows the note in the reading view");
+    expect_link_selection(folio_window_accessible_window(window, ACCESSIBLE_BODY),
+                          L"二つ目の段落に目印の文がある。", L"最後",
+                          "and selects the place there");
+    puts("open link: another note, with unsaved edits here");
+    fflush(stdout);
+    open_link_departs(fixture, window);
+    puts("open link: the open note changed outside");
+    fflush(stdout);
+    open_link_rereads(fixture, window);
+    puts("open link: back and forward");
+    fflush(stdout);
+    go_back_and_forward(fixture, window);
+    puts("open link: the note open at closing, at the next start");
+    fflush(stdout);
+    window = reopen_last_note_cycle(fixture, window);
+    folio_window_destroy(window);
+}
+
+/* #1070 / ADR0119 stage 3: what another program did to the data folder while the window was
+ * away is read when the window comes back, once nothing holds the window. */
+static void outside_write(struct native_fixture *_Nonnull fixture, const char *_Nonnull note,
+                          const char *_Nonnull text)
+{
+    struct persistence_port disk = persistence_adapter_port(fixture->files);
+    struct note_text *body = nullptr;
+    require(note_text_create(text, strlen(text), &body) == NOTE_TEXT_ACCEPTED &&
+                fixture_store(disk, "schedule", note, body) == NOTE_STORE_STORED,
+            "a note's file is written outside");
+    note_text_destroy(body);
+}
+
+/* Another program deletes the note this case makes. The fixture's folder outlives a run, so the
+ * case also starts by doing this. */
+static void outside_delete(const struct native_fixture *_Nonnull fixture,
+                           const wchar_t *_Nonnull leaf)
+{
+    wchar_t folder[storage_native_capacity];
+    wchar_t path[storage_native_capacity];
+    size_t length = 0;
+    require(storage_native_path_fill(storage_state_directory(fixture->location), folder, &length) &&
+                swprintf_s(path, storage_native_capacity, L"%ls\\schedule\\%ls", folder, leaf) > 0,
+            "outside note path fits");
+    (void)DeleteFileW(path);
+}
+
+static void outside_remove(const struct native_fixture *_Nonnull fixture)
+{
+    wchar_t path[storage_native_capacity];
+    size_t length = 0;
+    require(storage_native_path_fill(storage_state_directory(fixture->location), path, &length) &&
+                length + 32 <= storage_native_capacity,
+            "outside note path fits");
+    memcpy(path + length, L"\\schedule\\made-outside.md", 26 * sizeof(wchar_t));
+    (void)DeleteFileW(path);
+}
+
+/* One turn of the message loop's idle work, as the loop gives it when the queue is empty. */
+static void outside_idle(struct folio_window *_Nonnull window)
+{
+    pump(window);
+    if (folio_window_idle_work_ready(window))
+        folio_window_continue_idle_work(window);
+    pump(window);
+}
+
+/* The user goes to another application and comes back. */
+static void outside_return(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    SendMessageW(root, WM_ACTIVATEAPP, FALSE, 0);
+    SendMessageW(root, WM_ACTIVATEAPP, TRUE, 0);
+    outside_idle(window);
+}
+
+static bool outside_shows(struct folio_window *_Nonnull window, const wchar_t *_Nonnull text)
+{
+    static wchar_t shown[16384];
+    shown[0] = L'\0';
+    GetWindowTextW(folio_window_accessible_window(window, ACCESSIBLE_BODY), shown,
+                   (int)(sizeof shown / sizeof shown[0]));
+    return wcsstr(shown, text) != nullptr;
+}
+
+/* Whether the status line says exactly this. */
+static bool outside_told(struct folio_window *_Nonnull window, const wchar_t *_Nonnull line)
+{
+    struct accessible_item item = {.kind = ACCESSIBLE_NOTICE};
+    struct accessible_view view;
+    return folio_window_accessible_read(window, &item, &view) == S_OK &&
+           wcscmp(view.name, line) == 0;
+}
+
+/* The reading view reads the changed file again and stays where it was being read. */
+static void outside_reading(struct native_fixture *_Nonnull fixture,
+                            struct folio_window *_Nonnull window)
+{
+    static char text[8192];
+    size_t used = (size_t)snprintf(text, sizeof text, "# 長いノート\n\n");
+    for (int line = 1; line <= 150; ++line)
+        used += (size_t)snprintf(text + used, sizeof text - used, "段落 %d\n\n", line);
+    outside_return(window);
+    require(outside_shows(window, L"最初の段落。") && !outside_shows(window, L"段落 150"),
+            "nothing changed outside: the note is as it was");
+    outside_write(fixture, "one", text);
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    SendMessageW(root, WM_ACTIVATEAPP, TRUE, 0);
+    outside_idle(window);
+    require(!outside_shows(window, L"段落 150"),
+            "an activation that follows no leaving, as at the start, reads nothing");
+    SendMessageW(root, WM_ACTIVATEAPP, FALSE, 0);
+    outside_idle(window);
+    require(!outside_shows(window, L"段落 150"), "nothing is read while the window is away");
+    SendMessageW(root, WM_ACTIVATEAPP, TRUE, 0);
+    outside_idle(window);
+    require(outside_shows(window, L"段落 150"), "the changed file is read on the way back");
+    expect_notice(window, L"外部の変更を読み込みました。");
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SendMessageW(body, EM_LINESCROLL, 0, 40);
+    pump(window);
+    LRESULT first = SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0);
+    require(first > 0, "the long note is scrolled");
+    (void)snprintf(text + used, sizeof text - used, "末尾に足した段落。\n");
+    outside_write(fixture, "one", text);
+    outside_return(window);
+    require(outside_shows(window, L"末尾に足した段落。") &&
+                SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0) == first,
+            "the note is read again and stays where it was being read");
+}
+
+/* A note made outside is in the list on the way back; nothing is read while a surface is open,
+ * and the reading is not dropped: it follows when the surface closes. */
+static void outside_lists(struct native_fixture *_Nonnull fixture,
+                          struct folio_window *_Nonnull window)
+{
+    outside_remove(fixture);
+    outside_return(window);
+    size_t notes = folio_state_note_count(fixture->state);
+    outside_write(fixture, "made-outside", "外で作ったノート。\n");
+    SendMessageW(folio_window_accessible_window(window, ACCESSIBLE_WINDOW), WM_ACTIVATEAPP, FALSE,
+                 0);
+    outside_idle(window);
+    require(folio_state_note_count(fixture->state) == notes,
+            "the list is as it was while the window is away");
+    outside_return(window);
+    require(!folio_window_idle_work_ready(window) ||
+                folio_state_note_count(fixture->state) == notes + 1,
+            "the reading ran in that one turn");
+    require(folio_state_note_count(fixture->state) == notes + 1,
+            "a note made outside is in the list on the way back");
+    struct accessible_request settings = {.item = {.kind = ACCESSIBLE_SETTINGS},
+                                          .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &settings) == S_OK,
+            "the settings surface opens");
+    pump(window);
+    outside_write(fixture, "one", "# 面のあいだ\n\n面が開いているあいだに外で書いた。\n");
+    outside_return(window);
+    require(!outside_shows(window, L"面が開いているあいだに外で書いた。"),
+            "nothing is read again while a surface is open");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+    outside_idle(window);
+    require(outside_shows(window, L"面が開いているあいだに外で書いた。"),
+            "and the reading follows when the surface closes");
+    outside_remove(fixture);
+    outside_return(window);
+    require(folio_state_note_count(fixture->state) == notes,
+            "a note deleted outside leaves the list");
+}
+
+/* Lets the window's timers fire until the gathered notices have settled (the timer that ends
+ * the gathering has fired), then gives the loop's idle turn. False when it never settled. */
+static bool outside_gathered(struct folio_window *_Nonnull window)
+{
+    MSG message;
+    for (unsigned turn = 0; turn < 100 && folio_window_data_settling(window); ++turn)
+    {
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 100, QS_TIMER);
+        while (PeekMessageW(&message, nullptr, WM_TIMER, WM_TIMER, PM_REMOVE))
+            DispatchMessageW(&message);
+    }
+    bool settled = !folio_window_data_settling(window);
+    outside_idle(window);
+    return settled;
+}
+
+/* #1070 / ADR0119 decision 6: a request file as another program writes it. */
+static void outside_request(const struct native_fixture *_Nonnull fixture,
+                            const wchar_t *_Nonnull leaf, const char *_Nonnull json)
+{
+    wchar_t root[storage_native_capacity];
+    wchar_t path[storage_native_capacity];
+    size_t length = 0;
+    require(storage_native_path_fill(storage_state_directory(fixture->location), root, &length) &&
+                swprintf_s(path, storage_native_capacity, L"%ls\\.requests", root) > 0,
+            "requests folder path fits");
+    require(CreateDirectoryW(path, nullptr) != 0 || GetLastError() == ERROR_ALREADY_EXISTS,
+            "the requests folder");
+    require(swprintf_s(path, storage_native_capacity, L"%ls\\.requests\\%ls", root, leaf) > 0,
+            "request path fits");
+    HANDLE file =
+        CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    require(file != INVALID_HANDLE_VALUE, "the request file is created");
+    DWORD written = 0;
+    bool stored = WriteFile(file, json, (DWORD)strlen(json), &written, nullptr) != 0;
+    CloseHandle(file);
+    require(stored && written == strlen(json), "the request file is written");
+}
+
+/* The fixture's folder outlives a run: request files an earlier, failed run left are removed. */
+static void outside_requests_cleared(const struct native_fixture *_Nonnull fixture)
+{
+    static const wchar_t *const leaves[] = {L"open-1.json", L"open-2.json", L"open-3.json",
+                                            L"open-4.json", L"open-5.json", L"open-6.json"};
+    wchar_t root[storage_native_capacity];
+    size_t length = 0;
+    require(storage_native_path_fill(storage_state_directory(fixture->location), root, &length),
+            "requests folder path fits");
+    for (size_t at = 0; at < sizeof leaves / sizeof leaves[0]; ++at)
+    {
+        wchar_t path[storage_native_capacity];
+        if (swprintf_s(path, storage_native_capacity, L"%ls\\.requests\\%ls", root, leaves[at]) > 0)
+            (void)DeleteFileW(path);
+    }
+}
+
+static bool outside_request_waits(const struct native_fixture *_Nonnull fixture,
+                                  const wchar_t *_Nonnull leaf)
+{
+    wchar_t root[storage_native_capacity];
+    wchar_t path[storage_native_capacity];
+    size_t length = 0;
+    require(storage_native_path_fill(storage_state_directory(fixture->location), root, &length) &&
+                swprintf_s(path, storage_native_capacity, L"%ls\\.requests\\%ls", root, leaf) > 0,
+            "request path fits");
+    return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+}
+
+/* A request file opens its note and selects its place, like a link; one that is no request is
+ * removed and opens nothing; while a surface is open the file waits. */
+static void outside_requested(struct native_fixture *_Nonnull fixture,
+                              struct folio_window *_Nonnull window)
+{
+    outside_request(fixture, L"open-1.json",
+                    "{\"version\":1,\"action\":\"open\",\"category\":\"schedule\","
+                    "\"note\":\"two\",\"text\":\"Other\"}");
+    folio_window_data_changed(window);
+    require(outside_gathered(window) &&
+                strcmp(folio_state_document_name(fixture->state), "two") == 0 &&
+                folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW &&
+                !outside_request_waits(fixture, L"open-1.json"),
+            "the request's note opens in the reading view and the file is removed");
+    expect_link_selection(folio_window_accessible_window(window, ACCESSIBLE_BODY), L"Other",
+                          nullptr, "and its place is selected");
+    outside_request(fixture, L"open-2.json", "{\"version\":1,\"action\":\"erase\"}");
+    folio_window_data_changed(window);
+    require(outside_gathered(window) &&
+                strcmp(folio_state_document_name(fixture->state), "two") == 0 &&
+                !outside_request_waits(fixture, L"open-2.json"),
+            "a file that is no request is removed and opens nothing");
+    struct accessible_request settings = {.item = {.kind = ACCESSIBLE_SETTINGS},
+                                          .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &settings) == S_OK,
+            "the settings surface opens");
+    pump(window);
+    outside_request(fixture, L"open-3.json",
+                    "{\"version\":1,\"action\":\"open\",\"category\":\"schedule\","
+                    "\"note\":\"one\"}");
+    folio_window_data_changed(window);
+    require(outside_gathered(window) &&
+                strcmp(folio_state_document_name(fixture->state), "two") == 0 &&
+                outside_request_waits(fixture, L"open-3.json"),
+            "while a surface is open the request waits, file and all");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+    outside_idle(window);
+    outside_idle(window);
+    require(strcmp(folio_state_document_name(fixture->state), "one") == 0 &&
+                !outside_request_waits(fixture, L"open-3.json") &&
+                !folio_window_idle_work_ready(window),
+            "and is opened when the surface closes; then the window is at rest");
+    outside_request(fixture, L"open-4.json", "{}");
+    outside_request(fixture, L"open-5.json", "[]");
+    outside_request(fixture, L"open-6.json", "not json");
+    folio_window_data_changed(window);
+    bool gathered = outside_gathered(window);
+    for (unsigned turn = 0; turn < 8; ++turn)
+        outside_idle(window);
+    require(gathered && !outside_request_waits(fixture, L"open-4.json") &&
+                !outside_request_waits(fixture, L"open-5.json") &&
+                !outside_request_waits(fixture, L"open-6.json") &&
+                !folio_window_idle_work_ready(window),
+            "several files are taken one after another, a quiet turn each, until none is left");
+}
+
+/* #1070 / ADR0119 stage 4: the data folder changed while the window stayed in front. The
+ * notices are gathered, and the reading follows once, when the window is quiet. */
+static void outside_watched(struct native_fixture *_Nonnull fixture,
+                            struct folio_window *_Nonnull window)
+{
+    outside_write(fixture, "one", "# 見張り\n\n前面のまま外で書いた。\n");
+    folio_window_data_changed(window);
+    folio_window_data_changed(window);
+    outside_idle(window);
+    require(folio_window_data_settling(window) && !outside_shows(window, L"前面のまま外で書いた。"),
+            "a notice alone reads nothing: the notices are gathered first");
+    require(outside_gathered(window) && outside_shows(window, L"前面のまま外で書いた。"),
+            "after the notices settle, the changed note is read without leaving the window");
+    expect_notice(window, L"外部の変更を読み込みました。");
+    action(window, ACCESSIBLE_EDIT);
+    append_switch_text(window);
+    (void)native_key_input(window, 'S', FCONTROL);
+    pump(window);
+    folio_window_data_changed(window);
+    require(outside_gathered(window) && folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT &&
+                outside_shows(window, L"追記") &&
+                !outside_told(window,
+                              L"このノートは外部で変更されました。編集中の本文はそのままです。"),
+            "the notice raised by the app's own save is not an outside change");
+    action(window, ACCESSIBLE_VIEW);
+}
+
+/* Entering the edit reads a changed file first; an edit that is open is only told. */
+static void outside_return_declined(struct folio_window *_Nonnull window,
+                                    struct native_fixture *_Nonnull fixture);
+
+static void outside_editing(struct native_fixture *_Nonnull fixture,
+                            struct folio_window *_Nonnull window)
+{
+    outside_write(fixture, "one", "# 編集の前\n\n編集に入る前に外で書いた。\n");
+    action(window, ACCESSIBLE_EDIT);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT &&
+                outside_shows(window, L"編集に入る前に外で書いた。"),
+            "the edit starts from the file as it is now");
+    expect_notice(window, L"外部の変更を読み込みました。");
+    outside_write(fixture, "one", "# 編集なし\n\n何も打たずに閲覧へ戻った。\n");
+    action(window, ACCESSIBLE_VIEW);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW &&
+                outside_shows(window, L"何も打たずに閲覧へ戻った。"),
+            "back in the reading view without edits, the changed file is read at once");
+    expect_notice(window, L"外部の変更を読み込みました。");
+    action(window, ACCESSIBLE_EDIT);
+    outside_write(fixture, "one", "# リンク\n\n外で書いてからリンクで開く。\n\n次の段落。\n");
+    open_link_send(window, "nenefolio://open?category=schedule&note=one&lines=3");
+    expect_link_exact(folio_window_accessible_window(window, ACCESSIBLE_BODY),
+                      L"外で書いてからリンクで開く。");
+    outside_idle(window);
+    expect_link_exact(folio_window_accessible_window(window, ACCESSIBLE_BODY),
+                      L"外で書いてからリンクで開く。");
+    action(window, ACCESSIBLE_EDIT);
+    append_switch_text(window);
+    action(window, ACCESSIBLE_VIEW);
+    outside_idle(window);
+    require(outside_shows(window, L"追記") &&
+                !outside_told(window, L"外部の変更を読み込みました。"),
+            "the app's own save is not a change from outside");
+    action(window, ACCESSIBLE_EDIT);
+    append_switch_text(window);
+    outside_write(fixture, "one", "# 編集中\n\n編集中に外で書いた。\n");
+    outside_return_declined(window, fixture);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT &&
+                outside_shows(window, L"追記") && !outside_shows(window, L"編集中に外で書いた。") &&
+                SendMessageW(body, EM_CANUNDO, 0, 0) != 0,
+            "an open edit keeps its text and its Undo");
+    expect_notice(window, L"このノートは外部で変更されました。編集中の本文はそのままです。");
+}
+
+/* ADR0119 decision 4 in the window: a save that an outside change stopped keeps the edit, the
+ * selection and the window, and says what to do next. Comes in with an unsaved edit of "one"
+ * whose file was written outside. */
+static void outside_stopped(struct native_fixture *_Nonnull fixture,
+                            struct folio_window *_Nonnull window)
+{
+    static const wchar_t stopped[] =
+        L"外部で変更されたため、保存していません。別名で保存するか、編集を破棄して読み直せます。";
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    (void)native_key_input(window, 'S', FCONTROL);
+    pump(window);
+    require(outside_told(window, stopped), "the save says why it stopped and what can be done");
+    open_link_send(window, "nenefolio://open?category=schedule&note=two");
+    require(strcmp(folio_state_document_name(fixture->state), "one") == 0 &&
+                outside_told(window, stopped),
+            "another note does not open over the edit that could not be saved");
+    SendMessageW(root, WM_CLOSE, 0, 0);
+    pump(window);
+    require(IsWindow(root) && outside_told(window, stopped), "closing stops too; the window stays");
+    require(SendMessageW(root, WM_QUERYENDSESSION, 0, (LPARAM)ENDSESSION_LOGOFF) == FALSE,
+            "the end of the Windows session is refused, not lost");
+    SendMessageW(root, WM_ENDSESSION, FALSE, (LPARAM)ENDSESSION_LOGOFF);
+    pump(window);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT &&
+                outside_shows(window, L"追記") && SendMessageW(body, EM_CANUNDO, 0, 0) != 0,
+            "through all of it the edit keeps its text and its Undo");
+    struct persistence_port disk = persistence_adapter_port(fixture->files);
+    struct note_text *file = nullptr;
+    require(disk.read_note(disk.adapter, "schedule", "one", &file) == PERSISTENCE_LOADED &&
+                file != nullptr && strstr(note_text_bytes(file), "編集中に外で書いた。") != nullptr,
+            "and the file keeps the outside version");
+    note_text_destroy(file);
+}
+
+/* The way out the line names: discarding reads the file, and the next save goes through. */
+static void outside_discarded(struct native_fixture *_Nonnull fixture,
+                              struct folio_window *_Nonnull window)
+{
+    invoke_operation(window, FOLIO_COMMAND_DISCARD_EDITS);
+    pump(window);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT &&
+                outside_shows(window, L"編集中に外で書いた。") && !outside_shows(window, L"追記"),
+            "discarding shows the outside version, still in the editing view");
+    expect_notice(window, L"外部の変更を読み込みました。");
+    append_switch_text(window);
+    (void)native_key_input(window, 'S', FCONTROL);
+    pump(window);
+    struct persistence_port disk = persistence_adapter_port(fixture->files);
+    struct note_text *file = nullptr;
+    require(disk.read_note(disk.adapter, "schedule", "one", &file) == PERSISTENCE_LOADED &&
+                file != nullptr &&
+                strstr(note_text_bytes(file), "編集中に外で書いた。") != nullptr &&
+                strstr(note_text_bytes(file), "追記") != nullptr,
+            "the next save, made from the outside version, is written");
+    note_text_destroy(file);
+    append_switch_text(window);
+    outside_delete(fixture, L"one.md");
+    invoke_operation(window, FOLIO_COMMAND_DISCARD_EDITS);
+    pump(window);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT &&
+                outside_shows(window, L"編集中に外で書いた。"),
+            "with the file gone, discarding goes back to the text last saved");
+    expect_notice(window, L"ファイルを読み直せなかったため、最後に読んだ本文に戻しました。");
+}
+
+/* #1152 / ADR0119: a request file arrives while a named note is edited with unsaved changes. The
+ * window asks on a modal surface with three stacked choices. An observer on a thread timer finds
+ * the surface, checks it, and answers it; the request files are the ones another program writes. */
+constexpr size_t request_step_limit = 4;
+struct request_step
+{
+    int identity; /* the button to answer with: IDOK, 3 (keep) or IDCANCEL */
+    bool by_key;  /* give that button the keyboard and press Enter, instead of clicking it */
+    bool pile;    /* before answering, two more requests arrive: an older and a newer one */
+    /* The user was typing when the surface appeared: a letter, a space and Enter reach it at once.
+     * They must not answer it. A second later Enter does (the real key, through the dialog). */
+    bool typing;
+    /* While the surface is open the main window shrinks to its smallest and grows back: the
+     * explanations fold away and come back, and the choices stay inside the surface throughout. */
+    bool resizing;
+    /* The surface is saved under this name beside the test, for looking at. Null: no picture. */
+    const char *_Nullable picture;
+};
+static struct
+{
+    HWND root;
+    UINT_PTR timer;
+    const struct native_fixture *_Nullable fixture;
+    struct request_step steps[request_step_limit];
+    size_t count;
+    size_t answered;
+    unsigned ticks;
+    unsigned typed;     /* observer ticks since the keys of a typing step were posted; 0: not yet */
+    bool explained;     /* the last surface showed the line under each choice */
+    unsigned stage;     /* how far a resizing step has come */
+    LONG opened_height; /* the surface's height when a resizing step first saw it */
+    RECT root_before;   /* the main window before a resizing step made it small */
+    LONG height;        /* the last surface's height */
+    wchar_t message[512];
+    wchar_t keep_hint[512];
+} request_dialog;
+
+static void request_answer(HWND dialog, struct request_step step)
+{
+    if (step.pile)
+    {
+        outside_request(request_dialog.fixture, L"open-older.json",
+                        "{\"version\":1,\"action\":\"open\",\"category\":\"schedule\","
+                        "\"note\":\"one\"}");
+        Sleep(30); /* the two files must differ in their time of writing */
+        outside_request(request_dialog.fixture, L"open-newer.json",
+                        "{\"version\":1,\"action\":\"open\",\"category\":\"schedule\","
+                        "\"note\":\"no such note\"}");
+    }
+    HWND button = GetDlgItem(dialog, step.identity);
+    require(button != nullptr, "the surface has the button to answer with");
+    if (!step.by_key)
+    {
+        SendMessageW(button, BM_CLICK, 0, 0);
+        return;
+    }
+    if (step.identity == IDCANCEL)
+    {
+        SendMessageW(dialog, WM_COMMAND, IDCANCEL, 0); /* what Esc sends to a dialog */
+        return;
+    }
+    SetFocus(button);
+    SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0); /* what Enter sends */
+}
+
+/* The surface as it is painted, for looking at (request-prompt.bmp beside the test). */
+static void request_pixels(HWND dialog, const char *_Nonnull path)
+{
+    RECT client;
+    GetClientRect(dialog, &client);
+    HDC source = GetDC(dialog);
+    HDC dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    require(PrintWindow(dialog, dc, PW_CLIENTONLY), "render the request surface");
+    SelectObject(dc, old);
+    save_bitmap(dc, bitmap, client, path);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(dialog, source);
+}
+
+/* The keys a typing user would still be sending. True once a second has passed since. */
+static bool request_typed(HWND dialog)
+{
+    if (request_dialog.typed == 0)
+    {
+        HWND focus = GetFocus();
+        require(focus == GetDlgItem(dialog, IDOK), "the keys go to the surface's first button");
+        PostMessageW(focus, WM_CHAR, L's', 0);
+        PostMessageW(focus, WM_KEYDOWN, VK_SPACE, 0);
+        PostMessageW(focus, WM_KEYUP, VK_SPACE, 0);
+        PostMessageW(focus, WM_KEYDOWN, VK_RETURN, 0);
+        PostMessageW(focus, WM_KEYDOWN, VK_ESCAPE, 0);
+    }
+    return ++request_dialog.typed > 22; /* 22 ticks of 50 ms: past the 700 ms the surface waits */
+}
+
+/* What every sighting of the surface checks and remembers: three stacked choices inside it, the
+ * keyboard on saving, and the texts. */
+static void request_looked(HWND dialog)
+{
+    HWND message = GetWindow(dialog, GW_CHILD);
+    HWND keep = GetDlgItem(dialog, 3);
+    require(message != nullptr && GetDlgItem(dialog, IDOK) != nullptr && keep != nullptr &&
+                GetDlgItem(dialog, IDCANCEL) != nullptr && GetFocus() == GetDlgItem(dialog, IDOK),
+            "three choices, with the keyboard on saving");
+    GetWindowTextW(message, request_dialog.message, 512);
+    GetWindowTextW(GetWindow(keep, GW_HWNDNEXT), request_dialog.keep_hint, 512);
+    RECT save_bounds;
+    RECT keep_bounds;
+    GetWindowRect(GetDlgItem(dialog, IDOK), &save_bounds);
+    GetWindowRect(keep, &keep_bounds);
+    require(keep_bounds.top > save_bounds.bottom && keep_bounds.left == save_bounds.left,
+            "the choices are stacked, one under the other");
+    RECT surface;
+    RECT decline_bounds;
+    GetWindowRect(dialog, &surface);
+    GetWindowRect(GetDlgItem(dialog, IDCANCEL), &decline_bounds);
+    require(decline_bounds.bottom <= surface.bottom && save_bounds.top >= surface.top,
+            "every choice is inside the surface");
+    unsigned explanations = 0;
+    static const int choices[] = {IDOK, 3, IDCANCEL};
+    for (size_t at = 0; at < 3; ++at)
+        explanations +=
+            IsWindowVisible(GetWindow(GetDlgItem(dialog, choices[at]), GW_HWNDNEXT)) ? 1U : 0U;
+    require(explanations == 0 || explanations == 3, "the explanations show or fold together");
+    request_dialog.explained = explanations == 3;
+    RECT root_bounds;
+    GetWindowRect(GetAncestor(dialog, GA_ROOTOWNER), &root_bounds);
+    require(surface.top >= root_bounds.top && surface.bottom <= root_bounds.bottom,
+            "the surface is inside the main window");
+    request_dialog.height = surface.bottom - surface.top;
+}
+
+/* One tick of a resizing step. True once the window is back at its size and the step may answer. */
+static bool request_resized(HWND dialog)
+{
+    HWND root = GetAncestor(dialog, GA_ROOTOWNER);
+    RECT *before = &request_dialog.root_before;
+    switch (request_dialog.stage++)
+    {
+    case 0:
+        require(request_dialog.explained, "the surface opens with its explanations");
+        request_dialog.opened_height = request_dialog.height;
+        GetWindowRect(root, before);
+        SetWindowPos(root, nullptr, 0, 0, before->right - before->left, 1,
+                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        return false;
+    case 1:
+        require(!request_dialog.explained &&
+                    request_dialog.height * 4 < request_dialog.opened_height * 3,
+                "the open surface folds when the window shrinks");
+        SetWindowPos(root, nullptr, 0, 0, before->right - before->left,
+                     before->bottom - before->top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        return false;
+    default:
+        require(request_dialog.explained && request_dialog.height == request_dialog.opened_height,
+                "the surface is as it was when the window grows back");
+        return true;
+    }
+}
+
+static BOOL CALLBACK request_found(HWND dialog, LPARAM parameter)
+{
+    wchar_t kind[32];
+    if (GetAncestor(dialog, GA_ROOTOWNER) != (HWND)parameter || !IsWindowVisible(dialog) ||
+        GetClassNameW(dialog, kind, 32) == 0 || wcscmp(kind, L"#32770") != 0)
+        return TRUE;
+    require(request_dialog.answered < request_dialog.count, "no surface beyond the expected ones");
+    request_looked(dialog);
+    struct request_step step = request_dialog.steps[request_dialog.answered];
+    if (step.picture != nullptr && request_dialog.typed == 0)
+        request_pixels(dialog, step.picture);
+    if (step.typing && !request_typed(dialog))
+        return FALSE; /* still inside the second in which keys are not taken */
+    if (step.resizing && !request_resized(dialog))
+        return FALSE; /* the window is at another size until the next tick */
+    ++request_dialog.answered;
+    if (step.typing)
+        PostMessageW(GetFocus(), WM_KEYDOWN, VK_RETURN, 0);
+    else
+        request_answer(dialog, step);
+    return FALSE;
+}
+
+static void CALLBACK request_observe(HWND window, UINT message, UINT_PTR timer, DWORD tick_millis)
+{
+    (void)window;
+    (void)message;
+    (void)tick_millis;
+    if (request_dialog.timer == 0 || timer != request_dialog.timer)
+        return;
+    require(++request_dialog.ticks <= 200,
+            "the request surface observer stays within its deadline");
+    EnumThreadWindows(GetCurrentThreadId(), request_found, (LPARAM)request_dialog.root);
+}
+
+static void request_expect(struct folio_window *_Nonnull window,
+                           const struct native_fixture *_Nonnull fixture,
+                           const struct request_step *_Nonnull steps, size_t count)
+{
+    request_dialog.root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    request_dialog.fixture = fixture;
+    request_dialog.count = count;
+    request_dialog.answered = 0;
+    request_dialog.ticks = 0;
+    request_dialog.typed = 0;
+    request_dialog.stage = 0;
+    request_dialog.message[0] = L'\0';
+    request_dialog.keep_hint[0] = L'\0';
+    for (size_t at = 0; at < count; ++at)
+        request_dialog.steps[at] = steps[at];
+    request_dialog.timer = SetTimer(nullptr, 0, 50, request_observe);
+    require(request_dialog.timer != 0, "arm the request surface observer");
+}
+
+static void request_settled(struct folio_window *_Nonnull window, size_t answered)
+{
+    for (unsigned turn = 0; turn < 8; ++turn)
+        outside_idle(window);
+    require(KillTimer(nullptr, request_dialog.timer), "stop the request surface observer");
+    request_dialog.timer = 0;
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    require(request_dialog.answered == answered && IsWindowEnabled(root) &&
+                !folio_window_idle_work_ready(window),
+            "the expected surfaces were answered and the window is at rest");
+}
+
+/* Writes a request for a note of the test category and lets the window notice it. */
+static void request_arrives(struct native_fixture *_Nonnull fixture,
+                            struct folio_window *_Nonnull window, const char *_Nonnull json)
+{
+    outside_request(fixture, L"open-1.json", json);
+    folio_window_data_changed(window);
+    require(outside_gathered(window), "the request is noticed");
+}
+
+static bool request_file_holds(struct native_fixture *_Nonnull fixture, const char *_Nonnull note,
+                               const char *_Nonnull text)
+{
+    struct persistence_port disk = persistence_adapter_port(fixture->files);
+    struct note_text *file = nullptr;
+    bool held = disk.read_note(disk.adapter, "schedule", note, &file) == PERSISTENCE_LOADED &&
+                file != nullptr && strstr(note_text_bytes(file), text) != nullptr;
+    note_text_destroy(file);
+    return held;
+}
+
+static void request_edit(struct folio_window *_Nonnull window,
+                         const struct native_fixture *_Nonnull fixture)
+{
+    if (folio_state_pane_mode(fixture->state) != PANE_MODE_EDIT)
+        action(window, ACCESSIBLE_EDIT);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT, "the note is being edited");
+}
+
+/* A note whose name is 150 letters, and the request to open it. The note is made for the one
+ * step that needs a long message and is removed again; the request is only ever declined. */
+#define REQUEST_LONG_NAME                                                                          \
+    "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"                                           \
+    "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"                                           \
+    "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"
+static const char request_long[] =
+    "{\"version\":1,\"action\":\"open\",\"category\":\"schedule\",\"note\":\"" REQUEST_LONG_NAME
+    "\"}";
+static const char request_one[] =
+    "{\"version\":1,\"action\":\"open\",\"category\":\"schedule\",\"note\":\"one\"}";
+static const char request_two[] =
+    "{\"version\":1,\"action\":\"open\",\"category\":\"schedule\",\"note\":\"two\"}";
+
+/* Saving and opening, and no question at all when nothing is unsaved. */
+static void request_saved(struct native_fixture *_Nonnull fixture,
+                          struct folio_window *_Nonnull window)
+{
+    request_edit(window, fixture);
+    static const struct request_step none[1] = {{.identity = IDOK}};
+    request_expect(window, fixture, none, 0);
+    request_arrives(fixture, window, request_two);
+    request_settled(window, 0);
+    require(strcmp(folio_state_document_name(fixture->state), "two") == 0,
+            "an edited note without unsaved changes is left without a question");
+    request_edit(window, fixture);
+    append_switch_text(window);
+    static const struct request_step save[] = {
+        {.identity = IDOK, .typing = true, .picture = "request-prompt.bmp"}};
+    request_expect(window, fixture, save, 1);
+    request_arrives(fixture, window, request_one);
+    request_settled(window, 1);
+    require(strcmp(folio_state_document_name(fixture->state), "one") == 0 &&
+                request_file_holds(fixture, "two", "追記") &&
+                !outside_request_waits(fixture, L"open-1.json"),
+            "saving and opening writes the edited note, then opens the requested one");
+    require(request_dialog.typed > 22,
+            "the keys typed as the surface appeared did not answer it; Enter did, a second later");
+    require(wcsstr(request_dialog.message, L"one") != nullptr &&
+                wcsstr(request_dialog.message, L"two") != nullptr &&
+                wcsstr(request_dialog.keep_hint, L"1_two") != nullptr,
+            "the surface names the requested note, the edited note and the name it would keep");
+}
+
+/* Keeping the edited body under a numbered name: the note's own file is not written. */
+static void request_kept(struct native_fixture *_Nonnull fixture,
+                         struct folio_window *_Nonnull window)
+{
+    request_edit(window, fixture);
+    require(!request_file_holds(fixture, "one", "追記"), "the note has no addition yet");
+    append_switch_text(window);
+    size_t notes = folio_state_note_count(fixture->state);
+    static const struct request_step keep[] = {{.identity = 3, .by_key = true}};
+    request_expect(window, fixture, keep, 1);
+    request_arrives(fixture, window, request_two);
+    request_settled(window, 1);
+    require(strcmp(folio_state_document_name(fixture->state), "two") == 0 &&
+                folio_state_note_count(fixture->state) == notes + 1 &&
+                request_file_holds(fixture, "1_one", "追記") &&
+                !request_file_holds(fixture, "one", "追記"),
+            "the edited body is kept as 1_one, the file of one is untouched, and two is open");
+    require(outside_told(window, L"編集中の本文を「1_one」として残しました。"),
+            "the status line says under which name the body was kept");
+}
+
+/* Declining, and the requests that pile up while the surface is asking. */
+static void request_declined(struct native_fixture *_Nonnull fixture,
+                             struct folio_window *_Nonnull window)
+{
+    request_edit(window, fixture);
+    append_switch_text(window);
+    static const struct request_step decline[] = {{.identity = IDCANCEL, .by_key = true}};
+    request_expect(window, fixture, decline, 1);
+    request_arrives(fixture, window, request_one);
+    request_settled(window, 1);
+    require(strcmp(folio_state_document_name(fixture->state), "two") == 0 &&
+                folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT &&
+                outside_shows(window, L"追記") &&
+                !request_file_holds(fixture, "two", "追記 🙂 追記") &&
+                !outside_request_waits(fixture, L"open-1.json"),
+            "declining keeps the note, its unsaved text and the editing view; the request is gone");
+    /* Still unsaved. A request arrives; while the surface asks, an older one (for the note one)
+     * and a newer one (for a note that does not exist) arrive. The first is declined. Of the two
+     * that piled up only the newer is asked about: its note is not found, so nothing is opened and
+     * nothing is saved. Had the older one been handled too, the note one would be open now. */
+    static const struct request_step piled[] = {{.identity = IDCANCEL, .pile = true},
+                                                {.identity = IDOK}};
+    request_expect(window, fixture, piled, 2);
+    request_arrives(fixture, window, request_one);
+    request_settled(window, 2);
+    require(strcmp(folio_state_document_name(fixture->state), "two") == 0 &&
+                !outside_request_waits(fixture, L"open-older.json") &&
+                !outside_request_waits(fixture, L"open-newer.json") &&
+                !request_file_holds(fixture, "two", "追記 🙂 追記") &&
+                wcsstr(request_dialog.message, L"no such note") != nullptr,
+            "of the requests that piled up, only the newest is handled; the older one is dropped");
+    require(outside_told(window, L"リンクのノートが見つかりません。何も開いていません。"),
+            "the newest request names a note that is not there, and the line says so");
+    /* Keeping aside for a request whose note is not there: the body is kept, nothing is opened,
+     * and the line still says that the note was not found (the kept name does not replace it). */
+    static const struct request_step keep[] = {{.identity = 3}};
+    request_expect(window, fixture, keep, 1);
+    request_arrives(fixture, window,
+                    "{\"version\":1,\"action\":\"open\",\"category\":\"schedule\","
+                    "\"note\":\"no such note\"}");
+    request_settled(window, 1);
+    require(strcmp(folio_state_document_name(fixture->state), "1_two") == 0 &&
+                request_file_holds(fixture, "1_two", "追記 🙂 追記") &&
+                !request_file_holds(fixture, "two", "追記 🙂 追記") &&
+                outside_told(window, L"リンクのノートが見つかりません。何も開いていません。"),
+            "the body is kept as 1_two and stays open; the line says the note was not found");
+}
+
+/* The notes this case makes are taken out again, file and ledger row: the data folder is shared
+ * with the other cases, which count its rows. */
+static void request_forget(struct native_fixture *_Nonnull fixture, const wchar_t *_Nonnull leaf,
+                           const char *_Nonnull note)
+{
+    outside_delete(fixture, leaf);
+    struct persistence_port disk = persistence_adapter_port(fixture->files);
+    struct note_ledger *ledger = nullptr;
+    if (disk.read_note_ledger(disk.adapter, "schedule", &ledger) != PERSISTENCE_LOADED ||
+        ledger == nullptr)
+        return;
+    for (size_t index = 0; index < note_ledger_count(ledger); ++index)
+    {
+        if (strcmp(note_ledger_name(ledger, index), note) != 0)
+            continue;
+        struct note_ledger *without = nullptr;
+        require(note_ledger_removed(ledger, index, &without) == NOTE_LEDGER_ACCEPTED &&
+                    without != nullptr &&
+                    disk.write_note_ledger(disk.adapter, "schedule", without) == PERSISTENCE_STORED,
+                "the kept note's ledger row is removed");
+        note_ledger_destroy(without);
+        break;
+    }
+    note_ledger_destroy(ledger);
+}
+
+/* The surface where it does not fit: the smallest window, a very long name, and a window
+ * that changes its size while the surface is open. `explained_height` is the height of the
+ * surface with its explanations. */
+static void request_cramped(struct native_fixture *_Nonnull fixture,
+                            struct folio_window *_Nonnull window, LONG explained_height)
+{
+    /* The window at its smallest: the surface would not fit with the explanations, so they are
+     * folded away and the three choices stay inside it. */
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    RECT before;
+    GetWindowRect(root, &before);
+    SetWindowPos(root, nullptr, 0, 0, before.right - before.left, 1,
+                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    pump(window);
+    static const struct request_step smallest = {.identity = IDCANCEL,
+                                                 .picture = "request-prompt-small.bmp"};
+    request_expect(window, fixture, &smallest, 1);
+    request_arrives(fixture, window, request_one);
+    request_settled(window, 1);
+    RECT smallest_root;
+    GetWindowRect(root, &smallest_root);
+    require(smallest_root.bottom - smallest_root.top < before.bottom - before.top,
+            "the window did get smaller");
+    require(!request_dialog.explained && request_dialog.height * 4 < explained_height * 3,
+            "in the smallest window the explanations are folded, the surface is lower by their "
+            "lines, and the choices all show");
+    /* A name so long that the message wraps over many lines: folding is not enough, so the
+     * message gives up its last lines and the choices still stay inside the surface. */
+    static const struct request_step crowded = {.identity = IDCANCEL,
+                                                .picture = "request-prompt-crowded.bmp"};
+    outside_write(fixture, REQUEST_LONG_NAME, "長い名前のノート。\n");
+    request_expect(window, fixture, &crowded, 1);
+    request_arrives(fixture, window, request_long);
+    request_settled(window, 1);
+    request_forget(fixture, L"" REQUEST_LONG_NAME L".md", REQUEST_LONG_NAME);
+    require(!request_dialog.explained && wcsstr(request_dialog.message, L"WWWWWWWW") != nullptr,
+            "a long name folds the explanations and the choices stay inside the surface");
+    SetWindowPos(root, nullptr, 0, 0, before.right - before.left, before.bottom - before.top,
+                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    pump(window);
+    /* The surface stays open while the window shrinks and grows back. */
+    static const struct request_step resized = {.identity = IDCANCEL, .resizing = true};
+    request_expect(window, fixture, &resized, 1);
+    request_arrives(fixture, window, request_one);
+    request_settled(window, 1);
+    require(request_dialog.explained && request_dialog.stage == 3,
+            "the surface went through shrinking and growing before it was answered");
+}
+
+/* The surface in the other languages and themes, declined each time: pictures to look at, and the
+ * check that it can be built and answered in each. The note stays as it is. */
+static void request_pictured(struct native_fixture *_Nonnull fixture,
+                             struct folio_window *_Nonnull window)
+{
+    static const struct
+    {
+        enum folio_language language;
+        enum folio_theme_choice theme;
+        struct request_step step;
+    } looks[] = {
+        {FOLIO_LANGUAGE_JA,
+         FOLIO_THEME_CHOICE_LIGHT,
+         {.identity = IDCANCEL, .picture = "request-prompt-ja-light.bmp"}},
+        {FOLIO_LANGUAGE_EN,
+         FOLIO_THEME_CHOICE_LIGHT,
+         {.identity = IDCANCEL, .picture = "request-prompt-en-light.bmp"}},
+        {FOLIO_LANGUAGE_ZH_HANS,
+         FOLIO_THEME_CHOICE_DARK,
+         {.identity = IDCANCEL, .picture = "request-prompt-zh-dark.bmp"}},
+    };
+    request_edit(window, fixture);
+    append_switch_text(window);
+    for (size_t at = 0; at < sizeof looks / sizeof looks[0]; ++at)
+    {
+        require(folio_state_set_language(fixture->state, looks[at].language) == FOLIO_STATE_READY &&
+                    folio_state_set_theme(fixture->state, looks[at].theme) == FOLIO_STATE_READY,
+                "language and theme for the picture");
+        pump(window);
+        request_expect(window, fixture, &looks[at].step, 1);
+        request_arrives(fixture, window, request_one);
+        request_settled(window, 1);
+        require(request_dialog.message[0] != L'\0' && request_dialog.keep_hint[0] != L'\0' &&
+                    outside_shows(window, L"追記"),
+                "the surface is built and declined in this language and theme");
+    }
+    require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
+            "back to the language the other steps expect");
+    require(request_dialog.explained, "with room to spare each choice has its line of explanation");
+    request_cramped(fixture, window, request_dialog.height);
+}
+
+/* #1365: the user comes back to an edit whose file changed outside, and is asked. "Continue". */
+static void outside_return_declined(struct folio_window *_Nonnull window,
+                                    struct native_fixture *_Nonnull fixture)
+{
+    static const struct request_step decline[] = {{.identity = IDCANCEL, .by_key = true}};
+    request_expect(window, fixture, decline, 1);
+    outside_return(window);
+    request_settled(window, 1);
+    /* The observer keeps the line under the second choice: here, reloading. */
+    require(wcsstr(request_dialog.message, L"NeNe Folio の外で変更されました") != nullptr &&
+                wcsstr(request_dialog.keep_hint, L"ファイルから読み直します") != nullptr,
+            "the surface says the file changed outside, and what reloading does");
+}
+
+/* #1365 / ADR0119: what each answer does. Comes in editing "one" with nothing unsaved and its
+ * file gone (outside_discarded). */
+static void outside_prompted(struct native_fixture *_Nonnull fixture,
+                             struct folio_window *_Nonnull window)
+{
+    outside_write(fixture, "one", "# 戻った\n\n外で書き直した。\n");
+    outside_return(window);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT &&
+                outside_shows(window, L"外で書き直した。"),
+            "with nothing unsaved, the changed file is read without asking");
+    append_switch_text(window);
+    outside_write(fixture, "one", "# 二度目\n\n外で書いた二度目。\n");
+    static const struct request_step keep[] = {{.identity = IDOK, .by_key = true}};
+    request_expect(window, fixture, keep, 1);
+    outside_return(window);
+    request_settled(window, 1);
+    require(strcmp(folio_state_document_name(fixture->state), "1_one") == 0 &&
+                request_file_holds(fixture, "1_one", "追記") &&
+                request_file_holds(fixture, "one", "外で書いた二度目。") &&
+                outside_told(window, L"編集中の本文を「1_one」として残しました。"),
+            "Enter keeps the edits as 1_one; the file of one keeps the outside version");
+    open_link_send(window, "nenefolio://open?category=schedule&note=one");
+    request_edit(window, fixture);
+    append_switch_text(window);
+    outside_write(fixture, "one", "# 三度目\n\n外で書いた三度目。\n");
+    static const struct request_step reload[] = {{.identity = 3, .by_key = true}};
+    request_expect(window, fixture, reload, 1);
+    outside_return(window);
+    request_settled(window, 1);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT &&
+                outside_shows(window, L"外で書いた三度目。") && !outside_shows(window, L"追記"),
+            "reloading drops the edits and shows the outside version, still editing");
+    append_switch_text(window);
+    outside_write(fixture, "one", "# 四度目\n\n外で書いた四度目。\n");
+    static const struct request_step twice[] = {{.identity = IDCANCEL, .by_key = true},
+                                                {.identity = IDCANCEL, .by_key = true}};
+    request_expect(window, fixture, twice, 2);
+    outside_return(window);
+    outside_return(window); /* answered "continue": coming back again does not ask again */
+    (void)native_key_input(window, 'S', FCONTROL);
+    pump(window);
+    outside_idle(window); /* but a save that the change stopped asks again */
+    request_settled(window, 2);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT &&
+                outside_shows(window, L"追記") && !request_file_holds(fixture, "one", "追記"),
+            "continuing keeps the edit and the outside file");
+    invoke_operation(window, FOLIO_COMMAND_DISCARD_EDITS);
+    pump(window);
+    request_forget(fixture, L"1_one.md", "1_one");
+    folio_window_data_changed(window);
+    require(outside_gathered(window), "the kept note is gone again");
+}
+
+static void request_prompt(struct native_fixture *_Nonnull fixture)
+{
+    require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
+            "request prompt language");
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "request prompt window");
+    outside_requests_cleared(fixture);
+    request_forget(fixture, L"1_one.md", "1_one"); /* what a run that stopped early left behind */
+    request_forget(fixture, L"1_two.md", "1_two");
+    folio_window_data_changed(window);
+    require(outside_gathered(window), "the test category is read again");
+    pump(window);
+    open_link_send(window, "nenefolio://open?category=schedule&note=one");
+    puts("request prompt: save and open");
+    fflush(stdout);
+    request_saved(fixture, window);
+    puts("request prompt: keep under another name");
+    fflush(stdout);
+    request_kept(fixture, window);
+    puts("request prompt: decline, and requests that pile up");
+    fflush(stdout);
+    request_declined(fixture, window);
+    puts("request prompt: the other languages and themes");
+    fflush(stdout);
+    request_pictured(fixture, window);
+    folio_window_destroy(window);
+    request_forget(fixture, L"1_one.md", "1_one");
+    request_forget(fixture, L"1_two.md", "1_two");
+}
+
+static void outside_refresh(struct native_fixture *_Nonnull fixture)
+{
+    require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
+            "outside refresh language");
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "outside refresh window");
+    outside_requests_cleared(fixture);
+    pump(window);
+    open_link_send(window, "nenefolio://open?category=schedule&note=one");
+    puts("outside refresh: the reading view");
+    fflush(stdout);
+    outside_reading(fixture, window);
+    puts("outside refresh: the lists, and a surface in the way");
+    fflush(stdout);
+    outside_lists(fixture, window);
+    puts("outside refresh: request files");
+    fflush(stdout);
+    outside_requested(fixture, window);
+    puts("outside refresh: a change while the window stays in front");
+    fflush(stdout);
+    outside_watched(fixture, window);
+    puts("outside refresh: editing");
+    fflush(stdout);
+    outside_editing(fixture, window);
+    puts("outside refresh: a save stopped by the outside change");
+    fflush(stdout);
+    outside_stopped(fixture, window);
+    puts("outside refresh: discard reads the file");
+    fflush(stdout);
+    outside_discarded(fixture, window);
+    puts("outside refresh: the surface that asks (#1365)");
+    fflush(stdout);
+    outside_prompted(fixture, window);
+    folio_window_destroy(window);
+}
+
+/* A part of the main window as UIA reads it. */
+static struct accessible_view outline_read(struct folio_window *_Nonnull window,
+                                           enum accessible_kind kind)
+{
+    struct accessible_item item = {.kind = kind};
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &item, &view) == S_OK, "outline part reads");
+    return view;
+}
+
+static struct accessible_view outline_row(struct folio_window *_Nonnull window,
+                                          struct accessible_item item)
+{
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &item, &view) == S_OK, "outline row reads");
+    return view;
+}
+
+/* The column's row for a heading, as UIA reaches it from the list. */
+static struct accessible_item outline_item_at(struct folio_window *_Nonnull window, size_t slot)
+{
+    struct accessible_item list = {.kind = ACCESSIBLE_OUTLINE};
+    struct accessible_item item = {0};
+    require(folio_window_accessible_navigate(window, &list, ACCESSIBLE_NAVIGATION_FIRST, &item) ==
+                    S_OK &&
+                item.kind == ACCESSIBLE_OUTLINE_ITEM && item.slot == 0,
+            "the column's first child is the first heading");
+    item.slot = slot;
+    return item;
+}
+
+/* The heading UIA reports as being read, or SIZE_MAX before the first. */
+static size_t outline_current(struct folio_window *_Nonnull window)
+{
+    struct accessible_item list = {.kind = ACCESSIBLE_OUTLINE};
+    struct accessible_item selected = {.kind = ACCESSIBLE_WINDOW};
+    HRESULT result = folio_window_accessible_selected(window, &list, &selected);
+    require(result == S_OK || result == S_FALSE, "the column's selection reads");
+    return result == S_OK ? selected.slot : SIZE_MAX;
+}
+
+static LRESULT outline_first_line(struct folio_window *_Nonnull window)
+{
+    return SendMessageW(folio_window_accessible_window(window, ACCESSIBLE_BODY),
+                        EM_GETFIRSTVISIBLELINE, 0, 0);
+}
+
+/* Every row names its heading, with its level and place, inside the column; the list walks
+ * from the first row to the last and no further. */
+static void outline_rows(struct folio_window *_Nonnull window)
+{
+    struct accessible_view column = outline_read(window, ACCESSIBLE_OUTLINE);
+    require(!column.offscreen && !IsRectEmpty(&column.bounds) &&
+                wcscmp((const wchar_t *)column.name, L"見出し") == 0,
+            "the column is on screen and named");
+    /* #1253: the column's title is drawn in the language's face. Its band is the top 28 DIP. */
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    int dpi = (int)GetDpiForWindow(root);
+    RECT title = column.bounds;
+    MapWindowPoints(nullptr, root, (POINT *)&title, 2);
+    title.left += MulDiv(4, dpi, 96);
+    title.right -= MulDiv(4, dpi, 96);
+    title.bottom = title.top + MulDiv(22, dpi, 96);
+    title.top += MulDiv(6, dpi, 96);
+    bool told = expect_word_face(window, title, L"見出し",
+                                 "the headings column's title is drawn in the language's face");
+    /* Three glyphs differ by six pixels at 96 DPI and by four at 120: the 96 DPI run decides. */
+    require(told || dpi != 96, "at 96 DPI the title tells the two faces apart, so the check ran");
+    const wchar_t *const names[] = {L"設計メモ", L"背景", L"決めたこと", L"色", L"配置", L"余白"};
+    const int levels[] = {1, 2, 2, 3, 3, 4};
+    struct accessible_item item = outline_item_at(window, 0);
+    for (size_t at = 0; at < 9; ++at)
+    {
+        struct accessible_view row = outline_row(window, item);
+        require(
+            row.position == (int)at + 1 && row.set_size == 9 && !row.offscreen &&
+                row.bounds.left >= column.bounds.left && row.bounds.right <= column.bounds.right &&
+                row.bounds.top >= column.bounds.top && row.bounds.bottom <= column.bounds.bottom,
+            "each row is a place in the set inside the column");
+        require(at >= 6 ||
+                    (wcscmp((const wchar_t *)row.name, names[at]) == 0 && row.level == levels[at]),
+                "each row names its heading and level");
+        struct accessible_item next = {0};
+        HRESULT step =
+            folio_window_accessible_navigate(window, &item, ACCESSIBLE_NAVIGATION_NEXT, &next);
+        require(at < 8 ? step == S_OK && next.slot == at + 1 : step == S_FALSE,
+                "the rows follow one another and end at the last heading");
+        item = next;
+    }
+    struct accessible_item last = outline_item_at(window, 8);
+    struct accessible_item parent = {0};
+    require(folio_window_accessible_navigate(window, &last, ACCESSIBLE_NAVIGATION_PARENT,
+                                             &parent) == S_OK &&
+                parent.kind == ACCESSIBLE_OUTLINE,
+            "a row's parent is the column");
+}
+
+/* Pressing and releasing a row brings its heading to the top of the body; releasing off the row
+ * does nothing. UIA's Invoke takes the same path. */
+static void outline_jump(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    require(outline_current(window) == 0 && outline_first_line(window) == 0,
+            "at the top the first heading is being read");
+    struct accessible_view row = outline_row(window, outline_item_at(window, 3));
+    POINT inside = {(row.bounds.left + row.bounds.right) / 2,
+                    (row.bounds.top + row.bounds.bottom) / 2};
+    require(ScreenToClient(root, &inside), "row point");
+    POINT away = {inside.x, inside.y + (row.bounds.bottom - row.bounds.top) * 2};
+    SendMessageW(root, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(inside.x, inside.y));
+    SendMessageW(root, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(away.x, away.y));
+    SendMessageW(root, WM_LBUTTONUP, 0, MAKELPARAM(away.x, away.y));
+    pump(window);
+    require(outline_current(window) == 0 && outline_first_line(window) == 0,
+            "releasing off the row does not jump");
+    SendMessageW(root, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(inside.x, inside.y));
+    SendMessageW(root, WM_LBUTTONUP, 0, MAKELPARAM(inside.x, inside.y));
+    pump(window);
+    LRESULT clicked = outline_first_line(window);
+    printf("outline: click row 3 -> first line %lld, current %zu\n", (long long)clicked,
+           outline_current(window));
+    fflush(stdout);
+    require(clicked > 0 && outline_current(window) == 3, "clicking a row jumps to its heading");
+    struct accessible_request request = {.item = outline_item_at(window, 1),
+                                         .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &request) == S_OK, "UIA invokes a row");
+    pump(window);
+    require(outline_current(window) == 1 && outline_first_line(window) < clicked,
+            "UIA's Invoke jumps back up to its heading");
+}
+
+/* The item UIA reads as having the keyboard focus, or the window when none. */
+static struct accessible_item outline_focused(struct folio_window *_Nonnull window)
+{
+    struct accessible_item focused = {.kind = ACCESSIBLE_WINDOW};
+    if (folio_window_accessible_focus(window, ACCESSIBLE_WINDOW, &focused) != S_OK)
+        focused = (struct accessible_item){.kind = ACCESSIBLE_WINDOW};
+    return focused;
+}
+
+static bool outline_focused_row(struct folio_window *_Nonnull window, size_t slot)
+{
+    struct accessible_item focused = outline_focused(window);
+    return focused.kind == ACCESSIBLE_OUTLINE_ITEM && focused.slot == slot;
+}
+
+/* Tab from the pane's tools reaches the column on the heading being read. The arrows, Home and
+ * End move the focused row; Enter jumps to it; Shift+Tab leaves; Tab back starts again at the
+ * heading being read. */
+static void outline_keyboard(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    struct accessible_request menu = {.item = {.kind = ACCESSIBLE_MENU},
+                                      .action = ACCESSIBLE_ACTION_FOCUS};
+    require(folio_window_accessible_action(window, &menu) == S_OK,
+            "the pane's menu takes the focus");
+    pump(window);
+    for (int step = 0; step < 4 && outline_focused(window).kind != ACCESSIBLE_OUTLINE_ITEM; ++step)
+        favorite_key(window, VK_TAB);
+    size_t reading = outline_current(window);
+    printf("outline: Tab reached kind %d slot %zu, reading %zu\n",
+           (int)outline_focused(window).kind, outline_focused(window).slot, reading);
+    fflush(stdout);
+    require(reading != SIZE_MAX && outline_focused_row(window, reading),
+            "Tab reaches the column on the heading being read");
+    favorite_key(window, VK_DOWN);
+    require(outline_focused_row(window, reading + 1), "Down moves to the next row");
+    favorite_key(window, VK_END);
+    require(outline_focused_row(window, 8), "End moves to the last row");
+    favorite_key(window, VK_HOME);
+    require(outline_focused_row(window, 0) && outline_current(window) == reading,
+            "Home moves to the first row without jumping");
+    for (int step = 0; step < 3; ++step)
+        favorite_key(window, VK_DOWN);
+    LRESULT before = outline_first_line(window);
+    favorite_key(window, VK_RETURN);
+    require(outline_current(window) == 3 && outline_first_line(window) != before &&
+                outline_focused_row(window, 3),
+            "Enter jumps to the focused row's heading and keeps the focus there");
+    struct accessible_view focused_row = outline_row(window, outline_item_at(window, 3));
+    require(focused_row.focused && focused_row.focusable &&
+                !outline_row(window, outline_item_at(window, 2)).focused,
+            "UIA reads the cursor row, and only it, as focused");
+    favorite_key(window, VK_UP);
+    native_key_input_to(window, root, VK_TAB, FSHIFT);
+    struct accessible_item left = outline_focused(window);
+    require(left.kind != ACCESSIBLE_OUTLINE_ITEM && left.kind != ACCESSIBLE_OUTLINE,
+            "Shift+Tab leaves the column");
+    favorite_key(window, VK_TAB);
+    require(outline_focused_row(window, 3), "Tab back starts at the heading being read");
+}
+
+static void outline_send_wheel(struct folio_window *_Nonnull window, POINT screen, int delta)
+{
+    MSG message = {.hwnd = folio_window_accessible_window(window, ACCESSIBLE_BODY),
+                   .message = WM_MOUSEWHEEL,
+                   .wParam = MAKEWPARAM(0, (WORD)(short)delta),
+                   .lParam = MAKELPARAM(screen.x, screen.y)};
+    require(folio_window_translate(window, &message),
+            "the wheel over the column is taken while the body has the focus");
+    pump(window);
+}
+
+/* In a short window the column holds fewer rows than headings. The wheel over it scrolls the
+ * column and leaves the body; the other way brings the first row back. */
+static void outline_wheel(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    UINT dpi = GetDpiForWindow(root);
+    require(SetWindowPos(root, nullptr, 20, 20, MulDiv(900, (int)dpi, 96),
+                         MulDiv(300, (int)dpi, 96), SWP_NOZORDER | SWP_NOACTIVATE),
+            "short outline window");
+    pump(window);
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_BODY));
+    struct accessible_view column = outline_read(window, ACCESSIBLE_OUTLINE);
+    require(!column.offscreen, "the short window keeps the column");
+    require(outline_row(window, outline_item_at(window, 8)).offscreen,
+            "the short column cannot show every row");
+    POINT over = {(column.bounds.left + column.bounds.right) / 2,
+                  (column.bounds.top + column.bounds.bottom) / 2};
+    LRESULT line = outline_first_line(window);
+    outline_send_wheel(window, over, -WHEEL_DELTA * 3);
+    require(outline_row(window, outline_item_at(window, 0)).offscreen &&
+                !outline_row(window, outline_item_at(window, 8)).offscreen &&
+                outline_first_line(window) == line,
+            "the wheel scrolls the column to its end and not the body");
+    outline_send_wheel(window, over, WHEEL_DELTA * 3);
+    require(!outline_row(window, outline_item_at(window, 0)).offscreen &&
+                outline_first_line(window) == line,
+            "the wheel the other way brings the first row back");
+}
+
+/* #1026: new colours pour the same note again; the column the wheel moved stays where it was,
+ * the body stays at its line, and a row read before the pour no longer answers. Runs in the
+ * short window outline_wheel leaves. */
+static void outline_recolor(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    struct accessible_view column = outline_read(window, ACCESSIBLE_OUTLINE);
+    POINT over = {(column.bounds.left + column.bounds.right) / 2,
+                  (column.bounds.top + column.bounds.bottom) / 2};
+    outline_send_wheel(window, over, -WHEEL_DELTA * 3);
+    struct accessible_item stale = outline_item_at(window, 8);
+    LRESULT line = outline_first_line(window);
+    require(outline_row(window, outline_item_at(window, 0)).offscreen &&
+                !outline_row(window, stale).offscreen,
+            "the column is at its end before the colours change");
+    favorite_high_contrast = !favorite_high_contrast;
+    SendMessageW(root, WM_SETTINGCHANGE, 0, 0);
+    pump(window);
+    struct accessible_view view = {0};
+    bool renewed = folio_window_accessible_read(window, &stale, &view) != S_OK;
+    printf("outline: recolour, rows %s, first row %s, last row %s\n", renewed ? "new" : "same",
+           outline_row(window, outline_item_at(window, 0)).offscreen ? "hidden" : "shown",
+           outline_row(window, outline_item_at(window, 8)).offscreen ? "hidden" : "shown");
+    fflush(stdout);
+    require(renewed, "the colours poured the note again: an earlier row does not answer");
+    require(outline_row(window, outline_item_at(window, 0)).offscreen &&
+                !outline_row(window, outline_item_at(window, 8)).offscreen &&
+                outline_first_line(window) == line,
+            "the column and the body stay where they were through new colours");
+    favorite_high_contrast = !favorite_high_contrast;
+    SendMessageW(root, WM_SETTINGCHANGE, 0, 0);
+    pump(window);
+    outline_send_wheel(window, over, WHEEL_DELTA * 3);
+    require(!outline_row(window, outline_item_at(window, 0)).offscreen,
+            "the wheel brings the first row back");
+}
+
+static void outline_resize(struct folio_window *_Nonnull window, int height)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    UINT dpi = GetDpiForWindow(root);
+    require(SetWindowPos(root, nullptr, 20, 20, MulDiv(900, (int)dpi, 96),
+                         MulDiv(height, (int)dpi, 96), SWP_NOZORDER | SWP_NOACTIVATE),
+            "outline window height");
+    pump(window);
+}
+
+static void expect_walk(size_t held, size_t gone, bool rose)
+{
+    printf("outline: chosen heading rose %d, stayed marked for %zu lines in view, then %zu lines "
+           "out\n",
+           rose, held, gone);
+    fflush(stdout);
+    require((held > 0 || rose) && gone > 0,
+            "the chosen heading stayed marked while in view, and the walk took it out of the view");
+}
+
+/* #1056 (review of #1040): scrolling the body up a line at a time from the chosen last
+ * heading, that heading is never the one being read once its line has left the view. */
+static void outline_chosen_leaves(struct folio_window *_Nonnull window, size_t chosen)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    LONG mark = footnote_find(body, L"付録", 0);
+    RECT client = {0};
+    require(GetClientRect(body, &client), "body client");
+    /* #1387: with room below the end, the chosen heading may rise to the top; then the body
+     * itself reads it and a line up reads the one above, as for any heading. */
+    bool rose = SendMessageW(body, EM_EXLINEFROMCHAR, 0, mark) == outline_first_line(window);
+    size_t held = 0;
+    size_t gone = 0;
+    for (int step = 0; step < 120 && outline_first_line(window) > 0; ++step)
+    {
+        SendMessageW(body, EM_LINESCROLL, 0, -1);
+        pump(window);
+        POINTL place = {0};
+        SendMessageW(body, EM_POSFROMCHAR, (WPARAM)&place, mark);
+        bool visible = place.y >= 0 && place.y < client.bottom;
+        bool marked = outline_current(window) == chosen;
+        held += visible && marked ? 1 : 0;
+        gone += visible ? 0 : 1;
+        require(visible || !marked, "a heading that left the view is not the one being read");
+    }
+    expect_walk(held, gone, rose);
+}
+
+/* #1056 (review of #1026): with a chosen heading and the column wheeled away from it, new
+ * colours leave the column where the wheel put it and the chosen heading still being read.
+ * Makes the window short for it, and leaves it tall with the body at the top. */
+static void outline_chosen_recolor(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    outline_resize(window, 300);
+    size_t count = (size_t)outline_row(window, outline_item_at(window, 0)).set_size;
+    struct accessible_request request = {.item = outline_item_at(window, count - 1),
+                                         .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &request) == S_OK, "the last row");
+    pump(window);
+    struct accessible_view column = outline_read(window, ACCESSIBLE_OUTLINE);
+    POINT over = {(column.bounds.left + column.bounds.right) / 2,
+                  (column.bounds.top + column.bounds.bottom) / 2};
+    outline_send_wheel(window, over, WHEEL_DELTA * 3);
+    require(outline_current(window) == count - 1 &&
+                !outline_row(window, outline_item_at(window, 0)).offscreen &&
+                outline_row(window, outline_item_at(window, count - 1)).offscreen,
+            "the column is wheeled away from the chosen heading");
+    favorite_high_contrast = !favorite_high_contrast;
+    SendMessageW(root, WM_SETTINGCHANGE, 0, 0);
+    pump(window);
+    printf("outline: chosen and recoloured, current %zu of %zu, first row %s\n",
+           outline_current(window), count,
+           outline_row(window, outline_item_at(window, 0)).offscreen ? "hidden" : "shown");
+    fflush(stdout);
+    require(outline_current(window) == count - 1 &&
+                !outline_row(window, outline_item_at(window, 0)).offscreen &&
+                outline_row(window, outline_item_at(window, count - 1)).offscreen,
+            "new colours keep the chosen heading and do not pull the wheeled column back");
+    favorite_high_contrast = !favorite_high_contrast;
+    SendMessageW(root, WM_SETTINGCHANGE, 0, 0);
+    pump(window);
+    request.item = outline_item_at(window, 0);
+    require(folio_window_accessible_action(window, &request) == S_OK, "back to the first heading");
+    pump(window);
+    outline_resize(window, 620);
+}
+
+/* #1018: reading a late heading and then making the window shorter keeps that heading's row in
+ * the column; making it tall again leaves no empty rows below the last heading. */
+static void outline_shorten(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    UINT dpi = GetDpiForWindow(root);
+    size_t count = (size_t)outline_row(window, outline_item_at(window, 0)).set_size;
+    struct accessible_request request = {.item = outline_item_at(window, count - 1),
+                                         .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &request) == S_OK, "UIA invokes the last row");
+    pump(window);
+    /* #1040: when the last heading cannot rise to the top of the body, it is still the one being
+     * read until the body moves; then the body's place decides again. */
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    LRESULT low = outline_first_line(window);
+    require(outline_current(window) == count - 1 &&
+                outline_row(window, outline_item_at(window, count - 1)).selected,
+            "the row that was invoked is the heading being read, though it is not at the top");
+    outline_chosen_leaves(window, count - 1);
+    SendMessageW(body, EM_LINESCROLL, 0, -100000);
+    pump(window);
+    printf("outline: last row chosen at line %lld, after scrolling up line %lld current %zu\n",
+           (long long)low, (long long)outline_first_line(window), outline_current(window));
+    fflush(stdout);
+    require(low > 0 && outline_first_line(window) == 0 && outline_current(window) == 0,
+            "scrolling the body gives the mark back to the body's place");
+    require(folio_window_accessible_action(window, &request) == S_OK, "the last row again");
+    pump(window);
+    size_t current = outline_current(window);
+    require(SetWindowPos(root, nullptr, 20, 20, MulDiv(900, (int)dpi, 96),
+                         MulDiv(260, (int)dpi, 96), SWP_NOZORDER | SWP_NOACTIVATE),
+            "short outline window");
+    pump(window);
+    struct accessible_view row = outline_row(window, outline_item_at(window, current));
+    struct accessible_view first = outline_row(window, outline_item_at(window, 0));
+    printf("outline: short window, current %zu of %zu, its row %s, first row %s\n", current, count,
+           row.offscreen ? "hidden" : "shown", first.offscreen ? "hidden" : "shown");
+    fflush(stdout);
+    require(current != SIZE_MAX && current >= 4 && !row.offscreen && first.offscreen,
+            "a shorter window keeps the heading being read in the column");
+    require(SetWindowPos(root, nullptr, 20, 20, MulDiv(900, (int)dpi, 96),
+                         MulDiv(620, (int)dpi, 96), SWP_NOZORDER | SWP_NOACTIVATE),
+            "tall outline window again");
+    pump(window);
+    require(!outline_row(window, outline_item_at(window, count - 1)).offscreen &&
+                !outline_row(window, outline_item_at(window, 0)).offscreen,
+            "a taller window shows every heading again, with no empty rows below the last");
+    request.item = outline_item_at(window, 0);
+    require(folio_window_accessible_action(window, &request) == S_OK, "back to the first heading");
+    pump(window);
+}
+
+/* A window too narrow for the body beside the column hides the column and gives the body its
+ * width; the column stays open and comes back when the window widens. */
+static void outline_narrow(struct folio_window *_Nonnull window,
+                           struct native_fixture *_Nonnull fixture)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    UINT dpi = GetDpiForWindow(root);
+    struct accessible_item stale = outline_item_at(window, 0);
+    struct accessible_request focus = {.item = outline_item_at(window, 2),
+                                       .action = ACCESSIBLE_ACTION_FOCUS};
+    require(folio_window_accessible_action(window, &focus) == S_OK &&
+                outline_focused_row(window, 2),
+            "UIA focuses a row of the column");
+    require(SetWindowPos(root, nullptr, 20, 20, MulDiv(560, (int)dpi, 96),
+                         MulDiv(620, (int)dpi, 96), SWP_NOZORDER | SWP_NOACTIVATE),
+            "narrow outline window");
+    pump(window);
+    struct accessible_view column = outline_read(window, ACCESSIBLE_OUTLINE);
+    struct accessible_view map = outline_read(window, ACCESSIBLE_MINIMAP);
+    printf("outline: narrow window, column %s, minimap %s\n", column.offscreen ? "hidden" : "shown",
+           map.offscreen ? "hidden" : "shown");
+    fflush(stdout);
+    struct accessible_view view = {0};
+    require(
+        column.offscreen && IsRectEmpty(&column.bounds) && folio_state_outline(fixture->state) &&
+            folio_window_accessible_read(window, &stale, &view) == accessibility_node_unavailable,
+        "a narrow window hides the open column and its rows");
+    require(!map.offscreen, "the narrow window still has the minimap");
+    struct accessible_item moved = outline_focused(window);
+    require(moved.kind != ACCESSIBLE_OUTLINE_ITEM && moved.kind != ACCESSIBLE_OUTLINE,
+            "the keyboard leaves a column that is no longer shown");
+    require(SetWindowPos(root, nullptr, 20, 20, MulDiv(900, (int)dpi, 96),
+                         MulDiv(620, (int)dpi, 96), SWP_NOZORDER | SWP_NOACTIVATE),
+            "wide outline window");
+    pump(window);
+    require(!outline_read(window, ACCESSIBLE_OUTLINE).offscreen &&
+                folio_window_accessible_read(window, &stale, &view) == S_OK,
+            "the column and the same rows come back in a wide window");
+    native_key_input(window, 'E', FCONTROL);
+    pump(window);
+    native_key_input(window, 'E', FCONTROL);
+    pump(window);
+    require(folio_window_accessible_read(window, &stale, &view) == accessibility_node_unavailable,
+            "a row of an earlier load does not answer");
+}
+
+/* The body control's rectangle in the main window's client coordinates. */
+static RECT outline_body_rect(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    RECT bounds = {0};
+    GetWindowRect(body, &bounds);
+    MapWindowPoints(nullptr, root, (POINT *)&bounds, 2);
+    return bounds;
+}
+
+/* Opening the column takes its width and gap from the body's right; closing gives it back. */
+static void outline_toggle(struct folio_window *_Nonnull window,
+                           struct native_fixture *_Nonnull fixture)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    int carve = MulDiv(184 + 12, (int)GetDpiForWindow(root), 96);
+    RECT closed = outline_body_rect(window);
+    struct accessible_view map_closed = outline_read(window, ACCESSIBLE_MINIMAP);
+    require(!folio_state_outline(fixture->state), "the column starts closed");
+    native_key_input(window, 'O', FCONTROL | FSHIFT);
+    pump(window);
+    RECT open = outline_body_rect(window);
+    struct accessible_view map_open = outline_read(window, ACCESSIBLE_MINIMAP);
+    printf("outline: minimap %s, left %ld -> %ld\n", map_closed.offscreen ? "hidden" : "shown",
+           map_closed.bounds.left, map_open.bounds.left);
+    require(EqualRect(&map_closed.bounds, &map_open.bounds) &&
+                map_closed.offscreen == map_open.offscreen,
+            "opening the column leaves the minimap where it was");
+    printf("outline: body right %ld -> %ld (carve %d)\n", closed.right, open.right, carve);
+    fflush(stdout);
+    require(folio_state_outline(fixture->state) && open.left == closed.left &&
+                open.right == closed.right - carve,
+            "Ctrl+Shift+O opens the column beside the body");
+    native_key_input(window, 'E', FCONTROL);
+    pump(window);
+    RECT editing = outline_body_rect(window);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT &&
+                editing.right == closed.right && folio_state_outline(fixture->state),
+            "the editing view has the body's full width; the column stays open for later");
+    native_key_input(window, 'E', FCONTROL);
+    pump(window);
+    RECT viewing = outline_body_rect(window);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW && viewing.right == open.right,
+            "back in the reading view the column is there again");
+    native_key_input(window, 'O', FCONTROL | FSHIFT);
+    pump(window);
+    require(!folio_state_outline(fixture->state) &&
+                outline_body_rect(window).right == closed.right &&
+                outline_read(window, ACCESSIBLE_OUTLINE).offscreen,
+            "Ctrl+Shift+O again closes the column and gives the body its width back");
+    native_key_input(window, 'O', FCONTROL | FSHIFT);
+    pump(window);
+    require(folio_state_outline(fixture->state) && outline_body_rect(window).right == open.right,
+            "and opens it again");
+}
+
+/* #975 / ADR0114: the headings column in the main window, in each look. */
+static void outline_column(struct native_fixture *_Nonnull fixture)
+{
+    const char *const looks[] = {"light", "dark", "contrast"};
+    if (outline_96)
+        require(SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE) != nullptr,
+                "96 DPI windows for the outline case");
+    for (size_t at = 0; at < 3; ++at)
+    {
+        favorite_high_contrast = at == 2;
+        require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY &&
+                    folio_state_refresh_theme(fixture->state) == FOLIO_STATE_READY &&
+                    folio_state_set_theme(fixture->state, at == 1 ? FOLIO_THEME_CHOICE_DARK
+                                                                  : FOLIO_THEME_CHOICE_LIGHT) ==
+                        FOLIO_STATE_READY,
+                "outline palette");
+        folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_NOTE);
+        folio_state_set_outline(fixture->state, false);
+        struct folio_window *window = nullptr;
+        require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY,
+                                    &window) == FOLIO_WINDOW_CREATED,
+                "outline window");
+        HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+        UINT dpi = GetDpiForWindow(root);
+        require(SetWindowPos(root, nullptr, 20, 20, MulDiv(900, (int)dpi, 96),
+                             MulDiv(620, (int)dpi, 96), SWP_NOZORDER | SWP_NOACTIVATE),
+                "outline size");
+        pump(window);
+        outline_toggle(window, fixture);
+        outline_rows(window);
+        outline_jump(window);
+        outline_keyboard(window);
+        char path[64];
+        require(snprintf(path, sizeof path, "outline-%s.bmp", looks[at]) > 0,
+                "outline screenshot path");
+        tags_capture(root, path);
+        outline_wheel(window);
+        outline_recolor(window);
+        outline_shorten(window);
+        outline_chosen_recolor(window);
+        outline_narrow(window, fixture);
+        folio_window_destroy(window);
+        folio_state_set_outline(fixture->state, false);
+        folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_BOTH);
+    }
+    favorite_high_contrast = false;
+}
+
+static void text_menu_cases(struct native_fixture *_Nonnull fixture)
+{
+    text_menu_visual(fixture);
+    text_menu_languages(fixture);
+}
+
+static bool window_or_footnote_case(void)
+{
+    return window_place_case || footnote_jump_case || definition_list_case || outline_case ||
+           open_link_case;
+}
+
+static void run_window_or_footnote(struct native_fixture *_Nonnull fixture)
+{
+    if (window_place_case)
+        window_place(fixture);
+    else if (definition_list_case)
+        definition_list(fixture);
+    else if (outline_case)
+        outline_column(fixture);
+    else if (request_prompt_case)
+        request_prompt(fixture);
+    else if (outside_refresh_case)
+        outside_refresh(fixture);
+    else if (open_link_case)
+        open_link(fixture);
+    else
+        footnote_jump(fixture);
+}
+
+static void run_code_copy_case(struct native_fixture *_Nonnull fixture)
+{
+    require(folio_state_select_note(fixture->state, 0, 0, FOLIO_UNTITLED_PROTECT) ==
+                FOLIO_STATE_READY,
+            "select the dedicated code note");
+    if (text_menu_case)
+    {
+        text_menu_cases(fixture);
+        return;
+    }
+    if (window_or_footnote_case())
+    {
+        run_window_or_footnote(fixture);
+        return;
+    }
+    if (search_key_visual_case)
+    {
+        search_key_visual(fixture);
+        return;
+    }
+    if (bare_url_visual_case)
+    {
+        bare_url_visual(fixture);
+        return;
+    }
+    if (code_copy_visual_case)
+    {
+        code_copy_visual(fixture);
+        return;
+    }
+    if (code_copy_scroll_case)
+    {
+        run_code_copy_scroll(fixture);
+        return;
+    }
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "real code copy window");
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    require(SetWindowPos(root, nullptr, 20, 20, 1000, 750, SWP_NOZORDER | SWP_NOACTIVATE),
+            "fixed code copy window");
+    pump(window);
+    code_copy_pointer_case(window);
+    if (code_copy_keys_case_selected)
+    {
+        code_copy_keys_case(window, fixture);
+        code_copy_search_case(window);
+        code_copy_decoration_case(window, fixture);
+        code_copy_target_case(window, 100);
+        code_copy_repeat_case(window);
+        code_copy_zoom_case(window, fixture);
+    }
+    else
+    {
+        code_copy_click_case(window, fixture);
+        code_copy_busy_case(window, fixture);
+        code_copy_edit_case(window, fixture);
+    }
+    require(controlled.requests == 0, "copying code does not request image work");
+    folio_window_destroy(window);
+}
+
+/* #1315: the line "New note — in {category} (Ctrl+N)" of the guide that stands in the body's
+ * place while no note is selected, as the accessible tree reports it. */
+static struct accessible_view guide_new_note(struct folio_window *_Nonnull window)
+{
+    return header_part(window, ACCESSIBLE_GUIDE_NEW_NOTE);
+}
+
+/* The line's rectangle in the main window's client pixels. */
+static RECT guide_new_note_bounds(struct folio_window *_Nonnull window)
+{
+    struct accessible_view view = guide_new_note(window);
+    require(!view.offscreen && !IsRectEmpty(&view.bounds), "the guide's new-note line is shown");
+    MapWindowPoints(nullptr, folio_window_accessible_window(window, ACCESSIBLE_WINDOW),
+                    (POINT *)&view.bounds, 2);
+    return view.bounds;
+}
+
+/* The element under a point of the main window's client area. */
+static enum accessible_kind guide_kind_at(struct folio_window *_Nonnull window, POINT point)
+{
+    ClientToScreen(folio_window_accessible_window(window, ACCESSIBLE_WINDOW), &point);
+    struct accessible_item item = {.kind = ACCESSIBLE_WINDOW};
+    require(SUCCEEDED(folio_window_accessible_at(window, ACCESSIBLE_WINDOW, point, &item)),
+            "a point of the guide is hit-tested");
+    return item.kind;
+}
+
+/* A point on the guide's heading line: text of the guide, but not the line that can be pressed. */
+static POINT guide_heading_point(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    int dpi = (int)GetDpiForWindow(root);
+    struct accessible_view guide = header_part(window, ACCESSIBLE_GUIDE);
+    require(!guide.offscreen, "the guide is shown while no note is selected");
+    MapWindowPoints(nullptr, root, (POINT *)&guide.bounds, 2);
+    return (POINT){guide.bounds.left + MulDiv(8, dpi, 96), guide.bounds.top + MulDiv(6, dpi, 96)};
+}
+
+/* A real pointer press and release at a point of the main window; the pointer then leaves. */
+static void guide_click(struct folio_window *_Nonnull window, POINT point)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    LPARAM position = MAKELPARAM(point.x, point.y);
+    SendMessageW(root, WM_MOUSEMOVE, 0, position);
+    SendMessageW(root, WM_LBUTTONDOWN, MK_LBUTTON, position);
+    SendMessageW(root, WM_LBUTTONUP, 0, position);
+    SendMessageW(root, WM_MOUSELEAVE, 0, 0);
+    pump(window);
+}
+
+static POINT rect_middle(RECT bounds)
+{
+    return (POINT){(bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2};
+}
+
+/* The line's name is the sentence the guide draws: the category a new note goes to and the
+ * key, with no mark around the key. It is a button the keyboard can stop on. */
+static void guide_new_note_named(struct folio_window *_Nonnull window,
+                                 const struct native_fixture *_Nonnull fixture)
+{
+    wchar_t category[128] = {0};
+    require(MultiByteToWideChar(CP_UTF8, 0,
+                                folio_state_category_name(
+                                    fixture->state, folio_state_current_category(fixture->state)),
+                                -1, category, 128) > 0,
+            "the category a new note goes to has a name");
+    wchar_t expected[256] = L"新しいノート — ";
+    wcscat_s(expected, 256, category);
+    wcscat_s(expected, 256, L"へ（Ctrl+N）");
+    struct accessible_view view = guide_new_note(window);
+    wprintf(L"guide new-note name-length=%zu enabled=%d focusable=%d\n",
+            wcslen((const wchar_t *)view.name), view.enabled, view.focusable);
+    require(wcscmp((const wchar_t *)view.name, expected) == 0,
+            "the line's name is the sentence the guide draws");
+    require(view.enabled && view.focusable &&
+                wcscmp((const wchar_t *)view.accelerator, L"Ctrl+N") == 0,
+            "the line is an enabled keyboard stop that names its key");
+}
+
+/* The line is a child of the window, right after the guide's text. */
+static void guide_new_note_tree(struct folio_window *_Nonnull window)
+{
+    struct accessible_item line = {.kind = ACCESSIBLE_GUIDE_NEW_NOTE};
+    struct accessible_item guide = {.kind = ACCESSIBLE_GUIDE};
+    struct accessible_item other = {.kind = ACCESSIBLE_SURFACE};
+    require(folio_window_accessible_navigate(window, &line, ACCESSIBLE_NAVIGATION_PARENT, &other) ==
+                    S_OK &&
+                other.kind == ACCESSIBLE_WINDOW,
+            "the line's parent is the window, as the guide's is");
+    require(folio_window_accessible_navigate(window, &line, ACCESSIBLE_NAVIGATION_PREVIOUS,
+                                             &other) == S_OK &&
+                other.kind == ACCESSIBLE_GUIDE,
+            "the guide's text comes right before the line");
+    require(folio_window_accessible_navigate(window, &guide, ACCESSIBLE_NAVIGATION_NEXT, &other) ==
+                    S_OK &&
+                other.kind == ACCESSIBLE_GUIDE_NEW_NOTE,
+            "the line comes right after the guide's text");
+    struct accessible_view text = header_part(window, ACCESSIBLE_GUIDE);
+    require(!text.offscreen &&
+                wcscmp((const wchar_t *)text.name, L"ノートが選ばれていません") == 0 &&
+                wcsstr((const wchar_t *)text.help, L"Ctrl+N") != nullptr,
+            "the guide's text still reads its heading and its lines");
+}
+
+/* The rectangle is the line's text: 7 DIP of room left and right of the ink, nothing drawn in
+ * that room or right of it while the line rests, and it lies inside the guide. The sentence
+ * ends in a full-width bracket, whose ink stops up to an em short of the text's end. */
+static void guide_new_note_fits_text(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    int dpi = (int)GetDpiForWindow(root);
+    RECT line = guide_new_note_bounds(window);
+    struct accessible_view guide = header_part(window, ACCESSIBLE_GUIDE);
+    MapWindowPoints(nullptr, root, (POINT *)&guide.bounds, 2);
+    int room = MulDiv(7, dpi, 96);
+    int slack = MulDiv(3, dpi, 96);
+    RECT left = {line.left, line.top, line.left + room - slack, line.bottom};
+    RECT start = {line.left, line.top, line.left + room + slack, line.bottom};
+    RECT whole = {line.left, line.top, line.right + MulDiv(120, dpi, 96), line.bottom};
+    int ink = root_ink_width(window, whole);
+    int text = line.right - line.left - 2 * room;
+    printf("guide new-note rect=%ld,%ld..%ld,%ld guide-left=%ld ink=%d text=%d dpi=%d\n", line.left,
+           line.top, line.right, line.bottom, guide.bounds.left, ink, text, dpi);
+    require(line.left + room == guide.bounds.left && line.top > guide.bounds.top &&
+                line.bottom < guide.bounds.bottom && line.right <= guide.bounds.right + room,
+            "the line starts 7 DIP left of the guide's text and lies inside the guide");
+    require(root_ink_width(window, left) == 0 && root_ink_width(window, start) > 0,
+            "the line's text starts 7 DIP inside the rectangle");
+    require(ink <= text + slack && ink >= text - MulDiv(16, dpi, 96),
+            "the rectangle ends 7 DIP right of the line's text, and nothing is drawn after it");
+    require(line.bottom - line.top >= MulDiv(14, dpi, 96) &&
+                line.bottom - line.top <= MulDiv(28, dpi, 96),
+            "the rectangle is one line of text high");
+}
+
+/* Under the pointer the line shows a frame at its edge; held, it is filled; a release outside
+ * it cancels the press, and nothing is left when the pointer leaves. The band looked at is the
+ * room left of the text, between the frame's top and bottom rows: one column of frame under the
+ * pointer, the whole room while held. The pointer does not really stand over the window, so the
+ * window is told at once that it left: the looks are read before the queue is pumped. The line
+ * has no tooltip: it is its own description. */
+static void guide_new_note_hover(struct folio_window *_Nonnull window,
+                                 const struct native_fixture *_Nonnull fixture)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    int dpi = (int)GetDpiForWindow(root);
+    RECT line = guide_new_note_bounds(window);
+    POINT middle = rect_middle(line);
+    POINT outside = guide_heading_point(window);
+    int room = MulDiv(4, dpi, 96);
+    RECT edge = {line.left - room, line.top + room, line.left + room, line.bottom - room};
+    require(root_ink_width(window, edge) == 0, "a resting line draws no frame");
+    SendMessageW(root, WM_MOUSEMOVE, 0, MAKELPARAM(middle.x, middle.y));
+    require(root_ink_width(window, edge) == 1, "the line under the pointer shows a frame");
+    SendMessageW(root, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(middle.x, middle.y));
+    require(root_ink_width(window, edge) == room, "a held line is filled");
+    SendMessageW(root, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(outside.x, outside.y));
+    SendMessageW(root, WM_LBUTTONUP, 0, MAKELPARAM(outside.x, outside.y));
+    SendMessageW(root, WM_MOUSELEAVE, 0, 0);
+    pump(window);
+    require(folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_NONE &&
+                root_ink_width(window, edge) == 0,
+            "a release outside the line cancels the press and leaves no frame");
+    TOOLINFOW tool = {.cbSize = offsetof(TOOLINFOW, lParam) + sizeof(LPARAM),
+                      .hwnd = root,
+                      .uId = ACCESSIBLE_GUIDE_NEW_NOTE};
+    HWND tooltip = status_tooltip(root);
+    require(tooltip != nullptr && SendMessageW(tooltip, TTM_GETTOOLINFOW, 0, (LPARAM)&tool) &&
+                IsRectEmpty(&tool.rect),
+            "the line has no tooltip");
+}
+
+/* A point on the line answers the line; a point on another line of the guide answers no
+ * element of its own, and a press there does nothing. */
+static void guide_new_note_hit(struct folio_window *_Nonnull window,
+                               const struct native_fixture *_Nonnull fixture)
+{
+    RECT line = guide_new_note_bounds(window);
+    POINT heading = guide_heading_point(window);
+    require(guide_kind_at(window, rect_middle(line)) == ACCESSIBLE_GUIDE_NEW_NOTE &&
+                guide_kind_at(window, (POINT){line.left, line.top}) == ACCESSIBLE_GUIDE_NEW_NOTE &&
+                guide_kind_at(window, (POINT){line.right - 1, line.bottom - 1}) ==
+                    ACCESSIBLE_GUIDE_NEW_NOTE,
+            "a point of the line's rectangle answers the line");
+    require(guide_kind_at(window, heading) == ACCESSIBLE_WINDOW &&
+                guide_kind_at(window, (POINT){line.right, line.top}) == ACCESSIBLE_WINDOW &&
+                guide_kind_at(window, (POINT){line.left, line.bottom}) == ACCESSIBLE_WINDOW,
+            "a point outside the rectangle does not answer the line");
+    guide_click(window, heading);
+    require(folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_NONE,
+            "a press on another line of the guide does nothing");
+}
+
+/* While a surface is open, Ctrl+N does not run, and neither does the line: it is disabled, a
+ * press on it and UIA's Invoke do nothing. */
+static void guide_new_note_blocked(struct folio_window *_Nonnull window,
+                                   const struct native_fixture *_Nonnull fixture)
+{
+    RECT line = guide_new_note_bounds(window);
+    struct accessible_request settings = {.item = {.kind = ACCESSIBLE_SETTINGS},
+                                          .action = ACCESSIBLE_ACTION_INVOKE};
+    struct accessible_request invoke = {.item = {.kind = ACCESSIBLE_GUIDE_NEW_NOTE},
+                                        .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &settings) == S_OK, "open the settings");
+    pump(window);
+    require(!guide_new_note(window).enabled, "under an open surface the line is disabled");
+    require(FAILED(folio_window_accessible_action(window, &invoke)),
+            "a disabled line refuses Invoke");
+    guide_click(window, rect_middle(line));
+    require(folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_NONE,
+            "a press on the disabled line creates nothing");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+    require(guide_new_note(window).enabled &&
+                folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_NONE,
+            "the line is enabled again when the surface closes");
+}
+
+/* After the line ran, an untitled note is open in the editor, as after Ctrl+N; the guide and
+ * the line are gone, for the tree and for a point where the line was. */
+static void guide_new_note_ran(struct folio_window *_Nonnull window,
+                               const struct native_fixture *_Nonnull fixture, POINT where)
+{
+    require(folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_UNTITLED &&
+                GetFocus() == folio_window_accessible_window(window, ACCESSIBLE_BODY),
+            "the line opens an untitled note in the editor, as Ctrl+N does");
+    require(guide_new_note(window).offscreen && header_part(window, ACCESSIBLE_GUIDE).offscreen,
+            "with a note open the guide and its line are gone");
+    require(guide_kind_at(window, where) != ACCESSIBLE_GUIDE_NEW_NOTE,
+            "a point where the line was no longer answers it");
+    struct accessible_request invoke = {.item = {.kind = ACCESSIBLE_GUIDE_NEW_NOTE},
+                                        .action = ACCESSIBLE_ACTION_INVOKE};
+    require(FAILED(folio_window_accessible_action(window, &invoke)) &&
+                folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_UNTITLED,
+            "a line that is gone refuses Invoke");
+}
+
+/* A fresh application (no note selected) and its window. An open note cannot be closed again,
+ * so each way of running the line starts from its own fresh state. */
+static struct folio_window *_Nonnull guide_fresh_window(struct native_fixture *_Nonnull fixture)
+{
+    destroy_fixture(fixture);
+    *fixture = (struct native_fixture){0};
+    create_fixture(fixture);
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                    FOLIO_WINDOW_CREATED &&
+                window != nullptr,
+            "real window with no note selected");
+    pump(window);
+    require(folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_NONE &&
+                folio_state_layout_mode(fixture->state) == FOLIO_LAYOUT_BOTH,
+            "the fixture starts with no note selected, the list and the note shown");
+    return window;
+}
+
+/* The list and the note: the line's name, place in the tree, rectangle and look; then a real
+ * press on it. */
+static void guide_new_note_pressed(struct native_fixture *_Nonnull fixture)
+{
+    struct folio_window *window = guide_fresh_window(fixture);
+    guide_new_note_named(window, fixture);
+    guide_new_note_tree(window);
+    guide_new_note_fits_text(window);
+    guide_new_note_hover(window, fixture);
+    guide_new_note_hit(window, fixture);
+    guide_new_note_blocked(window, fixture);
+    POINT middle = rect_middle(guide_new_note_bounds(window));
+    guide_click(window, middle);
+    guide_new_note_ran(window, fixture, middle);
+    folio_window_destroy(window);
+}
+
+/* The note alone: the drawer's mark is gone, the line is there all the same; UIA's Invoke
+ * runs it. */
+static void guide_new_note_invoked(struct native_fixture *_Nonnull fixture)
+{
+    struct folio_window *window = guide_fresh_window(fixture);
+    RECT both = guide_new_note_bounds(window);
+    action(window, ACCESSIBLE_LAYOUT_NOTE);
+    require(folio_state_layout_mode(fixture->state) == FOLIO_LAYOUT_NOTE &&
+                header_part(window, ACCESSIBLE_NEW_NOTE).offscreen,
+            "with the note alone the drawer's new-note mark is off screen");
+    guide_new_note_named(window, fixture);
+    guide_new_note_fits_text(window);
+    RECT line = guide_new_note_bounds(window);
+    require(line.left < both.left && line.right - line.left == both.right - both.left,
+            "with the note alone the line moves left with the guide and keeps its width");
+    POINT middle = rect_middle(line);
+    require(guide_kind_at(window, middle) == ACCESSIBLE_GUIDE_NEW_NOTE,
+            "with the note alone a point of the line answers the line");
+    struct accessible_request invoke = {.item = {.kind = ACCESSIBLE_GUIDE_NEW_NOTE},
+                                        .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &invoke) == S_OK, "Invoke runs the line");
+    pump(window);
+    guide_new_note_ran(window, fixture, middle);
+    folio_window_destroy(window);
+}
+
+/* The keyboard: with the list alone there is no guide and no line. With both, F6 from the
+ * drawer enters the body's part at the line, Tab stays on it (the part's only stop), and
+ * Enter runs it. */
+static void guide_new_note_keys(struct native_fixture *_Nonnull fixture)
+{
+    const struct layout_step list = {FOLIO_LAYOUT_DRAWER, ACCESSIBLE_LAYOUT_DRAWER,
+                                     FOLIO_COMMAND_LAYOUT_DRAWER, ACCESSIBLE_DRAWER,
+                                     ACCESSIBLE_DRAWER};
+    const struct layout_step both = {FOLIO_LAYOUT_BOTH, ACCESSIBLE_LAYOUT_BOTH,
+                                     FOLIO_COMMAND_LAYOUT_BOTH, ACCESSIBLE_BODY, ACCESSIBLE_BODY};
+    struct folio_window *window = guide_fresh_window(fixture);
+    (void)select_layout(window, &list);
+    require(folio_state_layout_mode(fixture->state) == FOLIO_LAYOUT_DRAWER &&
+                guide_new_note(window).offscreen,
+            "with the list alone there is no guide and no line");
+    (void)select_layout(window, &both);
+    require(folio_state_layout_mode(fixture->state) == FOLIO_LAYOUT_BOTH,
+            "the list and the note are shown again");
+    POINT middle = rect_middle(guide_new_note_bounds(window));
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_FILTER));
+    favorite_key(window, VK_F6);
+    require(root_focus_is(window, ACCESSIBLE_GUIDE_NEW_NOTE) && guide_new_note(window).focused,
+            "F6 from the drawer enters the body's part at the line");
+    favorite_key(window, VK_TAB);
+    require(root_focus_is(window, ACCESSIBLE_GUIDE_NEW_NOTE),
+            "Tab stays on the line: it is the only stop of its part");
+    favorite_key(window, VK_F6);
+    require(!root_focus_is(window, ACCESSIBLE_GUIDE_NEW_NOTE),
+            "F6 leaves the line for the next part");
+    struct accessible_request focus = {.item = {.kind = ACCESSIBLE_GUIDE_NEW_NOTE},
+                                       .action = ACCESSIBLE_ACTION_FOCUS};
+    require(folio_window_accessible_action(window, &focus) == S_OK &&
+                root_focus_is(window, ACCESSIBLE_GUIDE_NEW_NOTE),
+            "the line takes the focus");
+    favorite_key(window, VK_RETURN);
+    guide_new_note_ran(window, fixture, middle);
+    folio_window_destroy(window);
+}
+
+/* Selecting a note from the list takes the guide and its line away, and the focus is no
+ * longer reported on the line. */
+static void guide_new_note_leaves(struct native_fixture *_Nonnull fixture)
+{
+    struct folio_window *window = guide_fresh_window(fixture);
+    POINT middle = rect_middle(guide_new_note_bounds(window));
+    struct accessible_request focus = {.item = {.kind = ACCESSIBLE_GUIDE_NEW_NOTE},
+                                       .action = ACCESSIBLE_ACTION_FOCUS};
+    require(folio_window_accessible_action(window, &focus) == S_OK &&
+                root_focus_is(window, ACCESSIBLE_GUIDE_NEW_NOTE),
+            "the line takes the focus before a note is selected");
+    choose_note(window, fixture->state, 0, ACCESSIBLE_ACTION_SELECT);
+    require(folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_NAMED &&
+                guide_new_note(window).offscreen && header_part(window, ACCESSIBLE_GUIDE).offscreen,
+            "selecting a note takes the guide and its line away");
+    require(guide_kind_at(window, middle) != ACCESSIBLE_GUIDE_NEW_NOTE &&
+                !root_focus_is(window, ACCESSIBLE_GUIDE_NEW_NOTE),
+            "a line that is gone is neither hit nor focused");
+    /* The review of #1315: selecting does not move the focus, so the line's focus must go to a
+     * visible place (the body), not stay on nothing. */
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    struct accessible_item now = {0};
+    require(GetFocus() != nullptr &&
+                (GetFocus() != root ||
+                 folio_window_accessible_focus(window, ACCESSIBLE_WINDOW, &now) == S_OK),
+            "the focus that was on the line moves to a visible place");
+    folio_window_destroy(window);
+}
+
+/* #1315: while no note is selected, the guide's line "New note — in {category} (Ctrl+N)" can
+ * be pressed. It runs the same command as Ctrl+N. The case leaves a fresh application. */
+/* #1335: a tracked line cut to fit ends in "..." and stays inside its width. DrawTextW's own
+ * DT_END_ELLIPSIS measures without the tracking, so the line ran past its rectangle and the dots
+ * were clipped away (English notice in the smallest filter surface). */
+static int tracked_width(HDC dc, const char16_t *_Nonnull units, int count)
+{
+    SIZE size = {0};
+    require(GetTextExtentPoint32W(dc, units, count, &size) != 0, "measure a tracked line");
+    return size.cx;
+}
+
+static void tracked_ellipsis_case(void)
+{
+    HDC dc = CreateCompatibleDC(nullptr);
+    HFONT font = CreateFontW(-14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                             DEFAULT_PITCH | FF_DONTCARE, L"Noto Sans JP");
+    require(dc != nullptr && font != nullptr, "a DC and the bundled face for the ellipsis case");
+    HGDIOBJ old = SelectObject(dc, font);
+    SetTextCharacterExtra(dc, 1);
+    char16_t line[] = u"Notes with unreadable tags: 1. Counts are incomplete.";
+    int count = (int)(sizeof line / sizeof line[0]) - 1;
+    int whole = tracked_width(dc, line, count);
+    require(whole > 300, "the case line is wider than its room once tracked");
+    int fitted = tracked_ellipsis_fit(dc, line, count, 300);
+    require(fitted > 10 && fitted < count && line[fitted - 1] == u'.' && line[fitted - 2] == u'.' &&
+                line[fitted - 3] == u'.' && line[fitted - 4] != u'.',
+            "a tracked line cut to fit ends in three dots after kept text");
+    require(tracked_width(dc, line, fitted) <= 300,
+            "the cut line with its dots fits the room, tracking included");
+    char16_t roomy[] = u"Counts";
+    require(tracked_ellipsis_fit(dc, roomy, 6, 300) == 6 && roomy[5] == u's',
+            "a line that fits is left as it is");
+    char16_t pair[] = u"abcdefghij\U0001F600klmnopqrstuvwxyz";
+    int units = (int)(sizeof pair / sizeof pair[0]) - 1;
+    for (int width = 20; width < tracked_width(dc, pair, units); width += 3)
+    {
+        char16_t copy[sizeof pair / sizeof pair[0]];
+        memcpy(copy, pair, sizeof pair);
+        int kept = tracked_ellipsis_fit(dc, copy, units, width) - 3;
+        require(kept >= 0 && (kept == 0 || copy[kept - 1] < 0xD800 || copy[kept - 1] > 0xDBFF),
+                "the cut never splits a surrogate pair");
+    }
+    SelectObject(dc, old);
+    DeleteObject(font);
+    DeleteDC(dc);
+}
+
+static void guide_new_note_case(struct native_fixture *_Nonnull fixture)
+{
+    guide_new_note_pressed(fixture);
+    guide_new_note_invoked(fixture);
+    guide_new_note_keys(fixture);
+    guide_new_note_leaves(fixture);
+    destroy_fixture(fixture);
+    *fixture = (struct native_fixture){0};
+    create_fixture(fixture);
+}
+
+static void run_existing_fixture(struct native_fixture *_Nonnull fixture, int argc,
+                                 char *_Nonnull *_Nonnull argv)
 {
     if (diagram_case)
         run_diagram_case(fixture);
@@ -7138,16 +19733,4147 @@ static void run_fixture(struct native_fixture *_Nonnull fixture, int argc,
     else if (theme_preview_case)
         run_theme_preview_case(fixture);
     else if (argc == 2 && strcmp(argv[1], "--icon") == 0)
+    {
+        tracked_ellipsis_case();
+        guide_new_note_case(fixture);
         window_icons(fixture);
+    }
     else
         run_remaining_fixture(fixture, argc, argv);
+}
+
+static void discovery_settle(struct folio_window *_Nonnull window,
+                             struct folio_state *_Nonnull state)
+{
+    for (size_t step = 0; step < 1000 && folio_window_idle_work_ready(window); ++step)
+    {
+        folio_window_continue_idle_work(window);
+        pump(window);
+    }
+    require(!folio_state_discovery_work_pending(state),
+            "discovery idle reaches a stable result and preview");
+}
+
+static void discovery_query(struct folio_window *_Nonnull window,
+                            struct folio_state *_Nonnull state, const wchar_t *_Nonnull query)
+{
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    require(SetWindowTextW(input, query), "native discovery query accepts text");
+    pump(window);
+    discovery_settle(window, state);
+}
+
+static struct accessible_item discovery_row(struct folio_window *_Nonnull window, size_t at)
+{
+    return (struct accessible_item){.kind = ACCESSIBLE_SURFACE_CHOICE,
+                                    .slot = at,
+                                    .revision = folio_window_accessible_surface_revision(window)};
+}
+
+static void discovery_choose(struct folio_window *_Nonnull window, size_t at)
+{
+    struct accessible_request request = {.item = discovery_row(window, at),
+                                         .action = ACCESSIBLE_ACTION_SELECT};
+    require(folio_window_accessible_action(window, &request) == S_OK,
+            "UIA selects a discovery candidate without opening");
+    pump(window);
+}
+
+static void discovery_body_unchanged(struct folio_window *_Nonnull window,
+                                     const struct native_body_snapshot *_Nonnull before)
+{
+    struct native_body_snapshot expected = *before;
+    expected.focus = GetFocus();
+    expect_native_body(window, &expected);
+}
+
+static void discovery_preview_text(struct folio_window *_Nonnull window,
+                                   const wchar_t *_Nonnull expected)
+{
+    HWND preview = folio_window_accessible_window(window, ACCESSIBLE_DISCOVERY_PREVIEW);
+    wchar_t text[512];
+    require(preview != nullptr && IsWindowVisible(preview) &&
+                GetWindowTextW(preview, text, 512) >= 0 && wcscmp(text, expected) == 0,
+            "readonly native preview shows exact logical source lines");
+    require((GetWindowLongPtrW(preview, GWL_STYLE) & ES_READONLY) != 0,
+            "source preview cannot edit the stored note");
+    SendMessageW(preview, WM_CHAR, L'X', 0);
+    require(GetWindowTextW(preview, text, 512) >= 0 && wcscmp(text, expected) == 0,
+            "native character input does not mutate the source preview");
+}
+
+/* #855: Ctrl+O opens the whole-library search from the body, the same command as the menu's. */
+static void discovery_shortcut(struct folio_window *_Nonnull window,
+                               struct native_fixture *_Nonnull fixture)
+{
+    HWND surface = folio_window_accessible_window(window, ACCESSIBLE_SURFACE);
+    bool before = IsWindowVisible(surface);
+    require(native_key_input(window, 'O', FCONTROL), "Ctrl+O is a window accelerator");
+    pump(window);
+    discovery_settle(window, fixture->state);
+    printf("discovery shortcut: visible before %d after %d shown %zu\n", before,
+           IsWindowVisible(surface), folio_state_discovery_summary(fixture->state).shown);
+    require(!before && IsWindowVisible(surface) &&
+                folio_state_discovery_summary(fixture->state).shown == 3,
+            "Ctrl+O opens the whole-library search");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+    require(!IsWindowVisible(surface), "the search closes as before");
+}
+
+static void discovery_selection_boundary(struct folio_window *_Nonnull window,
+                                         struct native_fixture *_Nonnull fixture)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SendMessageW(body, EM_SETSEL, 3, 8);
+    struct native_body_snapshot before = {0};
+    capture_native_body(window, &before);
+    invoke_operation(window, FOLIO_COMMAND_DISCOVER_NOTES);
+    pump(window);
+    discovery_settle(window, fixture->state);
+    require(folio_state_discovery_summary(fixture->state).shown == 3,
+            "empty name query lists every saved note without body filtering");
+    struct accessible_item original = discovery_row(window, 0);
+    uint64_t generation = original.revision;
+    discovery_choose(window, 1);
+    discovery_settle(window, fixture->state);
+    require(folio_window_accessible_surface_revision(window) == generation,
+            "selection and preview do not replace the UIA result/status generation");
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &original, &view) == S_OK,
+            "same-result UIA identities survive selection and preview");
+    discovery_preview_text(window, L"---\r\ntags: [blue, green]\r\n---\r\nOther");
+    HWND layer = folio_window_accessible_window(window, ACCESSIBLE_SURFACE);
+    SendMessageW(layer, WM_KEYDOWN, VK_SPACE, 0);
+    require(folio_state_discovery_summary(fixture->state).phase == DISCOVERY_READY &&
+                strcmp(folio_state_document_name(fixture->state), "one") == 0,
+            "Space on a result does not open a different document");
+    discovery_body_unchanged(window, &before);
+    discovery_query(window, fixture->state, L"zzzzmissing");
+    require(folio_state_discovery_summary(fixture->state).shown == 0 &&
+                !IsWindowVisible(
+                    folio_window_accessible_window(window, ACCESSIBLE_DISCOVERY_PREVIEW)) &&
+                FAILED(folio_window_accessible_read(window, &original, &view)),
+            "new empty results discard old preview and old UIA result identity");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+    discovery_body_unchanged(window, &before);
+}
+
+static void discovery_ime_boundary(struct folio_window *_Nonnull window,
+                                   struct native_fixture *_Nonnull fixture)
+{
+    invoke_operation(window, FOLIO_COMMAND_DISCOVER_NOTES);
+    pump(window);
+    discovery_settle(window, fixture->state);
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    uint64_t before = folio_state_discovery_summary(fixture->state).results_revision;
+    SendMessageW(input, WM_IME_STARTCOMPOSITION, 0, 0);
+    require(SetWindowTextW(input, L"two"), "stage synthetic IME input");
+    SendMessageW(input, WM_KEYDOWN, VK_RETURN, 0);
+    SendMessageW(input, WM_KEYDOWN, VK_ESCAPE, 0);
+    SendMessageW(input, WM_KEYDOWN, VK_DOWN, 0);
+    require(folio_state_discovery_summary(fixture->state).results_revision == before &&
+                folio_state_discovery_summary(fixture->state).shown == 3,
+            "synthetic active composition does not query, open, close or move candidates");
+    SendMessageW(input, WM_IME_ENDCOMPOSITION, 0, 0);
+    pump(window);
+    discovery_settle(window, fixture->state);
+    require(folio_state_discovery_summary(fixture->state).shown == 1,
+            "composition completion applies only the current committed query");
+    surface_button(window, ACCESSIBLE_SURFACE_DISCOVERY_OPEN);
+    require(folio_state_discovery_summary(fixture->state).phase == DISCOVERY_CLOSED &&
+                strcmp(folio_state_document_name(fixture->state), "two") == 0,
+            "explicit Open adopts the selected saved document");
+}
+
+static void discovery_untitled_boundary(struct folio_window *_Nonnull window,
+                                        struct native_fixture *_Nonnull fixture)
+{
+    struct accessible_request create = {.item = {.kind = ACCESSIBLE_NEW_NOTE},
+                                        .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &create) == S_OK,
+            "create a private untitled discovery draft");
+    pump(window);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"discovery draft");
+    pump(window);
+    struct native_body_snapshot before = {0};
+    capture_native_body(window, &before);
+    invoke_operation(window, FOLIO_COMMAND_DISCOVER_NOTES);
+    pump(window);
+    discovery_query(window, fixture->state, L"one");
+    discovery_body_unchanged(window, &before);
+    start_name_dialog(window, (struct name_dialog_request){.title = L"無題のノート",
+                                                           .name = cancelled_name,
+                                                           .discard = true,
+                                                           .action = NAME_DIALOG_CANCEL});
+    surface_button(window, ACCESSIBLE_SURFACE_DISCOVERY_OPEN);
+    require(name_dialog.timer == 0 && name_dialog.closed == 1 && !IsWindowEnabled(body) &&
+                folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_UNTITLED &&
+                folio_state_discovery_summary(fixture->state).phase == DISCOVERY_READY,
+            "cancelled departure keeps the draft and discovery surface");
+    discovery_body_unchanged(window, &before);
+    start_name_dialog(window, (struct name_dialog_request){.title = L"無題のノート",
+                                                           .name = L"discovery-saved",
+                                                           .discard = true,
+                                                           .action = NAME_DIALOG_SAVE});
+    surface_button(window, ACCESSIBLE_SURFACE_DISCOVERY_OPEN);
+    finish_name_dialog();
+    require(strcmp(folio_state_document_name(fixture->state), "one") == 0 &&
+                folio_state_discovery_summary(fixture->state).phase == DISCOVERY_CLOSED,
+            "saved draft insertion still opens the owned original destination identity");
+    struct note_identity *saved = nullptr;
+    struct note_ref saved_ref = {0};
+    require(note_identity_create("target", "discovery-saved", &saved) == NOTE_IDENTITY_READY &&
+                folio_state_resolve_note(fixture->state, saved, &saved_ref) == FOLIO_STATE_READY,
+            "the exact draft destination was created in the prompt category");
+    note_identity_destroy(saved);
+    require(folio_state_trash_note(fixture->state, saved_ref, u"", 0) == FOLIO_STATE_READY,
+            "remove only this fixture's saved draft through the common note operation");
+}
+
+static void discovery_named_save(struct folio_window *_Nonnull window,
+                                 struct native_fixture *_Nonnull fixture)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SendMessageW(body, EM_SETSEL, (WPARAM)-1, -1);
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L" saved");
+    pump(window);
+    struct native_body_snapshot before = {0};
+    capture_native_body(window, &before);
+    struct history_snapshot history = {0};
+    management_history_snapshot(fixture, &history);
+    HANDLE locked = lock_native_note(fixture);
+    begin_history_failure(window);
+    invoke_operation(window, FOLIO_COMMAND_DISCOVER_NOTES);
+    end_history_failure();
+    require(CloseHandle(locked), "release only the discovery fixture's save lock");
+    require(failure.closed == 1 &&
+                folio_state_discovery_summary(fixture->state).phase == DISCOVERY_CLOSED,
+            "failed named save refuses discovery entry");
+    discovery_body_unchanged(window, &before);
+    verify_history_unchanged(fixture, &history);
+    tags_expect_saved(fixture, tags_current);
+    invoke_operation(window, FOLIO_COMMAND_DISCOVER_NOTES);
+    pump(window);
+    discovery_settle(window, fixture->state);
+    tags_expect_saved(
+        fixture,
+        "---\ntitle: 'Keep' # unknown\ntags: [red, 'blue'] # keep\n---\n# Note 日本語 😀 saved");
+    require(folio_state_store_revision(fixture->state) == history.store_revision + 1,
+            "successful named entry saves exactly once before searching");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+    require(SendMessageW(body, EM_UNDO, 0, 0), "entry save preserves native undo");
+    pump(window);
+    invoke_operation(window, FOLIO_COMMAND_DISCOVER_NOTES);
+    pump(window);
+    discovery_settle(window, fixture->state);
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+    tags_expect_saved(fixture, tags_current);
+    for (size_t version = 0; version <= note_history_depth; ++version)
+        note_text_destroy(history.files[version]);
+}
+
+static LRESULT CALLBACK discovery_reject_preview(HWND window, UINT message, WPARAM wparam,
+                                                 LPARAM lparam)
+{
+    if (message == WM_SETTEXT && ((const wchar_t *)lparam)[0] != L'\0')
+    {
+        discovery_rejected_text += 1;
+        return FALSE;
+    }
+    return CallWindowProcW(discovery_preview_procedure, window, message, wparam, lparam);
+}
+
+static void discovery_failed_preview(struct folio_window *_Nonnull window,
+                                     struct native_fixture *_Nonnull fixture)
+{
+    struct native_body_snapshot before = {0};
+    capture_native_body(window, &before);
+    invoke_operation(window, FOLIO_COMMAND_DISCOVER_NOTES);
+    pump(window);
+    discovery_settle(window, fixture->state);
+    HWND preview = folio_window_accessible_window(window, ACCESSIBLE_DISCOVERY_PREVIEW);
+    discovery_preview_procedure =
+        (WNDPROC)SetWindowLongPtrW(preview, GWLP_WNDPROC, (LONG_PTR)discovery_reject_preview);
+    require(discovery_preview_procedure != nullptr, "observe the real preview text boundary");
+    require(SendMessageW(preview, WM_SETTEXT, 0, (LPARAM)L"probe rejection") == FALSE,
+            "native message rejection reaches the caller");
+    discovery_rejected_text = 0;
+    discovery_choose(window, 1);
+    discovery_settle(window, fixture->state);
+    SetWindowLongPtrW(preview, GWLP_WNDPROC, (LONG_PTR)discovery_preview_procedure);
+    struct accessible_view status = tags_view(window, ACCESSIBLE_SURFACE_STATUS, 0);
+    require(discovery_rejected_text == 1 && !IsWindowVisible(preview) &&
+                wcsstr(status.name, L"本文読込失敗") != nullptr,
+            "native text rejection clears the old preview and exposes its failure");
+    discovery_body_unchanged(window, &before);
+    discovery_choose(window, 0);
+    discovery_settle(window, fixture->state);
+    discovery_choose(window, 1);
+    discovery_settle(window, fixture->state);
+    discovery_preview_text(window, L"---\r\ntags: [blue, green]\r\n---\r\nOther");
+    status = tags_view(window, ACCESSIBLE_SURFACE_STATUS, 0);
+    require(wcsstr(status.name, L"本文読込失敗") == nullptr,
+            "successful new preview clears the previous native failure");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+}
+
+static void discovery_unreadable_query(struct folio_window *_Nonnull window,
+                                       struct native_fixture *_Nonnull fixture)
+{
+    HANDLE locked = management_lock(fixture, L"\\schedule\\two.md", 0);
+    invoke_operation(window, FOLIO_COMMAND_DISCOVER_NOTES);
+    pump(window);
+    discovery_query(window, fixture->state, L"two");
+    struct discovery_summary summary = folio_state_discovery_summary(fixture->state);
+    require(summary.shown == 1 && summary.unreadable == 1 &&
+                summary.preview == DISCOVERY_PREVIEW_UNREADABLE,
+            "name match remains available while its saved source is unreadable");
+    surface_button(window, ACCESSIBLE_SURFACE_DISCOVERY_OPEN);
+    require(folio_state_discovery_summary(fixture->state).phase == DISCOVERY_READY &&
+                strcmp(folio_state_document_name(fixture->state), "one") == 0,
+            "unreadable destination cannot replace the original document");
+    require(CloseHandle(locked), "release only the fixture's unreadable source");
+    wchar_t limit[514];
+    for (size_t at = 0; at < 513; ++at)
+        limit[at] = L'x';
+    limit[513] = L'\0';
+    discovery_query(window, fixture->state, limit);
+    struct accessible_view open =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_DISCOVERY_OPEN);
+    struct accessible_view status = tags_view(window, ACCESSIBLE_SURFACE_STATUS, 0);
+    require(!open.enabled && wcsstr(status.name, L"256文字以内") != nullptr &&
+                folio_state_discovery_summary(fixture->state).shown == 0,
+            "over-limit native input disables Open and discards old results");
+    discovery_query(window, fixture->state, L"one");
+    require(folio_state_discovery_summary(fixture->state).shown == 1,
+            "a corrected query recovers without reopening the surface");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+}
+
+static void discovery_seed_conditions(struct native_fixture *_Nonnull fixture)
+{
+    struct note_tag *red = nullptr, *blue = nullptr;
+    struct note_tags *tags = nullptr;
+    require(note_tag_create("red", 3, &red) == NOTE_TAG_READY &&
+                note_tag_create("blue", 4, &blue) == NOTE_TAG_READY,
+            "create exact discovery conditions");
+    const struct note_tag *names[] = {red, blue};
+    require(note_tags_create(names, 2, &tags) == NOTE_TAGS_READY &&
+                folio_state_set_tag_filter(fixture->state, tags, TAG_MATCH_ALL) ==
+                    FOLIO_STATE_READY,
+            "the list owns two selected conditions");
+    note_tags_destroy(tags);
+    note_tag_destroy(red);
+    note_tag_destroy(blue);
+    if (!folio_state_note_favorite(fixture->state, (struct note_ref){0, 0}))
+        require(folio_state_toggle_favorite(fixture->state, (struct note_ref){0, 0}) ==
+                    FOLIO_STATE_READY,
+                "condition fixture has one favorite");
+    folio_state_set_note_scope(fixture->state, NOTE_SCOPE_FAVORITES);
+}
+
+static void discovery_condition_boundary(struct folio_window *_Nonnull window,
+                                         struct native_fixture *_Nonnull fixture)
+{
+    discovery_seed_conditions(fixture);
+    tags_settle(window, fixture->state);
+    invoke_operation(window, FOLIO_COMMAND_DISCOVER_NOTES);
+    pump(window);
+    discovery_settle(window, fixture->state);
+    require(folio_state_discovery_summary(fixture->state).shown == 1,
+            "the copied star and ALL tag conditions are applied together");
+    struct accessible_request query_focus = {.item = {.kind = ACCESSIBLE_COMMAND_INPUT},
+                                             .action = ACCESSIBLE_ACTION_FOCUS};
+    require(folio_window_accessible_action(window, &query_focus) == S_OK &&
+                GetFocus() == folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT),
+            "the common native focus route reaches the discovery query too");
+    struct accessible_view chip =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_DISCOVERY_TAG);
+    require(wcsncmp(chip.name, L"red", 3) == 0, "first tag name leads its accessible label");
+    surface_button(window, ACCESSIBLE_SURFACE_DISCOVERY_NEXT_TAG);
+    chip = tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_DISCOVERY_TAG);
+    require(wcsncmp(chip.name, L"blue", 4) == 0, "next tag is individually reachable by name");
+    surface_button(window, ACCESSIBLE_SURFACE_DISCOVERY_TAG);
+    discovery_settle(window, fixture->state);
+    require(note_tags_count(folio_state_discovery_tags(fixture->state)) == 1 &&
+                note_tags_count(folio_state_tag_filter(fixture->state)) == 2,
+            "individual tag removal changes only the search session");
+    surface_button(window, ACCESSIBLE_SURFACE_DISCOVERY_CLEAR);
+    discovery_settle(window, fixture->state);
+    require(folio_state_discovery_summary(fixture->state).shown == 3 &&
+                folio_state_note_scope(fixture->state) == NOTE_SCOPE_FAVORITES &&
+                note_tags_count(folio_state_tag_filter(fixture->state)) == 2,
+            "clear all expands the search while preserving list conditions");
+    HWND preview = folio_window_accessible_window(window, ACCESSIBLE_DISCOVERY_PREVIEW);
+    struct accessible_request focus = {.item = {.kind = ACCESSIBLE_DISCOVERY_PREVIEW},
+                                       .action = ACCESSIBLE_ACTION_FOCUS};
+    require(folio_window_accessible_action(window, &focus) == S_OK && GetFocus() == preview,
+            "readonly source receives keyboard focus through its native provider");
+    SendMessageW(preview, WM_KEYDOWN, VK_TAB, 0);
+    require(GetFocus() != preview, "Tab leaves the readonly source");
+    SetFocus(preview);
+    SendMessageW(preview, WM_KEYDOWN, VK_F1, 0);
+    pump(window);
+    require(folio_state_discovery_summary(fixture->state).phase == DISCOVERY_CLOSED,
+            "the common help shortcut closes discovery from its native preview");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+    struct note_tags *empty = nullptr;
+    require(note_tags_empty(&empty) == NOTE_TAGS_READY &&
+                folio_state_set_tag_filter(fixture->state, empty, TAG_MATCH_ALL) ==
+                    FOLIO_STATE_READY,
+            "restore only the private fixture's list conditions");
+    note_tags_destroy(empty);
+    folio_state_set_note_scope(fixture->state, NOTE_SCOPE_ALL);
+}
+
+static void discovery_copy(struct folio_window *_Nonnull window,
+                           struct native_fixture *_Nonnull fixture)
+{
+    invoke_operation(window, FOLIO_COMMAND_DISCOVER_NOTES);
+    pump(window);
+    discovery_query(window, fixture->state, L"two");
+    HWND preview = folio_window_accessible_window(window, ACCESSIBLE_DISCOVERY_PREVIEW);
+    SendMessageW(preview, EM_SETSEL, 0, -1);
+    SendMessageW(preview, WM_COPY, 0, 0);
+    require(OpenClipboard(preview), "open only the isolated station's copied text");
+    HGLOBAL block = GetClipboardData(CF_UNICODETEXT);
+    require(block != nullptr, "native source copy publishes Unicode text");
+    const wchar_t *copied = GlobalLock(block);
+    require(copied != nullptr && wcscmp(copied, L"---\r\ntags: [blue, green]\r\n---\r\nOther") == 0,
+            "copy preserves the full source without the separately painted line numbers");
+    GlobalUnlock(block);
+    require(CloseClipboard(), "close the isolated clipboard");
+    SendMessageW(preview, EM_LINESCROLL, 0, 2);
+    require(SendMessageW(preview, EM_GETMODIFY, 0, 0) == 0,
+            "source scroll and copy never mark the readonly text modified");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+}
+
+static void discovery_measure(struct folio_window *_Nonnull window,
+                              struct native_fixture *_Nonnull fixture)
+{
+    for (size_t sample = 0; sample < 7; ++sample)
+    {
+        management_measure_phase("ready", sample);
+        invoke_operation(window, FOLIO_COMMAND_DISCOVER_NOTES);
+        pump(window);
+        for (size_t step = 0;
+             step < 1000 && folio_state_discovery_summary(fixture->state).phase != DISCOVERY_READY;
+             ++step)
+        {
+            folio_window_continue_idle_work(window);
+            pump(window);
+        }
+        require(folio_state_discovery_summary(fixture->state).phase == DISCOVERY_READY,
+                "measured name matching reaches completed results");
+        require(folio_state_discovery_summary(fixture->state).source_checked == 0,
+                "name-only matching performs no saved body reads");
+        management_measure_phase("matched", sample);
+        discovery_settle(window, fixture->state);
+        require(folio_state_discovery_summary(fixture->state).source_checked == 1,
+                "initial preview reads one source in the new session");
+        management_measure_phase("preview", sample);
+        discovery_query(window, fixture->state, L"one");
+        discovery_query(window, fixture->state, L"");
+        require(folio_state_discovery_summary(fixture->state).source_checked == 1,
+                "two warm queries reuse the already observed source");
+        management_measure_phase("warm", sample);
+        discovery_choose(window, 1);
+        discovery_settle(window, fixture->state);
+        require(folio_state_discovery_summary(fixture->state).source_checked == 2,
+                "new candidate preview reads only its own source");
+        management_measure_phase("selected", sample);
+        discovery_choose(window, 0);
+        discovery_settle(window, fixture->state);
+        require(folio_state_discovery_summary(fixture->state).source_checked == 2,
+                "cached candidate preview performs no new source read");
+        management_measure_phase("cached", sample);
+        surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+    }
+}
+
+static void discovery_visual(struct native_fixture *_Nonnull fixture)
+{
+    const enum folio_language languages[] = {FOLIO_LANGUAGE_JA, FOLIO_LANGUAGE_EN,
+                                             FOLIO_LANGUAGE_ZH_HANS};
+    for (size_t at = 0; at < 9; ++at)
+    {
+        favorite_high_contrast = at / 3 == 2;
+        require(folio_state_set_language(fixture->state, languages[at % 3]) == FOLIO_STATE_READY &&
+                    folio_state_refresh_theme(fixture->state) == FOLIO_STATE_READY &&
+                    folio_state_set_theme(fixture->state, at / 3 == 1 ? FOLIO_THEME_CHOICE_DARK
+                                                                      : FOLIO_THEME_CHOICE_LIGHT) ==
+                        FOLIO_STATE_READY,
+                "discovery visual matrix uses exact language and palette");
+        folio_state_set_note_scope(fixture->state, NOTE_SCOPE_FAVORITES);
+        struct folio_window *window = nullptr;
+        require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY,
+                                    &window) == FOLIO_WINDOW_CREATED,
+                "private discovery visual window");
+        HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+        require(SetWindowPos(root, nullptr, 20, 20, 560, 360, SWP_NOZORDER | SWP_NOACTIVATE),
+                "minimum discovery window");
+        pump(window);
+        invoke_operation(window, FOLIO_COMMAND_DISCOVER_NOTES);
+        pump(window);
+        discovery_settle(window, fixture->state);
+        char path[80];
+        require(snprintf(path, sizeof path, "discovery-list-%zu.bmp", at) > 0, "list capture name");
+        tags_capture(root, path);
+        struct accessible_view previous =
+            tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_DISCOVERY_PREVIOUS_TAG);
+        struct accessible_view tag =
+            tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_DISCOVERY_TAG);
+        struct accessible_view next =
+            tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_DISCOVERY_NEXT_TAG);
+        require(previous.bounds.right <= tag.bounds.left && tag.bounds.right <= next.bounds.left &&
+                    tag.bounds.right > tag.bounds.left,
+                "minimum star plus multiple tags retain distinct condition targets");
+        surface_button(window, ACCESSIBLE_SURFACE_DISCOVERY_TOGGLE);
+        HWND preview = folio_window_accessible_window(window, ACCESSIBLE_DISCOVERY_PREVIEW);
+        RECT client = {0};
+        GetClientRect(preview, &client);
+        require(IsWindowVisible(preview) && client.bottom >= 16,
+                "minimum preview retains an actual source line above scrollbars");
+        require(snprintf(path, sizeof path, "discovery-preview-%zu.bmp", at) > 0,
+                "preview capture name");
+        tags_capture(root, path);
+        require(SetWindowPos(root, nullptr, 20, 20, 1250, 850, SWP_NOZORDER | SWP_NOACTIVATE),
+                "wide discovery geometry");
+        pump(window);
+        struct accessible_view rows = tags_view(window, ACCESSIBLE_SURFACE_LIST, 0);
+        struct accessible_view source = tags_view(window, ACCESSIBLE_DISCOVERY_PREVIEW, 0);
+        require(rows.bounds.right < source.bounds.left && source.bounds.bottom > source.bounds.top,
+                "wide layout shows both candidates and source without overlap");
+        require(snprintf(path, sizeof path, "discovery-wide-%zu.bmp", at) > 0, "wide capture name");
+        tags_capture(root, path);
+        folio_window_destroy(window);
+        folio_state_close_discovery(fixture->state);
+    }
+    favorite_high_contrast = false;
+}
+
+static void body_discovery_write(struct native_fixture *_Nonnull fixture,
+                                 const wchar_t *_Nonnull leaf, const char *_Nonnull source)
+{
+    wchar_t path[storage_native_capacity];
+    native_file_path(fixture, leaf, path);
+    require(file_bytes_store(path, source, strlen(source)) == PERSISTENCE_STORED,
+            "change only a dedicated body-discovery fixture file");
+}
+
+static void body_discovery_mode(struct folio_window *_Nonnull window, size_t slot)
+{
+    struct accessible_request request = {
+        .item = {.kind = ACCESSIBLE_SURFACE_TAB,
+                 .slot = slot,
+                 .revision = folio_window_accessible_surface_revision(window)},
+        .action = ACCESSIBLE_ACTION_SELECT};
+    require(folio_window_accessible_action(window, &request) == S_OK,
+            "select the public name/body radio through the shared surface group");
+    pump(window);
+}
+
+static void body_discovery_open(struct folio_window *_Nonnull window,
+                                struct native_fixture *_Nonnull fixture,
+                                const wchar_t *_Nonnull query)
+{
+    invoke_operation(window, FOLIO_COMMAND_DISCOVER_NOTES);
+    body_discovery_mode(window, 1);
+    discovery_query(window, fixture->state, query);
+}
+
+static void body_discovery_return_one(struct folio_window *_Nonnull window,
+                                      struct native_fixture *_Nonnull fixture)
+{
+    invoke_operation(window, FOLIO_COMMAND_DISCOVER_NOTES);
+    discovery_query(window, fixture->state, L"one");
+    surface_button(window, ACCESSIBLE_SURFACE_DISCOVERY_OPEN);
+    require(strcmp(folio_state_document_name(fixture->state), "one") == 0,
+            "restore the first fixture document through the existing name-open path");
+}
+
+static void body_discovery_expected_selection(struct folio_window *_Nonnull window,
+                                              const wchar_t *_Nonnull query, LRESULT modified)
+{
+    struct native_body_snapshot snapshot = {0};
+    capture_native_body(window, &snapshot);
+    const wchar_t *found = wcsstr(snapshot.text, query);
+    printf("body match expected=%td..%td actual=%ld..%ld modified=%lld\n",
+           found == nullptr ? -1 : found - snapshot.text,
+           found == nullptr ? -1 : found - snapshot.text + (ptrdiff_t)wcslen(query),
+           snapshot.selection.cpMin, snapshot.selection.cpMax, (long long)snapshot.modified);
+    fflush(stdout);
+    require(found != nullptr && snapshot.selection.cpMin == found - snapshot.text &&
+                snapshot.selection.cpMax == found - snapshot.text + (ptrdiff_t)wcslen(query) &&
+                snapshot.modified == modified,
+            "native selection independently matches the first substring of GT_RAWTEXT and "
+            "preserves the expected modification state");
+}
+
+static void body_discovery_preview_visible(HWND preview)
+{
+    DWORD first = 0, last = 0;
+    SendMessageW(preview, EM_GETSEL, (WPARAM)&first, (LPARAM)&last);
+    LRESULT position = SendMessageW(preview, EM_POSFROMCHAR, first, 0);
+    RECT text = {0};
+    SendMessageW(preview, EM_GETRECT, 0, (LPARAM)&text);
+    HDC device = GetDC(preview);
+    HGDIOBJ previous = SelectObject(device, (HFONT)SendMessageW(preview, WM_GETFONT, 0, 0));
+    TEXTMETRICW metrics = {0};
+    require(GetTextMetricsW(device, &metrics), "measure the actual native preview line height");
+    SelectObject(device, previous);
+    ReleaseDC(preview, device);
+    int x = GET_X_LPARAM(position), y = GET_Y_LPARAM(position);
+    printf("body preview selection=%lu..%lu first=(%d,%d) text=%ld,%ld,%ld,%ld height=%ld\n", first,
+           last, x, y, text.left, text.top, text.right, text.bottom, metrics.tmHeight);
+    fflush(stdout);
+    require(position != -1 && x >= text.left && x < text.right && y >= text.top &&
+                y + metrics.tmHeight <= text.bottom,
+            "the selected first match is actually visible after native preview layout");
+}
+
+/* #1299: the finder says its words in the language's face, and the numbers beside the source
+ * stay monospace. A band is read from the surface's own window and compared, column by column,
+ * with the same text drawn in each of the two faces: the shapes differ at every scale, while the
+ * widths may not at 96 DPI, where the required CI runs. band is a screen rectangle whose top
+ * left pixel is ground. The window is in Japanese. */
+struct finder_face
+{
+    RECT band;
+    const char *_Nonnull text; /* UTF-8 */
+    bool monospace;            /* the face the text is to be drawn in */
+    const char *_Nonnull message;
+};
+
+/* What a band shows, and the same text in the language's face and in the monospace face. */
+struct finder_inks
+{
+    struct ink_profile drawn;
+    struct ink_profile words;
+    struct ink_profile values;
+};
+
+static struct finder_inks finder_inks(struct folio_window *_Nonnull window, RECT band,
+                                      const char *_Nonnull utf8)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    wchar_t text[512];
+    require(MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1, text, 512) > 1,
+            "the finder's text is there to compare");
+    wchar_t face[LF_FACESIZE], mono[LF_FACESIZE];
+    ui_face_for(FOLIO_LANGUAGE_JA, face);
+    int mono_size = ui_face_mono(mono, 11);
+    struct finder_inks inks = {.drawn = surface_profile(window, band)};
+    inks.words =
+        reference_profile(root, text, (struct header_font){face, 11, FW_NORMAL}, &inks.drawn);
+    inks.values = reference_profile(root, text, (struct header_font){mono, mono_size, FW_NORMAL},
+                                    &inks.drawn);
+    return inks;
+}
+
+static void finder_face(struct folio_window *_Nonnull window, struct finder_face expected)
+{
+    struct finder_inks inks = finder_inks(window, expected.band, expected.text);
+    printf("finder-face ink=%d width=%d words=%d monospace=%d\n", inks.drawn.total,
+           inks.drawn.width, inks.words.total, inks.values.total);
+    fflush(stdout);
+    require(inks.drawn.total > 0, "the finder shows the text");
+    require_face(&inks.drawn, expected.monospace ? &inks.values : &inks.words,
+                 expected.monospace ? &inks.words : &inks.values, expected.message);
+}
+
+/* The second row (not the selected one): its name in the upper 22 DIP, its match in the lower
+ * 22; both start 8 DIP in. The name is all ASCII in this fixture ("schedule / two"), and the
+ * match line starts with Japanese words. */
+static void finder_row_faces(struct folio_window *_Nonnull window,
+                             struct native_fixture *_Nonnull fixture)
+{
+    int dpi = (int)GetDpiForWindow(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    RECT row = tags_view(window, ACCESSIBLE_SURFACE_CHOICE, 1).bounds;
+    int side = MulDiv(4, dpi, 96), edge = MulDiv(2, dpi, 96), half = MulDiv(22, dpi, 96);
+    char name[512], match[512];
+    discovery_text_name(fixture->state, 1, name, sizeof name);
+    discovery_text_match(fixture->state, 1, match, sizeof match);
+    require((unsigned char)match[0] >= 0x80, "the match line starts with the language's words");
+    finder_face(window, (struct finder_face){
+                            {row.left + side, row.top + edge, row.right - side, row.top + half},
+                            name,
+                            false,
+                            "a finder row's name is in the language's face"});
+    finder_face(window, (struct finder_face){
+                            {row.left + side, row.top + half, row.right - side, row.bottom - edge},
+                            match,
+                            false,
+                            "a finder row's match is in the language's face"});
+}
+
+/* The conditions line is the 20 DIP above the status line while no condition control is shown
+ * (all notes, no tag). */
+static void finder_conditions_face(struct folio_window *_Nonnull window,
+                                   struct native_fixture *_Nonnull fixture)
+{
+    int dpi = (int)GetDpiForWindow(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    RECT status = tags_view(window, ACCESSIBLE_SURFACE_STATUS, 0).bounds;
+    char conditions[512];
+    discovery_text_conditions(fixture->state, conditions, sizeof conditions);
+    const struct note_tags *_Nullable tags = folio_state_discovery_tags(fixture->state);
+    require(folio_state_discovery_scope(fixture->state) == NOTE_SCOPE_ALL &&
+                (tags == nullptr || note_tags_count(tags) == 0) &&
+                (unsigned char)conditions[0] >= 0x80,
+            "the conditions line sits right above the status line and starts with words");
+    finder_face(window,
+                (struct finder_face){{status.left - MulDiv(2, dpi, 96),
+                                      status.top - MulDiv(20, dpi, 96), status.right, status.top},
+                                     conditions,
+                                     false,
+                                     "the finder's conditions are in the language's face"});
+}
+
+/* The status line: one line at the top of its 32 DIP in the wide window. It starts with a count
+ * ("3件の…"), and has no tracking: only an all-ASCII line has. */
+static void finder_status_face(struct folio_window *_Nonnull window,
+                               struct native_fixture *_Nonnull fixture)
+{
+    int dpi = (int)GetDpiForWindow(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    RECT status = tags_view(window, ACCESSIBLE_SURFACE_STATUS, 0).bounds;
+    char line[512];
+    discovery_text_status(fixture->state, line, sizeof line);
+    require(line[0] >= '0' && line[0] <= '9', "the status line starts with a count");
+    finder_face(window, (struct finder_face){{status.left - MulDiv(2, dpi, 96), status.top,
+                                              status.right, status.bottom},
+                                             line,
+                                             false,
+                                             "the finder's status is in the language's face"});
+}
+
+/* The default button ("一致行を開く" and its key "Enter" while the bodies are searched). The
+ * same drawing names the buttons of the other surfaces. The bands are inside the button's
+ * frame. The name is in the language's face and the key after it is monospace (#1458): the
+ * name starts 12 DIP in, and the key 6 DIP after the name; the bands meet halfway. */
+static void finder_button_face(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    int dpi = (int)GetDpiForWindow(root);
+    RECT button =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_DISCOVERY_OPEN).bounds;
+    int inset = MulDiv(5, dpi, 96);
+    const char *name = ui_text_line(UI_TEXT_DISCOVERY_BODY_OPEN, FOLIO_LANGUAGE_JA);
+    wchar_t wide[128], face[LF_FACESIZE];
+    require(MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, -1, wide, 128) > 1,
+            "the button's name is there to measure");
+    ui_face_for(FOLIO_LANGUAGE_JA, face);
+    LONG split = button.left + MulDiv(12 + 3, dpi, 96) +
+                 header_text_width(root, wide, (struct header_font){face, 11, FW_NORMAL});
+    printf("finder-button split=%ld of %ld..%ld\n", split, button.left, button.right);
+    require(split < button.right - inset, "the key has room after the name");
+    finder_face(window, (struct finder_face){
+                            {button.left + inset, button.top + inset, split, button.bottom - inset},
+                            name,
+                            false,
+                            "a finder button's name is in the language's face"});
+    finder_face(window,
+                (struct finder_face){
+                    {split, button.top + inset, button.right - inset, button.bottom - inset},
+                    ui_text_line(UI_TEXT_DISCOVERY_KEY_OPEN, FOLIO_LANGUAGE_JA),
+                    true,
+                    "a finder button's key is monospace"});
+}
+
+/* The numbers of four lines are read one by one and compared side by side: each has a slot. */
+constexpr int gutter_rows = 4;
+constexpr int gutter_slot = 64;
+
+static void profile_append(struct ink_profile *_Nonnull whole,
+                           const struct ink_profile *_Nonnull part, int at)
+{
+    require(part->width < gutter_slot && at + gutter_slot <= profile_limit,
+            "a line number fits its slot");
+    for (int x = 0; x < part->width; ++x)
+        whole->columns[at + x] = part->columns[x];
+    whole->total += part->total;
+    whole->width = at + part->width;
+}
+
+static int preview_line_height(HWND preview)
+{
+    HDC device = GetDC(preview);
+    HGDIOBJ previous = SelectObject(device, (HFONT)SendMessageW(preview, WM_GETFONT, 0, 0));
+    TEXTMETRICW metrics = {0};
+    require(GetTextMetricsW(device, &metrics), "measure a line of the preview");
+    SelectObject(device, previous);
+    ReleaseDC(preview, device);
+    return (int)metrics.tmHeight;
+}
+
+/* The preview's rows 1 to gutter_rows each start a line of the source (no line before them is
+ * wrapped), so the numbers beside them are 2 to gutter_rows + 1. */
+static void preview_rows_are_lines(HWND preview)
+{
+    wchar_t source[2048];
+    int length = GetWindowTextW(preview, source, 2048);
+    require(SendMessageW(preview, EM_GETFIRSTVISIBLELINE, 0, 0) == 0,
+            "the short source shows its first line");
+    for (int row = 1; row <= gutter_rows; ++row)
+    {
+        LRESULT start = SendMessageW(preview, EM_LINEINDEX, (WPARAM)row, 0);
+        require(start > 0 && start < length && source[start - 1] == L'\n',
+                "a row of the short source starts a line");
+    }
+}
+
+/* The numbers of the source's second to fifth line, in the gutter at the preview's left (the
+ * first line's band would start on the field's frame). The EDIT starts where the gutter (32 DIP
+ * or more) ends, and a number is drawn beside its line, as high as a line of the EDIT's own
+ * (monospace) face. One digit differs by a few pixels between the two faces at 96 DPI, so four
+ * are compared together. */
+static void finder_gutter_face(struct folio_window *_Nonnull window)
+{
+    HWND preview = folio_window_accessible_window(window, ACCESSIBLE_DISCOVERY_PREVIEW);
+    int dpi = (int)GetDpiForWindow(preview);
+    RECT text = {0};
+    SendMessageW(preview, EM_GETRECT, 0, (LPARAM)&text);
+    MapWindowPoints(preview, nullptr, (POINT *)&text, 2);
+    RECT edit = {0};
+    require(GetWindowRect(preview, &edit), "the preview's place on the screen");
+    int height = preview_line_height(preview);
+    require(text.top + (gutter_rows + 1) * height <= text.bottom, "the preview shows five lines");
+    preview_rows_are_lines(preview);
+    struct finder_inks all = {0};
+    for (int row = 1; row <= gutter_rows; ++row)
+    {
+        char number[8];
+        require(snprintf(number, sizeof number, "%d", row + 1) > 0, "a line's number");
+        RECT band = {edit.left - MulDiv(24, dpi, 96), text.top + row * height, edit.left,
+                     text.top + (row + 1) * height};
+        struct finder_inks one = finder_inks(window, band, number);
+        require(one.drawn.total > 0, "a number beside each line of the source");
+        profile_append(&all.drawn, &one.drawn, (row - 1) * gutter_slot);
+        profile_append(&all.words, &one.words, (row - 1) * gutter_slot);
+        profile_append(&all.values, &one.values, (row - 1) * gutter_slot);
+    }
+    printf("finder-gutter dpi=%d ink=%d words=%d monospace=%d apart-pixels=%d\n", dpi,
+           all.drawn.total, all.words.total, all.values.total,
+           MulDiv(profile_distance(&all.values, &all.words), all.values.total, 1000));
+    fflush(stdout);
+    require_face(&all.drawn, &all.values, &all.words, "the source's line numbers stay monospace");
+}
+
+/* #1301: the search and replace bands, and the notice above the ":" line, say their words in
+ * the language's face. A band is read from the surface's own window and compared with the same
+ * text in the language's face and in the monospace face (the shapes, not the widths: the
+ * required CI runs at 96 DPI). band is a screen rectangle whose top left pixel is ground. */
+struct band_face
+{
+    RECT band;
+    const wchar_t *_Nonnull text;
+    enum folio_language language; /* the face the text is drawn in */
+    enum folio_language other;    /* a face it is not drawn in; the same language for none */
+    const char *_Nonnull message;
+};
+
+static void band_face(struct folio_window *_Nonnull window, struct band_face expected)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    wchar_t own[LF_FACESIZE], foreign[LF_FACESIZE], mono[LF_FACESIZE];
+    ui_face_for(expected.language, own);
+    ui_face_for(expected.other, foreign);
+    int mono_size = ui_face_mono(mono, 11);
+    struct ink_profile drawn = surface_profile(window, expected.band);
+    struct ink_profile words =
+        reference_profile(root, expected.text, (struct header_font){own, 11, FW_NORMAL}, &drawn);
+    struct ink_profile values = reference_profile(
+        root, expected.text, (struct header_font){mono, mono_size, FW_NORMAL}, &drawn);
+    printf("band-face dpi=%u language=%u ink=%d width=%d\n", GetDpiForWindow(root),
+           (unsigned)expected.language, drawn.total, drawn.width);
+    fflush(stdout);
+    require(drawn.total > 0, "the band shows the text");
+    require_face(&drawn, &words, &values, expected.message);
+    if (expected.other == expected.language)
+        return;
+    struct ink_profile strange = reference_profile(
+        root, expected.text, (struct header_font){foreign, 11, FW_NORMAL}, &drawn);
+    require_face(&drawn, &words, &strange, "the band's words are in the window's language's face");
+}
+
+static void band_words(enum ui_text id, enum folio_language language, wchar_t *_Nonnull out)
+{
+    require(MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, ui_text_line(id, language), -1, out,
+                                128) > 1,
+            "a band's words are there to compare");
+}
+
+/* The rectangle the band keeps for its result line (the count, or the reason of a failure). */
+static RECT band_result(struct folio_window *_Nonnull window)
+{
+    struct accessible_view status = band_view(window, ACCESSIBLE_SURFACE_STATUS);
+    require(!status.offscreen && status.name[0] != u'\0', "the band says a result");
+    return status.bounds;
+}
+
+/* How high a line of a language's words is: its face at the words' size (11). */
+static int band_line_height(HWND root, enum folio_language language)
+{
+    wchar_t face[LF_FACESIZE];
+    ui_face_for(language, face);
+    HFONT font = CreateFontW(-MulDiv(11, (int)GetDpiForWindow(root), 96), 0, 0, 0, FW_NORMAL, FALSE,
+                             FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                             CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face);
+    HDC device = GetDC(root);
+    HGDIOBJ previous = SelectObject(device, font);
+    TEXTMETRICW metrics = {0};
+    require(GetTextMetricsW(device, &metrics), "measure a line of the band's words");
+    SelectObject(device, previous);
+    ReleaseDC(root, device);
+    DeleteObject(font);
+    return (int)metrics.tmHeight;
+}
+
+/* Three lines of the highest of the three languages' faces, rounded as the band rounds its
+ * result: up to 4 DIP. */
+static int band_three_lines(HWND root)
+{
+    int dpi = (int)GetDpiForWindow(root);
+    int line = 0;
+    for (size_t language = 0; language < folio_language_count; ++language)
+    {
+        int height = band_line_height(root, (enum folio_language)language);
+        line = height > line ? height : line;
+    }
+    int logical = (line * 3 * 96 + dpi - 1) / dpi;
+    return MulDiv((logical + 3) / 4 * 4, dpi, 96);
+}
+
+/* What is measured and what is drawn agree: the result is drawn inside its rectangle, and
+ * nothing of it is in the margin below. The rectangle is as high as the longest reason of the
+ * three languages, each measured in its language's face: exactly three lines of the words'
+ * face (48 DIP; 52 where a line rounds up, at 144 DPI). A reason that wraps to a fourth line
+ * makes it 64 or more, which tells when a reason was added or made longer; measuring in the
+ * monospace face makes it 40 or 52, which the upper bound alone would let through. 52 is what
+ * the monospace face needed for four lines, and the smallest window keeps its body with that. */
+static void band_result_fits(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    int dpi = (int)GetDpiForWindow(root);
+    RECT result = band_result(window);
+    int lines = band_three_lines(root);
+    int height = result.bottom - result.top;
+    RECT inside = {result.left - MulDiv(2, dpi, 96), result.top, result.right, result.bottom};
+    RECT below = {inside.left, result.bottom, result.right, result.bottom + MulDiv(6, dpi, 96)};
+    int shown = surface_profile(window, inside).total;
+    int spilled = surface_profile(window, below).total;
+    printf("band-result dpi=%d height=%d dip=%d three-lines=%d ink=%d below=%d\n", dpi, height,
+           MulDiv(height, 96, dpi), lines, shown, spilled);
+    fflush(stdout);
+    require(height > 0 && height <= MulDiv(52, dpi, 96),
+            "every reason of the three languages fits three lines of the band's result");
+    require(height == lines, "the band's result is measured in the words' faces");
+    require(shown > 0 && spilled == 0, "the band's result is drawn inside its rectangle");
+}
+
+/* The narrow replace band names its second field in the 16 DIP between the two fields' boxes.
+ * The public bounds are the EDITs', each inside its box by the same inset; the band stays a
+ * pixel inside the gap, clear of the boxes' frames, and starts left of the boxes. */
+static void band_replace_label(struct folio_window *_Nonnull window, enum folio_language language)
+{
+    int dpi = (int)GetDpiForWindow(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    RECT first = band_view(window, ACCESSIBLE_REPLACE_PATTERN).bounds;
+    RECT second = band_view(window, ACCESSIBLE_REPLACE_TEXT).bounds;
+    wchar_t label[128];
+    band_words(UI_TEXT_ACCESSIBLE_REPLACEMENT, language, label);
+    int inset = (second.top - first.bottom - MulDiv(16, dpi, 96)) / 2;
+    printf("band-label gap=%ld inset=%d\n", second.top - first.bottom, inset);
+    require(inset >= 0, "the narrow replace band stacks its two fields");
+    band_face(window,
+              (struct band_face){{first.left - 2 * inset - MulDiv(2, dpi, 96),
+                                  first.bottom + inset + 1, second.right, second.top - inset - 1},
+                                 label,
+                                 language,
+                                 language,
+                                 "a replace field's label is in the language's face"});
+}
+
+/* The smallest window, in each language: a result is shown and fits. The search band says "not
+ * found" in one line; the replace band says why the pattern is refused. */
+static void short_band_result(struct folio_window *_Nonnull window, enum folio_command command,
+                              enum folio_language language)
+{
+    int dpi = (int)GetDpiForWindow(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    if (command == FOLIO_COMMAND_REPLACE)
+    {
+        HWND pattern = folio_window_accessible_window(window, ACCESSIBLE_REPLACE_PATTERN);
+        require(pattern != nullptr && SetWindowTextW(pattern, L"("), "an unfinished pattern");
+        pump(window);
+        band_result_fits(window);
+        band_replace_label(window, language);
+        return;
+    }
+    search_term(window, L"no such words in the note");
+    band_result_fits(window);
+    RECT result = band_result(window);
+    wchar_t line[128];
+    band_words(UI_TEXT_STATUS_SEARCH_NOT_FOUND, language, line);
+    band_face(window, (struct band_face){{result.left - MulDiv(2, dpi, 96), result.top,
+                                          result.right, result.bottom},
+                                         line,
+                                         language,
+                                         language,
+                                         "the band's result is in the language's face"});
+}
+
+/* The wide search band: its label is left of the field, in the field's rows. */
+static RECT band_search_label(struct folio_window *_Nonnull window)
+{
+    int dpi = (int)GetDpiForWindow(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    RECT field = band_view(window, ACCESSIBLE_COMMAND_INPUT).bounds;
+    RECT layer = {0};
+    require(GetWindowRect(folio_window_accessible_window(window, ACCESSIBLE_SURFACE), &layer),
+            "the band's place on the screen");
+    printf("band-search field=(%ld,%ld,%ld,%ld) layer=(%ld,%ld,%ld,%ld)\n", field.left, field.top,
+           field.right, field.bottom, layer.left, layer.top, layer.right, layer.bottom);
+    return (RECT){layer.left + MulDiv(6, dpi, 96), field.top, field.left - MulDiv(6, dpi, 96),
+                  field.bottom};
+}
+
+/* The face a field types in (#1456): the words' face of the language where words are typed
+ * (the filter field, the finder's input), monospace elsewhere (search and replace take
+ * regular expressions). The font the field holds is alive. */
+static void input_face(HWND field, bool worded, enum folio_language language,
+                       const char *_Nonnull message)
+{
+    HFONT font = (HFONT)SendMessageW(field, WM_GETFONT, 0, 0);
+    LOGFONTW held = {0};
+    require(font != nullptr && GetObjectW(font, sizeof held, &held) == sizeof held,
+            "the field holds a font that is alive");
+    wchar_t face[LF_FACESIZE];
+    ui_face_for(language, face);
+    wchar_t mono[LF_FACESIZE];
+    (void)ui_face_mono(mono, 11);
+    printf("input-face worded=%d language=%u face=%ls\n", (int)worded, (unsigned)language,
+           held.lfFaceName);
+    require(wcscmp(face, mono) != 0, "the two faces have different names");
+    require(wcscmp(held.lfFaceName, worded ? face : mono) == 0, message);
+}
+
+/* The search band of a wide window: the label, the count of a found word and the result's
+ * rectangle. Returns where the field starts (the label's width decides it). */
+static LONG band_search_faces(struct folio_window *_Nonnull window, enum folio_language language,
+                              enum folio_language other)
+{
+    int dpi = (int)GetDpiForWindow(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    invoke_operation(window, FOLIO_COMMAND_FIND);
+    pump(window);
+    search_term(window, L"needle");
+    input_face(folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT), false, language,
+               "the search band's field types in monospace");
+    wchar_t label[128];
+    band_words(UI_TEXT_STATUS_SEARCH_FORWARD, language, label);
+    RECT band = band_search_label(window);
+    band_face(window, (struct band_face){band, label, language, other,
+                                         "the search band's label is in the language's face"});
+    struct accessible_view status = band_view(window, ACCESSIBLE_SURFACE_STATUS);
+    require(status.name[0] >= u'1' && status.name[0] <= u'9', "the result starts with a count");
+    band_result_fits(window);
+    RECT result = band_result(window);
+    band_face(window, (struct band_face){{result.left - MulDiv(2, dpi, 96), result.top,
+                                          result.right, result.bottom},
+                                         (const wchar_t *)status.name,
+                                         language,
+                                         language,
+                                         "the band's count is in the language's face"});
+    LONG field = band_view(window, ACCESSIBLE_COMMAND_INPUT).bounds.left;
+    SendMessageW(folio_window_accessible_window(window, ACCESSIBLE_WINDOW), WM_KEYDOWN, VK_ESCAPE,
+                 0);
+    pump(window);
+    return field;
+}
+
+/* The notice above the ":" line ("no matching command") is 24 DIP at the top of the layer. */
+static void band_ex_notice(struct folio_window *_Nonnull window)
+{
+    int dpi = (int)GetDpiForWindow(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    submit_ex(window, L":nosuchcommand1301");
+    struct accessible_view status = band_view(window, ACCESSIBLE_SURFACE_STATUS);
+    wchar_t notice[128];
+    band_words(UI_TEXT_STATUS_COMMAND_NOT_FOUND, FOLIO_LANGUAGE_JA, notice);
+    require(!status.offscreen && wcscmp((const wchar_t *)status.name, notice) == 0,
+            "an unknown command is answered above the line");
+    RECT layer = {0};
+    require(GetWindowRect(folio_window_accessible_window(window, ACCESSIBLE_SURFACE), &layer),
+            "the line's place on the screen");
+    band_face(window, (struct band_face){
+                          {layer.left + MulDiv(4, dpi, 96), layer.top + MulDiv(2, dpi, 96),
+                           layer.right - MulDiv(8, dpi, 96), layer.top + MulDiv(24, dpi, 96)},
+                          notice,
+                          FOLIO_LANGUAGE_JA,
+                          FOLIO_LANGUAGE_JA,
+                          "the notice above the line is in the language's face"});
+    SendMessageW(folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT), WM_KEYDOWN,
+                 VK_ESCAPE, 0);
+    pump(window);
+}
+
+/* #1305: an empty field says what it is for over itself. The name is in the language's face;
+ * the key at its right end stays monospace. A field is read from the main window's rendering,
+ * as it paints itself: the placeholder is drawn after the EDIT's own painting. */
+struct field_ink
+{
+    struct ink_profile profile;
+    /* The highest and the lowest inked row: counted from the band's top (drawn) or from the
+     * line's baseline (sample). */
+    int top;
+    int bottom;
+};
+
+/* The band's inked rows, from `from`. The band has ink. */
+static void ink_rows(HDC dc, RECT band, int from, struct field_ink *_Nonnull ink)
+{
+    int top = band.bottom, bottom = band.top;
+    for (int y = band.top; y < band.bottom; ++y)
+    {
+        if (line_ink(dc, (RECT){band.left, y, band.right, y + 1}, ink->profile.ground) == 0)
+            continue;
+        top = y < top ? y : top;
+        bottom = y;
+    }
+    ink->top = top - from;
+    ink->bottom = bottom - from;
+}
+
+/* band is in the field's client area, and its top left pixel is ground. */
+static struct field_ink field_ink(HWND field, RECT band)
+{
+    HWND root = GetAncestor(field, GA_ROOT);
+    RECT client;
+    GetClientRect(root, &client);
+    MapWindowPoints(field, root, (POINT *)&band, 2);
+    HDC source = GetDC(root), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    require(PrintWindow(root, dc, PW_CLIENTONLY), "render the main window with the field");
+    struct field_ink ink = {.profile = profile_of(dc, band)};
+    ink_rows(dc, band, band.top, &ink);
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(root, source);
+    return ink;
+}
+
+/* The same text as a field draws its placeholder: one line without tracking, on the drawn
+ * ground in the drawn ink. The sample's band is three times as high as the field and the line
+ * starts a field's height down, so nothing of the sample is cut. Its rows are counted from the
+ * line's baseline. */
+static struct field_ink field_sample(HWND root, const wchar_t *_Nonnull text,
+                                     struct header_font font,
+                                     const struct ink_profile *_Nonnull drawn)
+{
+    int dpi = (int)GetDpiForWindow(root);
+    RECT all = {0, 0, drawn->band.cx, drawn->band.cy * 3};
+    HDC source = GetDC(root), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, all.right, all.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    HBRUSH ground = CreateSolidBrush(drawn->ground);
+    FillRect(dc, &all, ground);
+    DeleteObject(ground);
+    HFONT handle = CreateFontW(-MulDiv(font.size, dpi, 96), 0, 0, 0, font.weight, FALSE, FALSE,
+                               FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, font.face);
+    HGDIOBJ previous = SelectObject(dc, handle);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, drawn->ink);
+    TEXTMETRICW metrics = {0};
+    require(GetTextMetricsW(dc, &metrics), "measure the sample's face");
+    RECT line = {MulDiv(4, dpi, 96), drawn->band.cy, all.right, all.bottom};
+    DrawTextW(dc, text, -1, &line, DT_SINGLELINE | DT_NOPREFIX);
+    struct field_ink sample = {.profile = profile_of(dc, all)};
+    ink_rows(dc, all, line.top + (int)metrics.tmAscent, &sample);
+    SelectObject(dc, previous);
+    DeleteObject(handle);
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(root, source);
+    return sample;
+}
+
+/* Where the baseline of the typed text is in the field: the ascent of the field's own face (a
+ * single-line EDIT draws its text at the top of its client area). */
+static int field_ascent(HWND field)
+{
+    HDC device = GetDC(field);
+    HGDIOBJ previous = SelectObject(device, (HFONT)SendMessageW(field, WM_GETFONT, 0, 0));
+    TEXTMETRICW metrics = {0};
+    require(GetTextMetricsW(device, &metrics), "measure the field's own face");
+    SelectObject(device, previous);
+    ReleaseDC(field, device);
+    return (int)metrics.tmAscent;
+}
+
+struct field_face
+{
+    RECT band; /* in the field's client area, from its top */
+    const wchar_t *_Nonnull text;
+    enum folio_language language; /* the words' face the text is compared with */
+    enum folio_language other;    /* a face it is not drawn in; the same language for none */
+    bool monospace;               /* the text is to be monospace, not in the words' face */
+    const char *_Nonnull message;
+};
+
+/* The text has the shapes of its face, and it stands on the baseline of the typed text: its
+ * highest and its lowest ink are as far from that baseline as the sample's are from its own.
+ * That also tells that the field cuts no row off the top or the bottom of the text (the shapes
+ * alone would let a row or two pass). Centred in the field instead, the taller words' face
+ * would stand two or three pixels lower and lose what is below its baseline. */
+static void field_face(HWND field, struct field_face expected)
+{
+    HWND root = GetAncestor(field, GA_ROOT);
+    wchar_t own[LF_FACESIZE], foreign[LF_FACESIZE], mono[LF_FACESIZE];
+    ui_face_for(expected.language, own);
+    ui_face_for(expected.other, foreign);
+    int mono_size = ui_face_mono(mono, 11);
+    struct field_ink drawn = field_ink(field, expected.band);
+    struct field_ink words =
+        field_sample(root, expected.text, (struct header_font){own, 11, FW_NORMAL}, &drawn.profile);
+    struct field_ink values = field_sample(
+        root, expected.text, (struct header_font){mono, mono_size, FW_NORMAL}, &drawn.profile);
+    const struct field_ink *same = expected.monospace ? &values : &words;
+    int baseline = field_ascent(field);
+    printf("field-face dpi=%u language=%u ink=%d width=%d words=%d monospace=%d height=%ld "
+           "baseline=%d rows=%d..%d sample=%d..%d\n",
+           GetDpiForWindow(root), (unsigned)expected.language, drawn.profile.total,
+           drawn.profile.width, words.profile.total, values.profile.total,
+           expected.band.bottom - expected.band.top, baseline, drawn.top, drawn.bottom, same->top,
+           same->bottom);
+    fflush(stdout);
+    require(drawn.profile.total > 0, "the empty field shows its placeholder");
+    require_face(&drawn.profile, &same->profile,
+                 expected.monospace ? &words.profile : &values.profile, expected.message);
+    require(drawn.bottom - baseline == same->bottom,
+            "the placeholder stands on the line of the typed text");
+    require(drawn.top - baseline == same->top, "the field cuts nothing off the placeholder's top");
+    if (expected.other == expected.language)
+        return;
+    struct field_ink strange = field_sample(
+        root, expected.text, (struct header_font){foreign, 11, FW_NORMAL}, &drawn.profile);
+    require_face(&drawn.profile, &words.profile, &strange.profile,
+                 "the placeholder's name is in the window's language's face");
+}
+
+/* How wide the key is in the monospace face: the key stays monospace where the field's own
+ * face is the words' face (the filter field, #1456). */
+static int field_key_width(HWND field, const wchar_t *_Nonnull key)
+{
+    HDC device = GetDC(field);
+    wchar_t mono[LF_FACESIZE];
+    int mono_size = ui_face_mono(mono, 11);
+    HFONT face =
+        CreateFontW(-MulDiv(mono_size, (int)GetDpiForWindow(field), 96), 0, 0, 0, FW_NORMAL, FALSE,
+                    FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                    CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, mono);
+    require(face != nullptr, "the monospace face for the field's key");
+    HGDIOBJ previous = SelectObject(device, face);
+    SIZE size = {0};
+    require(GetTextExtentPoint32W(device, key, (int)wcslen(key), &size) != 0,
+            "measure the field's key");
+    SelectObject(device, previous);
+    DeleteObject(face);
+    ReleaseDC(field, device);
+    return size.cx;
+}
+
+static void field_drawer_width(struct folio_window *_Nonnull window, int width)
+{
+    struct accessible_request request = {.item = {.kind = ACCESSIBLE_SPLITTER},
+                                         .action = ACCESSIBLE_ACTION_SET_RANGE,
+                                         .range_value = width};
+    require(folio_window_accessible_action(window, &request) == S_OK,
+            "a drawer width for the filter field");
+    pump(window);
+}
+
+/* The filter field's two texts. */
+struct filter_words
+{
+    wchar_t name[128];
+    wchar_t key[128];
+    enum folio_language language;
+};
+
+/* Where the name's band ends in the field. With the key shown, 3 DIP left of where the key
+ * starts: the key ends as far from the field's right edge as the name starts from its left
+ * edge. The left column is at most as wide as the window lets it be (its limit is the client
+ * width less 320 DIP, under 400 DIP from 144 DPI up in this window); where it is narrower than
+ * 400 DIP and the field has no room for the name, the key and two lines between them, the key
+ * may be left out, and the band ends 3 DIP after the name. */
+static LONG filter_split(HWND field, const struct filter_words *_Nonnull words,
+                         bool *_Nonnull keyed)
+{
+    HWND root = GetAncestor(field, GA_ROOT);
+    int dpi = (int)GetDpiForWindow(field);
+    wchar_t face[LF_FACESIZE];
+    ui_face_for(words->language, face);
+    RECT client, text = {0};
+    GetClientRect(field, &client);
+    SendMessageW(field, EM_GETRECT, 0, (LPARAM)&text);
+    int name = header_text_width(root, words->name, (struct header_font){face, 11, FW_NORMAL});
+    int key = field_key_width(field, words->key);
+    LONG room = client.right - 2 * text.left;
+    LONG need = name + key + 2 * band_line_height(root, words->language);
+    *keyed = *keyed || room >= need;
+    printf("field-room dpi=%d room=%ld need=%ld keyed=%d\n", dpi, room, need, (int)*keyed);
+    fflush(stdout);
+    LONG split =
+        *keyed ? client.right - text.left - key : text.left + name + 2 * MulDiv(3, dpi, 96);
+    split -= MulDiv(3, dpi, 96);
+    return split < client.right ? split : client.right;
+}
+
+/* The filter field at the head of the left column: its name ("すべてのノートを検索") and, at
+ * the right end, the key that focuses it. The key is left out where the field is too narrow
+ * for both, as it is at the default 240 DIP: the left column is 400 DIP wide for this check
+ * (or as wide as the window lets it be) and as wide as it was after it. */
+static void filter_placeholder_faces(struct folio_window *_Nonnull window,
+                                     enum folio_language language, enum folio_language other)
+{
+    HWND field = folio_window_accessible_window(window, ACCESSIBLE_FILTER);
+    require(IsWindowVisible(field) && GetWindowTextLengthW(field) == 0,
+            "the filter field is shown and empty");
+    input_face(field, true, language, "the filter field types in the language's face");
+    struct accessible_view splitter = header_part(window, ACCESSIBLE_SPLITTER);
+    int wide = splitter.range_maximum < 400 ? splitter.range_maximum : 400;
+    field_drawer_width(window, wide);
+    struct filter_words words = {.language = language};
+    band_words(UI_TEXT_PLACEHOLDER_FILTER, language, words.name);
+    require(MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                                folio_shortcut_action_hint(FOLIO_SHORTCUT_ACTION_FILTER, language),
+                                -1, words.key, 128) > 1,
+            "the filter field has a key");
+    RECT client;
+    GetClientRect(field, &client);
+    bool keyed = wide == 400;
+    LONG split = filter_split(field, &words, &keyed);
+    field_face(field, (struct field_face){{0, 0, split, client.bottom},
+                                          words.name,
+                                          language,
+                                          other,
+                                          false,
+                                          "the filter field's name is in the language's face"});
+    if (keyed)
+        field_face(field, (struct field_face){{split, 0, client.right, client.bottom},
+                                              words.key,
+                                              language,
+                                              language,
+                                              true,
+                                              "the filter field's key stays monospace"});
+    else
+        printf("field-room: the left column is %d DIP at most; the key is not checked\n", wide);
+    field_drawer_width(window, splitter.range_value);
+}
+
+/* The settings surface stays open when one of its language rows is adopted, and nothing is laid
+ * out again (the ":" line closes, and laying the window out again invalidates the field
+ * whatever changed). The filter field shows through the surface's veil, and the main window's
+ * invalidation does not reach a child: the change itself asks the field to paint its
+ * placeholder in the new language. Read before anything is dispatched. */
+static void filter_language_from_settings(struct folio_window *_Nonnull window,
+                                          struct native_fixture *_Nonnull fixture)
+{
+    HWND filter = folio_window_accessible_window(window, ACCESSIBLE_FILTER);
+    struct accessible_request settings = {.item = {.kind = ACCESSIBLE_SETTINGS},
+                                          .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &settings) == S_OK,
+            "open settings over the filter field");
+    pump(window);
+    require(IsWindowVisible(filter) && GetUpdateRect(filter, nullptr, FALSE) == 0,
+            "the filter field has nothing to paint before the language changes");
+    select_setting_row(window, 3 + (size_t)FOLIO_LANGUAGE_ZH_HANS, ACCESSIBLE_SURFACE_LANGUAGE);
+    bool waiting = GetUpdateRect(filter, nullptr, FALSE) != 0;
+    pump(window);
+    select_setting_control(window, 3 + (size_t)FOLIO_LANGUAGE_JA, ACCESSIBLE_SURFACE_LANGUAGE);
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+    require(folio_state_language(fixture->state) == FOLIO_LANGUAGE_JA,
+            "the settings surface changes the language back");
+    require(waiting, "a language row of the open settings paints the filter field again");
+}
+
+/* The finder's input has a name and no key. The window is in Japanese. The input has the
+ * focus, and its caret stands where the name starts: it is hidden while the field is read. */
+static void finder_input_placeholder(struct folio_window *_Nonnull window,
+                                     struct native_fixture *_Nonnull fixture)
+{
+    invoke_operation(window, FOLIO_COMMAND_DISCOVER_NOTES);
+    pump(window);
+    HWND field = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    require(IsWindowVisible(field) && GetWindowTextLengthW(field) == 0,
+            "the finder opens with an empty input");
+    input_face(field, true, FOLIO_LANGUAGE_JA, "the finder's input types in the language's face");
+    bool body = folio_state_discovery_summary(fixture->state).mode == DISCOVERY_MODE_BODY;
+    wchar_t name[128];
+    band_words(body ? UI_TEXT_DISCOVERY_BODY_INPUT : UI_TEXT_DISCOVERY_INPUT, FOLIO_LANGUAGE_JA,
+               name);
+    RECT client;
+    GetClientRect(field, &client);
+    require(GetFocus() == field && HideCaret(field), "hide the focused input's caret");
+    field_face(field,
+               (struct field_face){client, name, FOLIO_LANGUAGE_JA, FOLIO_LANGUAGE_JA, false,
+                                   "the finder's input names itself in the language's face"});
+    require(ShowCaret(field), "show the input's caret again");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+}
+
+/* The tooltip says its words in the language's face, keys too (#1222; a native tooltip has
+ * one font). The font it holds is alive: a face made again must be given to it again. */
+static void tooltip_face(struct folio_window *_Nonnull window, enum folio_language language,
+                         const char *_Nonnull message)
+{
+    HWND tooltip = status_tooltip(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    require(tooltip != nullptr, "the main window has a native tooltip");
+    HFONT font = (HFONT)SendMessageW(tooltip, WM_GETFONT, 0, 0);
+    LOGFONTW held = {0};
+    require(font != nullptr && GetObjectW(font, sizeof held, &held) == sizeof held,
+            "the tooltip holds a font that is alive");
+    wchar_t face[LF_FACESIZE];
+    ui_face_for(language, face);
+    wchar_t mono[LF_FACESIZE];
+    (void)ui_face_mono(mono, 11);
+    printf("tooltip-face language=%u face=%ls\n", (unsigned)language, held.lfFaceName);
+    require(wcscmp(held.lfFaceName, face) == 0 && wcscmp(held.lfFaceName, mono) != 0, message);
+}
+
+/* The words' faces are made again when the language changes, and the band is measured again
+ * with them: its label is then in the new language's face (the Japanese face lacks glyphs of
+ * the Chinese label), and the field starts where it did (the label's column is as wide as the
+ * widest of the three languages' labels, each in its own face). */
+static void band_language_switch(struct folio_window *_Nonnull window,
+                                 struct native_fixture *_Nonnull fixture, LONG field)
+{
+    tooltip_face(window, FOLIO_LANGUAGE_JA, "the tooltip is in the language's face");
+    submit_ex(window, L":set language=zh-Hans");
+    require(folio_state_language(fixture->state) == FOLIO_LANGUAGE_ZH_HANS,
+            "the line changes the language");
+    tooltip_face(window, FOLIO_LANGUAGE_ZH_HANS, "the tooltip is given the new language's face");
+    filter_placeholder_faces(window, FOLIO_LANGUAGE_ZH_HANS, FOLIO_LANGUAGE_JA);
+    LONG chinese = band_search_faces(window, FOLIO_LANGUAGE_ZH_HANS, FOLIO_LANGUAGE_JA);
+    submit_ex(window, L":set language=ja");
+    require(folio_state_language(fixture->state) == FOLIO_LANGUAGE_JA,
+            "the line changes the language back");
+    tooltip_face(window, FOLIO_LANGUAGE_JA, "the tooltip is given the face back");
+    printf("band-language field ja=%ld zh=%ld\n", field, chinese);
+    require(chinese == field, "the band's label column does not depend on the language");
+}
+
+/* In a window of its own, before the finder's case: the bands leave nothing behind in it. */
+static void band_fonts_case(struct native_fixture *_Nonnull fixture)
+{
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "a window for the bands' faces");
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    require(SetWindowPos(root, nullptr, 20, 20, 1050, 720, SWP_NOZORDER | SWP_NOACTIVATE),
+            "a wide window for the bands");
+    pump(window);
+    filter_placeholder_faces(window, FOLIO_LANGUAGE_JA, FOLIO_LANGUAGE_JA);
+    finder_input_placeholder(window, fixture);
+    LONG field = band_search_faces(window, FOLIO_LANGUAGE_JA, FOLIO_LANGUAGE_JA);
+    band_ex_notice(window);
+    filter_language_from_settings(window, fixture);
+    band_language_switch(window, fixture, field);
+    folio_window_destroy(window);
+}
+
+static void body_discovery_fonts(struct folio_window *_Nonnull window,
+                                 struct native_fixture *_Nonnull fixture)
+{
+    body_discovery_open(window, fixture, L"needle");
+    require(folio_state_discovery_summary(fixture->state).shown >= 2 &&
+                folio_state_discovery_summary(fixture->state).selected == 0,
+            "the finder lists a second row beside the selected one");
+    finder_row_faces(window, fixture);
+    finder_conditions_face(window, fixture);
+    finder_status_face(window, fixture);
+    finder_button_face(window);
+    finder_gutter_face(window);
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+}
+
+static void body_discovery_preview_selection(struct folio_window *_Nonnull window,
+                                             const wchar_t *_Nonnull query)
+{
+    HWND preview = folio_window_accessible_window(window, ACCESSIBLE_DISCOVERY_PREVIEW);
+    wchar_t text[2048];
+    require(GetWindowTextW(preview, text, 2048) > 0, "read bounded native source preview");
+    const wchar_t *found = wcsstr(text, query);
+    DWORD first = 0, last = 0;
+    SendMessageW(preview, EM_GETSEL, (WPARAM)&first, (LPARAM)&last);
+    require(found != nullptr && first == (size_t)(found - text) && last == first + wcslen(query) &&
+                (GetWindowLongPtrW(preview, GWL_STYLE) & ES_NOHIDESEL) != 0,
+            "CRLF-projected native preview selects the independent first occurrence even without "
+            "focus");
+}
+
+static void body_discovery_mode_keys(struct folio_window *_Nonnull window,
+                                     struct native_fixture *_Nonnull fixture)
+{
+    invoke_operation(window, FOLIO_COMMAND_DISCOVER_NOTES);
+    pump(window);
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    HWND layer = folio_window_accessible_window(window, ACCESSIBLE_SURFACE);
+    SetFocus(input);
+    SendMessageW(input, WM_KEYDOWN, VK_TAB, 0);
+    struct accessible_item focus = {0};
+    require(folio_window_accessible_focus(window, ACCESSIBLE_WINDOW, &focus) == S_OK &&
+                focus.kind == ACCESSIBLE_SURFACE_TAB && focus.slot == 0,
+            "Tab from query reaches the selected name/body group once");
+    SendMessageW(layer, WM_KEYDOWN, VK_RIGHT, 0);
+    struct accessible_view names = tags_view(window, ACCESSIBLE_SURFACE_TAB, 0);
+    struct accessible_view body = tags_view(window, ACCESSIBLE_SURFACE_TAB, 1);
+    require(names.selected && !body.selected && body.focused,
+            "mode arrow moves focus independently from the selected radio");
+    SendMessageW(layer, WM_KEYDOWN, VK_RETURN, 0);
+    require(folio_state_discovery_summary(fixture->state).mode == DISCOVERY_MODE_BODY &&
+                folio_state_discovery_summary(fixture->state).phase == DISCOVERY_INPUT,
+            "Enter on a mode chooses it and never opens a note");
+    struct accessible_view status = tags_view(window, ACCESSIBLE_SURFACE_STATUS, 0);
+    struct accessible_view open =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_DISCOVERY_OPEN);
+    require(wcsstr(status.name, L"検索語を入力") != nullptr && !open.enabled &&
+                wcscmp(open.name, L"一致行を開く") == 0 &&
+                wcscmp(open.accelerator, L"Enter") == 0 &&
+                wcsstr(open.help, L"編集表示") != nullptr,
+            "empty-body guidance and explicit editing action have matching accessible labels");
+    discovery_query(window, fixture->state, L"needle");
+    require(folio_state_discovery_summary(fixture->state).shown == 3,
+            "body mode searches every saved source, including unsupported metadata without tags");
+    struct accessible_item stale = discovery_row(window, 0);
+    SendMessageW(input, WM_IME_STARTCOMPOSITION, 0, 0);
+    struct accessible_request change = {
+        .item = {.kind = ACCESSIBLE_SURFACE_TAB,
+                 .slot = 0,
+                 .revision = folio_window_accessible_surface_revision(window)},
+        .action = ACCESSIBLE_ACTION_SELECT};
+    require(folio_window_accessible_action(window, &change) == accessibility_node_disabled &&
+                folio_state_discovery_summary(fixture->state).mode == DISCOVERY_MODE_BODY,
+            "composition blocks both native and accessible mode activation");
+    SendMessageW(input, WM_IME_ENDCOMPOSITION, 0, 0);
+    discovery_settle(window, fixture->state);
+    body_discovery_mode(window, 0);
+    discovery_settle(window, fixture->state);
+    struct accessible_view ignored = {0};
+    require(folio_state_discovery_summary(fixture->state).shown == 0 &&
+                FAILED(folio_window_accessible_read(window, &stale, &ignored)),
+            "mode change preserves the query but invalidates body rows and preview identities");
+    body_discovery_mode(window, 1);
+    discovery_settle(window, fixture->state);
+    require(folio_state_discovery_summary(fixture->state).shown == 3,
+            "returning to body mode restores results for the preserved query");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+}
+
+/* #933: from the query, Down selects without leaving the input. */
+static void body_discovery_typing_rows(struct folio_window *_Nonnull window,
+                                       struct native_fixture *_Nonnull fixture)
+{
+    body_discovery_open(window, fixture, L"needle");
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    SetFocus(input);
+    size_t before = folio_state_discovery_summary(fixture->state).selected;
+    SendMessageW(input, WM_KEYDOWN, VK_DOWN, 0);
+    pump(window);
+    discovery_settle(window, fixture->state);
+    size_t after = folio_state_discovery_summary(fixture->state).selected;
+    printf("typing rows: selected %zu -> %zu focus input %d\n", before, after, GetFocus() == input);
+    fflush(stdout);
+    require(after == before + 1 && GetFocus() == input,
+            "Down in the query selects the next candidate and keeps typing focus");
+    SendMessageW(input, EM_SETSEL, 6, 6);
+    SendMessageW(input, WM_CHAR, L'x', 0);
+    pump(window);
+    discovery_settle(window, fixture->state);
+    wchar_t query[32];
+    require(GetWindowTextW(input, query, 32) > 0 && wcscmp(query, L"needlex") == 0,
+            "typing continues in the query after Down");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+}
+
+static size_t body_discovery_first_line(HWND preview)
+{
+    return (size_t)SendMessageW(preview, EM_GETFIRSTVISIBLELINE, 0, 0);
+}
+
+static LONG body_discovery_width(HWND window)
+{
+    RECT bounds = {0};
+    GetWindowRect(window, &bounds);
+    return bounds.right - bounds.left;
+}
+
+/* #933: a width change re-wraps the preview, so the match is revealed again. */
+static void body_discovery_resize_reveal(struct folio_window *_Nonnull window, HWND input,
+                                         HWND preview)
+{
+    SendMessageW(input, WM_KEYDOWN, VK_PRIOR, 0);
+    SendMessageW(input, WM_KEYDOWN, VK_PRIOR, 0);
+    pump(window);
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    LONG before = body_discovery_width(preview);
+    size_t hidden = body_discovery_first_line(preview);
+    /* The surface is min(960 logical, client - 32): 900 logical stays wide and changes the
+     * preview width from the 1050-pixel fixture at 96 DPI (narrower) and 120 DPI (wider). */
+    int width = MulDiv(900, (int)GetDpiForWindow(root), 96);
+    require(SetWindowPos(root, nullptr, 20, 20, width, 720, SWP_NOZORDER | SWP_NOACTIVATE),
+            "resize the window while the match is scrolled away");
+    pump(window);
+    printf("typing preview: window %d dpi %u, preview width %ld -> %ld first line %zu -> %zu\n",
+           width, GetDpiForWindow(root), before, body_discovery_width(preview), hidden,
+           body_discovery_first_line(preview));
+    fflush(stdout);
+    require(body_discovery_width(preview) != before, "the resized window resizes the preview");
+    body_discovery_preview_visible(preview);
+    require(SetWindowPos(root, nullptr, 20, 20, 1050, 720, SWP_NOZORDER | SWP_NOACTIVATE),
+            "restore the wide body fixture");
+    pump(window);
+}
+
+/* #933: PageUp/PageDown in the query page the wrapped source preview, not the candidates. */
+static void body_discovery_typing_preview(struct folio_window *_Nonnull window,
+                                          struct native_fixture *_Nonnull fixture)
+{
+    char source[8192] = "";
+    for (int line = 1; line <= 60; ++line)
+    {
+        char text[32];
+        (void)snprintf(text, sizeof text, "line %d\n", line);
+        (void)strcat_s(source, sizeof source, text);
+    }
+    for (int word = 0; word < 120; ++word)
+        (void)strcat_s(source, sizeof source, "wrapword ");
+    (void)strcat_s(source, sizeof source, "farneedle tail\nlast\n");
+    body_discovery_write(fixture, L"\\target\\three.md", source);
+    body_discovery_open(window, fixture, L"farneedle");
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    HWND preview = folio_window_accessible_window(window, ACCESSIBLE_DISCOVERY_PREVIEW);
+    LONG_PTR style = GetWindowLongPtrW(preview, GWL_STYLE);
+    LRESULT visual = SendMessageW(preview, EM_GETLINECOUNT, 0, 0);
+    wchar_t shown[4096];
+    int length = GetWindowTextW(preview, shown, 4096);
+    LRESULT logical = 1;
+    for (int at = 0; at < length; ++at)
+        logical += shown[at] == L'\n';
+    printf("typing preview: shown %zu hscroll %d autohscroll %d lines visual %lld logical %lld\n",
+           folio_state_discovery_summary(fixture->state).shown, (style & WS_HSCROLL) != 0,
+           (style & ES_AUTOHSCROLL) != 0, (long long)visual, (long long)logical);
+    fflush(stdout);
+    require(folio_state_discovery_summary(fixture->state).shown == 1 &&
+                (style & (WS_HSCROLL | ES_AUTOHSCROLL)) == 0 && visual > logical + 2,
+            "the source preview wraps long lines instead of scrolling sideways");
+    body_discovery_preview_visible(preview);
+    SetFocus(input);
+    size_t selected = folio_state_discovery_summary(fixture->state).selected;
+    size_t revealed = body_discovery_first_line(preview);
+    SendMessageW(input, WM_KEYDOWN, VK_PRIOR, 0);
+    pump(window);
+    size_t up = body_discovery_first_line(preview);
+    SendMessageW(input, WM_KEYDOWN, VK_NEXT, 0);
+    pump(window);
+    size_t down = body_discovery_first_line(preview);
+    printf("typing preview: first line revealed %zu up %zu down %zu\n", revealed, up, down);
+    fflush(stdout);
+    require(revealed > 0 && up < revealed && down > up && GetFocus() == input &&
+                folio_state_discovery_summary(fixture->state).selected == selected,
+            "PageUp/PageDown in the query scroll the preview and keep the candidate and focus");
+    body_discovery_resize_reveal(window, input, preview);
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+    body_discovery_write(fixture, L"\\target\\three.md",
+                         "---\nitem:\n  child: value\n---\nneedle unknown");
+}
+
+/* #940: Ctrl held while Enter goes to the query, as the real key press delivers it. */
+static void discovery_ctrl_enter(struct folio_window *_Nonnull window, HWND input)
+{
+    BYTE original[256], keyboard[256] = {0};
+    require(GetKeyboardState(original), "save fixture keyboard state");
+    keyboard[VK_CONTROL] = 0x80;
+    require(SetKeyboardState(keyboard), "hold Ctrl");
+    SendMessageW(input, WM_KEYDOWN, VK_RETURN, 0);
+    SendMessageW(input, WM_CHAR, L'\n', 0);
+    require(SetKeyboardState(original), "release Ctrl");
+    pump(window);
+}
+
+static bool discovery_mode_is(struct native_fixture *_Nonnull fixture, enum discovery_mode mode,
+                              HWND input)
+{
+    return folio_state_discovery_summary(fixture->state).mode == mode && GetFocus() == input;
+}
+
+/* #940: in an empty query Left/Right choose names/body; with text they move the caret and
+ * Alt+Left / Alt+Right choose. The focus stays in the query. */
+static void discovery_mode_arrows(struct folio_window *_Nonnull window,
+                                  struct native_fixture *_Nonnull fixture)
+{
+    invoke_operation(window, FOLIO_COMMAND_DISCOVER_NOTES);
+    pump(window);
+    discovery_settle(window, fixture->state);
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    SetFocus(input);
+    SendMessageW(input, WM_KEYDOWN, VK_RIGHT, 0);
+    require(discovery_mode_is(fixture, DISCOVERY_MODE_BODY, input),
+            "Right in an empty query chooses body and keeps typing focus");
+    SendMessageW(input, WM_KEYDOWN, VK_LEFT, 0);
+    require(discovery_mode_is(fixture, DISCOVERY_MODE_NAMES, input),
+            "Left in an empty query chooses names");
+    discovery_query(window, fixture->state, L"one");
+    SendMessageW(input, EM_SETSEL, 0, 0);
+    SendMessageW(input, WM_KEYDOWN, VK_RIGHT, 0);
+    DWORD caret = 0;
+    SendMessageW(input, EM_GETSEL, (WPARAM)&caret, 0);
+    printf("mode arrows: caret after Right in text %lu\n", caret);
+    fflush(stdout);
+    require(discovery_mode_is(fixture, DISCOVERY_MODE_NAMES, input) && caret == 1,
+            "Right in a query with text moves the caret, not the mode");
+    SendMessageW(input, WM_SYSKEYDOWN, VK_RIGHT, 0);
+    discovery_settle(window, fixture->state);
+    wchar_t query[16];
+    require(discovery_mode_is(fixture, DISCOVERY_MODE_BODY, input) &&
+                GetWindowTextW(input, query, 16) == 3 && wcscmp(query, L"one") == 0,
+            "Alt+Right chooses body and keeps the query and the focus");
+    SendMessageW(input, WM_SYSKEYDOWN, VK_LEFT, 0);
+    discovery_settle(window, fixture->state);
+    require(discovery_mode_is(fixture, DISCOVERY_MODE_NAMES, input),
+            "Alt+Left chooses names again");
+    SendMessageW(input, WM_IME_STARTCOMPOSITION, 0, 0);
+    SendMessageW(input, WM_SYSKEYDOWN, VK_RIGHT, 0);
+    require(folio_state_discovery_summary(fixture->state).mode == DISCOVERY_MODE_NAMES,
+            "composition keeps Alt+Right away from the mode");
+    SendMessageW(input, WM_IME_ENDCOMPOSITION, 0, 0);
+    discovery_settle(window, fixture->state);
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+}
+
+/* #940: Ctrl+Enter (and the editing button) open a named candidate in the editing view. */
+static void discovery_edit_open(struct folio_window *_Nonnull window,
+                                struct native_fixture *_Nonnull fixture)
+{
+    action(window, ACCESSIBLE_VIEW);
+    invoke_operation(window, FOLIO_COMMAND_DISCOVER_NOTES);
+    discovery_query(window, fixture->state, L"two");
+    struct accessible_view edit =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_DISCOVERY_EDIT);
+    struct accessible_view open =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_DISCOVERY_OPEN);
+    printf("edit open: buttons %ls | %ls\n", edit.name, open.name);
+    fflush(stdout);
+    require(edit.enabled && wcscmp(edit.name, L"編集で開く") == 0 &&
+                wcscmp(edit.accelerator, L"Ctrl+Enter") == 0 && wcscmp(open.name, L"開く") == 0 &&
+                wcscmp(open.accelerator, L"Enter") == 0 && edit.bounds.right <= open.bounds.left,
+            "both open actions show their keys side by side");
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    SetFocus(input);
+    discovery_ctrl_enter(window, input);
+    wchar_t typed[16];
+    require(strcmp(folio_state_document_name(fixture->state), "two") == 0 &&
+                folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT &&
+                folio_state_discovery_summary(fixture->state).phase == DISCOVERY_CLOSED &&
+                GetWindowTextW(input, typed, 16) >= 0 && wcschr(typed, L'\n') == nullptr,
+            "Ctrl+Enter opens the named candidate in the editing view and types nothing");
+    action(window, ACCESSIBLE_VIEW);
+    invoke_operation(window, FOLIO_COMMAND_DISCOVER_NOTES);
+    discovery_query(window, fixture->state, L"one");
+    surface_button(window, ACCESSIBLE_SURFACE_DISCOVERY_EDIT);
+    require(strcmp(folio_state_document_name(fixture->state), "one") == 0 &&
+                folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT,
+            "the editing button opens the first fixture note in the editing view");
+}
+
+/* #940: Enter on a body match opens the reading view and selects the first match shown there;
+ * the term becomes the in-note search term. Ctrl+Enter keeps the editing path. */
+static void body_discovery_view_open(struct folio_window *_Nonnull window,
+                                     struct native_fixture *_Nonnull fixture)
+{
+    body_discovery_open(window, fixture, L"needle");
+    discovery_choose(window, 0);
+    discovery_settle(window, fixture->state);
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    SetFocus(input);
+    /* The product reads Ctrl for this key: a Ctrl left in the thread's key state makes the plain
+     * Enter the editing path (seen in parallel full runs, 2026-11-21; the same kind as #1101). */
+    BYTE original[256];
+    release_modifiers(original, "body discovery, the plain Enter");
+    SendMessageW(input, WM_KEYDOWN, VK_RETURN, 0);
+    pump(window);
+    require(SetKeyboardState(original), "restore the keyboard state");
+    struct native_body_snapshot shown = {0};
+    capture_native_body(window, &shown);
+    const wchar_t *first = wcsstr(shown.text, L"needle");
+    printf("view open: mode view %d selection %ld..%ld first %td term %s\n",
+           folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW, shown.selection.cpMin,
+           shown.selection.cpMax, first == nullptr ? -1 : first - shown.text,
+           folio_state_search_term(fixture->state));
+    fflush(stdout);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW &&
+                folio_state_discovery_summary(fixture->state).phase == DISCOVERY_CLOSED,
+            "Enter on a body match opens the reading view");
+    require(first != nullptr && shown.selection.cpMin == first - shown.text &&
+                shown.selection.cpMax == shown.selection.cpMin + 6 &&
+                strcmp(folio_state_search_term(fixture->state), "needle") == 0,
+            "the first match in the displayed text is selected and becomes the search term");
+    body_discovery_open(window, fixture, L"needle");
+    discovery_choose(window, 0);
+    discovery_settle(window, fixture->state);
+    SetFocus(input);
+    discovery_ctrl_enter(window, input);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT,
+            "Ctrl+Enter on a body match opens the editing view");
+    body_discovery_expected_selection(window, L"needle", 0);
+}
+
+/* #940 (review): in the narrow layout the source replaces the results. Alt+Left from the source
+ * starts a mode without a source, so the focus returns to the query instead of staying on the
+ * hidden source; the three bottom actions never overlap. */
+static void body_discovery_narrow_switch(struct folio_window *_Nonnull window,
+                                         struct native_fixture *_Nonnull fixture)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    int width = MulDiv(560, (int)GetDpiForWindow(root), 96);
+    require(SetWindowPos(root, nullptr, 20, 20, width, 720, SWP_NOZORDER | SWP_NOACTIVATE),
+            "narrow finder window");
+    pump(window);
+    body_discovery_open(window, fixture, L"needle");
+    surface_button(window, ACCESSIBLE_SURFACE_DISCOVERY_TOGGLE);
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    HWND preview = folio_window_accessible_window(window, ACCESSIBLE_DISCOVERY_PREVIEW);
+    require(IsWindowVisible(preview), "the narrow layout shows the source on request");
+    struct accessible_view toggle =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_DISCOVERY_TOGGLE);
+    struct accessible_view edit =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_DISCOVERY_EDIT);
+    struct accessible_view open =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_DISCOVERY_OPEN);
+    printf("narrow actions: toggle %ld..%ld edit %ld..%ld open %ld..%ld\n", toggle.bounds.left,
+           toggle.bounds.right, edit.bounds.left, edit.bounds.right, open.bounds.left,
+           open.bounds.right);
+    fflush(stdout);
+    require(toggle.bounds.right <= edit.bounds.left && edit.bounds.right <= open.bounds.left,
+            "the three bottom actions do not overlap at the minimum width");
+    SetFocus(preview);
+    SendMessageW(preview, WM_SYSKEYDOWN, VK_LEFT, 0);
+    pump(window);
+    discovery_settle(window, fixture->state);
+    printf("narrow switch: mode names %d preview visible %d focus input %d\n",
+           folio_state_discovery_summary(fixture->state).mode == DISCOVERY_MODE_NAMES,
+           IsWindowVisible(preview), GetFocus() == input);
+    fflush(stdout);
+    require(folio_state_discovery_summary(fixture->state).mode == DISCOVERY_MODE_NAMES &&
+                GetFocus() == input,
+            "Alt+Left from the source switches the mode and returns the focus to the query");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+    require(SetWindowPos(root, nullptr, 20, 20, 1050, 720, SWP_NOZORDER | SWP_NOACTIVATE),
+            "restore the wide body fixture");
+    pump(window);
+}
+
+static LRESULT CALLBACK progress_layer_observer(HWND window, UINT message, WPARAM wparam,
+                                                LPARAM lparam)
+{
+    if (message == WM_WINDOWPOSCHANGING)
+        progress_layer_moves += 1;
+    RECT update = {0};
+    if (message == WM_PAINT && GetUpdateRect(window, &update, FALSE))
+    {
+        /* Motion may repaint a line a few pixels thick; the status row is taller and wider. */
+        LONG narrow = update.right - update.left < update.bottom - update.top
+                          ? update.right - update.left
+                          : update.bottom - update.top;
+        if (narrow > 8)
+            progress_layer_paints += 1;
+    }
+    return CallWindowProcW(progress_layer_procedure, window, message, wparam, lparam);
+}
+
+/* Independent of the product predicate: only the checked-source count may differ. */
+static bool progress_only_step(const struct discovery_summary *_Nonnull before,
+                               const struct discovery_summary *_Nonnull after)
+{
+    return before->source_checked != after->source_checked && before->phase == after->phase &&
+           before->mode == after->mode && before->preview == after->preview &&
+           before->notice == after->notice && before->total == after->total &&
+           before->shown == after->shown && before->selected == after->selected &&
+           before->unreadable == after->unreadable && before->unsupported == after->unsupported &&
+           before->source_total == after->source_total && before->revision == after->revision &&
+           before->results_revision == after->results_revision;
+}
+
+/* #837/#844: an idle that only reads one more source keeps the arranged surface, and repaints the
+ * count only at the shared cadence or at the last source. */
+static void body_discovery_progress_idle(struct folio_window *_Nonnull window,
+                                         struct native_fixture *_Nonnull fixture)
+{
+    invoke_operation(window, FOLIO_COMMAND_DISCOVER_NOTES);
+    body_discovery_mode(window, 1);
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    HWND layer = GetParent(input);
+    require(SetWindowTextW(input, L"needle"), "native body query starts a new source pass");
+    pump(window);
+    progress_layer_procedure =
+        (WNDPROC)SetWindowLongPtrW(layer, GWLP_WNDPROC, (LONG_PTR)progress_layer_observer);
+    require(progress_layer_procedure != nullptr, "observe the real discovery surface window");
+    size_t quiet = 0;
+    for (size_t step = 0; step < 1000 && folio_window_idle_work_ready(window); ++step)
+    {
+        struct discovery_summary before = folio_state_discovery_summary(fixture->state);
+        progress_layer_moves = 0;
+        progress_layer_paints = 0;
+        folio_window_continue_idle_work(window);
+        struct discovery_summary after = folio_state_discovery_summary(fixture->state);
+        if (progress_only_step(&before, &after))
+        {
+            unsigned expected =
+                discovery_text_progress_shown(after.source_checked, after.source_total) ? 1 : 0;
+            require(progress_layer_moves == 0 && !GetUpdateRect(layer, nullptr, FALSE) &&
+                        progress_layer_paints == expected,
+                    "a progress-only idle never arranges, and paints only a shown count");
+            quiet += 1;
+        }
+        pump(window);
+    }
+    SetWindowLongPtrW(layer, GWLP_WNDPROC, (LONG_PTR)progress_layer_procedure);
+    require(discovery_text_progress_shown(0, 0) && discovery_text_progress_shown(8, 100) &&
+                discovery_text_progress_shown(100, 100) && !discovery_text_progress_shown(1, 100) &&
+                !discovery_text_progress_shown(7, 100) && !discovery_text_progress_shown(99, 100) &&
+                discovery_text_progress_shown(3, 3),
+            "the count is shown every eighth source and at the last one, without a clock");
+    require(quiet != 0 && !folio_state_discovery_work_pending(fixture->state),
+            "the private fixture reaches its result through at least one progress-only idle");
+    body_discovery_preview_selection(window, L"needle");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+}
+
+static void body_discovery_same_editor(struct folio_window *_Nonnull window,
+                                       struct native_fixture *_Nonnull fixture)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SendMessageW(body, EM_SETSEL, (WPARAM)-1, -1);
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"!");
+    require(SendMessageW(body, EM_UNDO, 0, 0), "prepare a redoable native edit before discovery");
+    pump(window);
+    SendMessageW(body, EM_SETSEL, 1, 3);
+    struct native_body_snapshot before = {0};
+    capture_native_body(window, &before);
+    body_discovery_open(window, fixture, L"needle");
+    discovery_body_unchanged(window, &before);
+    body_discovery_preview_selection(window, L"needle");
+    discovery_choose(window, 1);
+    discovery_settle(window, fixture->state);
+    body_discovery_preview_selection(window, L"needle");
+    discovery_body_unchanged(window, &before);
+    discovery_choose(window, 0);
+    discovery_settle(window, fixture->state);
+    surface_button(window, ACCESSIBLE_SURFACE_DISCOVERY_EDIT);
+    body_discovery_expected_selection(window, L"needle", before.modified);
+    require(folio_state_discovery_summary(fixture->state).phase == DISCOVERY_CLOSED &&
+                SendMessageW(body, EM_CANUNDO, 0, 0) == before.undo &&
+                SendMessageW(body, EM_CANREDO, 0, 0) == before.redo &&
+                SendMessageW(body, EM_REDO, 0, 0) != 0,
+            "same EDIT open changes only selection and leaves the actual redo chain usable");
+    require(SendMessageW(body, EM_UNDO, 0, 0), "restore the fixture after the redo proof");
+    pump(window);
+    action(window, ACCESSIBLE_VIEW);
+    body_discovery_open(window, fixture, L"needle first");
+    surface_button(window, ACCESSIBLE_SURFACE_DISCOVERY_EDIT);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT,
+            "same VIEW target enters the canonical editing path");
+    body_discovery_expected_selection(window, L"needle first", 0);
+}
+
+static void body_discovery_changed_source(struct folio_window *_Nonnull window,
+                                          struct native_fixture *_Nonnull fixture)
+{
+    body_discovery_open(window, fixture, L"Other needle");
+    body_discovery_write(fixture, L"\\schedule\\two.md", "changed prefix\nOther needle\nnew end");
+    surface_button(window, ACCESSIBLE_SURFACE_DISCOVERY_EDIT);
+    require(strcmp(folio_state_document_name(fixture->state), "two") == 0 &&
+                folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT &&
+                folio_state_discovery_summary(fixture->state).phase == DISCOVERY_CLOSED,
+            "changed source is adopted and opened while closing the completed finder");
+    struct native_body_snapshot snapshot = {0};
+    capture_native_body(window, &snapshot);
+    struct accessible_view notice = tags_view(window, ACCESSIBLE_NOTICE, 0);
+    require(wcscmp(snapshot.text, L"changed prefix\rOther needle\rnew end") == 0 &&
+                snapshot.selection.cpMin == snapshot.selection.cpMax &&
+                wcsstr(notice.name, L"一致箇所へは移動していません") != nullptr,
+            "reloaded bytes differ from the captured source, so stale match coordinates are never "
+            "applied");
+    body_discovery_write(fixture, L"\\schedule\\two.md", body_discovery_other);
+    body_discovery_return_one(window, fixture);
+    body_discovery_open(window, fixture, L"Other needle");
+    surface_button(window, ACCESSIBLE_SURFACE_DISCOVERY_EDIT);
+    body_discovery_expected_selection(window, L"Other needle", 0);
+    body_discovery_return_one(window, fixture);
+}
+
+static void body_discovery_read_failure(struct folio_window *_Nonnull window,
+                                        struct native_fixture *_Nonnull fixture)
+{
+    body_discovery_open(window, fixture, L"Other needle");
+    HANDLE locked = management_lock(fixture, L"\\schedule\\two.md", 0);
+    surface_button(window, ACCESSIBLE_SURFACE_DISCOVERY_EDIT);
+    require(folio_state_discovery_summary(fixture->state).phase == DISCOVERY_READY &&
+                strcmp(folio_state_document_name(fixture->state), "one") == 0,
+            "post-search read failure keeps the original document and finder");
+    require(CloseHandle(locked), "release only the isolated target read lock");
+    wchar_t path[storage_native_capacity];
+    native_file_path(fixture, L"\\schedule\\two.md", path);
+    require(DeleteFileW(path), "remove only the private target to test disappearance");
+    surface_button(window, ACCESSIBLE_SURFACE_DISCOVERY_EDIT);
+    require(folio_state_discovery_summary(fixture->state).phase == DISCOVERY_READY &&
+                strcmp(folio_state_document_name(fixture->state), "one") == 0,
+            "post-search missing source never recreates or adopts the missing target");
+    body_discovery_write(fixture, L"\\schedule\\two.md", body_discovery_other);
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+}
+
+static void body_discovery_uneditable_native(struct folio_window *_Nonnull window,
+                                             struct native_fixture *_Nonnull fixture)
+{
+    body_discovery_write(fixture, L"\\schedule\\two.md", "Other needle\a");
+    body_discovery_open(window, fixture, L"Other needle");
+    surface_button(window, ACCESSIBLE_SURFACE_DISCOVERY_EDIT);
+    require(folio_state_discovery_summary(fixture->state).phase == DISCOVERY_READY &&
+                strcmp(folio_state_document_name(fixture->state), "one") == 0,
+            "known uneditable snapshot is rejected before departure and remains searchable");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+    body_discovery_write(fixture, L"\\schedule\\two.md", body_discovery_other);
+    body_discovery_open(window, fixture, L"Other needle");
+    body_discovery_write(fixture, L"\\schedule\\two.md", "Other needle\a");
+    surface_button(window, ACCESSIBLE_SURFACE_DISCOVERY_EDIT);
+    require(folio_state_discovery_summary(fixture->state).phase == DISCOVERY_CLOSED &&
+                strcmp(folio_state_document_name(fixture->state), "two") == 0 &&
+                folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW,
+            "source becoming uneditable after search is adopted with the existing VIEW protection");
+    struct accessible_view notice = tags_view(window, ACCESSIBLE_NOTICE, 0);
+    require(wcsstr(notice.name, L"閲覧") != nullptr,
+            "reread editing refusal retains the existing visible protection notice");
+    body_discovery_write(fixture, L"\\schedule\\two.md", body_discovery_other);
+    body_discovery_return_one(window, fixture);
+    action(window, ACCESSIBLE_EDIT);
+}
+
+static void body_discovery_native_refusal(struct folio_window *_Nonnull window,
+                                          struct native_fixture *_Nonnull fixture, bool same)
+{
+    if (same)
+        action(window, ACCESSIBLE_VIEW);
+    body_discovery_open(window, fixture, same ? L"needle first" : L"Other needle");
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    management_rejected_streams = 0;
+    management_body_procedure =
+        (WNDPROC)SetWindowLongPtrW(body, GWLP_WNDPROC, (LONG_PTR)management_reject_stream);
+    require(management_body_procedure != nullptr, "intercept the private native stream boundary");
+    begin_expected_failure(window, L"本文読込失敗。同じモードで再試行。");
+    surface_button(window, ACCESSIBLE_SURFACE_DISCOVERY_EDIT);
+    end_history_failure();
+    require(failure.closed == 1, "native refusal reports its existing pane failure once");
+    require(SetWindowLongPtrW(body, GWLP_WNDPROC, (LONG_PTR)management_body_procedure) != 0,
+            "restore the original native body procedure");
+    require(
+        management_rejected_streams == 1 &&
+            folio_state_discovery_summary(fixture->state).phase == DISCOVERY_CLOSED &&
+            strcmp(folio_state_document_name(fixture->state), same ? "one" : "two") == 0 &&
+            folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT,
+        "failed stream closes the finder but preserves the adopted document and unavailable pane");
+    struct accessible_request recover = {.item = {.kind = ACCESSIBLE_EDIT},
+                                         .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &recover) == S_OK,
+            "invoke the existing editing retry even when EDIT is already selected");
+    pump(window);
+    struct native_body_snapshot recovered = {0};
+    capture_native_body(window, &recovered);
+    printf("body recovery same=%d selection=%ld..%ld modified=%lld undo=%lld\n", same,
+           recovered.selection.cpMin, recovered.selection.cpMax, (long long)recovered.modified,
+           (long long)recovered.undo);
+    fflush(stdout);
+    require(wcsstr(recovered.text, same ? L"needle first" : L"Other needle") != nullptr &&
+                recovered.modified == 0 && recovered.undo == 0 &&
+                recovered.selection.cpMin == recovered.selection.cpMax,
+            "existing retry restores saved source without applying the old search selection");
+    if (!same)
+        body_discovery_return_one(window, fixture);
+}
+
+static void body_discovery_remove_draft(struct native_fixture *_Nonnull fixture)
+{
+    struct note_identity *identity = nullptr;
+    struct note_ref ref = {0};
+    require(note_identity_create("target", "body-discovery-saved", &identity) ==
+                    NOTE_IDENTITY_READY &&
+                folio_state_resolve_note(fixture->state, identity, &ref) == FOLIO_STATE_READY,
+            "resolve the exact draft created by the private body-discovery prompt");
+    note_identity_destroy(identity);
+    require(folio_state_trash_note(fixture->state, ref, u"", 0) == FOLIO_STATE_READY,
+            "remove only this fixture's saved draft through the common note operation");
+}
+
+static void body_discovery_untitled(struct folio_window *_Nonnull window,
+                                    struct native_fixture *_Nonnull fixture)
+{
+    struct accessible_request create = {.item = {.kind = ACCESSIBLE_NEW_NOTE},
+                                        .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &create) == S_OK,
+            "private draft for captured match target");
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"body-discovery draft");
+    pump(window);
+    body_discovery_open(window, fixture, L"Other needle");
+    start_name_dialog(window, (struct name_dialog_request){.title = L"無題のノート",
+                                                           .name = cancelled_name,
+                                                           .discard = true,
+                                                           .action = NAME_DIALOG_CANCEL});
+    surface_button(window, ACCESSIBLE_SURFACE_DISCOVERY_EDIT);
+    require(name_dialog.timer == 0 && name_dialog.closed == 1 &&
+                folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_UNTITLED &&
+                folio_state_discovery_summary(fixture->state).phase == DISCOVERY_READY,
+            "cancelled draft departure preserves the original draft and body finder");
+    start_name_dialog(window, (struct name_dialog_request){.title = L"無題のノート",
+                                                           .name = L"body-discovery-saved",
+                                                           .discard = true,
+                                                           .action = NAME_DIALOG_SAVE});
+    surface_button(window, ACCESSIBLE_SURFACE_DISCOVERY_EDIT);
+    finish_name_dialog();
+    require(strcmp(folio_state_document_name(fixture->state), "two") == 0 &&
+                folio_state_discovery_summary(fixture->state).phase == DISCOVERY_CLOSED,
+            "captured body identity and snapshot survive prompt insertion and finder invalidation");
+    body_discovery_expected_selection(window, L"Other needle", 0);
+    body_discovery_return_one(window, fixture);
+    body_discovery_remove_draft(fixture);
+}
+
+static void body_discovery_refuse_paste(struct folio_window *_Nonnull window,
+                                        struct native_fixture *_Nonnull fixture)
+{
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    SetFocus(input);
+    require(GetFocus() == input, "paste keys target the focused native discovery input");
+    const wchar_t *invalid[] = {L"Other\r\nneedle", L"Other\nneedle", L"Other\rneedle"};
+    const UINT keys[] = {0, 'V', VK_INSERT};
+    const BYTE modifiers[] = {0, FCONTROL, FSHIFT};
+    for (size_t at = 0; at < 9; ++at)
+    {
+        SendMessageW(input, EM_SETSEL, 0, -1);
+        require(OpenClipboard(input) && EmptyClipboard(), "own the isolated paste clipboard");
+        publish_clipboard(CF_UNICODETEXT, invalid[at / 3],
+                          (wcslen(invalid[at / 3]) + 1) * sizeof(wchar_t));
+        require(CloseClipboard(), "release the isolated paste clipboard");
+        (void)native_key_input_to(window, input, keys[at % 3], modifiers[at % 3]);
+        wchar_t current[32];
+        require(GetWindowTextW(input, current, 32) == 6 && wcscmp(current, L"needle") == 0 &&
+                    folio_state_discovery_summary(fixture->state).phase == DISCOVERY_FAILED &&
+                    folio_state_discovery_summary(fixture->state).notice ==
+                        FOLIO_STATE_DISCOVERY_QUERY_INVALID &&
+                    folio_state_discovery_summary(fixture->state).shown == 0,
+                "newline paste is refused before single-line EDIT truncation and old matches are "
+                "removed");
+        discovery_query(window, fixture->state, L"needle");
+    }
+}
+
+static void body_discovery_clipboard(struct folio_window *_Nonnull window,
+                                     struct native_fixture *_Nonnull fixture)
+{
+    body_discovery_open(window, fixture, L"needle");
+    body_discovery_refuse_paste(window, fixture);
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    wchar_t long_query[801];
+    for (size_t at = 0; at < 800; at += 2)
+    {
+        long_query[at] = 0xd83d;
+        long_query[at + 1] = 0xde00;
+    }
+    long_query[800] = L'\0';
+    require(OpenClipboard(input) && EmptyClipboard(), "isolated over-limit paste");
+    publish_clipboard(CF_UNICODETEXT, long_query, sizeof long_query);
+    require(CloseClipboard(), "release isolated long query");
+    SendMessageW(input, EM_SETSEL, 0, -1);
+    SendMessageW(input, WM_PASTE, 0, 0);
+    require(folio_state_discovery_summary(fixture->state).notice ==
+                FOLIO_STATE_DISCOVERY_QUERY_LIMIT,
+            "800 UTF16 units cannot be silently cut into an accepted 256-scalar query");
+    const wchar_t suffix[] = L" first";
+    require(OpenClipboard(input) && EmptyClipboard(), "isolated valid query paste");
+    publish_clipboard(CF_UNICODETEXT, suffix, sizeof suffix);
+    require(CloseClipboard(), "release isolated valid query");
+    SendMessageW(input, EM_SETSEL, 6, 6);
+    SendMessageW(input, WM_PASTE, 0, 0);
+    discovery_settle(window, fixture->state);
+    require(folio_state_discovery_summary(fixture->state).shown == 1,
+            "valid paste is composed with the existing query and reaches the common matcher");
+    body_discovery_preview_selection(window, L"needle first");
+    HWND preview = folio_window_accessible_window(window, ACCESSIBLE_DISCOVERY_PREVIEW);
+    SendMessageW(preview, WM_COPY, 0, 0);
+    require(OpenClipboard(preview), "inspect only the isolated copied match");
+    HGLOBAL block = GetClipboardData(CF_UNICODETEXT);
+    const wchar_t *copied = block == nullptr ? nullptr : GlobalLock(block);
+    require(copied != nullptr && wcscmp(copied, L"needle first") == 0,
+            "native match copy contains exactly the highlighted text without line numbers");
+    GlobalUnlock(block);
+    require(CloseClipboard(), "close isolated copied selection");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+}
+
+static void body_discovery_visual_seed(struct native_fixture *_Nonnull fixture)
+{
+    char source[2048] = "---\r\ntags: [red, blue]\r\n---\r\n";
+    for (size_t line = 0; line < 39; ++line)
+        require(strcat_s(source, sizeof source,
+                         line == 33 ? "長い行は折り返して表示し、行番号は論理行の1行目にだけ付ける "
+                                      "wrapped source line keeps one number per logical line😀\r\n"
+                                    : "前の行😀\r\n") == 0,
+                "bounded visual context with one wrapped line (#933)");
+    require(strcat_s(source, sizeof source, "needle 日本😀\r\n末尾\r\n") == 0,
+            "visual matching source line");
+    body_discovery_write(fixture, L"\\schedule\\one.md", source);
+    require(folio_state_select_note(fixture->state, 0, 0, FOLIO_UNTITLED_PROTECT) ==
+                FOLIO_STATE_READY,
+            "reload the visual fixture after writing its long context");
+    discovery_seed_conditions(fixture);
+}
+
+static void body_discovery_input_geometry(struct folio_window *_Nonnull window)
+{
+    struct accessible_view input = tags_view(window, ACCESSIBLE_COMMAND_INPUT, 0);
+    struct accessible_view names = tags_view(window, ACCESSIBLE_SURFACE_TAB, 0);
+    struct accessible_view body = tags_view(window, ACCESSIBLE_SURFACE_TAB, 1);
+    require(input.bounds.right < names.bounds.left && names.bounds.right == body.bounds.left &&
+                body.selected && input.bounds.top >= body.bounds.top &&
+                input.bounds.bottom <= body.bounds.bottom && input.bounds.bottom > input.bounds.top,
+            "minimum width keeps query and two radio targets on one nonoverlapping row");
+}
+
+static void body_discovery_visual(struct native_fixture *_Nonnull fixture)
+{
+    body_discovery_visual_seed(fixture);
+    const enum folio_language languages[] = {FOLIO_LANGUAGE_JA, FOLIO_LANGUAGE_EN,
+                                             FOLIO_LANGUAGE_ZH_HANS};
+    for (size_t at = 0; at < 9; ++at)
+    {
+        favorite_high_contrast = at / 3 == 2;
+        require(folio_state_set_language(fixture->state, languages[at % 3]) == FOLIO_STATE_READY &&
+                    folio_state_refresh_theme(fixture->state) == FOLIO_STATE_READY &&
+                    folio_state_set_theme(fixture->state, at / 3 == 1 ? FOLIO_THEME_CHOICE_DARK
+                                                                      : FOLIO_THEME_CHOICE_LIGHT) ==
+                        FOLIO_STATE_READY,
+                "body visual matrix uses the requested language and palette");
+        struct folio_window *window = nullptr;
+        require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY,
+                                    &window) == FOLIO_WINDOW_CREATED,
+                "private body visual window");
+        HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+        require(SetWindowPos(root, nullptr, 20, 20, 560, 360, SWP_NOZORDER | SWP_NOACTIVATE),
+                "minimum body-search window");
+        body_discovery_open(window, fixture, L"needle 日本😀");
+        require(folio_state_discovery_summary(fixture->state).shown == 1,
+                "visual match satisfies independent favorites and tags");
+        body_discovery_input_geometry(window);
+        char path[80];
+        require(snprintf(path, sizeof path, "body-discovery-list-%zu.bmp", at) > 0,
+                "body result capture name");
+        tags_capture(root, path);
+        surface_button(window, ACCESSIBLE_SURFACE_DISCOVERY_TOGGLE);
+        HWND preview = folio_window_accessible_window(window, ACCESSIBLE_DISCOVERY_PREVIEW);
+        require(IsWindowVisible(preview), "minimum body preview is visible");
+        body_discovery_preview_selection(window, L"needle 日本😀");
+        body_discovery_preview_visible(preview);
+        struct accessible_view preview_view = tags_view(window, ACCESSIBLE_DISCOVERY_PREVIEW, 0);
+        require(
+            wcsstr(preview_view.name, L"23") != nullptr &&
+                wcsstr(preview_view.name, L"45") != nullptr,
+            "accessible source range names the actual context lines instead of restarting at one");
+        require(snprintf(path, sizeof path, "body-discovery-preview-%zu.bmp", at) > 0,
+                "body preview capture name");
+        tags_capture(root, path);
+        require(SetWindowPos(root, nullptr, 20, 20, 1250, 850, SWP_NOZORDER | SWP_NOACTIVATE),
+                "wide body-search window");
+        pump(window);
+        struct accessible_view rows = tags_view(window, ACCESSIBLE_SURFACE_LIST, 0);
+        preview_view = tags_view(window, ACCESSIBLE_DISCOVERY_PREVIEW, 0);
+        body_discovery_preview_visible(preview);
+        require(rows.bounds.right < preview_view.bounds.left &&
+                    preview_view.bounds.bottom > preview_view.bounds.top,
+                "wide body mode shows results and selected source side by side");
+        require(snprintf(path, sizeof path, "body-discovery-wide-%zu.bmp", at) > 0,
+                "wide body capture name");
+        tags_capture(root, path);
+        folio_window_destroy(window);
+        folio_state_close_discovery(fixture->state);
+    }
+    favorite_high_contrast = false;
+}
+
+static void body_discovery_measure(struct folio_window *_Nonnull window,
+                                   struct native_fixture *_Nonnull fixture)
+{
+    for (size_t sample = 0; sample < 7; ++sample)
+    {
+        management_measure_phase("ready", sample);
+        invoke_operation(window, FOLIO_COMMAND_DISCOVER_NOTES);
+        body_discovery_mode(window, 1);
+        HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+        require(SetWindowTextW(input, L"needle"), "measured body query");
+        for (size_t step = 0;
+             step < 1000 && folio_state_discovery_summary(fixture->state).source_checked < 3;
+             ++step)
+        {
+            folio_window_continue_idle_work(window);
+            pump(window);
+        }
+        require(folio_state_discovery_summary(fixture->state).source_checked == 3,
+                "measured first pass reads all three saved sources");
+        management_measure_phase("read", sample);
+        for (size_t step = 0;
+             step < 1000 && folio_state_discovery_summary(fixture->state).phase != DISCOVERY_READY;
+             ++step)
+        {
+            folio_window_continue_idle_work(window);
+            pump(window);
+        }
+        require(folio_state_discovery_summary(fixture->state).phase == DISCOVERY_READY,
+                "body matching and positions complete together");
+        management_measure_phase("matched", sample);
+        discovery_settle(window, fixture->state);
+        body_discovery_preview_selection(window, L"needle");
+        management_measure_phase("preview", sample);
+        discovery_query(window, fixture->state, L"needle first");
+        discovery_query(window, fixture->state, L"needle");
+        require(folio_state_discovery_summary(fixture->state).source_checked == 3,
+                "warm queries keep the same completed corpus pass");
+        management_measure_phase("warm", sample);
+        discovery_choose(window, 1);
+        discovery_settle(window, fixture->state);
+        body_discovery_preview_selection(window, L"needle");
+        management_measure_phase("selected", sample);
+        surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+    }
+}
+
+static void run_body_discovery_case(struct native_fixture *_Nonnull fixture)
+{
+    body_discovery_write(fixture, L"\\schedule\\one.md", body_discovery_source);
+    body_discovery_write(fixture, L"\\schedule\\two.md", body_discovery_other);
+    body_discovery_write(fixture, L"\\target\\three.md",
+                         "---\nitem:\n  child: value\n---\nneedle unknown");
+    require(folio_state_select_note(fixture->state, 0, 0, FOLIO_UNTITLED_PROTECT) ==
+                    FOLIO_STATE_READY &&
+                folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
+            "body native baseline is the exact private mixed-newline source");
+    folio_state_set_note_scope(fixture->state, NOTE_SCOPE_ALL);
+    if (body_discovery_visual_case)
+    {
+        body_discovery_visual(fixture);
+        return;
+    }
+    /* #933: CI is 96 DPI and a developer desktop often is not; -96 checks that geometry too. */
+    if (body_discovery_96)
+        require(SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE) != nullptr,
+                "96 DPI windows for the body-discovery case");
+    if (!body_discovery_copy_case && !body_discovery_measure_case)
+        band_fonts_case(fixture);
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "private body-discovery native window");
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    require(SetWindowPos(root, nullptr, 20, 20, 1050, 720, SWP_NOZORDER | SWP_NOACTIVATE),
+            "wide body fixture");
+    pump(window);
+    action(window, ACCESSIBLE_EDIT);
+    if (body_discovery_copy_case)
+        body_discovery_clipboard(window, fixture);
+    else if (body_discovery_measure_case)
+        body_discovery_measure(window, fixture);
+    else
+    {
+        body_discovery_progress_idle(window, fixture);
+        body_discovery_mode_keys(window, fixture);
+        body_discovery_typing_rows(window, fixture);
+        body_discovery_typing_preview(window, fixture);
+        body_discovery_fonts(window, fixture);
+        body_discovery_view_open(window, fixture);
+        body_discovery_narrow_switch(window, fixture);
+        body_discovery_same_editor(window, fixture);
+        body_discovery_changed_source(window, fixture);
+        body_discovery_read_failure(window, fixture);
+        body_discovery_uneditable_native(window, fixture);
+        body_discovery_native_refusal(window, fixture, true);
+        body_discovery_native_refusal(window, fixture, false);
+        body_discovery_untitled(window, fixture);
+    }
+    require(controlled.requests == 0,
+            "saved source search and preview do not request images or diagrams");
+    folio_window_destroy(window);
+}
+
+/* #941: the note row's menu entry opens the destination picker for that row's note. */
+static void move_category_open(struct folio_window *_Nonnull window, struct note_ref target)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    struct menu_request request = {.context = FOLIO_MENU_NOTE, .target = target, .keyboard = true};
+    SendMessageW(root, folio_message_open_menu, 0, (LPARAM)&request);
+    pump(window);
+    size_t row = SIZE_MAX;
+    for (size_t at = 0; at < folio_menu_action_count(FOLIO_MENU_NOTE); ++at)
+        if (folio_menu_action_command(folio_menu_action_at(FOLIO_MENU_NOTE, at)) ==
+            FOLIO_COMMAND_MOVE_NOTE)
+            row = at;
+    require(row != SIZE_MAX, "the note menu lists the move");
+    struct accessible_view entry = tags_view(window, ACCESSIBLE_SURFACE_CHOICE, row);
+    require(entry.enabled && wcsstr(entry.name, L"カテゴリを移動") != nullptr,
+            "the menu row names the move");
+    struct accessible_request invoke = {
+        .item = {.kind = ACCESSIBLE_SURFACE_CHOICE,
+                 .slot = row,
+                 .revision = folio_window_accessible_surface_revision(window)},
+        .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &invoke) == S_OK, "invoke the move");
+    pump(window);
+    require(IsWindowVisible(folio_window_accessible_window(window, ACCESSIBLE_SURFACE)),
+            "the destination picker opens");
+}
+
+static bool move_category_stored(struct native_fixture *_Nonnull fixture,
+                                 const char *_Nonnull category, const char *_Nonnull name)
+{
+    struct persistence_port disk = persistence_adapter_port(fixture->files);
+    struct note_text *stored = nullptr;
+    bool found = disk.read_note(disk.adapter, category, name, &stored) == PERSISTENCE_LOADED;
+    note_text_destroy(stored);
+    return found;
+}
+
+/* #941: schedule/two goes to target by Enter on the first choosable row, and back by typing a
+ * filter; the note's own category cannot be chosen; Esc moves nothing; the open note stays. */
+static bool move_category_closed(struct folio_window *_Nonnull window)
+{
+    pump(window);
+    return !IsWindowVisible(folio_window_accessible_window(window, ACCESSIBLE_SURFACE));
+}
+
+static HRESULT move_category_invoke(struct folio_window *_Nonnull window, size_t slot)
+{
+    struct accessible_request row = {
+        .item = {.kind = ACCESSIBLE_SURFACE_CHOICE,
+                 .slot = slot,
+                 .revision = folio_window_accessible_surface_revision(window)},
+        .action = ACCESSIBLE_ACTION_INVOKE};
+    return folio_window_accessible_action(window, &row);
+}
+
+/* What the picker shows and refuses before anything moves. */
+static void move_category_picker(struct folio_window *_Nonnull window,
+                                 struct native_fixture *_Nonnull fixture)
+{
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    move_category_open(window, (struct note_ref){0, 1});
+    struct accessible_view own = tags_view(window, ACCESSIBLE_SURFACE_CHOICE, 0);
+    struct accessible_view other = tags_view(window, ACCESSIBLE_SURFACE_CHOICE, 1);
+    struct accessible_view status = tags_view(window, ACCESSIBLE_SURFACE_STATUS, 0);
+    require(wcscmp(own.name, L"schedule（いまのカテゴリ）") == 0 &&
+                wcscmp(other.name, L"target") == 0 && GetFocus() == input,
+            "the picker lists every category, marks the note's own, and takes typing");
+    require(wcscmp(status.name, L"移すノート: schedule / two") == 0,
+            "the picker's status names the note, which is not opened");
+    if (move_category_visual)
+        tags_capture(folio_window_accessible_window(window, ACCESSIBLE_WINDOW),
+                     "move-category.bmp");
+    require(move_category_invoke(window, 0) == accessibility_node_disabled &&
+                move_category_stored(fixture, "schedule", "two"),
+            "the note's own category is not an action");
+    SendMessageW(input, WM_KEYDOWN, VK_ESCAPE, 0);
+    require(move_category_closed(window) && move_category_stored(fixture, "schedule", "two"),
+            "Esc closes the picker and moves nothing");
+}
+
+/* By the keyboard: Enter on the first choosable row, then back through a typed filter. */
+static void move_category_keys(struct folio_window *_Nonnull window,
+                               struct native_fixture *_Nonnull fixture)
+{
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    move_category_open(window, (struct note_ref){0, 1});
+    SendMessageW(input, WM_KEYDOWN, VK_RETURN, 0);
+    require(move_category_closed(window) && move_category_stored(fixture, "target", "two") &&
+                !move_category_stored(fixture, "schedule", "two") &&
+                strcmp(folio_state_note_name(fixture->state, (struct note_ref){1, 1}), "two") == 0,
+            "Enter moves the note to the end of the first other category");
+    require(strcmp(folio_state_document_name(fixture->state), "one") == 0,
+            "the open note stays open");
+    move_category_open(window, (struct note_ref){1, 1});
+    require(SetWindowTextW(input, L"TARG"), "filter to the note's own category");
+    pump(window);
+    struct accessible_view own = tags_view(window, ACCESSIBLE_SURFACE_CHOICE, 0);
+    require(wcscmp(own.name, L"target（いまのカテゴリ）") == 0, "the filter ignores ASCII case");
+    SendMessageW(input, WM_KEYDOWN, VK_RETURN, 0);
+    require(!move_category_closed(window) && move_category_stored(fixture, "target", "two"),
+            "the note's own category cannot be chosen");
+    require(SetWindowTextW(input, L"sched"), "filter to the other category");
+    pump(window);
+    SendMessageW(input, WM_KEYDOWN, VK_RETURN, 0);
+    require(move_category_closed(window) && move_category_stored(fixture, "schedule", "two") &&
+                !move_category_stored(fixture, "target", "two") &&
+                strcmp(folio_state_note_name(fixture->state, (struct note_ref){0, 1}), "two") == 0,
+            "typing a filter and Enter moves the note back to where the fixture had it");
+}
+
+/* The same round trip by invoking the rows, as a pointer or assistive technology does. */
+static void move_category_rows(struct folio_window *_Nonnull window,
+                               struct native_fixture *_Nonnull fixture)
+{
+    move_category_open(window, (struct note_ref){0, 1});
+    require(move_category_invoke(window, 1) == S_OK && move_category_closed(window) &&
+                move_category_stored(fixture, "target", "two"),
+            "invoking a row moves the note");
+    move_category_open(window, (struct note_ref){1, 1});
+    require(move_category_invoke(window, 0) == S_OK && move_category_closed(window) &&
+                move_category_stored(fixture, "schedule", "two") &&
+                !move_category_stored(fixture, "target", "two"),
+            "and back");
+}
+
+static void move_category(struct folio_window *_Nonnull window,
+                          struct native_fixture *_Nonnull fixture)
+{
+    /* The everyday state the drag refuses: favorites first, with a star in the source category.
+     * The fixture folder is shared, so the state is set here and put back at the end. */
+    enum note_order order = folio_state_note_order(fixture->state);
+    bool starred = folio_state_note_favorite(fixture->state, (struct note_ref){0, 0});
+    if (!starred)
+        require(folio_state_toggle_favorite(fixture->state, (struct note_ref){0, 0}) ==
+                    FOLIO_STATE_READY,
+                "a star beside the note to move");
+    require(folio_state_set_note_order(fixture->state, NOTE_ORDER_FAVORITES_FIRST) ==
+                FOLIO_STATE_READY,
+            "favorites first");
+    move_category_picker(window, fixture);
+    move_category_keys(window, fixture);
+    move_category_rows(window, fixture);
+    require(folio_state_set_note_order(fixture->state, order) == FOLIO_STATE_READY,
+            "the shared fixture gets its order back");
+    if (!starred)
+        require(folio_state_toggle_favorite(fixture->state, (struct note_ref){0, 0}) ==
+                    FOLIO_STATE_READY,
+                "and its stars");
+}
+
+static void discovery_cut_status(struct folio_window *_Nonnull window, const wchar_t *_Nonnull part,
+                                 bool present, const char *_Nonnull label)
+{
+    struct accessible_view status = tags_view(window, ACCESSIBLE_SURFACE_STATUS, 0);
+    printf("cut status: %ls\n", status.name);
+    fflush(stdout);
+    require((wcsstr(status.name, part) != nullptr) == present, label);
+}
+
+/* #928: when the list is cut at 200, the count line says which part is shown: the best-ranked
+ * ones for a name query, the first ones without a query and for body matches. */
+static void discovery_cut(struct folio_window *_Nonnull window,
+                          struct native_fixture *_Nonnull fixture)
+{
+    invoke_operation(window, FOLIO_COMMAND_DISCOVER_NOTES);
+    pump(window);
+    discovery_settle(window, fixture->state);
+    struct discovery_summary all = folio_state_discovery_summary(fixture->state);
+    require(all.total == 213 && all.shown == 200, "213 notes, 200 shown");
+    discovery_cut_status(window, L"先頭の200件", true, "without a query the first ones are shown");
+    discovery_cut_status(window, L"完全→前方", false, "no ranking is named without a query");
+    discovery_query(window, fixture->state, L"cut");
+    require(folio_state_discovery_summary(fixture->state).total == 210, "210 names match");
+    discovery_cut_status(window, L"上位200件を表示（完全→前方→部分→あいまいの順）", true,
+                         "a cut name query names the ranking");
+    discovery_query(window, fixture->state, L"cut-209");
+    require(folio_state_discovery_summary(fixture->state).total == 1, "one name matches");
+    discovery_cut_status(window, L"上位", false, "a complete list says nothing about a cut");
+    body_discovery_mode(window, 1);
+    discovery_query(window, fixture->state, L"cutbody");
+    require(folio_state_discovery_summary(fixture->state).total == 210, "210 sources match");
+    discovery_cut_status(window, L"先頭の200件", true, "cut body matches are the first ones");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+    remove_cut_category(fixture->location);
+}
+
+static void run_discovery_extra(struct folio_window *_Nonnull window,
+                                struct native_fixture *_Nonnull fixture)
+{
+    if (discovery_cut_case)
+        discovery_cut(window, fixture);
+    else
+        move_category(window, fixture);
+    folio_window_destroy(window);
+}
+
+static void run_discovery_case(struct native_fixture *_Nonnull fixture)
+{
+    require(folio_state_select_note(fixture->state, 0, 0, FOLIO_UNTITLED_PROTECT) ==
+                FOLIO_STATE_READY,
+            "select discovery baseline note");
+    require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
+            "discovery modal fixture starts in Japanese");
+    folio_state_set_note_scope(fixture->state, NOTE_SCOPE_ALL);
+    if (discovery_visual_case)
+    {
+        discovery_seed_conditions(fixture);
+        discovery_visual(fixture);
+        return;
+    }
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "private native discovery window");
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    require(SetWindowPos(root, nullptr, 20, 20, 1050, 720, SWP_NOZORDER | SWP_NOACTIVATE),
+            "wide discovery window");
+    pump(window);
+    action(window, ACCESSIBLE_EDIT);
+    if (discovery_copy_case || discovery_measure_case)
+    {
+        if (discovery_copy_case)
+            discovery_copy(window, fixture);
+        if (discovery_measure_case)
+            discovery_measure(window, fixture);
+        folio_window_destroy(window);
+        return;
+    }
+    if (discovery_cut_case || move_category_case)
+    {
+        run_discovery_extra(window, fixture);
+        return;
+    }
+    discovery_shortcut(window, fixture);
+    discovery_mode_arrows(window, fixture);
+    discovery_edit_open(window, fixture);
+    discovery_selection_boundary(window, fixture);
+    discovery_ime_boundary(window, fixture);
+    discovery_untitled_boundary(window, fixture);
+    discovery_named_save(window, fixture);
+    discovery_failed_preview(window, fixture);
+    discovery_unreadable_query(window, fixture);
+    discovery_condition_boundary(window, fixture);
+    require(controlled.requests == 0, "source preview starts no image or diagram work");
+    folio_window_destroy(window);
+}
+
+static HWND motion_layer(struct folio_window *_Nonnull window)
+{
+    return GetParent(folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT));
+}
+
+static void motion_tick(struct folio_window *_Nonnull window, unsigned count)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    for (unsigned at = 0; at < count; ++at)
+    {
+        SendMessageW(root, WM_TIMER, 86, 0);
+        UpdateWindow(motion_layer(window));
+    }
+}
+
+static WNDPROC motion_preview_original;
+static unsigned motion_preview_reads;
+static unsigned motion_preview_writes;
+
+static LRESULT CALLBACK motion_preview_observe(HWND window, UINT message, WPARAM wparam,
+                                               LPARAM lparam)
+{
+    if (message == EM_GETRECT || message == EM_GETFIRSTVISIBLELINE || message == WM_GETTEXT ||
+        message == WM_GETTEXTLENGTH)
+        ++motion_preview_reads;
+    if (message == WM_SETTEXT || message == EM_SETSEL)
+        ++motion_preview_writes;
+    return CallWindowProcW(motion_preview_original, window, message, wparam, lparam);
+}
+
+static void motion_frames(struct folio_window *_Nonnull window,
+                          struct native_fixture *_Nonnull fixture)
+{
+    invoke_operation(window, FOLIO_COMMAND_DISCOVER_NOTES);
+    discovery_settle(window, fixture->state);
+    struct discovery_summary before = folio_state_discovery_summary(fixture->state);
+    uint64_t revision = folio_window_accessible_surface_revision(window);
+    HWND layer = motion_layer(window);
+    tags_capture(layer, "motion-open-start.bmp");
+    motion_tick(window, 8);
+    tags_capture(layer, "motion-open-middle.bmp");
+    motion_tick(window, 8);
+    tags_capture(layer, "motion-open-final.bmp");
+    require(folio_state_set_motion(fixture->state, false) == FOLIO_STATE_READY, "motion OFF");
+    SendMessageW(folio_window_accessible_window(window, ACCESSIBLE_WINDOW), WM_SETTINGCHANGE, 0, 0);
+    tags_capture(layer, "motion-open-off.bmp");
+    require(before.revision == folio_state_discovery_summary(fixture->state).revision &&
+                revision == folio_window_accessible_surface_revision(window),
+            "opening frames and static fallback do not publish result or UIA revisions");
+    require(folio_state_set_motion(fixture->state, true) == FOLIO_STATE_READY, "motion ON");
+    discovery_choose(window, 1);
+    discovery_settle(window, fixture->state);
+    tags_capture(layer, "motion-selection-start.bmp");
+    motion_tick(window, 6);
+    tags_capture(layer, "motion-selection-middle.bmp");
+    motion_tick(window, 6);
+    tags_capture(layer, "motion-selection-final.bmp");
+    require(folio_state_set_motion(fixture->state, false) == FOLIO_STATE_READY, "selection OFF");
+    SendMessageW(folio_window_accessible_window(window, ACCESSIBLE_WINDOW), WM_SETTINGCHANGE, 0, 0);
+    tags_capture(layer, "motion-selection-off.bmp");
+    require(folio_state_discovery_summary(fixture->state).selected == 1 &&
+                revision == folio_window_accessible_surface_revision(window),
+            "selection frames do not alter the chosen row or its UIA identity");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+}
+
+static void motion_clip_boundary(struct folio_window *_Nonnull window,
+                                 struct native_fixture *_Nonnull fixture)
+{
+    require(folio_state_set_motion(fixture->state, true) == FOLIO_STATE_READY, "clip motion ON");
+    invoke_operation(window, FOLIO_COMMAND_DISCOVER_NOTES);
+    discovery_settle(window, fixture->state);
+    UpdateWindow(motion_layer(window));
+    HWND preview = folio_window_accessible_window(window, ACCESSIBLE_DISCOVERY_PREVIEW);
+    motion_preview_original =
+        (WNDPROC)SetWindowLongPtrW(preview, GWLP_WNDPROC, (LONG_PTR)motion_preview_observe);
+    require(motion_preview_original != nullptr, "observe only the private preview messages");
+    motion_preview_reads = 0;
+    motion_preview_writes = 0;
+    uint64_t revision = folio_window_accessible_surface_revision(window);
+    motion_tick(window, 16);
+    require(motion_preview_reads == 0 && motion_preview_writes == 0 &&
+                folio_window_accessible_surface_revision(window) == revision,
+            "frame-only repaints do not read or rewrite native preview or update UIA");
+    require(SetWindowLongPtrW(preview, GWLP_WNDPROC, (LONG_PTR)motion_preview_original) != 0,
+            "restore the private preview procedure");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+}
+
+static void motion_generation_boundary(struct folio_window *_Nonnull window,
+                                       struct native_fixture *_Nonnull fixture)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    invoke_operation(window, FOLIO_COMMAND_DISCOVER_NOTES);
+    discovery_settle(window, fixture->state);
+    motion_tick(window, 16);
+    discovery_choose(window, 1);
+    motion_tick(window, 2);
+    discovery_choose(window, 2);
+    discovery_choose(window, 0);
+    discovery_settle(window, fixture->state);
+    uint64_t revision = folio_window_accessible_surface_revision(window);
+    motion_tick(window, 12);
+    require(folio_state_discovery_summary(fixture->state).selected == 0 &&
+                folio_window_accessible_surface_revision(window) == revision &&
+                !KillTimer(root, 86),
+            "rapid selections replace the old effect and finish without a queued replay");
+    discovery_choose(window, 1);
+    discovery_query(window, fixture->state, L"no-such-motion-note");
+    require(folio_state_discovery_summary(fixture->state).shown == 0 && !KillTimer(root, 86),
+            "a new empty result generation discards the former row effect");
+    discovery_query(window, fixture->state, L"");
+    require(folio_state_discovery_summary(fixture->state).shown == 3 && !KillTimer(root, 86),
+            "automatic first-row selection never starts an arrival effect");
+    discovery_choose(window, 1);
+    RECT bounds;
+    require(GetWindowRect(root, &bounds), "current DPI transition bounds");
+    UINT dpi = GetDpiForWindow(root);
+    SendMessageW(root, WM_DPICHANGED, MAKEWPARAM(dpi, dpi), (LPARAM)&bounds);
+    require(!KillTimer(root, 86), "DPI notification settles the old row effect");
+    body_discovery_mode(window, 1);
+    require(folio_state_discovery_summary(fixture->state).phase == DISCOVERY_INPUT &&
+                !KillTimer(root, 86),
+            "empty body input leaves no motion timer");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+}
+
+static struct accessible_item setting_row(struct folio_window *_Nonnull window,
+                                          enum folio_language language, enum ui_text label);
+
+static struct accessible_item motion_setting(struct folio_window *_Nonnull window,
+                                             enum folio_language language)
+{
+    return setting_row(window, language, UI_TEXT_SETTINGS_MOTION);
+}
+
+static struct accessible_item setting_row(struct folio_window *_Nonnull window,
+                                          enum folio_language language, enum ui_text label)
+{
+    struct accessible_item list = {.kind = ACCESSIBLE_SURFACE_LIST,
+                                   .revision = folio_window_accessible_surface_revision(window)};
+    struct accessible_item item = {0};
+    HRESULT status =
+        folio_window_accessible_navigate(window, &list, ACCESSIBLE_NAVIGATION_FIRST, &item);
+    char16_t name[ui_text_unit_limit];
+    size_t written = 0;
+    require(utf16_text_fill(ui_text_line(label, language), name, ui_text_unit_limit, &written) ==
+                UTF16_TEXT_FILL_READY,
+            "motion setting label");
+    for (size_t count = 0; status == S_OK && count < 20; ++count)
+    {
+        struct accessible_view view = {0};
+        require(folio_window_accessible_read(window, &item, &view) == S_OK, "read setting row");
+        if (wcscmp(view.name, name) == 0)
+            return item;
+        status = folio_window_accessible_navigate(window, &item, ACCESSIBLE_NAVIGATION_NEXT, &item);
+    }
+    require(false, "motion setting is discoverable");
+    return item;
+}
+
+/* #1414: 設定の面の行を 1 つ選ぶ（開いて、選んで、閉じる）。 */
+static void toggle_setting(struct folio_window *_Nonnull window,
+                           struct native_fixture *_Nonnull fixture, enum ui_text label)
+{
+    struct accessible_request open = {.item = {.kind = ACCESSIBLE_SETTINGS},
+                                      .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &open) == S_OK, "open settings");
+    struct accessible_request request = {
+        .item = setting_row(window, folio_state_language(fixture->state), label),
+        .action = ACCESSIBLE_ACTION_SELECT};
+    require(folio_window_accessible_action(window, &request) == S_OK, "toggle the setting row");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+}
+
+/* キャレットの動きを載せる子窓が見えているか。まだ作られていなければ見えていない。 */
+static bool caret_layer_shown(HWND body)
+{
+    HWND layer = FindWindowExW(body, nullptr, L"NeNeFolioCaretMotion", nullptr);
+    return layer != nullptr && (GetWindowLongW(layer, GWL_STYLE) & WS_VISIBLE) != 0;
+}
+
+/* 本文に鍵を入れ直して先頭へ置き（動かさずに置かれる）、1 文字ぶん動かす。 */
+static void caret_step(struct folio_window *_Nonnull window, HWND body)
+{
+    SendMessageW(body, WM_KILLFOCUS, 0, 0);
+    SendMessageW(body, EM_SETSEL, 0, 0);
+    SendMessageW(body, WM_SETFOCUS, 0, 0);
+    pump(window);
+    require(!caret_layer_shown(body), "the first caret place is set without a glide");
+    SendMessageW(body, EM_SETSEL, 1, 1);
+}
+
+/* 設定の面を開いて「動きの時間」の行に注目を置き、鍵を 1 つ送る。面は開いたままにする。 */
+static struct accessible_item caret_time_row(struct folio_window *_Nonnull window,
+                                             struct native_fixture *_Nonnull fixture)
+{
+    struct accessible_request open = {.item = {.kind = ACCESSIBLE_SETTINGS},
+                                      .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &open) == S_OK, "open settings");
+    struct accessible_request focus = {
+        .item =
+            setting_row(window, folio_state_language(fixture->state), UI_TEXT_SETTINGS_CARET_TIME),
+        .action = ACCESSIBLE_ACTION_FOCUS};
+    require(folio_window_accessible_action(window, &focus) == S_OK, "focus the glide time row");
+    pump(window);
+    return focus.item;
+}
+
+static void caret_time_help(struct folio_window *_Nonnull window, struct accessible_item row,
+                            const wchar_t *_Nonnull expected)
+{
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &row, &view) == S_OK &&
+                wcscmp(view.help, expected) == 0,
+            "the glide time row reports its value");
+}
+
+/* #1434 / ADR 0129: 「動きの時間」の行。← → で 20 ms ずつ、Home / End で最短 / 最長、端では
+ * 動かない。Enter は何も変えない。値は読み上げの補足に出る。始めと終わりは 120 ms。 */
+static void caret_time_steps(struct folio_window *_Nonnull window,
+                             struct native_fixture *_Nonnull fixture)
+{
+    struct folio_state *state = fixture->state;
+    struct accessible_item row = caret_time_row(window, fixture);
+    caret_time_help(window, row, L"120 ms");
+    history_key(window, VK_RIGHT);
+    require(folio_state_caret(state).duration == 140, "Right lengthens the glide by one step");
+    caret_time_help(window, row, L"140 ms");
+    history_key(window, VK_RETURN);
+    require(folio_state_caret(state).duration == 140 && folio_state_caret(state).motion,
+            "Enter on the row changes nothing");
+    history_key(window, VK_HOME);
+    history_key(window, VK_LEFT);
+    require(folio_state_caret(state).duration == 40, "Home is the shortest and Left stops there");
+    history_key(window, VK_END);
+    history_key(window, VK_RIGHT);
+    require(folio_state_caret(state).duration == 300, "End is the longest and Right stops there");
+    for (int step = 0; step < 9; ++step)
+        history_key(window, VK_LEFT);
+    require(folio_state_caret(state).duration == 120, "nine steps back is the default");
+    struct persistence_port disk = persistence_adapter_port(fixture->files);
+    struct folio_settings *_Nullable stored = nullptr;
+    require(disk.read_settings(disk.adapter, &stored) == PERSISTENCE_LOADED && stored != nullptr &&
+                folio_settings_caret(stored).duration == 120,
+            "the chosen time is in data/settings.json");
+    folio_settings_destroy(stored);
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+}
+
+/* 動きが切の間、行は残るが値は変わらない。 */
+static void caret_time_off(struct folio_window *_Nonnull window,
+                           struct native_fixture *_Nonnull fixture)
+{
+    (void)caret_time_row(window, fixture);
+    history_key(window, VK_RIGHT);
+    history_key(window, VK_END);
+    require(folio_state_caret(fixture->state).duration == 120,
+            "with the motion off the glide time stays");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+}
+
+/* #1414: キャレットの動きは、設定の行で入り、OS の「アニメーション効果」が切なら止まる。
+ * こまを進めるタイマーは pump が捨てるので、始まった動きは止めるまで子窓に残る。 */
+static void caret_motion_boundary(struct folio_window *_Nonnull window,
+                                  struct native_fixture *_Nonnull fixture)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    require(GetWindowTextLengthW(body) > 1, "the caret fixture has text to move over");
+    CHARRANGE selection = {0};
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&selection);
+    /* 試験の data は実行をまたいで残る。前の実行が残した選択を、始めに既定（切）へ戻す。 */
+    require(folio_state_set_caret(fixture->state, (struct caret_effects){.duration = 120}) ==
+                FOLIO_STATE_READY,
+            "the caret fixture starts from the plain caret");
+    SendMessageW(root, WM_SETTINGCHANGE, 0, 0);
+    pump(window);
+    caret_step(window, body);
+    require(!caret_layer_shown(body), "with the setting off the caret moves plainly");
+    toggle_setting(window, fixture, UI_TEXT_SETTINGS_CARET_MOTION);
+    require(folio_state_caret(fixture->state).motion && !folio_state_caret(fixture->state).sparks,
+            "the settings row saves the caret motion alone");
+    caret_time_steps(window, fixture);
+    caret_step(window, body);
+    require(caret_layer_shown(body), "moving the caret starts a glide on the layer");
+    motion_observation = APPEARANCE_MOTION_DISABLED;
+    SendMessageW(root, WM_SETTINGCHANGE, 0, 0);
+    pump(window);
+    require(!caret_layer_shown(body) && folio_state_caret(fixture->state).motion,
+            "OS animation off stops the glide and keeps the saved choice");
+    caret_step(window, body);
+    require(!caret_layer_shown(body), "while OS animation is off the caret moves plainly");
+    motion_observation = APPEARANCE_MOTION_ALLOWED;
+    SendMessageW(root, WM_SETTINGCHANGE, 0, 0);
+    pump(window);
+    caret_step(window, body);
+    require(caret_layer_shown(body), "OS animation back on restores the glide");
+    toggle_setting(window, fixture, UI_TEXT_SETTINGS_CARET_SPARKS);
+    toggle_setting(window, fixture, UI_TEXT_SETTINGS_CARET_MOTION);
+    require(!caret_layer_shown(body) && !folio_state_caret(fixture->state).motion &&
+                folio_state_caret(fixture->state).sparks,
+            "switching the motion off stops the glide; sparks are a separate choice");
+    caret_time_off(window, fixture);
+    toggle_setting(window, fixture, UI_TEXT_SETTINGS_CARET_SPARKS);
+    /* 選択と鍵の有無を、始めの形へ戻す（この後の試験は本文が変わっていないことを見る）。 */
+    SendMessageW(body, EM_EXSETSEL, 0, (LPARAM)&selection);
+    SendMessageW(body, GetFocus() == body ? WM_SETFOCUS : WM_KILLFOCUS, 0, 0);
+    pump(window);
+}
+
+static void motion_setting_boundary(struct folio_window *_Nonnull window,
+                                    struct native_fixture *_Nonnull fixture)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    motion_observation = APPEARANCE_MOTION_DISABLED;
+    SendMessageW(root, WM_SETTINGCHANGE, 0, 0);
+    struct accessible_request open = {.item = {.kind = ACCESSIBLE_SETTINGS},
+                                      .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &open) == S_OK, "open motion settings");
+    struct accessible_item item = motion_setting(window, folio_state_language(fixture->state));
+    struct accessible_request request = {.item = item, .action = ACCESSIBLE_ACTION_FOCUS};
+    require(folio_window_accessible_action(window, &request) == S_OK, "focus motion choice");
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &item, &view) == S_OK && view.enabled &&
+                view.focused && view.help[0] != 0 && !folio_state_motion_available(fixture->state),
+            "OS-disabled motion remains operable and explains static rendering");
+    bool before = folio_state_motion(fixture->state);
+    request.action = ACCESSIBLE_ACTION_SELECT;
+    require(folio_window_accessible_action(window, &request) == S_OK &&
+                folio_state_motion(fixture->state) != before &&
+                !folio_state_motion_enabled(fixture->state),
+            "public toggle changes only the saved preference while OS motion is disabled");
+    require(folio_window_accessible_action(window, &request) == S_OK &&
+                folio_state_motion(fixture->state) == before,
+            "same public toggle restores choice");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+    motion_observation = APPEARANCE_MOTION_ALLOWED;
+    SendMessageW(root, WM_SETTINGCHANGE, 0, 0);
+}
+
+static void motion_pause_boundary(struct folio_window *_Nonnull window,
+                                  struct native_fixture *_Nonnull fixture)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    invoke_operation(window, FOLIO_COMMAND_DISCOVER_NOTES);
+    discovery_settle(window, fixture->state);
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    SendMessageW(input, WM_IME_STARTCOMPOSITION, 0, 0);
+    require(!KillTimer(root, 86), "IME start destroys the decorative timer immediately");
+    SendMessageW(input, WM_IME_ENDCOMPOSITION, 0, 0);
+    discovery_settle(window, fixture->state);
+    require(!KillTimer(root, 86), "IME end does not replay the opening animation");
+    discovery_choose(window, 1);
+    ShowWindow(root, SW_HIDE);
+    require(!KillTimer(root, 86), "hiding destroys the selection timer");
+    ShowWindow(root, SW_SHOWNOACTIVATE);
+    require(!KillTimer(root, 86), "showing a ready result does not replay an animation");
+    discovery_choose(window, 0);
+    ShowWindow(root, SW_MINIMIZE);
+    require(IsIconic(root) && !KillTimer(root, 86), "minimizing destroys decorative timers");
+    ShowWindow(root, SW_RESTORE);
+    require(!KillTimer(root, 86), "restore does not replay the opening animation");
+    discovery_choose(window, 1);
+    SetWindowPos(root, nullptr, 20, 20, 900, 660, SWP_NOZORDER | SWP_NOACTIVATE);
+    require(!KillTimer(root, 86), "resizing settles the old selection geometry");
+    discovery_choose(window, 0);
+    SendMessageW(root, folio_message_report_outcome, FOLIO_STATE_OUT_OF_MEMORY, 0);
+    require(!KillTimer(root, 86), "inline finder failure also destroys its decorative timer");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+    require(!KillTimer(root, 86), "closing leaves no discovery timer");
+    SendMessageW(root, WM_TIMER, 86, 0);
+    require(folio_state_discovery_summary(fixture->state).phase == DISCOVERY_CLOSED,
+            "a queued stale timer cannot reopen discovery");
+}
+
+static void motion_modal_boundary(struct folio_window *_Nonnull window,
+                                  struct native_fixture *_Nonnull fixture)
+{
+    action(window, ACCESSIBLE_VIEW);
+    body_discovery_open(window, fixture, L"red");
+    require(folio_state_discovery_summary(fixture->state).shown != 0,
+            "modal fixture finds the saved first note source");
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    management_rejected_streams = 0;
+    management_body_procedure =
+        (WNDPROC)SetWindowLongPtrW(body, GWLP_WNDPROC, (LONG_PTR)management_reject_stream);
+    require(management_body_procedure != nullptr, "observe the private native adoption boundary");
+    motion_check_modal = true;
+    motion_saw_modal = false;
+    begin_expected_failure(window, L"本文読込失敗。同じモードで再試行。");
+    /* #940: the editing open is the one that pours the note again. */
+    surface_button(window, ACCESSIBLE_SURFACE_DISCOVERY_EDIT);
+    end_history_failure();
+    require(motion_saw_modal && failure.closed == 1 && management_rejected_streams == 1,
+            "real native adoption failure modal observes already stopped motion");
+    motion_check_modal = false;
+    require(SetWindowLongPtrW(body, GWLP_WNDPROC, (LONG_PTR)management_body_procedure) != 0,
+            "restore the private body procedure after the refusal");
+    require(!KillTimer(folio_window_accessible_window(window, ACCESSIBLE_WINDOW), 86),
+            "modal return does not replay a closed finder animation");
+}
+
+static void motion_os_boundary(struct folio_window *_Nonnull window,
+                               struct native_fixture *_Nonnull fixture)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    const enum appearance_motion observations[] = {APPEARANCE_MOTION_DISABLED,
+                                                   APPEARANCE_MOTION_UNKNOWN};
+    for (size_t at = 0; at < sizeof observations / sizeof observations[0]; ++at)
+    {
+        invoke_operation(window, FOLIO_COMMAND_DISCOVER_NOTES);
+        discovery_settle(window, fixture->state);
+        motion_observation = observations[at];
+        SendMessageW(root, WM_SETTINGCHANGE, 0, 0);
+        require(!folio_state_motion_enabled(fixture->state) && !KillTimer(root, 86),
+                "both OS-disabled and unavailable observations settle the native timer");
+        surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+        motion_observation = APPEARANCE_MOTION_ALLOWED;
+        SendMessageW(root, WM_SETTINGCHANGE, 0, 0);
+    }
+    invoke_operation(window, FOLIO_COMMAND_DISCOVER_NOTES);
+    discovery_settle(window, fixture->state);
+    favorite_high_contrast = true;
+    SendMessageW(root, WM_SETTINGCHANGE, 0, 0);
+    require(!folio_state_motion_enabled(fixture->state) && !KillTimer(root, 86),
+            "high contrast settles the native timer without changing saved ON");
+    favorite_high_contrast = false;
+    motion_read_outcome = APPEARANCE_UNAVAILABLE;
+    SendMessageW(root, WM_SETTINGCHANGE, 0, 0);
+    require(!folio_state_motion_enabled(fixture->state) && folio_state_motion(fixture->state) &&
+                !KillTimer(root, 86),
+            "whole appearance failure stays static with saved ON");
+    motion_read_outcome = APPEARANCE_READY;
+    SendMessageW(root, WM_SETTINGCHANGE, 0, 0);
+    require(folio_state_motion_enabled(fixture->state) && !KillTimer(root, 86),
+            "OS recovery enables future effects without replaying an old one");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+}
+
+static void motion_visual_settings(struct folio_window *_Nonnull window,
+                                   struct native_fixture *_Nonnull fixture, size_t sample)
+{
+    struct accessible_request request = {.item = {.kind = ACCESSIBLE_SETTINGS},
+                                         .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &request) == S_OK, "open visual settings");
+    request.item = motion_setting(window, folio_state_language(fixture->state));
+    request.action = ACCESSIBLE_ACTION_FOCUS;
+    require(folio_window_accessible_action(window, &request) == S_OK, "reveal motion help");
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &request.item, &view) == S_OK && !view.offscreen &&
+                view.help[0] != 0 && view.bounds.bottom > view.bounds.top,
+            "motion help is visible and accessible in every size and language");
+    char path[80];
+    require(snprintf(path, sizeof path, "motion-settings-%zu.bmp", sample) > 0,
+            "motion settings capture path");
+    tags_capture(folio_window_accessible_window(window, ACCESSIBLE_WINDOW), path);
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+}
+
+static void motion_visual_search(struct folio_window *_Nonnull window,
+                                 struct native_fixture *_Nonnull fixture, size_t sample)
+{
+    invoke_operation(window, FOLIO_COMMAND_DISCOVER_NOTES);
+    discovery_settle(window, fixture->state);
+    motion_tick(window, 6);
+    discovery_choose(window, 1);
+    discovery_settle(window, fixture->state);
+    motion_tick(window, 4);
+    char path[80];
+    require(snprintf(path, sizeof path, "motion-search-%zu.bmp", sample) > 0,
+            "motion search capture path");
+    tags_capture(folio_window_accessible_window(window, ACCESSIBLE_WINDOW), path);
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+}
+
+static void motion_visual(struct native_fixture *_Nonnull fixture)
+{
+    const enum folio_language languages[] = {FOLIO_LANGUAGE_JA, FOLIO_LANGUAGE_EN,
+                                             FOLIO_LANGUAGE_ZH_HANS};
+    for (size_t sample = 0; sample < 18; ++sample)
+    {
+        size_t combination = sample / 2;
+        favorite_high_contrast = combination / 3 == 2;
+        require(folio_state_set_language(fixture->state, languages[combination % 3]) ==
+                        FOLIO_STATE_READY &&
+                    folio_state_refresh_theme(fixture->state) == FOLIO_STATE_READY &&
+                    folio_state_set_theme(fixture->state, combination / 3 == 1
+                                                              ? FOLIO_THEME_CHOICE_DARK
+                                                              : FOLIO_THEME_CHOICE_LIGHT) ==
+                        FOLIO_STATE_READY,
+                "motion visual palette and language");
+        struct folio_window *window = nullptr;
+        require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY,
+                                    &window) == FOLIO_WINDOW_CREATED,
+                "private motion visual window");
+        HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+        require(SetWindowPos(root, nullptr, 20, 20, sample % 2 == 0 ? 560 : 1250,
+                             sample % 2 == 0 ? 360 : 850, SWP_NOZORDER | SWP_NOACTIVATE),
+                "motion visual minimum or wide size");
+        motion_visual_settings(window, fixture, sample);
+        motion_visual_search(window, fixture, sample);
+        folio_window_destroy(window);
+    }
+    favorite_high_contrast = false;
+}
+
+constexpr UINT motion_live_message = WM_APP + 197;
+static unsigned motion_live_job;
+static unsigned motion_live_ticks;
+static unsigned motion_live_idle;
+static bool motion_live_slow;
+static enum discovery_scale_command scale_job;
+static bool scale_read_reported;
+static bool scale_match_reported;
+static void motion_live_result(struct folio_window *_Nonnull window,
+                               struct native_fixture *_Nonnull fixture, unsigned command)
+{
+    struct discovery_summary summary = folio_state_discovery_summary(fixture->state);
+    printf("{\"event\":\"result\",\"command\":%u,\"ticks\":%u,\"idle\":%u,"
+           "\"shown\":%zu,\"selected\":%zu,\"revision\":%llu,\"motion\":%s}\n",
+           command, motion_live_ticks, motion_live_idle, summary.shown, summary.selected,
+           (unsigned long long)folio_window_accessible_surface_revision(window),
+           folio_state_motion_enabled(fixture->state) ? "true" : "false");
+    require(fflush(stdout) == 0, "publish live measurement event");
+}
+
+static void motion_live_source(struct native_fixture *_Nonnull fixture)
+{
+    char *source = malloc(256 * 1024 + 32);
+    require(source != nullptr, "bounded slow-search fixture source");
+    memset(source, 'a', 256 * 1024);
+    memcpy(source + 256 * 1024, " zz_motion", 11);
+    body_discovery_write(fixture, L"\\schedule\\one.md", source);
+    free(source);
+}
+
+static void motion_live_query(struct folio_window *_Nonnull window,
+                              struct native_fixture *_Nonnull fixture, WPARAM command)
+{
+    if (command == 7)
+    {
+        surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+        motion_live_source(fixture);
+        invoke_operation(window, FOLIO_COMMAND_DISCOVER_NOTES);
+        body_discovery_mode(window, 1);
+        motion_live_slow = true;
+    }
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    const wchar_t *query = command == 7 ? L"zz_motion" : command == 1 ? L"one" : L"";
+    require(SetWindowTextW(input, query), "live native query input");
+    motion_live_job = (unsigned)command;
+}
+
+static bool motion_live_request(struct folio_window *_Nonnull window,
+                                struct native_fixture *_Nonnull fixture, WPARAM command)
+{
+    if (command == 6)
+        return false;
+    if (command == 3 || command == 4)
+    {
+        require(folio_state_set_motion(fixture->state, command == 4) == FOLIO_STATE_READY,
+                "live measured motion preference");
+        SendMessageW(folio_window_accessible_window(window, ACCESSIBLE_WINDOW), WM_SETTINGCHANGE, 0,
+                     0);
+    }
+    if (command == 1 || command == 2 || command == 7)
+        motion_live_query(window, fixture, command);
+    else
+        motion_live_result(window, fixture, (unsigned)command);
+    return true;
+}
+
+static const wchar_t *_Nonnull scale_query(enum discovery_scale_command command)
+{
+    switch (command)
+    {
+    case DISCOVERY_SCALE_FRESH:
+    case DISCOVERY_SCALE_UNIQUE:
+        return L"unique-scale";
+    case DISCOVERY_SCALE_ABSENT:
+        return L"absent-scale";
+    case DISCOVERY_SCALE_COMMON:
+        return L"common-scale";
+    case DISCOVERY_SCALE_NAMES:
+        return L"note-";
+    case DISCOVERY_SCALE_IDLE:
+    case DISCOVERY_SCALE_STOP:
+    case DISCOVERY_SCALE_PING:
+        return L"";
+    }
+    return L"";
+}
+
+static void scale_emit(const struct native_fixture *_Nonnull fixture, const char *_Nonnull event)
+{
+    struct discovery_summary summary = folio_state_discovery_summary(fixture->state);
+    printf("{\"event\":\"%s\",\"command\":%u,\"checked\":%zu,\"total\":%zu,"
+           "\"shown\":%zu,\"idle\":%u,\"ticks\":%u}\n",
+           event, (unsigned)scale_job, summary.source_checked, summary.total, summary.shown,
+           motion_live_idle, motion_live_ticks);
+    require(fflush(stdout) == 0, "publish external scale observation");
+}
+
+static void scale_observe(const struct native_fixture *_Nonnull fixture)
+{
+    if (scale_job == DISCOVERY_SCALE_IDLE)
+        return;
+    struct discovery_summary summary = folio_state_discovery_summary(fixture->state);
+    require(summary.phase != DISCOVERY_FAILED, "scale search must not hide a failure as a time");
+    if (scale_job == DISCOVERY_SCALE_FRESH && !scale_read_reported &&
+        summary.source_checked == scale_note_count)
+    {
+        scale_emit(fixture, "read");
+        scale_read_reported = true;
+    }
+    if (!scale_match_reported && summary.phase == DISCOVERY_READY)
+    {
+        scale_emit(fixture, "matched");
+        scale_match_reported = true;
+    }
+}
+
+static void scale_open(struct folio_window *_Nonnull window,
+                       const struct native_fixture *_Nonnull fixture,
+                       enum discovery_scale_command command)
+{
+    struct accessible_request request = {
+        .item = {.kind = ACCESSIBLE_SURFACE_BUTTON,
+                 .slot = ACCESSIBLE_SURFACE_CLOSE,
+                 .revision = folio_window_accessible_surface_revision(window)},
+        .action = ACCESSIBLE_ACTION_INVOKE};
+    if (folio_state_discovery_summary(fixture->state).phase != DISCOVERY_CLOSED)
+        require(folio_window_accessible_action(window, &request) == S_OK,
+                "close the old scale session without a nested pump");
+    invoke_operation(window, FOLIO_COMMAND_DISCOVER_NOTES);
+    request.item =
+        (struct accessible_item){.kind = ACCESSIBLE_SURFACE_TAB,
+                                 .slot = command == DISCOVERY_SCALE_NAMES ? 0 : 1,
+                                 .revision = folio_window_accessible_surface_revision(window)};
+    request.action = ACCESSIBLE_ACTION_SELECT;
+    require(folio_window_accessible_action(window, &request) == S_OK,
+            "select the scale search mode without a nested pump");
+}
+
+static void scale_start(struct folio_window *_Nonnull window,
+                        struct native_fixture *_Nonnull fixture,
+                        enum discovery_scale_command command)
+{
+    require(scale_job == DISCOVERY_SCALE_IDLE, "measurement commands do not overlap");
+    scale_job = command;
+    scale_read_reported = false;
+    scale_match_reported = false;
+    scale_trace_idle = 0;
+    scale_emit(fixture, "begin");
+    if (command == DISCOVERY_SCALE_FRESH || command == DISCOVERY_SCALE_NAMES)
+        scale_open(window, fixture, command);
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    require(SetWindowTextW(input, scale_query(command)), "set the measured native scale query");
+    scale_observe(fixture);
+}
+
+static bool scale_request(struct folio_window *_Nonnull window,
+                          struct native_fixture *_Nonnull fixture, const MSG *_Nonnull message)
+{
+    require(message->wParam <= DISCOVERY_SCALE_PING, "bounded private measurement command");
+    enum discovery_scale_command command = (enum discovery_scale_command)message->wParam;
+    switch (command)
+    {
+    case DISCOVERY_SCALE_FRESH:
+    case DISCOVERY_SCALE_ABSENT:
+    case DISCOVERY_SCALE_COMMON:
+    case DISCOVERY_SCALE_UNIQUE:
+    case DISCOVERY_SCALE_NAMES:
+        scale_start(window, fixture, command);
+        return true;
+    case DISCOVERY_SCALE_STOP:
+        require(scale_job == DISCOVERY_SCALE_IDLE, "stop after the last observed result");
+        return false;
+    case DISCOVERY_SCALE_PING:
+        printf("{\"event\":\"ping\",\"id\":%lld,\"command\":%u}\n", (long long)message->lParam,
+               (unsigned)scale_job);
+        require(fflush(stdout) == 0, "publish the UI thread's ping acknowledgement");
+        return true;
+    case DISCOVERY_SCALE_IDLE:
+        require(false, "idle is not an external command");
+        return false;
+    }
+    return false;
+}
+
+static void scale_verify_rows(struct folio_window *_Nonnull window,
+                              const struct native_fixture *_Nonnull fixture)
+{
+    struct discovery_summary summary = folio_state_discovery_summary(fixture->state);
+    bool unique = scale_job == DISCOVERY_SCALE_FRESH || scale_job == DISCOVERY_SCALE_UNIQUE;
+    size_t prefix = scale_source_bytes - (sizeof "\ncommon-scale\nunique-scale\n" - 1);
+    size_t expected_byte = prefix + (unique ? sizeof "\ncommon-scale\n" - 1 : 1);
+    size_t expected_line = prefix / 80 + (unique ? 3 : 2);
+    for (size_t at = 0; at < summary.shown; ++at)
+    {
+        struct index_ranked_note row = folio_state_discovery_row(fixture->state, at);
+        require(row.match.bytes.start == expected_byte &&
+                    row.match.bytes.end == expected_byte + 12 && row.match.line == expected_line,
+                "scale results retain independent exact tail byte and line positions");
+    }
+    if (unique)
+    {
+        char name[32];
+        require(snprintf(name, sizeof name, "note-%04zu", scale_note_count - 1) > 0,
+                "unique scale destination name");
+        struct index_ranked_note row = folio_state_discovery_row(fixture->state, 0);
+        require(strcmp(folio_state_note_name(fixture->state, row.ref), name) == 0,
+                "the single scale match belongs to the last generated source");
+    }
+    body_discovery_preview_selection(window, scale_query(scale_job));
+}
+
+static void scale_finish(struct folio_window *_Nonnull window,
+                         const struct native_fixture *_Nonnull fixture)
+{
+    if (scale_job == DISCOVERY_SCALE_IDLE)
+        return;
+    struct discovery_summary summary = folio_state_discovery_summary(fixture->state);
+    bool many = scale_job == DISCOVERY_SCALE_COMMON || scale_job == DISCOVERY_SCALE_NAMES;
+    size_t expected = many ? scale_note_count : scale_job == DISCOVERY_SCALE_ABSENT ? 0 : 1;
+    size_t shown = expected < 200 ? expected : 200;
+    require(summary.phase == DISCOVERY_READY && scale_match_reported && summary.total == expected &&
+                summary.shown == shown && summary.unreadable == 0 && summary.unsupported == 0 &&
+                summary.notice == FOLIO_STATE_READY,
+            "independent scale result totals and the 200-row display limit agree");
+    require(summary.source_checked == (scale_job == DISCOVERY_SCALE_NAMES ? 1 : scale_note_count),
+            "body queries reuse the full pass; name-only preview reads one source");
+    if (shown != 0 && scale_job != DISCOVERY_SCALE_NAMES)
+        scale_verify_rows(window, fixture);
+    require(strcmp(folio_state_document_name(fixture->state), "note-0000") == 0,
+            "measurement never adopts a result into the current document");
+    scale_emit(fixture, "result");
+    scale_job = DISCOVERY_SCALE_IDLE;
+}
+
+static bool discovery_live_request(struct folio_window *_Nonnull window,
+                                   struct native_fixture *_Nonnull fixture,
+                                   const MSG *_Nonnull message)
+{
+    return scale_note_count != 0 ? scale_request(window, fixture, message)
+                                 : motion_live_request(window, fixture, message->wParam);
+}
+
+static void discovery_live_finish(struct folio_window *_Nonnull window,
+                                  struct native_fixture *_Nonnull fixture)
+{
+    if (scale_note_count != 0)
+    {
+        scale_finish(window, fixture);
+        return;
+    }
+    if (motion_live_job != 0 && !folio_state_discovery_work_pending(fixture->state))
+    {
+        motion_live_result(window, fixture, motion_live_job);
+        motion_live_job = 0;
+        motion_live_slow = false;
+    }
+}
+
+static void motion_live_dispatch(struct folio_window *_Nonnull window, const MSG *_Nonnull message)
+{
+    if (message->message == WM_TIMER && message->wParam == 86)
+    {
+        ++motion_live_ticks;
+        if (motion_live_slow)
+        {
+            puts("{\"event\":\"delay\"}");
+            require(fflush(stdout) == 0 && getchar() == '\n',
+                    "external driver delays delivery without a test clock");
+        }
+    }
+    if (!folio_window_translate(window, message))
+    {
+        TranslateMessage(message);
+        DispatchMessageW(message);
+    }
+}
+
+static void scale_continue_idle(struct folio_window *_Nonnull window)
+{
+    bool observed = scale_trace_case && scale_job == DISCOVERY_SCALE_FRESH && !scale_read_reported;
+    if (observed)
+    {
+        require(scale_trace_phase == DISCOVERY_TRACE_OFF, "observed idle steps never overlap");
+        ++scale_trace_idle;
+        scale_trace_phase = DISCOVERY_TRACE_IDLE;
+        scale_trace_emit("idle_begin");
+    }
+    folio_window_continue_idle_work(window);
+    if (observed)
+    {
+        require(scale_trace_phase == DISCOVERY_TRACE_IDLE ||
+                    scale_trace_phase == DISCOVERY_TRACE_READ_DONE,
+                "the idle step finishes with no outstanding read");
+        scale_trace_emit("idle_end");
+        scale_trace_phase = DISCOVERY_TRACE_OFF;
+    }
+}
+
+static bool motion_live_step(struct folio_window *_Nonnull window,
+                             struct native_fixture *_Nonnull fixture)
+{
+    MSG message;
+    if (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE))
+    {
+        if (message.message == motion_live_message)
+            return discovery_live_request(window, fixture, &message);
+        motion_live_dispatch(window, &message);
+        return true;
+    }
+    if (folio_window_idle_work_ready(window))
+    {
+        ++motion_live_idle;
+        scale_continue_idle(window);
+        scale_observe(fixture);
+        return true;
+    }
+    discovery_live_finish(window, fixture);
+    require(WaitMessage(), "live loop waits only when the production idle path has no work");
+    return true;
+}
+
+static void motion_live(struct folio_window *_Nonnull window,
+                        struct native_fixture *_Nonnull fixture)
+{
+    invoke_operation(window, FOLIO_COMMAND_DISCOVER_NOTES);
+    discovery_settle(window, fixture->state);
+    printf("{\"event\":\"ready\",\"thread\":%lu}\n", GetCurrentThreadId());
+    require(fflush(stdout) == 0, "publish the private live-loop thread");
+    while (motion_live_step(window, fixture))
+    {
+    }
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+}
+
+static void run_scale_case(struct native_fixture *_Nonnull fixture)
+{
+    require(folio_state_select_note(fixture->state, 0, 0, FOLIO_UNTITLED_PROTECT) ==
+                    FOLIO_STATE_READY &&
+                folio_state_set_motion(fixture->state, false) == FOLIO_STATE_READY,
+            "scale baseline selects only the first private note with decoration off");
+    folio_state_set_note_scope(fixture->state, NOTE_SCOPE_ALL);
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "private scale window uses the production search surface");
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    require(SetWindowPos(root, nullptr, 20, 20, 1050, 720, SWP_NOZORDER | SWP_NOACTIVATE),
+            "fixed wide scale window");
+    pump(window);
+    action(window, ACCESSIBLE_EDIT);
+    printf("{\"event\":\"ready\",\"thread\":%lu,\"notes\":%zu,\"sourceBytes\":%zu,"
+           "\"traceReads\":%s}\n",
+           GetCurrentThreadId(), scale_note_count, scale_source_bytes,
+           scale_trace_case ? "true" : "false");
+    require(fflush(stdout) == 0, "publish scale setup separately from search measurements");
+    while (motion_live_step(window, fixture))
+    {
+    }
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+    folio_window_destroy(window);
+}
+
+static void run_motion_case(struct native_fixture *_Nonnull fixture)
+{
+    require(folio_state_set_motion(fixture->state, true) == FOLIO_STATE_READY &&
+                folio_state_set_theme(fixture->state, FOLIO_THEME_CHOICE_DARK) ==
+                    FOLIO_STATE_READY &&
+                folio_state_select_note(fixture->state, 0, 0, FOLIO_UNTITLED_PROTECT) ==
+                    FOLIO_STATE_READY &&
+                folio_state_motion_enabled(fixture->state),
+            "private motion fixture has explicit saved and OS permission");
+    if (motion_visual_case)
+    {
+        motion_visual(fixture);
+        return;
+    }
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "motion native window");
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    require(SetWindowPos(root, nullptr, 20, 20, 1050, 720, SWP_NOZORDER | SWP_NOACTIVATE),
+            "wide motion fixture");
+    pump(window);
+    action(window, ACCESSIBLE_EDIT);
+    if (motion_live_case)
+    {
+        motion_live(window, fixture);
+        folio_window_destroy(window);
+        return;
+    }
+    struct native_body_snapshot before;
+    capture_native_body(window, &before);
+    motion_frames(window, fixture);
+    motion_clip_boundary(window, fixture);
+    motion_generation_boundary(window, fixture);
+    motion_setting_boundary(window, fixture);
+    caret_motion_boundary(window, fixture);
+    motion_pause_boundary(window, fixture);
+    motion_os_boundary(window, fixture);
+    discovery_body_unchanged(window, &before);
+    motion_modal_boundary(window, fixture);
+    folio_window_destroy(window);
+}
+
+/* #838 / ADR0097: アプリの情報の面。外部起動は観測用portが受け、実ブラウザーを開かない。 */
+static void about_open(struct folio_window *_Nonnull window)
+{
+    struct accessible_request settings = {.item = {.kind = ACCESSIBLE_SETTINGS},
+                                          .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &settings) == S_OK,
+            "open settings before the About surface");
+    pump(window);
+    surface_button(window, ACCESSIBLE_SURFACE_ABOUT);
+}
+
+static void about_expect_name(const struct accessible_view *_Nonnull view,
+                              const char *_Nonnull expected, const char *_Nonnull message)
+{
+    char16_t units[ui_text_unit_limit];
+    size_t written = 0;
+    require(utf16_text_fill(expected, units, ui_text_unit_limit, &written) ==
+                    UTF16_TEXT_FILL_READY &&
+                wcscmp(view->name, units) == 0,
+            message);
+}
+
+static void about_expect_title(struct folio_window *_Nonnull window, enum ui_text title)
+{
+    struct accessible_item root = {.kind = ACCESSIBLE_SURFACE};
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &root, &view) == S_OK && !view.offscreen &&
+                view.dialog,
+            "the settings frame stays open as a dialog");
+    about_expect_name(&view, ui_text_line(title, folio_state_language(about_state)),
+                      "the surface name is the title of the current face");
+}
+
+static void about_expect_focus(struct folio_window *_Nonnull window,
+                               enum accessible_surface_button slot)
+{
+    struct accessible_item focused = {0};
+    require(folio_window_accessible_focus(window, ACCESSIBLE_SURFACE, &focused) == S_OK &&
+                focused.kind == ACCESSIBLE_SURFACE_BUTTON && focused.slot == slot,
+            "keyboard focus is on the expected About control");
+    struct accessible_view view = tags_view(window, ACCESSIBLE_SURFACE_BUTTON, slot);
+    require(view.focusable && view.focused && view.enabled,
+            "the focused control is visible and reports focus");
+}
+
+static void about_key(struct folio_window *_Nonnull window, WPARAM key, bool shift)
+{
+    BYTE original[256], keyboard[256] = {0};
+    require(GetKeyboardState(original), "save About keyboard state");
+    keyboard[VK_SHIFT] = shift ? 0x80 : 0;
+    require(SetKeyboardState(keyboard), "About key modifiers");
+    HWND layer = folio_window_accessible_window(window, ACCESSIBLE_SURFACE);
+    require(GetFocus() == layer, "the surface layer owns focus without an input field");
+    SendMessageW(layer, WM_KEYDOWN, key, 0);
+    pump(window);
+    require(SetKeyboardState(original), "restore About keyboard state");
+}
+
+static void about_focus_button(struct folio_window *_Nonnull window,
+                               enum accessible_surface_button slot)
+{
+    struct accessible_request request = {
+        .item = {.kind = ACCESSIBLE_SURFACE_BUTTON,
+                 .slot = slot,
+                 .revision = folio_window_accessible_surface_revision(window)},
+        .action = ACCESSIBLE_ACTION_FOCUS};
+    require(folio_window_accessible_action(window, &request) == S_OK,
+            "focus a public About control");
+    about_expect_focus(window, slot);
+}
+
+/* 開いた直後は戻る。Tabと矢印はリンク4つ→戻るを循環し、移動だけでは外部を開かない。 */
+static void about_cycle(struct folio_window *_Nonnull window)
+{
+    const enum accessible_surface_button order[] = {
+        ACCESSIBLE_SURFACE_ABOUT_REPOSITORY, ACCESSIBLE_SURFACE_ABOUT_RELEASES,
+        ACCESSIBLE_SURFACE_ABOUT_STORE, ACCESSIBLE_SURFACE_ABOUT_ISSUES, ACCESSIBLE_SURFACE_BACK};
+    const WPARAM forward[] = {VK_TAB, VK_RIGHT, VK_DOWN, VK_TAB, VK_RIGHT};
+    about_expect_focus(window, ACCESSIBLE_SURFACE_BACK);
+    for (size_t at = 0; at < sizeof order / sizeof order[0]; ++at)
+    {
+        about_key(window, forward[at], false);
+        about_expect_focus(window, order[at]);
+    }
+    about_key(window, VK_LEFT, false);
+    about_expect_focus(window, ACCESSIBLE_SURFACE_ABOUT_ISSUES);
+    about_key(window, VK_UP, false);
+    about_expect_focus(window, ACCESSIBLE_SURFACE_ABOUT_STORE);
+    about_key(window, VK_TAB, true);
+    about_expect_focus(window, ACCESSIBLE_SURFACE_ABOUT_RELEASES);
+    require(about_opened == 0, "moving focus never reaches the web link port");
+}
+
+/* 文字行は表示順にTextとして読める。版は製品の版の唯一の入力から作る。 */
+static void about_texts(struct folio_window *_Nonnull window, enum folio_language language)
+{
+    const enum ui_text labels[] = {UI_TEXT_APP_LOGO,          UI_TEXT_SETTINGS_VERSION,
+                                   UI_TEXT_ABOUT_DESCRIPTION, UI_TEXT_ABOUT_LICENSE_HEADING,
+                                   UI_TEXT_ABOUT_LICENSE,     UI_TEXT_ABOUT_FONTS,
+                                   UI_TEXT_ABOUT_NOTICES,     UI_TEXT_ABOUT_LINKS_HEADING,
+                                   UI_TEXT_ABOUT_LINKS_HINT};
+    struct accessible_item row = {.kind = ACCESSIBLE_SURFACE_LIST,
+                                  .revision = folio_window_accessible_surface_revision(window)};
+    HRESULT result =
+        folio_window_accessible_navigate(window, &row, ACCESSIBLE_NAVIGATION_FIRST, &row);
+    LONG bottom = 0;
+    size_t count = 0;
+    for (; result == S_OK && count < sizeof labels / sizeof labels[0]; ++count)
+    {
+        char expected[ui_text_unit_limit];
+        struct ui_text_request request = {
+            .id = labels[count], .language = language, .name = product_version_text()};
+        struct accessible_view view = {0};
+        require(ui_text_format(&request, expected, sizeof expected) == UI_TEXT_FORMAT_READY &&
+                    row.kind == ACCESSIBLE_SURFACE_TEXT &&
+                    folio_window_accessible_read(window, &row, &view) == S_OK && !view.focusable,
+                "About line is readable, non-interactive Text");
+        about_expect_name(&view, expected, "About line matches the catalog in visual order");
+        require(!view.offscreen && view.bounds.top >= bottom,
+                "About lines are all visible in the wide window and do not overlap");
+        bottom = view.bounds.bottom;
+        result = folio_window_accessible_navigate(window, &row, ACCESSIBLE_NAVIGATION_NEXT, &row);
+    }
+    require(result == S_FALSE && count == sizeof labels / sizeof labels[0],
+            "the About list has exactly its text lines");
+    struct accessible_view list = tags_view(window, ACCESSIBLE_SURFACE_LIST, 0);
+    struct accessible_view link =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_ABOUT_ISSUES);
+    require(list.scroll_limit == 0 && link.bounds.bottom <= bottom,
+            "the wide window shows the whole About content without scrolling");
+    about_expect_title(window, UI_TEXT_ABOUT_TITLE);
+}
+
+/* リンクはNameが表示名、HelpTextが行き先。EnterとUIA Invokeが同じ意図を一度だけ渡す。 */
+static void about_links(struct folio_window *_Nonnull window, enum folio_language language)
+{
+    const enum ui_text labels[] = {UI_TEXT_ABOUT_LINK_REPOSITORY, UI_TEXT_ABOUT_LINK_RELEASES,
+                                   UI_TEXT_ABOUT_LINK_STORE, UI_TEXT_ABOUT_LINK_ISSUES};
+    for (size_t link = 0; link < product_link_count; ++link)
+    {
+        enum accessible_surface_button slot =
+            (enum accessible_surface_button)(ACCESSIBLE_SURFACE_ABOUT_REPOSITORY + link);
+        about_focus_button(window, slot);
+        struct accessible_view view = tags_view(window, ACCESSIBLE_SURFACE_BUTTON, slot);
+        char16_t uri[ui_text_unit_limit];
+        size_t written = 0;
+        about_expect_name(&view, ui_text_line(labels[link], language),
+                          "link Name is its visible label");
+        require(utf16_text_fill(product_link_uri((enum product_link)link), uri, ui_text_unit_limit,
+                                &written) == UTF16_TEXT_FILL_READY &&
+                    wcscmp(view.help, uri) == 0,
+                "link HelpText is the destination before activation");
+        about_opened = 0;
+        about_key(window, link % 2 == 0 ? VK_RETURN : VK_SPACE, false);
+        require(about_opened == 1 &&
+                    strcmp(about_uri, product_link_uri((enum product_link)link)) == 0,
+                "Enter or Space passes exactly the official URI once");
+        surface_button(window, slot);
+        require(about_opened == 2 &&
+                    strcmp(about_uri, product_link_uri((enum product_link)link)) == 0,
+                "UIA Invoke reaches the same intent once");
+        about_expect_title(window, UI_TEXT_ABOUT_TITLE);
+        about_expect_focus(window, slot);
+    }
+}
+
+static bool about_status(struct folio_window *_Nonnull window,
+                         struct accessible_view *_Nonnull view)
+{
+    struct accessible_item item = {.kind = ACCESSIBLE_SURFACE_STATUS,
+                                   .revision = folio_window_accessible_surface_revision(window)};
+    require(folio_window_accessible_read(window, &item, view) == S_OK, "About status is readable");
+    return !view->offscreen;
+}
+
+/* 失敗は面内の1行。面は開いたままで、次の成功が行を消す。 */
+static void about_failure(struct folio_window *_Nonnull window, enum folio_language language)
+{
+    struct accessible_view status = {0};
+    require(!about_status(window, &status), "a successful link leaves no notice");
+    about_port_result = WEB_LINK_UNAVAILABLE;
+    about_opened = 0;
+    surface_button(window, ACCESSIBLE_SURFACE_ABOUT_ISSUES);
+    require(about_opened == 1 && about_status(window, &status),
+            "a refused launch shows one notice inside the surface");
+    about_expect_name(&status, folio_state_failure_line(FOLIO_STATE_WEB_LINK_UNAVAILABLE, language),
+                      "the notice is the existing link failure line");
+    struct accessible_view back =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_BACK);
+    struct accessible_view list = tags_view(window, ACCESSIBLE_SURFACE_LIST, 0);
+    require(list.bounds.bottom <= status.bounds.top && status.bounds.bottom <= back.bounds.top,
+            "content, notice and Back do not overlap");
+    about_expect_title(window, UI_TEXT_ABOUT_TITLE);
+    about_expect_focus(window, ACCESSIBLE_SURFACE_ABOUT_ISSUES);
+    about_port_result = WEB_LINK_OPENED;
+    about_key(window, VK_RETURN, false);
+    require(about_opened == 2 && !about_status(window, &status),
+            "the next successful launch clears the notice");
+}
+
+static void about_expect_settings(struct folio_window *_Nonnull window)
+{
+    about_expect_title(window, UI_TEXT_COMMAND_SETTINGS);
+    struct accessible_item focused = {0};
+    require(folio_window_accessible_focus(window, ACCESSIBLE_SURFACE, &focused) == S_OK &&
+                focused.kind == ACCESSIBLE_SURFACE_BUTTON &&
+                focused.slot == ACCESSIBLE_SURFACE_ABOUT,
+            "returning selects the About row of Settings");
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &focused, &view) == S_OK && !view.offscreen &&
+                view.focused,
+            "the selected About row is revealed");
+}
+
+/* 開いた直後のEnter・Esc・戻るは設定のAbout行へ戻り、どれも外部を開かない。 */
+static void about_return(struct folio_window *_Nonnull window)
+{
+    about_opened = 0;
+    about_key(window, VK_RETURN, false);
+    about_expect_settings(window);
+    about_key(window, VK_RETURN, false);
+    about_expect_title(window, UI_TEXT_ABOUT_TITLE);
+    about_expect_focus(window, ACCESSIBLE_SURFACE_BACK);
+    about_key(window, VK_ESCAPE, false);
+    about_expect_settings(window);
+    about_key(window, VK_SPACE, false);
+    about_expect_focus(window, ACCESSIBLE_SURFACE_BACK);
+    surface_button(window, ACCESSIBLE_SURFACE_BACK);
+    about_expect_settings(window);
+    require(about_opened == 0, "opening and leaving About never launches a browser");
+    surface_button(window, ACCESSIBLE_SURFACE_ABOUT);
+}
+
+static void about_click(struct folio_window *_Nonnull window, POINT down, POINT up)
+{
+    HWND layer = folio_window_accessible_window(window, ACCESSIBLE_SURFACE);
+    require(ScreenToClient(layer, &down) && ScreenToClient(layer, &up), "About pointer position");
+    SendMessageW(layer, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(down.x, down.y));
+    SendMessageW(layer, WM_LBUTTONUP, 0, MAKELPARAM(up.x, up.y));
+    pump(window);
+}
+
+/* 押下と解放が同じ釦のときだけ開く。 */
+static void about_pointer(struct folio_window *_Nonnull window)
+{
+    struct accessible_view store =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_ABOUT_STORE);
+    struct accessible_view back =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_BACK);
+    POINT link = {(store.bounds.left + store.bounds.right) / 2,
+                  (store.bounds.top + store.bounds.bottom) / 2};
+    POINT other = {(back.bounds.left + back.bounds.right) / 2,
+                   (back.bounds.top + back.bounds.bottom) / 2};
+    about_opened = 0;
+    about_click(window, link, other);
+    require(about_opened == 0, "releasing on another control cancels the link");
+    about_expect_title(window, UI_TEXT_ABOUT_TITLE);
+    about_click(window, link, link);
+    require(about_opened == 1 && strcmp(about_uri, product_link_uri(PRODUCT_LINK_STORE)) == 0,
+            "press and release on the same link opens it once");
+    about_expect_title(window, UI_TEXT_ABOUT_TITLE);
+}
+
+/* 最小の窓では内容だけがスクロールし、focusした釦と戻るは見える。 */
+static void about_minimum(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    about_focus_button(window, ACCESSIBLE_SURFACE_BACK);
+    require(SetWindowPos(root, nullptr, 20, 20, 560, 360, SWP_NOZORDER | SWP_NOACTIVATE),
+            "minimum About window");
+    pump(window);
+    struct accessible_view list = tags_view(window, ACCESSIBLE_SURFACE_LIST, 0);
+    printf("about geometry: viewport=%d limit=%d scroll=%d\n", list.viewport, list.scroll_limit,
+           list.scroll);
+    require(list.scroll_limit > 0 && list.scroll == 0 && !list.selection_required,
+            "the minimum window scrolls the About content");
+    about_focus_button(window, ACCESSIBLE_SURFACE_ABOUT_ISSUES);
+    struct accessible_view link =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_ABOUT_ISSUES);
+    struct accessible_view back =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_BACK);
+    list = tags_view(window, ACCESSIBLE_SURFACE_LIST, 0);
+    require(list.scroll > 0 && link.bounds.top >= list.bounds.top &&
+                link.bounds.bottom <= list.bounds.bottom && link.bounds.bottom <= back.bounds.top,
+            "the focused link is revealed above the fixed Back button");
+    about_focus_button(window, ACCESSIBLE_SURFACE_BACK);
+    require(SetWindowPos(root, nullptr, 20, 20, 1250, 850, SWP_NOZORDER | SWP_NOACTIVATE),
+            "restore the wide About window");
+    pump(window);
+}
+
+static void about_language(struct native_fixture *_Nonnull fixture, enum folio_language language)
+{
+    require(folio_state_set_language(fixture->state, language) == FOLIO_STATE_READY,
+            "About language");
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "private About language window");
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    require(SetWindowPos(root, nullptr, 20, 20, 1250, 850, SWP_NOZORDER | SWP_NOACTIVATE),
+            "wide About language window");
+    pump(window);
+    about_open(window);
+    about_texts(window, language);
+    about_links(window, language);
+    about_failure(window, language);
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+    folio_window_destroy(window);
+}
+
+/* The About lines are drawn and measured in the language's face. The licence line (the fifth)
+ * is one line: its ink is as wide as that face makes it. The notices line (the seventh) wraps:
+ * nothing is drawn between its measured rectangle and the heading under it. */
+static void about_text_fonts(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    int dpi = (int)GetDpiForWindow(root);
+    struct accessible_item row = {.kind = ACCESSIBLE_SURFACE_LIST,
+                                  .revision = folio_window_accessible_surface_revision(window)};
+    struct accessible_view lines[8] = {0};
+    HRESULT result =
+        folio_window_accessible_navigate(window, &row, ACCESSIBLE_NAVIGATION_FIRST, &row);
+    for (size_t at = 0; at < 8; ++at)
+    {
+        require(result == S_OK && folio_window_accessible_read(window, &row, &lines[at]) == S_OK,
+                "read an About line for its face");
+        result = folio_window_accessible_navigate(window, &row, ACCESSIBLE_NAVIGATION_NEXT, &row);
+    }
+    wchar_t face[LF_FACESIZE];
+    ui_face_for(FOLIO_LANGUAGE_JA, face);
+    wchar_t mono[LF_FACESIZE];
+    int mono_size = ui_face_mono(mono, 11);
+    struct header_font words = {face, 11, FW_NORMAL}, values = {mono, mono_size, FW_NORMAL};
+    const wchar_t *licence = (const wchar_t *)lines[4].name;
+    int expected = header_text_width(root, licence, words);
+    int monospace = header_text_width(root, licence, values);
+    int drawn = surface_ink_span(window, lines[4].bounds);
+    int slack = MulDiv(3, dpi, 96);
+    printf("about-line-face drawn=%d expected=%d monospace=%d\n", drawn, expected, monospace);
+    require(monospace - expected >= 4 * slack, "the licence line is clearly wider in monospace");
+    require(drawn >= expected - 2 * slack && drawn <= expected + slack,
+            "an About line is drawn in the language's face");
+    surface_foot_fits(window, lines[6].bounds, lines[7].bounds);
+}
+
+static void about_surface_checks(struct folio_window *_Nonnull window)
+{
+    about_open(window);
+    about_cycle(window);
+    about_texts(window, FOLIO_LANGUAGE_JA);
+    about_text_fonts(window);
+    about_links(window, FOLIO_LANGUAGE_JA);
+    about_failure(window, FOLIO_LANGUAGE_JA);
+    about_pointer(window);
+    about_minimum(window);
+    about_return(window);
+    uint64_t revision = folio_window_accessible_surface_revision(window);
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+    struct accessible_item root = {.kind = ACCESSIBLE_SURFACE};
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &root, &view) == S_OK && view.offscreen &&
+                folio_window_accessible_surface_revision(window) != revision,
+            "Close hides the whole surface and retires its controls");
+}
+
+static void run_about_case(struct native_fixture *_Nonnull fixture)
+{
+    require(folio_state_select_note(fixture->state, 0, 0, FOLIO_UNTITLED_PROTECT) ==
+                FOLIO_STATE_READY,
+            "select the dedicated About note");
+    about_state = fixture->state;
+    struct history_snapshot history = {0};
+    capture_history(fixture, &history);
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "real About window");
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    require(SetWindowPos(root, nullptr, 20, 20, 1250, 850, SWP_NOZORDER | SWP_NOACTIVATE),
+            "wide About window");
+    pump(window);
+    action(window, ACCESSIBLE_EDIT);
+    append_switch_text(window);
+    expect_editor(window, fixture->state, switch_edited, FOLIO_NOTE_CHANGED);
+    struct native_body_snapshot closed = {0};
+    capture_native_body(window, &closed);
+    about_surface_checks(window);
+    expect_native_body(window, &closed);
+    expect_editor(window, fixture->state, switch_edited, FOLIO_NOTE_CHANGED);
+    history_undo(window);
+    expect_editor(window, fixture->state, switch_original, FOLIO_NOTE_SAME);
+    verify_history_unchanged(fixture, &history);
+    folio_window_destroy(window);
+    about_language(fixture, FOLIO_LANGUAGE_EN);
+    about_language(fixture, FOLIO_LANGUAGE_ZH_HANS);
+    for (size_t version = 0; version <= note_history_depth; ++version)
+        note_text_destroy(history.files[version]);
+}
+
+static void about_capture(struct folio_window *_Nonnull window, size_t sample,
+                          const char *_Nonnull suffix)
+{
+    static const char *const languages[] = {"ja", "en", "zh"};
+    static const char *const themes[] = {"light", "dark", "contrast"};
+    size_t combination = sample / 2;
+    char path[80];
+    require(snprintf(path, sizeof path, "about-%s-%s-%s%s.bmp", languages[combination % 3],
+                     themes[combination / 3], sample % 2 == 0 ? "560x360" : "1250x850", suffix) > 0,
+            "About capture path");
+    tags_capture(folio_window_accessible_window(window, ACCESSIBLE_WINDOW), path);
+}
+
+/* 設定の入口行、開いた直後、失敗の通知行（先頭のリンクへfocus）を同じ窓で採る。 */
+static void about_visual_capture(struct folio_window *_Nonnull window, size_t sample)
+{
+    struct accessible_request request = {.item = {.kind = ACCESSIBLE_SETTINGS},
+                                         .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &request) == S_OK, "open visual settings");
+    pump(window);
+    request.item =
+        (struct accessible_item){.kind = ACCESSIBLE_SURFACE_BUTTON,
+                                 .slot = ACCESSIBLE_SURFACE_ABOUT,
+                                 .revision = folio_window_accessible_surface_revision(window)};
+    request.action = ACCESSIBLE_ACTION_FOCUS;
+    require(folio_window_accessible_action(window, &request) == S_OK, "reveal the About row");
+    about_capture(window, sample, "-entry");
+    surface_button(window, ACCESSIBLE_SURFACE_ABOUT);
+    about_capture(window, sample, "");
+    about_port_result = WEB_LINK_UNAVAILABLE;
+    about_key(window, VK_TAB, false);
+    about_key(window, VK_RETURN, false);
+    about_port_result = WEB_LINK_OPENED;
+    about_capture(window, sample, "-notice");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+}
+
+/* 三言語×明/暗/高コントラスト×最小と広い窓。色と重なりは採取した画像で確認する。 */
+static void about_visual(struct native_fixture *_Nonnull fixture)
+{
+    const enum folio_language languages[] = {FOLIO_LANGUAGE_JA, FOLIO_LANGUAGE_EN,
+                                             FOLIO_LANGUAGE_ZH_HANS};
+    about_state = fixture->state;
+    for (size_t sample = 0; sample < 18; ++sample)
+    {
+        size_t combination = sample / 2;
+        favorite_high_contrast = combination / 3 == 2;
+        require(folio_state_set_language(fixture->state, languages[combination % 3]) ==
+                        FOLIO_STATE_READY &&
+                    folio_state_refresh_theme(fixture->state) == FOLIO_STATE_READY &&
+                    folio_state_set_theme(fixture->state, combination / 3 == 1
+                                                              ? FOLIO_THEME_CHOICE_DARK
+                                                              : FOLIO_THEME_CHOICE_LIGHT) ==
+                        FOLIO_STATE_READY,
+                "About visual palette and language");
+        struct folio_window *window = nullptr;
+        require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY,
+                                    &window) == FOLIO_WINDOW_CREATED,
+                "private About visual window");
+        HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+        require(SetWindowPos(root, nullptr, 20, 20, sample % 2 == 0 ? 560 : 1250,
+                             sample % 2 == 0 ? 360 : 850, SWP_NOZORDER | SWP_NOACTIVATE),
+                "About visual minimum or wide size");
+        pump(window);
+        about_visual_capture(window, sample);
+        folio_window_destroy(window);
+    }
+    favorite_high_contrast = false;
+}
+
+static void run_fixture(struct native_fixture *_Nonnull fixture, int argc,
+                        char *_Nonnull *_Nonnull argv)
+{
+    if (scale_note_count != 0)
+        run_scale_case(fixture);
+    else if (about_visual_case)
+        about_visual(fixture);
+    else if (about_case)
+        run_about_case(fixture);
+    else if (motion_case)
+        run_motion_case(fixture);
+    else if (body_discovery_case)
+        run_body_discovery_case(fixture);
+    else if (discovery_case)
+        run_discovery_case(fixture);
+    else if (tag_management_case)
+        run_tag_management_case(fixture);
+    else if (tags_case)
+        run_tags_case(fixture);
+    else if (code_copy_case)
+        run_code_copy_case(fixture);
+    else
+        run_existing_fixture(fixture, argc, argv);
+}
+
+static void select_favorites_fixture(const char *_Nonnull selector)
+{
+    favorites_visual_case = strcmp(selector, "--favorites-visual") == 0;
+    favorites_layout_case = strcmp(selector, "--favorites-layout") == 0;
+    favorites_ui_case = strcmp(selector, "--favorites-ui") == 0 || favorites_layout_case;
+    favorites_case =
+        strcmp(selector, "--favorites") == 0 || favorites_visual_case || favorites_ui_case;
+}
+
+static void select_scale_fixture(const char *_Nonnull selector)
+{
+    scale_trace_case = strcmp(selector, "--discovery-cost") == 0;
+    if (scale_trace_case)
+    {
+        scale_note_count = 1000;
+        scale_source_bytes = 4096;
+        return;
+    }
+    scale_note_count = strcmp(selector, "--discovery-scale-small") == 0  ? 100
+                       : strcmp(selector, "--discovery-scale-many") == 0 ? 1000
+                       : strcmp(selector, "--discovery-scale-long") == 0 ? 32
+                                                                         : 0;
+    scale_source_bytes = strcmp(selector, "--discovery-scale-long") == 0 ? 1024 * 1024 : 4096;
+}
+
+static void select_tags_fixture(const char *_Nonnull selector)
+{
+    select_scale_fixture(selector);
+    motion_visual_case = strcmp(selector, "--motion-visual") == 0;
+    motion_live_case = strcmp(selector, "--motion-live") == 0;
+    motion_case = strcmp(selector, "--motion") == 0 || motion_visual_case || motion_live_case;
+    body_discovery_visual_case = strcmp(selector, "--body-discovery-visual") == 0;
+    body_discovery_copy_case = strcmp(selector, "--body-discovery-copy") == 0;
+    body_discovery_measure_case = strcmp(selector, "--body-discovery-measure") == 0;
+    body_discovery_96 = strcmp(selector, "--body-discovery-96") == 0;
+    body_discovery_case = strcmp(selector, "--body-discovery") == 0 || body_discovery_visual_case ||
+                          body_discovery_copy_case || body_discovery_measure_case ||
+                          body_discovery_96;
+    discovery_visual_case = strcmp(selector, "--discovery-visual") == 0;
+    discovery_copy_case = strcmp(selector, "--discovery-copy") == 0;
+    discovery_measure_case = strcmp(selector, "--discovery-measure") == 0;
+    discovery_cut_case = strcmp(selector, "--discovery-cut") == 0;
+    move_category_visual = strcmp(selector, "--move-category-visual") == 0;
+    move_category_case = strcmp(selector, "--move-category") == 0 || move_category_visual;
+    discovery_case = strcmp(selector, "--discovery") == 0 || discovery_visual_case ||
+                     discovery_copy_case || discovery_measure_case || discovery_cut_case ||
+                     move_category_case;
+    tag_management_visual_case = strcmp(selector, "--tag-management-visual") == 0;
+    tag_management_measure_case = strcmp(selector, "--tag-management-measure") == 0;
+    tag_management_case = strcmp(selector, "--tag-management") == 0 || tag_management_visual_case ||
+                          tag_management_measure_case;
+    tags_visual_case = strcmp(selector, "--tags-visual") == 0;
+    tags_reload_case = strcmp(selector, "--tags-reload") == 0;
+    tags_metrics_case = strcmp(selector, "--tags-metrics") == 0;
+    tags_case = strcmp(selector, "--tags") == 0 || tags_visual_case || tags_reload_case ||
+                tags_metrics_case || tag_management_case || discovery_case || body_discovery_case ||
+                motion_case || scale_note_count != 0;
+}
+
+static void select_clipboard_fixture(const char *_Nonnull selector)
+{
+    paste_case = strcmp(selector, "--paste") == 0;
+    image_drop_case = strcmp(selector, "--image-drop") == 0;
+    search_key_visual_case = strcmp(selector, "--search-key-visual") == 0;
+    text_menu_case = strcmp(selector, "--text-menu") == 0;
+    window_place_case = strcmp(selector, "--window-place") == 0;
+    footnote_jump_case = strcmp(selector, "--footnote-jump") == 0;
+    definition_list_case = strcmp(selector, "--definition-list") == 0;
+    outside_refresh_case = strcmp(selector, "--outside-refresh") == 0;
+    request_prompt_case = strcmp(selector, "--request-prompt") == 0;
+    open_link_case =
+        strcmp(selector, "--open-link") == 0 || outside_refresh_case || request_prompt_case;
+    outline_96 = strcmp(selector, "--outline-96") == 0;
+    outline_case = strcmp(selector, "--outline") == 0 || outline_96;
+    bare_url_visual_case = strcmp(selector, "--bare-url-visual") == 0 || search_key_visual_case ||
+                           text_menu_case || window_place_case || footnote_jump_case ||
+                           definition_list_case || outline_case || open_link_case;
+    code_copy_visual_case = strcmp(selector, "--code-copy-visual") == 0 || bare_url_visual_case;
+    code_copy_keys_case_selected = strcmp(selector, "--code-copy-keys") == 0;
+    code_copy_scroll_96 = strcmp(selector, "--code-copy-scroll-96") == 0;
+    code_copy_scroll_case = strcmp(selector, "--code-copy-scroll") == 0 || code_copy_scroll_96;
+    code_copy_case = strcmp(selector, "--code-copy") == 0 || code_copy_visual_case ||
+                     code_copy_keys_case_selected || code_copy_scroll_case;
+}
+
+static void select_about_fixture(const char *_Nonnull selector)
+{
+    about_visual_case = strcmp(selector, "--about-visual") == 0;
+    about_case = strcmp(selector, "--about") == 0 || about_visual_case;
+}
+
+static HWINSTA fixture_clipboard_station(void)
+{
+    bool copies = paste_case || discovery_copy_case || body_discovery_copy_case ||
+                  (code_copy_case && !code_copy_visual_case && !code_copy_keys_case_selected &&
+                   !code_copy_scroll_case);
+    return copies ? isolate_paste_clipboard() : nullptr;
 }
 
 int main(int argc, char *_Nonnull *_Nonnull argv)
 {
     const char *selector = argc == 2 ? argv[1] : "";
-    paste_case = strcmp(selector, "--paste") == 0;
+    select_tags_fixture(selector);
+    select_clipboard_fixture(selector);
     format_case = strcmp(selector, "--format-keys") == 0;
+    select_favorites_fixture(selector);
     layout_case = strcmp(selector, "--layout") == 0;
     save_as_case = strcmp(selector, "--save-as") == 0;
     rename_case = strcmp(selector, "--rename") == 0;
@@ -7164,9 +23890,10 @@ int main(int argc, char *_Nonnull *_Nonnull argv)
     session_modal_case = strcmp(selector, "--session-modal") == 0;
     close_modal_case = strcmp(selector, "--close-modal") == 0;
     export_case = strcmp(selector, "--export") == 0;
+    select_about_fixture(selector);
     HWINSTA original_station = GetProcessWindowStation();
     HDESK original_desktop = GetThreadDesktop(GetCurrentThreadId());
-    HWINSTA paste_station = paste_case ? isolate_paste_clipboard() : nullptr;
+    HWINSTA paste_station = fixture_clipboard_station();
     HDESK desktop = CreateDesktopW(L"NeNeFolioImageStatus520", nullptr, nullptr, 0,
                                    DESKTOP_CREATEWINDOW | DESKTOP_CREATEMENU | DESKTOP_READOBJECTS |
                                        DESKTOP_WRITEOBJECTS,

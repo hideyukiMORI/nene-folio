@@ -10,22 +10,38 @@ A frameless Markdown notebook for Windows with a category drawer. Plain C (C23),
 > Windows 10 version 2004 or later is required. Notes and settings use `data/` beside the executable
 > by default; Settings can select another location.
 
-The latest GitHub release is **1.3.2 Beta**, [published on GitHub](https://github.com/hideyukiMORI/nene-folio/releases/tag/v1.3.2), with plain-text paste, protection from
-unintended paragraph formatting, corrected accessible note selection, and in-note search improvements.
-See the [1.3.2 changes and update instructions](docs/release/1.3.2.md) and
-[release verification record](docs/quality/2026-11-06-release-1.3.2.md).
+The current source is the **1.6.0 release candidate**, adding reloading of notes changed by other
+programs (saving never overwrites an outside change), image drag and drop, ways for other programs
+to open a note, a reworked drawer and note header, and more CommonMark compliance. Search while
+filtering now looks through all notes by default, and the settings file moves to version 8, which
+1.5.0 cannot read.
+See the [1.6.0 changes and update instructions](docs/release/1.6.0.md) (Japanese) and the
+[candidate verification record](docs/quality/2026-12-04-release-1.6.0.md).
+The 1.6.0 candidate has not been tagged, published on GitHub, or submitted to the Store.
+The latest published GitHub release is [1.5.0 Beta](https://github.com/hideyukiMORI/nene-folio/releases/tag/v1.5.0)
+(November 19), adding a Headings column beside the note body, keyboard improvements in the note finder,
+moving a note to another category from the list, definition lists, multi-paragraph footnotes, and
+Mermaid pie and Gantt charts.
+See the [1.5.0 changes and update instructions](docs/release/1.5.0.md) and the
+[verification and publication record](docs/quality/2026-11-19-release-1.5.0.md).
+The source on `main` is ahead of 1.5.0: it holds changes for the next version that are not in any
+published package, so this README and [docs/MARKDOWN.md](docs/MARKDOWN.md) on `main` may describe more than 1.5.0 does;
+the files at the [`v1.5.0` tag](https://github.com/hideyukiMORI/nene-folio/tree/v1.5.0) match the release.
+The previous release is [1.4.0 Beta](https://github.com/hideyukiMORI/nene-folio/releases/tag/v1.4.0)
+([changes](docs/release/1.4.0.md), [verification record](docs/quality/2026-11-17-release-1.4.0.md)).
 Package creation, GitHub publication, and Microsoft Store certification are tracked separately.
 The unsigned MSIX is a Store submission artifact, not a portable installer.
 The Store listing is live; the maintainer reported a successful Store update to 1.3.1 on November 6.
 The maintainer [reported that Store version 1.3.2 is live](https://github.com/hideyukiMORI/nene-folio/issues/789) on November 7.
 The maintainer [reported a successful Store-app update to 1.3.2](https://github.com/hideyukiMORI/nene-folio/issues/793) on November 10.
-The `main` branch also includes a [CJK input font correction](docs/quality/2026-11-06-editor-font-binding.md)
-made after the published 1.3.2 packages.
+The maintainer [submitted the 1.4.0 update to the Store](https://github.com/hideyukiMORI/nene-folio/issues/931) on November 18 and [reported that it passed certification](https://github.com/hideyukiMORI/nene-folio/issues/956) the same day; it was set to publish once certified. The live Store listing and a Store-app update to 1.4.0 have not been confirmed here yet.
+The maintainer [submitted the 1.5.0 update to the Store](https://github.com/hideyukiMORI/nene-folio/issues/1065) on November 19 and [reported that it is live](https://github.com/hideyukiMORI/nene-folio/issues/1083) the same evening; the public Store catalog shows a listing update on November 19 (13:34 UTC) whose description and "What's new" text match the 1.5.0 drafts in all three languages. A Store-app update to 1.5.0 has not been confirmed here yet.
 
 [Microsoft Store](https://apps.microsoft.com/detail/9PCHS225SWBX)
 · [Portable download and checksums](https://github.com/hideyukiMORI/nene-folio/releases)
 · [Supported Markdown and Mermaid syntax](docs/MARKDOWN.md)
 · [Import and export](docs/TRANSFER.md)
+· [Opening notes from other programs](docs/OPEN_REQUESTS.md) (Japanese; from 1.6.0)
 
 ![NeNe Folio 1.3.2 showing categories, a Markdown note and a Mermaid flowchart](docs/images/1.3.2-main-en.png)
 
@@ -33,8 +49,9 @@ v1.3.2 with the English UI, Light theme, and sample notes. [Screenshot provenanc
 
 ## What it does
 
-The [1.3.2 release notes](docs/release/1.3.2.md) describe the current changes, update steps,
-and limitations. Images, Mermaid diagrams, and image-aware export are covered in the
+The [1.6.0 release notes](docs/release/1.6.0.md) describe the current changes, update steps,
+and limitations; the previous changes are in the [1.5.0 notes](docs/release/1.5.0.md) and the
+[1.4.0 notes](docs/release/1.4.0.md). Images, Mermaid diagrams, and image-aware export are covered in the
 [1.3.0 notes](docs/release/1.3.0.md); earlier changes remain in the [1.2.0 Store notes](docs/release/1.2.0.md)
 and [1.1.0 notes](docs/release/1.1.0.md).
 
@@ -52,6 +69,11 @@ and [1.1.0 notes](docs/release/1.1.0.md).
   the drawer scrolls by wheel and keys. A search box at the top filters every note by name and body.
   The first search prepares saved note bodies one at a time while continuing to process input and paint.
   Results appear after preparation finishes; large collections can still take time to prepare.
+- **Favorites** (1.4.0): click a note's star or use Actions / the command palette.
+  Favorites appear first within each category, retaining manual order within both groups.
+  Turn off Favorites first in Settings to restore manual order. Favorites only combines with the
+  existing name/body search. Stars survive restart, rename and category moves without changing
+  Markdown, editor Undo or body history.
 - **View and edit.** Clicking a note renders its Markdown. Edit mode shows the plain text in the same
   pane; Ctrl+S writes the file back atomically, keeps the original line endings, and writes nothing when
   the text is unchanged. The body just before each save is kept as `data/.history/<category>/<note>/1.md`
@@ -67,10 +89,28 @@ and [1.1.0 notes](docs/release/1.1.0.md).
   View-mode HTTP/HTTPS links open in the default browser
   with a left click or Ctrl+Enter (#482); dragging to select text and editing do not launch links.
   See [Markdown syntax and limits](docs/MARKDOWN.md) (Japanese).
+- **Discover notes** (1.4.0, Ctrl+O): Actions / the command palette opens a finder with
+  fuzzy name search and literal search of saved Markdown bodies, combined with favorites and tags.
+  A bounded source preview shows each note's first body match and its line number. Moving between
+  candidates keeps the editor untouched; **Open match** opens the selected note in Edit mode.
+  If its saved source changed since the search, the note opens with an explanation and the old
+  match position is not applied.
 - **Images and diagrams**: local and HTTPS PNG/JPEG images load after the note body.
-  Lowercase `mermaid` fences render native flowcharts and sequence diagrams in the current theme.
+  Lowercase `mermaid` fences render native flowcharts, sequence diagrams and, from 1.4.0, state, ER and
+  class diagrams in the current theme; 1.5.0 adds pie charts and Gantt charts. A Gantt chart never
+  reads today's date, so a first task without a start date is reported as unsupported.
   Diagram sources stay as Markdown; no JavaScript runs and diagrams fetch no external resources.
   Supported syntax and size limits are documented in [Markdown](docs/MARKDOWN.md).
+- **Body context menu** (1.4.0): right-click in the note body, or press Shift+F10 / the menu key, for
+  Undo, Cut, Copy, Paste and Select all in Edit mode and Copy and Select all in Read mode. On a link in
+  Read mode the menu adds Open link and Copy link. Code blocks in Read mode have a Copy action.
+- **Headings column** (1.5.0, Ctrl+Shift+O): in Read mode a column beside the body lists the note's
+  headings, indented by level, and marks the one being read. Click a row, or Tab into the column from
+  the pane tools and press Enter on a row, to bring that heading to the top. The column is hidden in
+  Edit mode and in windows too narrow for it; whether it is open is remembered only while the app runs.
+- **Window placement** (1.4.0): the window reopens at its previous position, size and maximized state.
+  Settings can turn this off. A recorded placement whose header would not be usable on any current
+  screen, or whose size cannot be used, falls back to the default placement.
 - **Simple minimap**: a bounded overview of native display lines beside
   Read/Edit shows a current-position frame with click/drag and wheel navigation.
   Headings, lists, tables, rules and code blocks have simplified shapes.
@@ -89,8 +129,11 @@ and [1.1.0 notes](docs/release/1.1.0.md).
   **Save / Don't save / Cancel** in the name form. Don't save continues without creating a file;
   Cancel keeps the draft and Undo. If the destination cannot be opened, the draft is kept.
   Ctrl+S and explicit **Save and quit** remain save commands.
-  The shared header's **New note** button also works in List view. A category's right-click
-  **New note in this category** starts writing there; Cancel keeps the previous view and draft.
+  The **New note** button beside the search field also works in List view. Note view has no
+  list and no such button: with a note open use Ctrl+N, the Actions menu, or the command
+  palette; with no note open use Ctrl+N, the command palette, or press the line
+  **New note — in {category} (Ctrl+N)** of the guide shown in the note's place.
+  A category's right-click **New note in this category** starts writing there; Cancel keeps the previous view and draft.
 - **Categories**: create, rename, change colour, or delete when empty from the right-click menu.
   A fixed **+** beside the Categories heading creates a category; the command palette and Ex commands
   also provide category creation, renaming, and deletion.
@@ -115,7 +158,11 @@ and [1.1.0 notes](docs/release/1.1.0.md).
   Windows high contrast temporarily uses the system colors across the window and note body.
   Your theme and category colors stay saved; turning high contrast off restores the chosen theme.
   The settings surface also shows the build version.
-  Noto Sans JP and Noto Sans SC are bundled under `fonts/`.
+  From 1.4.0, **About this app…** at the end of Settings shows the product name, version,
+  license, bundled-font and third-party notice pointers, and four official links (GitHub, Releases,
+  Microsoft Store, Report an issue) that open in the default browser. It never checks for updates
+  ([ADR0097](docs/adr/0097-about-surface-and-product-links.md)).
+  Noto Sans JP, Noto Sans SC and IBM Plex Mono are bundled under `fonts/`.
 - **Limits**: a note body is at most 16 MiB and may not contain NUL; both are refused rather than truncated.
 - Failures (unreadable ledgers, unwritable files, a second instance on the same `data/`) are reported in
   the window, never silently ignored.
@@ -149,12 +196,18 @@ A missing or unavailable selected folder opens a recovery choice; an invalid or 
 | Path | Meaning |
 | --- | --- |
 | `data/categories.json` | category order, colour and folded/expanded state |
-| `data/<category>/index.json` | note order inside the category |
+| `data/<category>/index.json` | manual note order and favorites (version 2; version 1 reads as unstarred) |
 | `data/<category>/<note>.md` | the note itself, written back as-is |
 | `data/.history/<category>/<note>/1.md` … `5.md` | the last five bodies before a save (1 is newest) |
-| `data/settings.json` | line numbers, theme, language, minimap (version 5; versions 1–4 are read) |
+| `data/settings.json` | line numbers, theme, language, minimap, note order, motion effects, whether the note header is shown, and the caret glide and sparks (version 9; versions 1–8 are read) |
 | `data/.rename.json` | an in-flight rename, replayed on the next start |
 | `data/.nenefolio.lock` | refuses a second instance on the same `data/` |
+
+Changing metadata or preferences writes the new schema; startup alone does not migrate files.
+Settings include **Motion effects** for the Find a note frame, selection underline and busy line. Windows animation preferences, contrast themes and unavailable appearance settings keep these effects static without changing the saved choice. Input and results update immediately.
+
+Older app versions cannot read version 2 note indexes or version 9 settings. Markdown/ZIP export
+does not include personal favorites.
 
 Folders whose name starts with `.` are not scanned as categories. Use a local NTFS folder; sync-folder
 placeholders are read as ordinary files, but symbolic links and junctions are refused for renames.

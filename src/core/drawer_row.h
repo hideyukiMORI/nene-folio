@@ -22,6 +22,7 @@ struct drawer_row
     bool expanded;          /* カテゴリ行が展開しているか。ノート行では true */
     bool selected;          /* 選択中のノートの行か（面を敷く） */
     bool cursor;            /* 索引のカーソルの行か（角の印を置く・ADR 0015 の決定 8） */
+    bool favorite;          /* ★の付いたノートの行か。カテゴリ行では false（落とし先の段に要る） */
 };
 
 #endif

@@ -8,6 +8,7 @@
 ## 利用者との契約
 
 1. Markdown原文・入力中のパスを自動変更せず、画像も自動移動/取り込みしない。
+   （2026-11-22の追記: 例外が1つある。利用者が編集表示の本文へ落としたファイルだけは、`images/`へ写してMarkdownを書く。上書きはしない。[ADR0120](0120-image-drop.md)、#1062。入力中のパスの書き換えと、`images/`の外の画像を自動で動かすことは、これまでどおりしない。）
    相対パスの基準はmd所在directory（現在の保存構造ではカテゴリdirectory）。
    `images/`配下の配置を推奨する。外部ローカル画像の存在は保存/閲覧の区切りで控えめに案内し、
    入力ごとに通知しない。HTTPSは配置案内の対象外。
@@ -92,7 +93,7 @@ ADR0002/0070の画像埋込み非要件・ネットワーク取得なしを上�
 
 一次資料: [InsertImage](https://learn.microsoft.com/en-us/windows/win32/api/tom/nf-tom-itextrange2-insertimage)、
 [WIC縮小](https://learn.microsoft.com/en-us/windows/win32/wic/-wic-bitmapsources-howto-scale)。
-Waiver: [WVR-0001](../waivers/WVR-0001-winhttp-callback-abi.md)（WinHTTPの固定5引数callbackだけ）。
+Waiver: [WVR-0001](../waivers/WVR-0001-winhttp-callback-abi.md)（WinHTTPの固定5引数callbackだけ）。2026-12-04 に [ADR 0124](0124-os-typed-callback-parameters.md) が置き換えた。
 
 ## 2026-11-04: ZIP内のファイルとディレクトリの衝突を拒否する（#593）
 

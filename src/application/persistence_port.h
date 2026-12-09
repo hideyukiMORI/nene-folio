@@ -10,18 +10,22 @@ struct note_file_times;
 
 #include "category_remove_outcome.h"
 #include "history_version.h"
+#include "note_store_outcome.h"
 #include "persistence_outcome.h"
 #include "rename_attempt.h"
 #include "rename_outcome.h"
+#include "request_outcome.h"
 #include "trash_outcome.h"
 
 struct category_ledger;
+struct bookmark_list;
 struct folio_settings;
 struct name_list;
 struct note_ledger;
 struct rename_plan;
 struct note_text;
 struct persistence_adapter;
+struct note_store_request;
 
 struct persistence_port
 {
@@ -50,23 +54,26 @@ struct persistence_port
     enum persistence_outcome (*_Nonnull read_note_times)(
         struct persistence_adapter *_Nonnull adapter, const char *_Nonnull category,
         const char *_Nonnull note, struct note_file_times *_Nullable *_Nonnull out);
-    /* いま data/<category>/<note>.md にある本文を data/.history/<category>/<note>/1.md へ写し、
-     * 前の版を 1 つずつ後ろへずらす（FR-017 / ADR 0012 の決定 3）。写せたら STORED、
-     * 元の md が無ければ ABSENT（写すものが無い）、履歴を書けなければ UNWRITABLE。 */
-    enum persistence_outcome (*_Nonnull archive_note)(struct persistence_adapter *_Nonnull adapter,
-                                                      const char *_Nonnull category,
-                                                      const char *_Nonnull note);
+    /* One existing-note save: expected-body check (every save of the application passes one;
+     * `recreate` lets the ordinary save write a removed file again), raw history, atomic
+     * publication. The final comparison is not a filesystem CAS (ADR0093). History may rotate on
+     * write failure. Expected-source refusals and UNCHANGED do not rotate history or publish a
+     * body. */
+    enum note_store_outcome (*_Nonnull store_note)(
+        struct persistence_adapter *_Nonnull adapter,
+        const struct note_store_request *_Nonnull request);
     /* data/.history/<category>/<note>/<version>.md の本文（ADR 0038 の決定 2）。which->version は
      * 1（最新）〜note_history_depth で、範囲の外は MALFORMED。無ければ ABSENT、UTF-8 でなければ
      * MALFORMED、読めなければ UNREADABLE（read_note と同じ意味論）。書く側と同じパス組みで読む。 */
     enum persistence_outcome (*_Nonnull read_history)(struct persistence_adapter *_Nonnull adapter,
                                                       const struct history_version *_Nonnull which,
                                                       struct note_text *_Nullable *_Nonnull out);
-    /* data/<category>/<note>.md を置き換える。途中で落ちても壊れた本文を残さない（FR-006）。 */
-    enum persistence_outcome (*_Nonnull write_note)(struct persistence_adapter *_Nonnull adapter,
-                                                    const char *_Nonnull category,
-                                                    const char *_Nonnull note,
-                                                    const struct note_text *_Nonnull body);
+    /* 履歴の 1 版のファイルの時刻（#1419 / ADR 0130）。本文は読まない。updated は、その版が次の
+     * 保存で置き換えられた時刻（履歴へ書かれた時刻）。無ければ ABSENT、読めなければ UNREADABLE。
+     * 時刻が取れなくても、一覧は時刻なしで出せる。 */
+    enum persistence_outcome (*_Nonnull read_history_times)(
+        struct persistence_adapter *_Nonnull adapter, const struct history_version *_Nonnull which,
+        struct note_file_times *_Nullable *_Nonnull out);
     /* 新規mdを完書き後に公開。同名はNAME_TAKEN、上書きしない（ADR0020）。 */
     enum persistence_outcome (*_Nonnull create_note)(struct persistence_adapter *_Nonnull adapter,
                                                      const char *_Nonnull category,
@@ -114,6 +121,12 @@ struct persistence_port
     enum persistence_outcome (*_Nonnull write_note_ledger)(
         struct persistence_adapter *_Nonnull adapter, const char *_Nonnull category,
         const struct note_ledger *_Nonnull ledger);
+    /* ADR0119 の決定 6: data/.requests/ の「開く」依頼のファイルを、古い順に 1 つ取り出して消す。
+     * 中身（capacity バイトまで）を buffer へ写して TAKEN。大きすぎる・古すぎるものは読まずに
+     * 消して、渡さない。中身は解釈しない（検証は core の open_request）。 */
+    enum request_outcome (*_Nonnull take_open_request)(struct persistence_adapter *_Nonnull adapter,
+                                                       char *_Nonnull buffer, size_t capacity,
+                                                       size_t *_Nonnull length);
     /* data/settings.json。無ければ ABSENT で、そのときだけ既定値で始める（ADR 0025 の決定 4）。 */
     enum persistence_outcome (*_Nonnull read_settings)(
         struct persistence_adapter *_Nonnull adapter,
@@ -122,6 +135,15 @@ struct persistence_port
     enum persistence_outcome (*_Nonnull write_settings)(
         struct persistence_adapter *_Nonnull adapter,
         const struct folio_settings *_Nonnull settings);
+    /* data/bookmarks.json（ADR 0132）。無ければ ABSENT で、空の一覧で始める。形が違えば MALFORMED。
+     */
+    enum persistence_outcome (*_Nonnull read_bookmarks)(
+        struct persistence_adapter *_Nonnull adapter,
+        struct bookmark_list *_Nullable *_Nonnull out);
+    /* data/bookmarks.json を台帳と同じ原子的な置き換えで書く。最初の変更で初めて作られる。 */
+    enum persistence_outcome (*_Nonnull write_bookmarks)(
+        struct persistence_adapter *_Nonnull adapter,
+        const struct bookmark_list *_Nonnull bookmarks);
 };
 
 #endif

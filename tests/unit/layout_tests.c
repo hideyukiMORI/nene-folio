@@ -1,4 +1,5 @@
 #include "category_ledger.h"
+#include "chip_flow.h"
 #include "drawer_layout.h"
 #include "note_ledger.h"
 #include "unit_tests.h"
@@ -422,6 +423,109 @@ static void verify_cross_source(const struct drawer_layout *_Nonnull layout)
             "the end of another category is its note count");
 }
 
+/* ★を先に並べた 2 つの塊（#1382）。work の手動の順は a, b★, c, d★, e で、見える順は
+ * b, d, a, c, e。spare は p★, q, r★ で、見える順は p, r, q。行は work 14..48 / b 48..76 /
+ * d 76..104 / a 104..132 / c 132..160 / e 160..188 / spare 194..228 / p 228..256 / r 256..284 /
+ * q 284..312。 */
+static struct drawer_layout *_Nonnull build_starred_layout(void)
+{
+    struct category_ledger *categories =
+        categories_from("{\"version\": 1, \"categories\": ["
+                        "{\"name\": \"work\", \"color\": \"#3D7EFF\", \"expanded\": true},"
+                        "{\"name\": \"spare\", \"color\": \"#00FF00\", \"expanded\": true}]}");
+    struct note_ledger *first =
+        notes_from("{\"version\": 2, \"notes\": [\"a\", \"b\", \"c\", \"d\", \"e\"], "
+                   "\"favorites\": [\"b\", \"d\"]}");
+    struct note_ledger *second = notes_from("{\"version\": 2, \"notes\": [\"p\", \"q\", \"r\"], "
+                                            "\"favorites\": [\"p\", \"r\"]}");
+    const struct note_ledger *const notes[] = {first, second};
+    struct drawer_layout *layout = nullptr;
+    struct drawer_source source = plain_source(categories, notes);
+    source.order = NOTE_ORDER_FAVORITES_FIRST;
+    require(drawer_layout_create(&source, metrics, &layout) == DRAWER_LAYOUT_CREATED,
+            "starred layout create");
+    note_ledger_destroy(second);
+    note_ledger_destroy(first);
+    category_ledger_destroy(categories);
+    return layout;
+}
+
+/* 同じカテゴリの中: 線は掴んだノートと同じ段に収まり、番号は手動の順の番号になる。 */
+static void verify_starred_reorder(const struct drawer_layout *_Nonnull layout)
+{
+    struct drop_target target = drawer_layout_drop(layout, 3, 0);
+    require(target.category == 0 && target.index == 0 && target.line_y == 104,
+            "a note without a star stops under the starred rows; a stays where it is");
+    target = drawer_layout_drop(layout, 5, 0);
+    require(target.index == 0 && target.line_y == 104,
+            "e pulled over the stars lands before a, the first of its own kind");
+    target = drawer_layout_drop(layout, 5, 140);
+    require(target.index == 2 && target.line_y == 132, "e before c is the place before c");
+    target = drawer_layout_drop(layout, 3, 180);
+    require(target.index == 4 && target.line_y == 188, "a past e is the end of the ledger");
+    target = drawer_layout_drop(layout, 1, 180);
+    require(target.index == 3 && target.line_y == 104,
+            "a star pulled below stops at the end of the stars: b goes right after d");
+    target = drawer_layout_drop(layout, 2, 50);
+    require(target.index == 1 && target.line_y == 48, "d before b takes b's place");
+    target = drawer_layout_drop(layout, 2, 180);
+    require(target.index == 3 && target.line_y == 104,
+            "the last star pulled below stays: the line under it changes nothing");
+}
+
+/* 別のカテゴリへ: 落とした先でも同じ段の中に入る。 */
+static void verify_starred_transfer(const struct drawer_layout *_Nonnull layout)
+{
+    struct drop_target target = drawer_layout_drop(layout, 3, 230);
+    require(target.category == 1 && target.index == 1 && target.line_y == 284,
+            "a dropped on the stars of spare lands before q, the first without a star");
+    target = drawer_layout_drop(layout, 3, 1000);
+    require(target.category == 1 && target.index == 2 && target.line_y == 312,
+            "a below everything lands right after q");
+    target = drawer_layout_drop(layout, 1, 1000);
+    require(target.category == 1 && target.index == 3 && target.line_y == 284,
+            "b dropped below the stars of spare lands right after r, the last star");
+    target = drawer_layout_drop(layout, 1, 230);
+    require(target.category == 1 && target.index == 0 && target.line_y == 228,
+            "b on the first star lands before p");
+    target = drawer_layout_drop(layout, 9, 0);
+    require(target.category == 0 && target.index == 0 && target.line_y == 104,
+            "q pulled to the top of work lands before a");
+    target = drawer_layout_drop(layout, 8, 130);
+    require(target.category == 0 && target.index == 4 && target.line_y == 104,
+            "r pulled among the plain notes of work lands right after d");
+}
+
+/* 段にノートが無いとき: ★は先頭、★の無いノートは末尾（見える並びはどこでも同じ）。 */
+static void verify_starred_empty_tier(void)
+{
+    struct category_ledger *categories =
+        categories_from("{\"version\": 1, \"categories\": ["
+                        "{\"name\": \"stars\", \"color\": \"#3D7EFF\", \"expanded\": true},"
+                        "{\"name\": \"plain\", \"color\": \"#00FF00\", \"expanded\": true}]}");
+    struct note_ledger *first = notes_from("{\"version\": 2, \"notes\": [\"a\", \"b\"], "
+                                           "\"favorites\": [\"a\", \"b\"]}");
+    struct note_ledger *second = notes_from("{\"version\": 2, \"notes\": [\"p\", \"q\"], "
+                                            "\"favorites\": []}");
+    const struct note_ledger *const notes[] = {first, second};
+    struct drawer_layout *layout = nullptr;
+    struct drawer_source source = plain_source(categories, notes);
+    source.order = NOTE_ORDER_FAVORITES_FIRST;
+    require(drawer_layout_create(&source, metrics, &layout) == DRAWER_LAYOUT_CREATED,
+            "one-kind layout create");
+    /* stars 14..48 / a 48..76 / b 76..104 / plain 110..144 / p 144..172 / q 172..200 */
+    struct drop_target target = drawer_layout_drop(layout, 4, 50);
+    require(target.category == 0 && target.index == 2 && target.line_y == 104,
+            "a plain note among stars only goes to the end");
+    target = drawer_layout_drop(layout, 1, 190);
+    require(target.category == 1 && target.index == 0 && target.line_y == 144,
+            "a star among plain notes only goes to the front");
+    drawer_layout_destroy(layout);
+    note_ledger_destroy(second);
+    note_ledger_destroy(first);
+    category_ledger_destroy(categories);
+}
+
 static void verify_drops(void)
 {
     struct drawer_layout *layout = build_layout();
@@ -432,6 +536,11 @@ static void verify_drops(void)
     verify_cross_drops(layout);
     verify_cross_source(layout);
     drawer_layout_destroy(layout);
+    layout = build_starred_layout();
+    verify_starred_reorder(layout);
+    verify_starred_transfer(layout);
+    drawer_layout_destroy(layout);
+    verify_starred_empty_tier();
 }
 
 static void require_hit(const struct drawer_layout *_Nonnull layout, int y, size_t expected)
@@ -492,7 +601,9 @@ static void verify_hit_row_counts(void)
         if (count < 9)
         {
             struct note_ledger *next = nullptr;
-            require(note_ledger_inserted(notes, count, names[count], &next) == NOTE_LEDGER_ACCEPTED,
+            require(note_ledger_inserted(
+                        notes, count, (struct note_entry){.name = names[count], .favorite = false},
+                        &next) == NOTE_LEDGER_ACCEPTED,
                     "append a normal notebook entry");
             note_ledger_destroy(notes);
             notes = next;
@@ -526,8 +637,134 @@ static void verify_wide_hit_intervals(void)
     drawer_layout_destroy(layout);
 }
 
+/* #1199 / ADR0122: 絞り込みの札の並び。札の高さ 21、札の間 5、行の間 5、「+N」30、開く札 60。 */
+static struct chip_flow_input flow_input(const int *_Nonnull widths, size_t count, int available)
+{
+    struct chip_flow_input input = {.widths = widths,
+                                    .count = count,
+                                    .opener_width = 60,
+                                    .more_width = 30,
+                                    .available = available,
+                                    .height = 21,
+                                    .gap = 5,
+                                    .row_gap = 5,
+                                    .rows = 2};
+    return input;
+}
+
+static void require_place(struct chip_flow_place place, struct chip_flow_place expected,
+                          const char *_Nonnull description)
+{
+    require(place.left == expected.left && place.top == expected.top &&
+                place.width == expected.width,
+            description);
+}
+
+static void verify_chip_flow_rows(void)
+{
+    struct chip_flow_place places[5];
+    const int two[] = {100, 50};
+    struct chip_flow_input input = flow_input(two, 2, 300);
+    struct chip_flow_result result = chip_flow_arrange(&input, places);
+    require(result.shown == 2 && result.hidden == 0 && result.rows == 1,
+            "chips that fit stay in one row and nothing is folded");
+    require_place(places[0], (struct chip_flow_place){0, 0, 100}, "the first chip starts the row");
+    require_place(places[1], (struct chip_flow_place){105, 0, 50}, "the next chip follows a gap");
+    require_place(result.opener, (struct chip_flow_place){160, 0, 60}, "the opener ends the row");
+
+    input.available = 220;
+    result = chip_flow_arrange(&input, places);
+    require(result.rows == 1 && result.opener.left == 160,
+            "a row that is exactly full still holds the opener");
+    input.available = 219;
+    result = chip_flow_arrange(&input, places);
+    require(result.shown == 2 && result.hidden == 0 && result.rows == 2,
+            "one pixel short sends the opener to the second row without folding");
+    require_place(result.opener, (struct chip_flow_place){0, 26, 60},
+                  "the second row starts at the left, one height and one row gap down");
+}
+
+static void verify_chip_flow_fold(void)
+{
+    struct chip_flow_place places[5];
+    const int four[] = {100, 80, 80, 80};
+    struct chip_flow_input input = flow_input(four, 4, 200);
+    struct chip_flow_result result = chip_flow_arrange(&input, places);
+    require(result.shown == 3 && result.hidden == 1 && result.rows == 2,
+            "a third row is not used: the last chip is folded");
+    require_place(places[2], (struct chip_flow_place){0, 26, 80}, "the third chip wraps");
+    require_place(result.more, (struct chip_flow_place){85, 26, 30}, "the count follows it");
+    require_place(result.opener, (struct chip_flow_place){120, 26, 60}, "the opener comes last");
+
+    const int five[] = {100, 80, 80, 80, 80};
+    input = flow_input(five, 5, 200);
+    result = chip_flow_arrange(&input, places);
+    require(result.shown == 3 && result.hidden == 2 && result.rows == 2,
+            "a chip is also folded when only the opener would spill over");
+
+    input.rows = 1;
+    input.available = 180;
+    const int wide[] = {150, 80};
+    input.widths = wide;
+    input.count = 2;
+    result = chip_flow_arrange(&input, places);
+    require(result.shown == 1 && result.hidden == 1 && result.rows == 2,
+            "the first chip and the opener are placed even past the allowed rows");
+    require_place(result.more, (struct chip_flow_place){0, 26, 30}, "the count wraps");
+    require_place(result.opener, (struct chip_flow_place){35, 26, 60}, "the opener follows it");
+}
+
+static void verify_chip_flow_edges(void)
+{
+    struct chip_flow_place places[32];
+    const int one[] = {100};
+    struct chip_flow_input input = flow_input(one, 1, 200);
+    struct chip_flow_result result = chip_flow_arrange(&input, places);
+    require(result.shown == 1 && result.hidden == 0 && result.rows == 1 &&
+                result.opener.left == 105,
+            "a single chip is followed by the opener");
+
+    const int broad[] = {300};
+    input = flow_input(broad, 1, 200);
+    result = chip_flow_arrange(&input, places);
+    require_place(places[0], (struct chip_flow_place){0, 0, 200},
+                  "a chip wider than the row is cut to the row");
+    require_place(result.opener, (struct chip_flow_place){0, 26, 60},
+                  "and the opener takes the next row");
+
+    input = flow_input(one, 0, 200);
+    result = chip_flow_arrange(&input, places);
+    require(result.shown == 0 && result.hidden == 0 && result.rows == 1 && result.opener.left == 0,
+            "with no chips the opener starts the row");
+
+    input = flow_input(one, 1, -5);
+    result = chip_flow_arrange(&input, places);
+    require(places[0].width == 0 && result.opener.width == 0 && result.opener.left == 0,
+            "a row with no room gives empty places, never a negative width");
+
+    int many[32];
+    for (size_t index = 0; index < 32; ++index)
+    {
+        many[index] = 40;
+    }
+    input = flow_input(many, 32, 208);
+    result = chip_flow_arrange(&input, places);
+    require(result.shown + result.hidden == 32 && result.hidden > 0 && result.rows == 2,
+            "thirty-two chips fold into two rows");
+    for (size_t index = 0; index < result.shown; ++index)
+    {
+        require(places[index].left >= 0 && places[index].left + places[index].width <= 208,
+                "every shown chip stays inside the row");
+    }
+    require(result.more.top == 26 && result.opener.left + result.opener.width <= 208,
+            "the count and the opener close the second row");
+}
+
 void run_layout_tests(void)
 {
+    verify_chip_flow_rows();
+    verify_chip_flow_fold();
+    verify_chip_flow_edges();
     verify_rows();
     verify_empty();
     verify_drops();

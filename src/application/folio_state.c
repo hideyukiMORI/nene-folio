@@ -1,26 +1,49 @@
 #include "folio_state.h"
+#include "bookmark_list.h"
+#include "bookmark_place.h"
+#include "bookmark_view.h"
+#include "caret_glide.h"
+#include "line_diff.h"
+#include "line_diff_text.h"
+#include "line_place.h"
+#include "open_place.h"
+#include "open_request.h"
 
 #include "ui_text.h"
 
 #include "appearance_port.h"
 #include "category_ledger.h"
 #include "category_name.h"
+#include "clipboard_port.h"
+#include "discovery_source.h"
+#include "discovery_target.h"
 #include "drawer_layout.h"
 #include "folio_settings.h"
+#include "image_adoption.h"
 #include "image_export.h"
 #include "index_filter.h"
 #include "index_filter_build.h"
+#include "index_filter_progress.h"
 #include "markdown_images.h"
 #include "markdown_media.h"
 #include "markdown_rtf.h"
+#include "markdown_source_lookup.h"
 #include "name_list.h"
 #include "note_archive.h"
 #include "note_corpus.h"
+#include "note_excerpt.h"
 #include "note_file_times.h"
 #include "note_history.h"
+#include "note_identity.h"
 #include "note_ledger.h"
+#include "note_metadata.h"
 #include "note_name.h"
 #include "note_replace.h"
+#include "note_save_mode.h"
+#include "note_source.h"
+#include "note_store_request.h"
+#include "note_tag.h"
+#include "note_tags.h"
 #include "note_text.h"
 #include "persistence_port.h"
 #include "regex_matches.h"
@@ -31,9 +54,16 @@
 #include "replace_preview.h"
 #include "rtf_palette.h"
 #include "storage_path.h"
+#include "tag_catalog.h"
+#include "tag_edit_snapshot.h"
+#include "tag_update.h"
+#include "tag_update_request.h"
+#include "text_buffer.h"
 #include "transfer_port.h"
 #include "ui_font.h"
 #include "utf8_text.h"
+#include "visit_names.h"
+#include "visit_trail.h"
 #include "web_link_port.h"
 #include "web_uri.h"
 
@@ -53,9 +83,12 @@ struct folio_state
     enum note_times_state times_state;
     struct persistence_port port;
     struct web_link_port web_link;
+    struct clipboard_port clipboard;
     struct transfer_port transfer;
     struct image_port images;
     uint64_t image_origin_revision;
+    /* 落とされた画像の取り込みの一連（ADR0120）。始めてから閉じるまでだけある。 */
+    struct image_adoption *_Nullable image_adoption;
     /* 正規表現ポート（ADR 0028 の決定 1 / 2）。ICU を知るのは adapter だけである */
     struct regex_port regex;
     /* 走査の入れ物。下見が引き取ったら空（null・0）に戻り、次の走査で確保し直す（補正 25）。 */
@@ -75,6 +108,8 @@ struct folio_state
     enum folio_state_outcome settings_notice;
     /* READY か NOTE_UNEDITABLE。直前の select_note が編集から閲覧へ落としたかの事実（#258） */
     enum folio_state_outcome select_notice;
+    bool ledger_notice; /* #1069: a list was read again and differed; taken by the window */
+    uint64_t adoptions; /* how many times a list read again took the place of the one in memory */
     struct theme_palette palette;
     struct category_ledger *_Nullable categories;
     struct note_ledger *_Nonnull *_Nullable notes; /* categories と同じ数・同じ順 */
@@ -84,7 +119,8 @@ struct folio_state
     struct note_text *_Nullable body;    /* 最後に読んだ本文。何も選んでいなければ空 */
     enum pane_mode mode;
     enum folio_layout_mode layout_mode;
-    int scroll; /* ドロワーのスクロール量（要求量・画素・0 以上）。上限は core が決める */
+    bool outline; /* #975 / ADR0114: the headings column is open, while the app runs. */
+    int scroll;   /* ドロワーのスクロール量（要求量・画素・0 以上）。上限は core が決める */
     enum folio_document_kind document;
     size_t selected_category;
     size_t selected_note;
@@ -100,11 +136,59 @@ struct folio_state
     enum search_direction search_direction;
     /* 全ノートの絞り込み（ADR 0024）。語と一致集合の所有者で、どちらも永続化しない */
     struct utf8_text *_Nullable index_term;
+    struct note_tags
+        *_Nullable index_tags; /* Omitted means no tag restriction, independent of catalog. */
+    enum tag_match_mode tag_mode;
+    uint64_t tag_revision; /* index_tags を持ち替えるたびに進む（#1199） */
+    struct tag_catalog *_Nullable catalog;
+    enum tag_catalog_status catalog_status;
+    struct tag_edit_snapshot *_Nullable tag_edit;
+    struct note_tags *_Nullable edit_tags;
+    struct note_tag *_Nullable tag_from;
+    struct note_tag *_Nullable tag_to;
+    struct tag_update *_Nullable *_Nullable tag_updates;
+    enum tag_apply_status *_Nullable tag_results;
+    size_t tag_total;
+    size_t tag_prepared;
+    size_t tag_next;
+    uint64_t tag_rows;
+    enum tag_management_phase tag_phase;
+    enum folio_state_outcome tag_notice;
+    bool tag_merging;
+    struct note_text *_Nullable tag_current_body;
+    struct markdown_rtf *_Nullable tag_current_view;
+    struct markdown_rtf *_Nullable tag_current_edit;
     struct index_filter *_Nullable filter;
+    enum note_scope note_scope;
+    enum search_scope search_scope; /* 検索語を掛ける範囲（#1292）。既定は ALL。覚えない。 */
     /* 準備中の最新要求と次の読込位置（ADR0068）。部分corpusを結果へ公開しない。 */
     struct utf8_text *_Nullable index_request;
     struct index_filter_build *_Nullable index_build;
     struct note_ref index_cursor;
+    struct utf8_text *_Nullable discovery_query;
+    struct note_tags *_Nullable discovery_tags;
+    enum tag_match_mode discovery_tag_mode;
+    enum note_scope discovery_scope;
+    enum note_order discovery_order;
+    enum discovery_phase discovery_phase;
+    enum discovery_mode discovery_mode;
+    enum discovery_preview discovery_preview;
+    enum folio_state_outcome discovery_notice;
+    struct index_filter_build *_Nullable discovery_build;
+    struct index_filter *_Nullable discovery_results;
+    struct note_ref discovery_cursor;
+    struct note_identity *_Nullable discovery_identity;
+    struct note_excerpt *_Nullable discovery_excerpt;
+    enum discovery_source *_Nullable discovery_sources;
+    size_t discovery_source_count;
+    size_t discovery_source_checked;
+    size_t discovery_unreadable;
+    size_t discovery_unsupported;
+    size_t discovery_selected;
+    uint64_t discovery_revision;
+    uint64_t discovery_results_revision;
+    bool discovery_refresh;
+    bool discovery_corpus_started; /* This session has requested the current fresh shared pass. */
     size_t corpus_category;
     size_t corpus_note;
     struct note_corpus *_Nullable corpus; /* 本文の写し。最初の絞り込みで 1 回だけ読む */
@@ -115,21 +199,71 @@ struct folio_state
     bool cursor_any; /* 選択とは独立した索引の行参照（ADR0055/0056）。 */
     enum folio_cursor_kind cursor_kind;
     size_t cursor_category;
-    size_t cursor_note;      /* FOLIO_CURSOR_NOTEのときだけ使う。 */
-    uint64_t index_revision; /* 行配置/名前が変わるたびに更新する。 */
-    uint64_t row_revision;   /* 並べ替え等で行参照が別の意味になる改訂。開閉だけでは変えない。 */
-    uint64_t store_revision; /* md を書き戻す・作るたびに進む（保存の成功の印・#349）。 */
+    size_t cursor_note;       /* FOLIO_CURSOR_NOTEのときだけ使う。 */
+    uint64_t index_revision;  /* 行配置/名前が変わるたびに更新する。 */
+    uint64_t row_revision;    /* 並べ替え等で行参照が別の意味になる改訂。開閉だけでは変えない。 */
+    uint64_t ledger_revision; /* Saved-note identities/order, excluding filter projections. */
+    uint64_t store_revision;  /* md を書き戻す・作るたびに進む（保存の成功の印・#349）。 */
     /* 開いている履歴の一覧（ADR 0038 の決定 7）。版番号の昇順に history_count 行。
      * 本文が null の行は読めない版。閉じる・別の文書へ移る・保存するときに捨てる（決定 10） */
     struct note_text *_Nullable history[note_history_depth];
+    /* ブックマークの一覧（#1417）。notice が READY でなければ、ファイルが読めない形で、変えない */
+    struct bookmark_list *_Nullable bookmarks;
+    enum folio_state_outcome bookmarks_notice;
+    /* 「戻る／進む」のための、たどった所の並び（#1447 / ADR 0134）。動いている間だけ */
+    struct visit_trail *_Nullable trail;
+    /* 一覧の面のプレビュー（#1425）。指す先のノートの本文の写しと、突き合わせた行 */
+    struct note_text *_Nullable bookmark_body;
+    size_t bookmark_target;
+    /* 一覧の面の並び（ノートごと・絞り込み）と、その絞り込みの字。面を閉じると捨てる */
+    struct bookmark_view *_Nullable bookmark_view;
+    char bookmark_query[bookmark_list_name_limit + 1];
+    /* 「元に戻す」の控え。面を開いてから外した、いちばん新しい 1 件（removed_held のときだけ有効）
+     */
+    bool removed_held;
+    size_t removed_index;
+    size_t removed_line;
+    char removed_category[bookmark_list_name_limit + 1];
+    char removed_note[bookmark_list_name_limit + 1];
+    char removed_text[bookmark_list_text_limit + 1];
+    /* 見比べ（#1413）。history_diff は history_diff_row 行目の版と body の行ごとの違い */
+    struct line_diff *_Nullable history_diff;
+    size_t history_diff_row;
+    enum history_diff_state history_diff_state;
+    /* 各行の版のファイルの時刻（#1419）。読めなかった行は nullptr */
+    struct note_file_times *_Nullable history_times[note_history_depth];
     size_t history_versions[note_history_depth];
     size_t history_count;
 };
 
+/* 見比べは body の中の位置を持つ。body を取り替える所は、先にこれで見比べを捨てる（#1413）。 */
+static void discard_history_diff(struct folio_state *_Nonnull state);
+
+static void document_changed(struct folio_state *_Nonnull state, enum folio_document_kind kind)
+{
+    folio_state_close_tag_edit(state);
+    state->document = kind;
+}
+
 /* 絞り込みの作り直しとカーソルの着地は、写しを付け替える経路（改名）より後に書いてあるので
  * ここで名前だけ先に出す。定義は 1 つずつで、経路は増やさない（ARC-001）。 */
+static struct drawer_source source_of(const struct folio_state *_Nonnull state);
 static enum folio_state_outcome refresh_filter(struct folio_state *_Nonnull state);
 static enum folio_state_outcome refresh_copy(struct folio_state *_Nonnull state);
+static enum folio_state_outcome prepare_tag_management_note(struct folio_state *_Nonnull state);
+static void invalidate_discovery(struct folio_state *_Nonnull state);
+static void refresh_discovery(struct folio_state *_Nonnull state);
+static void observe_discovery_source(struct folio_state *_Nonnull state, struct note_ref ref);
+static bool discovery_uses_body(const struct folio_state *_Nonnull state);
+static void discovery_fresh_pass(struct folio_state *_Nonnull state);
+static bool discovery_source_reused(const struct folio_state *_Nonnull state, struct note_ref ref);
+static void invalidate_corpus_dependents(struct folio_state *_Nonnull state);
+static void fresh_tag_corpus(struct folio_state *_Nonnull state);
+static enum folio_state_outcome refresh_notes(struct folio_state *_Nonnull state, size_t category,
+                                              size_t *_Nullable first, size_t *_Nullable second);
+static enum folio_state_outcome refresh_categories(struct folio_state *_Nonnull state,
+                                                   size_t *_Nullable first,
+                                                   size_t *_Nullable second);
 static bool holds_category(const struct folio_state *_Nonnull state, size_t category);
 static struct drawer_cursor first_stop_in(const struct folio_state *_Nonnull state,
                                           size_t category);
@@ -193,11 +327,10 @@ static void layout_changed(struct folio_state *_Nonnull state)
     }
 }
 
-enum folio_state_outcome folio_state_open_web_link(struct folio_state *_Nonnull state,
-                                                   const char *_Nonnull bytes, size_t length)
+/* 検証とportへの受け渡しはここだけ。ノート内リンクと製品リンクが共有する（ADR0079/0097）。 */
+static enum folio_state_outcome launch_web_link(struct folio_state *_Nonnull state,
+                                                const char *_Nonnull bytes, size_t length)
 {
-    if (state->mode != PANE_MODE_VIEW || state->document == FOLIO_DOCUMENT_NONE)
-        return FOLIO_STATE_WEB_LINK_REJECTED;
     struct web_uri *_Nullable uri = nullptr;
     switch (web_uri_create(bytes, length, &uri))
     {
@@ -222,8 +355,134 @@ enum folio_state_outcome folio_state_open_web_link(struct folio_state *_Nonnull 
     return FOLIO_STATE_WEB_LINK_UNAVAILABLE;
 }
 
+enum folio_state_outcome folio_state_open_web_link(struct folio_state *_Nonnull state,
+                                                   const char *_Nonnull bytes, size_t length)
+{
+    if (state->mode != PANE_MODE_VIEW || state->document == FOLIO_DOCUMENT_NONE)
+        return FOLIO_STATE_WEB_LINK_REJECTED;
+    return launch_web_link(state, bytes, length);
+}
+
+enum folio_state_outcome folio_state_open_product_link(struct folio_state *_Nonnull state,
+                                                       enum product_link link)
+{
+    return launch_web_link(state, product_link_uri(link), product_link_uri_length(link));
+}
+
+/* The clipboard port's answer as a state outcome; the one place both copies share. */
+static enum folio_state_outcome copied(enum clipboard_outcome outcome)
+{
+    switch (outcome)
+    {
+    case CLIPBOARD_WRITTEN:
+        return FOLIO_STATE_READY;
+    case CLIPBOARD_BUSY:
+        return FOLIO_STATE_CLIPBOARD_BUSY;
+    case CLIPBOARD_UNAVAILABLE:
+        return FOLIO_STATE_CLIPBOARD_UNAVAILABLE;
+    case CLIPBOARD_OUT_OF_MEMORY:
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    }
+    return FOLIO_STATE_CLIPBOARD_UNAVAILABLE;
+}
+
+enum folio_state_outcome folio_state_copy_web_link(struct folio_state *_Nonnull state,
+                                                   const char *_Nonnull bytes, size_t length)
+{
+    if (state->mode != PANE_MODE_VIEW || state->document == FOLIO_DOCUMENT_NONE)
+        return FOLIO_STATE_WEB_LINK_REJECTED;
+    struct web_uri *_Nullable uri = nullptr;
+    switch (web_uri_create(bytes, length, &uri))
+    {
+    case WEB_URI_ACCEPTED:
+        break;
+    case WEB_URI_REJECTED:
+        return FOLIO_STATE_WEB_LINK_REJECTED;
+    case WEB_URI_OUT_OF_MEMORY:
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    }
+    enum folio_state_outcome outcome = copied(
+        state->clipboard.write(state->clipboard.adapter, web_uri_bytes(uri), web_uri_length(uri)));
+    web_uri_destroy(uri);
+    return outcome;
+}
+
+enum folio_state_outcome folio_state_copy_code(struct folio_state *_Nonnull state, size_t slot)
+{
+    const struct markdown_media *media = folio_state_media(state);
+    if (state->mode != PANE_MODE_VIEW || media == nullptr ||
+        slot >= markdown_media_code_count(media))
+        return FOLIO_STATE_CODE_COPY_REJECTED;
+    return copied(state->clipboard.write(state->clipboard.adapter,
+                                         markdown_media_code_bytes(media, slot),
+                                         markdown_media_code_length(media, slot)));
+}
+
+bool folio_state_source_mapped(const struct folio_state *_Nonnull state, size_t view_total)
+{
+    const struct markdown_source_map *map =
+        state->pane == nullptr ? nullptr : markdown_rtf_source_map(state->pane);
+    return state->mode == PANE_MODE_VIEW && state->document != FOLIO_DOCUMENT_NONE &&
+           map != nullptr && markdown_source_map_count(map) > 0 &&
+           markdown_source_map_total(map) == view_total;
+}
+
+enum folio_state_outcome folio_state_source_caret(struct folio_state *_Nonnull state,
+                                                  size_t ordinal, size_t view_total,
+                                                  size_t *_Nonnull native)
+{
+    if (!folio_state_source_mapped(state, view_total) ||
+        note_text_editability(state->body) == NOTE_TEXT_EDITOR_ALTERS)
+        return FOLIO_STATE_SOURCE_UNMAPPED;
+    size_t caret =
+        markdown_source_lookup_caret(markdown_rtf_source_map(state->pane), state->body, ordinal);
+    if (caret == markdown_source_none)
+        return FOLIO_STATE_SOURCE_UNMAPPED;
+    *native = note_source_units(note_text_bytes(state->body), caret, NOTE_SOURCE_PARAGRAPH);
+    return FOLIO_STATE_READY;
+}
+
+enum folio_state_outcome folio_state_source_line(struct folio_state *_Nonnull state, size_t ordinal,
+                                                 size_t view_total, size_t *_Nonnull line)
+{
+    if (!folio_state_source_mapped(state, view_total))
+        return FOLIO_STATE_SOURCE_UNMAPPED;
+    size_t caret =
+        markdown_source_lookup_caret(markdown_rtf_source_map(state->pane), state->body, ordinal);
+    if (caret == markdown_source_none)
+        return FOLIO_STATE_SOURCE_UNMAPPED;
+    const char *_Nonnull bytes = note_text_bytes(state->body);
+    size_t number = 1;
+    for (size_t at = 0; at < caret; ++at)
+        number += bytes[at] == '\n' ? 1 : 0;
+    *line = number;
+    return FOLIO_STATE_READY;
+}
+
+enum folio_state_outcome folio_state_copy_markdown(struct folio_state *_Nonnull state,
+                                                   struct markdown_source_selection selection,
+                                                   size_t view_total)
+{
+    if (!folio_state_source_mapped(state, view_total))
+        return FOLIO_STATE_SOURCE_UNMAPPED;
+    struct text_buffer *_Nullable buffer = nullptr;
+    if (text_buffer_create(&buffer) != TEXT_BUFFER_ACCEPTED)
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    enum folio_state_outcome outcome = FOLIO_STATE_SOURCE_UNMAPPED;
+    if (markdown_source_lookup_copy(markdown_rtf_source_map(state->pane), state->body, selection,
+                                    buffer))
+        outcome =
+            text_buffer_finish(buffer) != TEXT_BUFFER_ACCEPTED
+                ? FOLIO_STATE_OUT_OF_MEMORY
+                : copied(state->clipboard.write(state->clipboard.adapter, text_buffer_bytes(buffer),
+                                                text_buffer_length(buffer)));
+    text_buffer_destroy(buffer);
+    return outcome;
+}
+
 static void stored_note(struct folio_state *_Nonnull state)
 {
+    refresh_discovery(state);
     if (state->store_revision != UINT64_MAX)
     {
         state->store_revision += 1;
@@ -247,7 +506,7 @@ static void restart_corpus_load(struct folio_state *_Nonnull state)
     }
 }
 
-static void index_changed(struct folio_state *_Nonnull state)
+static void row_mapping_changed(struct folio_state *_Nonnull state)
 {
     restart_corpus_load(state);
     layout_changed(state);
@@ -255,6 +514,14 @@ static void index_changed(struct folio_state *_Nonnull state)
     {
         state->row_revision += 1;
     }
+}
+
+static void index_changed(struct folio_state *_Nonnull state)
+{
+    refresh_discovery(state);
+    row_mapping_changed(state);
+    if (state->ledger_revision != UINT64_MAX)
+        state->ledger_revision += 1;
 }
 
 static enum folio_state_outcome translate(enum persistence_outcome outcome)
@@ -280,14 +547,9 @@ static enum folio_state_outcome translate(enum persistence_outcome outcome)
     return FOLIO_STATE_DATA_UNREADABLE;
 }
 
-/* 前回書けなかった index.json を、次の意図より先に修復する。
- * 失敗は LEDGER_UNSYNCED。呼び出し側はまだ何も実行していないので、意図ごと拒む。 */
-static enum folio_state_outcome synchronize_index(struct folio_state *_Nonnull state)
+/* 保留の index.json を書く。失敗は LEDGER_UNSYNCED で、保留のまま残る。 */
+static enum folio_state_outcome write_pending(struct folio_state *_Nonnull state)
 {
-    if (!state->index_pending)
-    {
-        return FOLIO_STATE_READY;
-    }
     enum persistence_outcome stored = state->port.write_note_ledger(
         state->port.adapter, category_ledger_name(state->categories, state->pending_category),
         state->notes[state->pending_category]);
@@ -297,6 +559,50 @@ static enum folio_state_outcome synchronize_index(struct folio_state *_Nonnull s
     }
     state->index_pending = false;
     return FOLIO_STATE_READY;
+}
+
+/* このアプリがフォルダを変えた直後（ノートを作った・ごみ箱へ送った・移した）に、その index.json
+ * を書く。 #1069 / ADR0117 (stage 4): what this app did is already in the folder, so reading the
+ * index and the folder again gives the ledger to write: the outside order and stars, the outside
+ * notes, and this app's own change. A ledger that cannot be read again is not overwritten with the
+ * one in memory: LEDGER_UNSYNCED, and the write waits. */
+static enum folio_state_outcome synchronize_index(struct folio_state *_Nonnull state)
+{
+    if (!state->index_pending)
+    {
+        return FOLIO_STATE_READY;
+    }
+    if (refresh_notes(state, state->pending_category, nullptr, nullptr) != FOLIO_STATE_READY)
+    {
+        return FOLIO_STATE_LEDGER_UNSYNCED;
+    }
+    return write_pending(state);
+}
+
+/* 前回書けなかった index.json を、次の意図より先に修復する。書けなければ LEDGER_UNSYNCED で、
+ * 呼び出し側はまだ何も実行していないので、意図ごと拒む（従来どおり）。
+ * 読み直せないあいだは書かずに待ち、意図は止めない（review of #1069, stage 4）: 待っている台帳に
+ * 載っていないのは、このアプリが最後に作った・消したノートだけで、それは次に読むときにフォルダから
+ * わかる。壊れた index.json ひとつで、開いているノートの保存まで止めない。 */
+static enum folio_state_outcome retry_index(struct folio_state *_Nonnull state)
+{
+    if (!state->index_pending)
+    {
+        return FOLIO_STATE_READY;
+    }
+    if (state->rename != nullptr)
+    {
+        /* #1069 / ADR0117 stage 6: while a rename is unfinished the names on disk may already be
+         * the new ones, and memory still has the old. Reading the old name's folder would find
+         * nothing and empty the list. The rename's record holds the finished ledger; the waiting
+         * ledger is read again and written once the rename is adopted. */
+        return FOLIO_STATE_READY;
+    }
+    if (refresh_notes(state, state->pending_category, nullptr, nullptr) != FOLIO_STATE_READY)
+    {
+        return FOLIO_STATE_READY;
+    }
+    return write_pending(state);
 }
 
 /* md を公開した直後の同期の結果。ここの失敗は「何もしていない」修復失敗ではなく LEDGER_STALE。 */
@@ -359,10 +665,80 @@ static enum folio_state_outcome recopy_rename(struct folio_state *_Nonnull state
 /* 名前も判定の対象なので、写しを付け替えたら一致集合も作り直す。どの意図が改名を完了させても
  * （`apply_rename` でも `resume_rename` でも）同じ結果になるよう、ここ 1 か所で行う
  * （ADR 0024 の補正 3）。絞り込んでいなければ `refresh_filter` は何もしない。 */
+/* ブックマークの追随（#1417 / ADR 0132 の決定 5）。名前変更・移動・ごみ箱は、もう済んだ事実
+ * なので、一覧はそれに合わせて採用し、ファイルへは書けるときに書く（書けなければ、次に書けた
+ * ときに揃う）。作れなかった一覧（メモリ不足）は捨て、元の一覧のまま。 */
+static void follow_bookmarks(struct folio_state *_Nonnull state, enum bookmark_list_outcome made,
+                             struct bookmark_list *_Nullable changed)
+{
+    if (made != BOOKMARK_LIST_ACCEPTED || changed == nullptr)
+    {
+        bookmark_list_destroy(changed);
+        return;
+    }
+    bookmark_list_destroy(state->bookmarks);
+    state->bookmarks = changed;
+    bookmark_view_destroy(state->bookmark_view); /* 古い一覧の番号を持つ並びは残さない */
+    state->bookmark_view = nullptr;
+    state->removed_held = false;
+    if (state->bookmarks_notice != FOLIO_STATE_READY)
+        return;
+    enum persistence_outcome stored = state->port.write_bookmarks(state->port.adapter, changed);
+    (void)stored;
+}
+
+/* 追随する件があり得るか（1 件も無ければ、何も作らず何も書かない）。 */
+static bool bookmarks_follow(const struct folio_state *_Nonnull state)
+{
+    return state->bookmarks != nullptr && bookmark_list_count(state->bookmarks) > 0;
+}
+
+/* from のノートを指す件を to のノートへ向け直す（ノートの名前変更と、カテゴリの間の移動）。 */
+static void retarget_bookmarks(struct folio_state *_Nonnull state,
+                               const struct bookmark_entry *_Nonnull from,
+                               const struct bookmark_entry *_Nonnull to)
+{
+    /* たどった所も同じノートを指し続ける（ADR 0134 の決定 6）。 */
+    visit_trail_retarget(
+        state->trail,
+        &(struct visit_place){.category = from->category, .note = from->note, .line = 1},
+        &(struct visit_place){.category = to->category, .note = to->note, .line = 1});
+    if (!bookmarks_follow(state))
+        return;
+    struct bookmark_list *_Nullable changed = nullptr;
+    enum bookmark_list_outcome made =
+        bookmark_list_retargeted(state->bookmarks, from, to, &changed);
+    follow_bookmarks(state, made, changed);
+}
+
+static void follow_note_rename(struct folio_state *_Nonnull state,
+                               const struct rename_plan *_Nonnull intent)
+{
+    const char *_Nonnull category = rename_plan_category(intent);
+    struct bookmark_entry from = {
+        .category = category, .note = rename_plan_from(intent), .line = 0, .text = ""};
+    struct bookmark_entry to = {
+        .category = category, .note = rename_plan_to(intent), .line = 0, .text = ""};
+    retarget_bookmarks(state, &from, &to);
+}
+
+static void follow_category_rename(struct folio_state *_Nonnull state,
+                                   const struct rename_plan *_Nonnull intent)
+{
+    visit_trail_recategorize(state->trail, rename_plan_from(intent), rename_plan_to(intent));
+    if (!bookmarks_follow(state))
+        return;
+    struct bookmark_list *_Nullable changed = nullptr;
+    enum bookmark_list_outcome made = bookmark_list_recategorized(
+        state->bookmarks, rename_plan_from(intent), rename_plan_to(intent), &changed);
+    follow_bookmarks(state, made, changed);
+}
+
 static enum folio_state_outcome adopt_note_rename(struct folio_state *_Nonnull state)
 {
     enum folio_state_outcome copied = recopy_rename(state);
     struct rename_plan *_Nonnull intent = state->rename;
+    follow_note_rename(state, intent);
     struct note_ledger *_Nonnull renamed = rename_plan_take_note_ledger(intent);
     note_ledger_destroy(state->notes[state->rename_category]);
     state->notes[state->rename_category] = renamed;
@@ -377,6 +753,7 @@ static enum folio_state_outcome adopt_category_rename(struct folio_state *_Nonnu
 {
     image_origin_changed(state);
     struct rename_plan *_Nonnull intent = state->rename;
+    follow_category_rename(state, intent);
     category_ledger_destroy(state->categories);
     state->categories = rename_plan_take_category_ledger(intent);
     note_corpus_destroy(state->corpus);
@@ -430,7 +807,7 @@ static enum folio_state_outcome resume_rename(struct folio_state *_Nonnull state
  * index.json→保存済み本文の写し→未完了の改名の順に片付けてから意図へ進む（#219）。 */
 static enum folio_state_outcome synchronize(struct folio_state *_Nonnull state)
 {
-    enum folio_state_outcome synced = synchronize_index(state);
+    enum folio_state_outcome synced = retry_index(state);
     if (synced == FOLIO_STATE_READY && state->copy_pending)
     {
         synced = refresh_copy(state);
@@ -441,6 +818,21 @@ static enum folio_state_outcome synchronize(struct folio_state *_Nonnull state)
 enum folio_state_outcome folio_state_retry_rename(struct folio_state *_Nonnull state)
 {
     return synchronize(state);
+}
+
+/* For an intent that is given a note by its place in the list. If the repairs above took a
+ * list read again, the places the caller counted are of the old list: the intent is refused
+ * with LEDGER_CHANGED_OUTSIDE, the list is the fresh one and the user points again (review of
+ * #1069, stage 4). A rename finished here keeps every place and does not count. */
+static enum folio_state_outcome synchronize_places(struct folio_state *_Nonnull state)
+{
+    uint64_t before = state->adoptions;
+    enum folio_state_outcome synced = synchronize(state);
+    if (synced == FOLIO_STATE_READY && state->adoptions != before)
+    {
+        return FOLIO_STATE_LEDGER_CHANGED_OUTSIDE;
+    }
+    return synced;
 }
 
 static bool category_rename_pending(const struct folio_state *_Nonnull state)
@@ -485,9 +877,24 @@ static enum folio_state_outcome from_store(enum persistence_outcome stored)
                                                : FOLIO_STATE_STORE_FAILED;
 }
 
-/* 台帳（無ければ空）と走査結果（無ければ空）を照合して categories を確定する。 */
-static enum folio_state_outcome load_categories(struct folio_state *_Nonnull state,
-                                                const struct persistence_port *_Nonnull port)
+/* #1069 / ADR0117: the open note stays in the list though its file is gone outside (saving
+ * makes it again; opening it says it cannot be read). */
+static enum folio_state_outcome keep_name(struct name_list *_Nonnull scanned,
+                                          const char *_Nullable kept)
+{
+    if (kept == nullptr || name_list_contains(scanned, kept))
+        return FOLIO_STATE_READY;
+    return name_list_append(scanned, kept, strlen(kept)) == NAME_LIST_ACCEPTED
+               ? FOLIO_STATE_READY
+               : FOLIO_STATE_OUT_OF_MEMORY;
+}
+
+/* 台帳（無ければ空）と走査結果（無ければ空）を照合してカテゴリの台帳を作る。kept は走査に
+ * 無くても残す名前（#1069 / ADR0117 の第5段: 開いている文書・保留中の台帳と改名のカテゴリ）。 */
+static enum folio_state_outcome
+load_category_ledger(const struct persistence_port *_Nonnull port,
+                     const char *_Nonnull const *_Nonnull kept, size_t kept_count,
+                     struct category_ledger *_Nullable *_Nonnull out)
 {
     struct category_ledger *_Nullable stored = nullptr;
     enum persistence_outcome read = port->read_category_ledger(port->adapter, &stored);
@@ -510,20 +917,25 @@ static enum folio_state_outcome load_categories(struct folio_state *_Nonnull sta
     {
         outcome = FOLIO_STATE_OUT_OF_MEMORY;
     }
+    for (size_t index = 0; outcome == FOLIO_STATE_READY && index < kept_count; ++index)
+    {
+        outcome = keep_name(scanned, kept[index]);
+    }
     if (outcome == FOLIO_STATE_READY)
     {
-        outcome =
-            from_category_ledger(category_ledger_reconcile(stored, scanned, &state->categories));
+        outcome = from_category_ledger(category_ledger_reconcile(stored, scanned, out));
     }
     name_list_destroy(scanned);
     category_ledger_destroy(stored);
     return outcome;
 }
 
-/* 1 カテゴリの index.json（無ければ空）と md の走査結果を照合する。 */
+/* 1 カテゴリの index.json（無ければ空）と md の走査結果を照合する。kept は走査に無くても残す名前。
+ */
 static enum folio_state_outcome load_notes(struct note_ledger *_Nullable *_Nonnull slot,
                                            const struct persistence_port *_Nonnull port,
-                                           const char *_Nonnull category)
+                                           const char *_Nonnull category,
+                                           const char *_Nullable kept)
 {
     struct note_ledger *_Nullable stored = nullptr;
     enum persistence_outcome read = port->read_note_ledger(port->adapter, category, &stored);
@@ -548,6 +960,10 @@ static enum folio_state_outcome load_notes(struct note_ledger *_Nullable *_Nonnu
     }
     if (outcome == FOLIO_STATE_READY)
     {
+        outcome = keep_name(scanned, kept);
+    }
+    if (outcome == FOLIO_STATE_READY)
+    {
         outcome = from_note_ledger(note_ledger_reconcile(stored, scanned, slot));
     }
     name_list_destroy(scanned);
@@ -568,7 +984,7 @@ static enum folio_state_outcome load_all_notes(struct folio_state *_Nonnull stat
     {
         struct note_ledger *_Nullable notes = nullptr;
         enum folio_state_outcome outcome =
-            load_notes(&notes, port, category_ledger_name(state->categories, index));
+            load_notes(&notes, port, category_ledger_name(state->categories, index), nullptr);
         if (outcome != FOLIO_STATE_READY)
         {
             return outcome;
@@ -612,6 +1028,26 @@ static enum folio_state_outcome adopt_settings(struct folio_state *_Nonnull stat
     return FOLIO_STATE_READY;
 }
 
+/* data/bookmarks.json を読む。無ければ空の一覧。読めない形なら、空の一覧を見せつつ、上書きしない
+ * よう notice を立てる（ADR 0132 の決定 4）。 */
+static enum folio_state_outcome load_bookmarks(struct folio_state *_Nonnull state,
+                                               const struct persistence_port *_Nonnull port)
+{
+    struct bookmark_list *_Nullable loaded = nullptr;
+    enum persistence_outcome read = port->read_bookmarks(port->adapter, &loaded);
+    if (read == PERSISTENCE_OUT_OF_MEMORY)
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    if (read != PERSISTENCE_LOADED && bookmark_list_empty(&loaded) != BOOKMARK_LIST_ACCEPTED)
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    state->bookmarks = loaded;
+    state->bookmarks_notice = read == PERSISTENCE_LOADED || read == PERSISTENCE_ABSENT
+                                  ? FOLIO_STATE_READY
+                                  : FOLIO_STATE_BOOKMARKS_UNREADABLE;
+    /* たどった所の並び（#1447）も、ここで作る。動いている間だけのもので、何も読まない。 */
+    return visit_trail_create(&state->trail) == VISIT_TRAIL_ACCEPTED ? FOLIO_STATE_READY
+                                                                     : FOLIO_STATE_OUT_OF_MEMORY;
+}
+
 static enum folio_state_outcome load_settings(struct folio_state *_Nonnull state,
                                               const struct persistence_port *_Nonnull port)
 {
@@ -621,18 +1057,26 @@ static enum folio_state_outcome load_settings(struct folio_state *_Nonnull state
     return adopt_settings(state, read, loaded);
 }
 
+/* 閲覧の RTF へ渡す、言語から決まる値（本文の face とコピー操作の文言の言語・ADR0098）。 */
+static struct markdown_rtf_locale view_locale(enum folio_language language)
+{
+    return (struct markdown_rtf_locale){.face = ui_font_face(language), .language = language};
+}
+
 /* いまの文書と同じ作り方で閲覧の RTF を 1 つ作る（差し替えはしない・ADR 0031 の決定 3）。
  * 名前のある文書だけが本文を持ち、無題と何も選んでいない状態は空の文書である。
  * **言語は引数で受ける**（ADR 0032 の決定 5）。採用前の新しい言語でも作れるようにするため、
  * state からは引かない。 */
 static bool render_pane_document(const struct folio_state *_Nonnull state,
-                                 struct rtf_palette palette, enum folio_language language,
+                                 const struct theme_palette *_Nonnull palette,
+                                 enum folio_language language,
                                  struct markdown_rtf *_Nullable *_Nonnull out)
 {
     const char *_Nonnull face = ui_font_face(language);
     if (state->document == FOLIO_DOCUMENT_NAMED)
     {
-        return markdown_rtf_create(state->body, palette, face, out) == MARKDOWN_RTF_CONVERTED;
+        return markdown_rtf_create(state->body, palette, view_locale(language), out) ==
+               MARKDOWN_RTF_CONVERTED;
     }
     return markdown_rtf_empty(palette, face, out) == MARKDOWN_RTF_CONVERTED;
 }
@@ -644,7 +1088,7 @@ static enum folio_state_outcome adopt_theme_choice(struct folio_state *_Nonnull 
     enum folio_theme_choice choice = folio_settings_theme(state->settings);
     struct theme_palette palette = appearance_snapshot_palette(&state->appearance_snapshot, choice);
     struct markdown_rtf *_Nullable pane = nullptr;
-    if (!render_pane_document(state, palette.rtf, folio_state_language(state), &pane))
+    if (!render_pane_document(state, &palette, folio_state_language(state), &pane))
     {
         return FOLIO_STATE_OUT_OF_MEMORY;
     }
@@ -653,6 +1097,19 @@ static enum folio_state_outcome adopt_theme_choice(struct folio_state *_Nonnull 
     state->palette = palette;
     state->display_theme_choice = choice;
     return FOLIO_STATE_READY;
+}
+
+/* ポートは値で写して持つ（ADR 0029・ADR 0031 の決定 3）。adapter の寿命は合成ルートが保証する。 */
+static void adopt_ports(struct folio_state *_Nonnull state,
+                        const struct folio_ports *_Nonnull ports)
+{
+    state->port = *ports->persistence;
+    state->regex = *ports->regex;
+    state->web_link = *ports->web_link;
+    state->clipboard = *ports->clipboard;
+    state->transfer = *ports->transfer;
+    state->images = *ports->images;
+    state->appearance = *ports->appearance;
 }
 
 enum folio_state_outcome folio_state_create(const struct folio_ports *_Nonnull ports,
@@ -665,13 +1122,7 @@ enum folio_state_outcome folio_state_create(const struct folio_ports *_Nonnull p
     {
         return FOLIO_STATE_OUT_OF_MEMORY;
     }
-    state->port = *persistence;
-    state->regex = *ports->regex;
-    state->web_link = *ports->web_link;
-    state->transfer = *ports->transfer;
-    state->images = *ports->images;
-    /* 外観ポートも値で写して持つ（ADR 0031 の決定 3）。adapter の寿命は合成ルートが保証する。 */
-    state->appearance = *appearance;
+    adopt_ports(state, ports);
     state->appearance_snapshot.theme = FOLIO_THEME_LIGHT;
     state->appearance_notice =
         appearance->read(appearance->adapter, &state->appearance_snapshot) == APPEARANCE_READY
@@ -682,7 +1133,7 @@ enum folio_state_outcome folio_state_create(const struct folio_ports *_Nonnull p
     state->select_notice = FOLIO_STATE_READY;
     state->palette =
         appearance_snapshot_palette(&state->appearance_snapshot, state->display_theme_choice);
-    if (markdown_rtf_empty(state->palette.rtf, ui_font_face(FOLIO_LANGUAGE_JA), &state->pane) !=
+    if (markdown_rtf_empty(&state->palette, ui_font_face(FOLIO_LANGUAGE_JA), &state->pane) !=
             MARKDOWN_RTF_CONVERTED ||
         note_text_create("", 0, &state->body) != NOTE_TEXT_ACCEPTED ||
         note_corpus_create(&state->corpus) != NOTE_CORPUS_ACCEPTED ||
@@ -696,7 +1147,8 @@ enum folio_state_outcome folio_state_create(const struct folio_ports *_Nonnull p
         from_rename(persistence->recover_rename(persistence->adapter));
     if (outcome == FOLIO_STATE_READY)
     {
-        outcome = load_categories(state, persistence);
+        static const char *const none[] = {""};
+        outcome = load_category_ledger(persistence, none, 0, &state->categories);
     }
     if (outcome == FOLIO_STATE_READY)
     {
@@ -705,6 +1157,10 @@ enum folio_state_outcome folio_state_create(const struct folio_ports *_Nonnull p
     if (outcome == FOLIO_STATE_READY)
     {
         outcome = load_settings(state, persistence);
+    }
+    if (outcome == FOLIO_STATE_READY)
+    {
+        outcome = load_bookmarks(state, persistence);
     }
     if (outcome == FOLIO_STATE_READY)
     {
@@ -789,19 +1245,22 @@ static enum folio_cursor_kind kind_of(struct drawer_cursor cursor)
 /* 絞り込んでいるあいだは、一致するノートを持つカテゴリだけが行になる（ADR 0024 の決定 3）。 */
 static bool shown_category(const struct folio_state *_Nonnull state, size_t category)
 {
-    return state->filter == nullptr || index_filter_category(state->filter, category);
+    struct drawer_source source = source_of(state);
+    return drawer_source_shown_category(&source, category);
 }
 
 /* 絞り込んでいるあいだは、一致したノートだけが行になる。 */
 static bool shown_note(const struct folio_state *_Nonnull state, size_t category, size_t note)
 {
-    return state->filter == nullptr || index_filter_note(state->filter, located(category, note));
+    struct drawer_source source = source_of(state);
+    return drawer_source_shown_note(&source, located(category, note));
 }
 
 /* 絞り込んでいるあいだは台帳の expanded に関わらず展開して見える。 */
 static bool shown_expanded(const struct folio_state *_Nonnull state, size_t category)
 {
-    return state->filter != nullptr || category_ledger_expanded(state->categories, category);
+    struct drawer_source source = source_of(state);
+    return drawer_source_expanded(&source, category);
 }
 
 /* 台帳の順で最初の見えるカテゴリ。1 つも無ければ false。 */
@@ -844,41 +1303,96 @@ static enum folio_state_outcome from_index_filter(enum index_filter_outcome outc
     return FOLIO_STATE_SEARCH_MALFORMED;
 }
 
-/* Initial O(categories) count, checked before constructing the only matching owner. */
-static enum folio_state_outcome
-create_index_build(const struct folio_state *_Nonnull state, const struct utf8_text *_Nonnull term,
-                   struct index_filter_build *_Nullable *_Nonnull out)
+static bool index_note_count(const struct folio_state *_Nonnull state, size_t *_Nonnull out)
 {
     size_t count = 0;
     for (size_t category = 0; category < state->notes_count; ++category)
     {
         size_t notes = note_ledger_count(state->notes[category]);
         if (notes > SIZE_MAX - count)
-            return FOLIO_STATE_OUT_OF_MEMORY;
+            return false;
         count += notes;
     }
-    return from_index_filter(
-        index_filter_build_create(utf8_text_bytes(term), utf8_text_length(term), count, out));
+    *out = count;
+    return true;
+}
+
+/* Initial O(categories) count, checked before constructing the only matching owner. */
+static enum folio_state_outcome
+create_index_build(const struct folio_state *_Nonnull state,
+                   const struct index_filter_query *_Nonnull query,
+                   struct index_filter_build *_Nullable *_Nonnull out)
+{
+    size_t count = 0;
+    if (!index_note_count(state, &count))
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    return from_index_filter(index_filter_build_create(query, count, out));
+}
+
+/* 検索語が条件の外まで届くか（#1292）: 範囲が ALL で、語が空でない。このあいだ、お気に入りと
+ * タグの条件は掛けない。「効いている条件」を決める所は、ここ 1 つ。 */
+static bool search_widened(const struct folio_state *_Nonnull state, size_t term_length)
+{
+    return state->search_scope == SEARCH_SCOPE_ALL && term_length > 0;
+}
+
+/* 最新の準備要求か、確定している検索語の長さ。無ければ 0。 */
+static size_t listed_term_length(const struct folio_state *_Nonnull state)
+{
+    const struct utf8_text *_Nullable term =
+        state->index_request != nullptr ? state->index_request : state->index_term;
+    return term == nullptr ? 0 : utf8_text_length(term);
+}
+
+/* いま一覧に掛かっている、お気に入りの範囲。 */
+static enum note_scope listed_scope(const struct folio_state *_Nonnull state)
+{
+    return search_widened(state, listed_term_length(state)) ? NOTE_SCOPE_ALL : state->note_scope;
+}
+
+static struct index_filter_query list_query(const struct folio_state *_Nonnull state,
+                                            const struct utf8_text *_Nonnull term)
+{
+    return (struct index_filter_query){
+        .term = utf8_text_bytes(term),
+        .length = utf8_text_length(term),
+        .tags = search_widened(state, utf8_text_length(term)) ? nullptr : state->index_tags,
+        .mode = state->tag_mode};
 }
 
 /* Only this call borrows name/body. No entry array or pointer survives a step. */
+static const struct note_tags *_Nullable available_tags(const struct note_text *_Nullable body)
+{
+    if (body == nullptr)
+        return nullptr;
+    const struct note_metadata *_Nonnull metadata = note_text_metadata(body);
+    return note_metadata_available(metadata) ? note_metadata_tags(metadata) : nullptr;
+}
+
 static struct index_filter_entry filter_entry(const struct folio_state *_Nonnull state,
-                                              struct note_ref ref)
+                                              struct note_ref ref, bool uses_body)
 {
     const char *_Nonnull folder = category_ledger_name(state->categories, ref.category);
     const char *_Nonnull name = note_ledger_name(state->notes[ref.category], ref.note);
-    const struct note_text *_Nullable body = note_corpus_body(state->corpus, folder, name);
-    return (struct index_filter_entry){.ref = ref,
-                                       .name = name,
-                                       .body = body == nullptr ? nullptr : note_text_bytes(body),
-                                       .length = body == nullptr ? 0 : note_text_length(body)};
+    const struct note_text *_Nullable body =
+        uses_body ? note_corpus_body(state->corpus, folder, name) : nullptr;
+    return (struct index_filter_entry){
+        .ref = ref,
+        .name = name,
+        .body = body == nullptr ? nullptr : note_text_bytes(body),
+        .length = body == nullptr ? 0 : note_text_length(body),
+        .tags = available_tags(body),
+        .category_name = folder,
+        .favorite = note_ledger_favorite(state->notes[ref.category], ref.note)};
 }
 
 /* Shared by pending idle and call-local synchronous repair; no second iterator/matcher. */
 static void step_filter(const struct folio_state *_Nonnull state,
-                        struct index_filter_build *_Nonnull build, struct note_ref *_Nonnull cursor,
-                        size_t *_Nonnull work)
+                        struct index_filter_build *_Nonnull build,
+                        struct index_filter_progress *_Nonnull progress)
 {
+    struct note_ref *_Nonnull cursor = &progress->cursor;
+    size_t *_Nonnull work = &progress->work;
     while (*work != 0 && index_filter_build_readiness(build) == INDEX_FILTER_NOT_READY)
     {
         size_t count = note_ledger_count(state->notes[cursor->category]);
@@ -890,7 +1404,7 @@ static void step_filter(const struct folio_state *_Nonnull state,
                 *work -= 1;
             continue;
         }
-        struct index_filter_entry entry = filter_entry(state, *cursor);
+        struct index_filter_entry entry = filter_entry(state, *cursor, progress->uses_body);
         switch (index_filter_build_step(build, &entry, work))
         {
         case INDEX_FILTER_STEP_MORE:
@@ -910,14 +1424,15 @@ static enum folio_state_outcome build_filter(const struct folio_state *_Nonnull 
                                              struct index_filter *_Nullable *_Nonnull out)
 {
     struct index_filter_build *_Nullable build = nullptr;
-    enum folio_state_outcome created = create_index_build(state, term, &build);
+    struct index_filter_query query = list_query(state, term);
+    enum folio_state_outcome created = create_index_build(state, &query, &build);
     if (created != FOLIO_STATE_READY)
         return created;
-    struct note_ref cursor = {0};
+    struct index_filter_progress progress = {.uses_body = true};
     for (;;)
     {
-        size_t work = index_matching_work_budget;
-        step_filter(state, build, &cursor, &work);
+        progress.work = index_matching_work_budget;
+        step_filter(state, build, &progress);
         switch (index_filter_finish(&build, out))
         {
         case INDEX_FILTER_FINISH_NOT_READY:
@@ -932,11 +1447,11 @@ static enum folio_state_outcome build_filter(const struct folio_state *_Nonnull 
 }
 
 /* 一回につき一本文だけを既存の写しへ入れる。再試行時も既存copyでreadを省略しない。 */
-static enum folio_state_outcome load_corpus_note(struct folio_state *_Nonnull state)
+static enum folio_state_outcome load_corpus_note(struct folio_state *_Nonnull state,
+                                                 struct note_ref ref)
 {
-    const char *_Nonnull folder = category_ledger_name(state->categories, state->corpus_category);
-    const char *_Nonnull name =
-        note_ledger_name(state->notes[state->corpus_category], state->corpus_note);
+    const char *_Nonnull folder = category_ledger_name(state->categories, ref.category);
+    const char *_Nonnull name = note_ledger_name(state->notes[ref.category], ref.note);
     struct note_text *_Nullable body = nullptr;
     enum persistence_outcome read = state->port.read_note(state->port.adapter, folder, name, &body);
     if (read == PERSISTENCE_OUT_OF_MEMORY)
@@ -946,10 +1461,13 @@ static enum folio_state_outcome load_corpus_note(struct folio_state *_Nonnull st
     if (read != PERSISTENCE_LOADED)
     {
         note_corpus_remove(state->corpus, folder, name);
+        observe_discovery_source(state, ref);
         return FOLIO_STATE_READY;
     }
     enum note_corpus_outcome stored = note_corpus_put(state->corpus, folder, name, body);
     note_text_destroy(body);
+    if (stored == NOTE_CORPUS_ACCEPTED)
+        observe_discovery_source(state, ref);
     return stored == NOTE_CORPUS_ACCEPTED ? FOLIO_STATE_READY : FOLIO_STATE_OUT_OF_MEMORY;
 }
 
@@ -1043,7 +1561,9 @@ static struct drawer_source source_of(const struct folio_state *_Nonnull state)
     struct drawer_source source = {
         .categories = state->categories,
         .notes = (const struct note_ledger *_Nonnull const *_Nonnull)state->notes,
-        .filter = state->filter};
+        .filter = state->filter,
+        .order = folio_settings_note_order(state->settings),
+        .scope = listed_scope(state)};
     return source;
 }
 
@@ -1213,6 +1733,334 @@ static enum folio_state_outcome store_settings_change(struct folio_state *_Nonnu
     return FOLIO_STATE_READY;
 }
 
+enum note_order folio_state_note_order(const struct folio_state *_Nonnull state)
+{
+    return folio_settings_note_order(state->settings);
+}
+
+enum folio_state_outcome folio_state_set_note_order(struct folio_state *_Nonnull state,
+                                                    enum note_order order)
+{
+    if (state->settings_notice != FOLIO_STATE_READY)
+        return state->settings_notice;
+    if (folio_state_note_order(state) == order)
+        return FOLIO_STATE_READY;
+    struct folio_settings *_Nullable changed = nullptr;
+    if (folio_settings_with_note_order(state->settings, order, &changed) != FOLIO_SETTINGS_READY)
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    enum folio_state_outcome outcome = store_settings_change(state, changed);
+    if (outcome == FOLIO_STATE_READY)
+        layout_changed(state);
+    return outcome;
+}
+
+enum note_scope folio_state_note_scope(const struct folio_state *_Nonnull state)
+{
+    return state->note_scope;
+}
+
+/* 一覧に掛かるお気に入りの範囲が before から変わっていたら、行の配置の改訂を進める（#1292）。
+ * 検索語の出入り（準備の開始・取り消し・失敗）で、条件に触らなくても範囲は変わる。読み上げの
+ * 木・hover・星の押下の照合が、この改訂を見る。 */
+static void listed_scope_settled(struct folio_state *_Nonnull state, enum note_scope before)
+{
+    if (listed_scope(state) != before)
+        layout_changed(state);
+}
+
+void folio_state_set_note_scope(struct folio_state *_Nonnull state, enum note_scope scope)
+{
+    if (state->note_scope == scope)
+        return;
+    enum note_scope before = listed_scope(state);
+    state->note_scope = scope;
+    layout_changed(state); /* 札の点き方は必ず変わる */
+    if (listed_scope(state) == before)
+        return; /* 検索語がすべてのノートから探している。一覧は同じなので、先頭へ飛ばさない */
+    state->scroll = 0;
+    settle_cursor(state);
+}
+
+enum note_scope folio_state_listed_scope(const struct folio_state *_Nonnull state)
+{
+    return listed_scope(state);
+}
+
+size_t folio_state_favorite_count(const struct folio_state *_Nonnull state)
+{
+    size_t count = 0;
+    for (size_t category = 0; category < state->notes_count; ++category)
+        count += note_ledger_favorite_count(state->notes[category]);
+    return count;
+}
+
+bool folio_state_note_favorite(const struct folio_state *_Nonnull state, struct note_ref ref)
+{
+    return ref.category < state->notes_count &&
+           ref.note < note_ledger_count(state->notes[ref.category]) &&
+           note_ledger_favorite(state->notes[ref.category], ref.note);
+}
+
+/* #1069 / ADR0117: where the note at *at of the old ledger is in the fresh one. An operand that
+ * is not given is always found. A place past the old ledger's end names no note: while a note
+ * is being sent to the bin, the open note's place can still be the one just removed. */
+static bool follow_note(const struct note_ledger *_Nonnull old,
+                        const struct note_ledger *_Nonnull fresh, size_t *_Nullable at)
+{
+    if (at == nullptr)
+        return true;
+    return *at < note_ledger_count(old) && note_ledger_find(fresh, note_ledger_name(old, *at), at);
+}
+
+/* The fresh ledger takes the old one's place. What pointed at a note by its place (the open
+ * note, the cursor) follows the note by its name; a cursor whose note is gone settles on its
+ * category. */
+static void adopt_notes(struct folio_state *_Nonnull state, size_t category,
+                        struct note_ledger *_Nonnull fresh)
+{
+    struct note_ledger *old = state->notes[category];
+    if (state->document == FOLIO_DOCUMENT_NAMED && state->selected_category == category)
+        (void)follow_note(old, fresh, &state->selected_note); /* kept by load_notes: found */
+    bool on_note = state->cursor_any && state->cursor_kind == FOLIO_CURSOR_NOTE &&
+                   state->cursor_category == category;
+    if (on_note && !follow_note(old, fresh, &state->cursor_note))
+        state->cursor_note = note_ledger_count(fresh);
+    state->notes[category] = fresh;
+    note_ledger_destroy(old);
+    state->ledger_notice = true;
+    state->adoptions += 1;
+    index_changed(state);
+    /* The bodies read for searching belong to the old places, and a note added outside has
+     * none yet: read them all again, and let the filter and the tag list be made again from
+     * that pass (review of #1069). Nothing is allocated here, so adopting cannot fail. */
+    fresh_tag_corpus(state);
+    settle_cursor(state);
+}
+
+/* Before a note ledger is written: read the category's index.json and folder again, as at
+ * startup, and take what they say if it differs from memory. `first` and `second` are the
+ * places of the notes the operation is about; they are moved to the same notes' new places.
+ * LEDGER_CHANGED_OUTSIDE when one of them is gone: the list is the fresh one and the caller
+ * writes nothing. Nothing is written here either (ADR0117 decision 6). */
+static enum folio_state_outcome refresh_notes(struct folio_state *_Nonnull state, size_t category,
+                                              size_t *_Nullable first, size_t *_Nullable second)
+{
+    const struct note_ledger *old = state->notes[category];
+    bool open = state->document == FOLIO_DOCUMENT_NAMED && state->selected_category == category &&
+                state->selected_note < note_ledger_count(old);
+    struct note_ledger *_Nullable fresh = nullptr;
+    enum folio_state_outcome outcome =
+        load_notes(&fresh, &state->port, category_ledger_name(state->categories, category),
+                   open ? note_ledger_name(old, state->selected_note) : nullptr);
+    if (outcome != FOLIO_STATE_READY || fresh == nullptr)
+        return outcome;
+    if (note_ledger_equals(old, fresh))
+    {
+        note_ledger_destroy(fresh);
+        return FOLIO_STATE_READY;
+    }
+    bool found = follow_note(old, fresh, first);
+    found = follow_note(old, fresh, second) && found;
+    adopt_notes(state, category, fresh);
+    return found ? FOLIO_STATE_READY : FOLIO_STATE_LEDGER_CHANGED_OUTSIDE;
+}
+
+/* #1069 / ADR0117 stage 5: where the category at *at of the old ledger is in the fresh one. An
+ * operand that is not given is always found. */
+static bool follow_category(const struct category_ledger *_Nonnull old,
+                            const struct category_ledger *_Nonnull fresh, size_t *_Nullable at)
+{
+    if (at == nullptr)
+        return true;
+    return *at < category_ledger_count(old) &&
+           category_ledger_find(fresh, category_ledger_name(old, *at), at);
+}
+
+/* Lets go of the note ledgers gather_notes read for categories added outside; the ones it
+ * borrowed from the state stay the state's. */
+static void release_gathered(const struct folio_state *_Nonnull state,
+                             const struct category_ledger *_Nonnull fresh,
+                             struct note_ledger *_Nonnull *_Nonnull notes, size_t filled)
+{
+    for (size_t index = 0; index < filled; ++index)
+    {
+        size_t at = 0;
+        if (!category_ledger_find(state->categories, category_ledger_name(fresh, index), &at))
+            note_ledger_destroy(notes[index]);
+    }
+    free(notes);
+}
+
+/* The note ledger for one fresh category: the state's own if it has the category, else read
+ * as at startup (a category added outside). */
+static enum folio_state_outcome gather_one(const struct folio_state *_Nonnull state,
+                                           const char *_Nonnull name,
+                                           struct note_ledger *_Nullable *_Nonnull out)
+{
+    size_t at = 0;
+    if (category_ledger_find(state->categories, name, &at))
+    {
+        *out = state->notes[at];
+        return FOLIO_STATE_READY;
+    }
+    enum folio_state_outcome outcome = load_notes(out, &state->port, name, nullptr);
+    return outcome == FOLIO_STATE_READY && *out == nullptr ? FOLIO_STATE_OUT_OF_MEMORY : outcome;
+}
+
+/* The note ledgers of the fresh categories, in their order. On a failure nothing changed. */
+static enum folio_state_outcome gather_notes(const struct folio_state *_Nonnull state,
+                                             const struct category_ledger *_Nonnull fresh,
+                                             struct note_ledger *_Nonnull *_Nullable *_Nonnull out)
+{
+    size_t count = category_ledger_count(fresh);
+    struct note_ledger *_Nonnull *_Nullable notes = calloc(count + 1, sizeof *notes);
+    if (notes == nullptr)
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    for (size_t index = 0; index < count; ++index)
+    {
+        struct note_ledger *_Nullable one = nullptr;
+        enum folio_state_outcome outcome =
+            gather_one(state, category_ledger_name(fresh, index), &one);
+        if (outcome != FOLIO_STATE_READY || one == nullptr)
+        {
+            note_ledger_destroy(one);
+            release_gathered(state, fresh, notes, index);
+            return outcome != FOLIO_STATE_READY ? outcome : FOLIO_STATE_OUT_OF_MEMORY;
+        }
+        notes[index] = one;
+    }
+    *out = notes;
+    return FOLIO_STATE_READY;
+}
+
+/* The fresh categories take the old ones' place. A category gone outside takes its notes
+ * with it; what pointed at a category by its place follows it by name. The open document's
+ * and the pending ledger's categories were kept, so they are found. */
+static void adopt_categories(struct folio_state *_Nonnull state,
+                             struct category_ledger *_Nonnull fresh,
+                             struct note_ledger *_Nonnull *_Nonnull notes)
+{
+    struct category_ledger *old = state->categories;
+    for (size_t index = 0; index < category_ledger_count(old); ++index)
+    {
+        size_t at = 0;
+        if (!category_ledger_find(fresh, category_ledger_name(old, index), &at))
+            note_ledger_destroy(state->notes[index]);
+    }
+    if (state->document != FOLIO_DOCUMENT_NONE)
+        (void)follow_category(old, fresh, &state->selected_category);
+    if (state->index_pending)
+        (void)follow_category(old, fresh, &state->pending_category);
+    if (state->cursor_any && !follow_category(old, fresh, &state->cursor_category))
+        state->cursor_category = category_ledger_count(fresh); /* settled below */
+    free(state->notes);
+    state->notes = notes;
+    state->notes_count = category_ledger_count(fresh);
+    state->categories = fresh;
+    category_ledger_destroy(old);
+    state->ledger_notice = true;
+    state->adoptions += 1;
+    index_changed(state);
+    layout_changed(state);
+    fresh_tag_corpus(state);
+    settle_cursor(state);
+}
+
+/* The categories that stay in the list though their folder is gone outside: the open
+ * document's and the pending ledger's (ADR0117 decision 4). A rename is never pending here:
+ * every caller went through synchronize, which is READY only once the rename is adopted.
+ * Borrowed from the state's ledger. Returns how many it put into kept. */
+static size_t kept_categories(const struct folio_state *_Nonnull state,
+                              const char *_Nonnull kept[_Nonnull 2])
+{
+    const struct category_ledger *old = state->categories;
+    size_t count = category_ledger_count(old);
+    size_t kept_count = 0;
+    if (state->document != FOLIO_DOCUMENT_NONE && state->selected_category < count)
+        kept[kept_count++] = category_ledger_name(old, state->selected_category);
+    if (state->index_pending && state->pending_category < count)
+        kept[kept_count++] = category_ledger_name(old, state->pending_category);
+    return kept_count;
+}
+
+/* Before categories.json is written: read it and the data folder again, as at startup, and
+ * take what they say if it differs from memory. `first` and `second` are the places of the
+ * categories the operation is about; they move to the same categories' new places.
+ * LEDGER_CHANGED_OUTSIDE when one of them is gone: the list is the fresh one and the caller
+ * writes nothing. Nothing is written here (ADR0117 decision 6). */
+static enum folio_state_outcome refresh_categories(struct folio_state *_Nonnull state,
+                                                   size_t *_Nullable first,
+                                                   size_t *_Nullable second)
+{
+    const struct category_ledger *old = state->categories;
+    const char *_Nonnull kept[2] = {"", ""};
+    size_t kept_count = kept_categories(state, kept);
+    struct category_ledger *_Nullable fresh = nullptr;
+    enum folio_state_outcome outcome = load_category_ledger(&state->port, kept, kept_count, &fresh);
+    if (outcome != FOLIO_STATE_READY || fresh == nullptr)
+        return outcome;
+    if (category_ledger_equals(old, fresh))
+    {
+        category_ledger_destroy(fresh);
+        return FOLIO_STATE_READY;
+    }
+    struct note_ledger *_Nonnull *_Nullable notes = nullptr;
+    outcome = gather_notes(state, fresh, &notes);
+    if (outcome != FOLIO_STATE_READY || notes == nullptr)
+    {
+        category_ledger_destroy(fresh);
+        return outcome;
+    }
+    bool found = follow_category(old, fresh, first);
+    found = follow_category(old, fresh, second) && found;
+    adopt_categories(state, fresh, notes);
+    return found ? FOLIO_STATE_READY : FOLIO_STATE_LEDGER_CHANGED_OUTSIDE;
+}
+
+/* The one place that turns "the list was read again" into what the user is told: an intent
+ * that went through becomes LEDGER_REFRESHED, any other outcome stays. Reading takes the
+ * notice, so it is told once. */
+enum folio_state_outcome folio_state_ledger_outcome(struct folio_state *_Nonnull state,
+                                                    enum folio_state_outcome outcome)
+{
+    bool noticed = state->ledger_notice;
+    state->ledger_notice = false;
+    return noticed && outcome == FOLIO_STATE_READY ? FOLIO_STATE_LEDGER_REFRESHED : outcome;
+}
+
+enum folio_state_outcome folio_state_toggle_favorite(struct folio_state *_Nonnull state,
+                                                     struct note_ref ref)
+{
+    state->ledger_notice = false; /* a notice is this intent's own, never an earlier one's */
+    enum folio_state_outcome outcome = synchronize_places(state);
+    if (outcome != FOLIO_STATE_READY)
+        return outcome;
+    if (ref.category >= state->notes_count)
+        return FOLIO_STATE_NO_SUCH_CATEGORY;
+    if (ref.note >= note_ledger_count(state->notes[ref.category]))
+        return FOLIO_STATE_NO_SUCH_NOTE;
+    outcome = refresh_notes(state, ref.category, &ref.note, nullptr);
+    if (outcome != FOLIO_STATE_READY)
+        return outcome;
+    struct note_ledger *_Nullable changed = nullptr;
+    outcome = from_note_ledger(note_ledger_toggled(state->notes[ref.category], ref.note, &changed));
+    if (outcome != FOLIO_STATE_READY)
+        return outcome;
+    enum persistence_outcome stored = state->port.write_note_ledger(
+        state->port.adapter, category_ledger_name(state->categories, ref.category), changed);
+    if (stored != PERSISTENCE_STORED)
+    {
+        note_ledger_destroy(changed);
+        return from_store(stored);
+    }
+    note_ledger_destroy(state->notes[ref.category]);
+    state->notes[ref.category] = changed;
+    invalidate_discovery(state);
+    layout_changed(state);
+    settle_cursor(state);
+    return FOLIO_STATE_READY;
+}
+
 enum folio_state_outcome folio_state_set_number(struct folio_state *_Nonnull state, bool number)
 {
     if (state->settings_notice != FOLIO_STATE_READY)
@@ -1236,6 +2084,35 @@ bool folio_state_minimap(const struct folio_state *_Nonnull state)
     return folio_settings_minimap(state->settings);
 }
 
+bool folio_state_motion(const struct folio_state *_Nonnull state)
+{
+    return folio_settings_motion(state->settings);
+}
+
+bool folio_state_motion_available(const struct folio_state *_Nonnull state)
+{
+    return state->appearance_notice == FOLIO_STATE_READY &&
+           state->appearance_snapshot.contrast == FOLIO_CONTRAST_STANDARD &&
+           state->appearance_snapshot.motion == APPEARANCE_MOTION_ALLOWED;
+}
+
+bool folio_state_motion_enabled(const struct folio_state *_Nonnull state)
+{
+    return folio_state_motion(state) && folio_state_motion_available(state);
+}
+
+enum folio_state_outcome folio_state_set_motion(struct folio_state *_Nonnull state, bool motion)
+{
+    if (state->settings_notice != FOLIO_STATE_READY)
+        return state->settings_notice;
+    if (folio_settings_motion(state->settings) == motion)
+        return FOLIO_STATE_READY;
+    struct folio_settings *_Nullable changed = nullptr;
+    if (folio_settings_with_motion(state->settings, motion, &changed) != FOLIO_SETTINGS_READY)
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    return store_settings_change(state, changed);
+}
+
 enum folio_state_outcome folio_state_set_minimap(struct folio_state *_Nonnull state, bool minimap)
 {
     if (state->settings_notice != FOLIO_STATE_READY)
@@ -1244,6 +2121,54 @@ enum folio_state_outcome folio_state_set_minimap(struct folio_state *_Nonnull st
         return FOLIO_STATE_READY;
     struct folio_settings *_Nullable changed = nullptr;
     if (folio_settings_with_minimap(state->settings, minimap, &changed) != FOLIO_SETTINGS_READY)
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    return store_settings_change(state, changed);
+}
+
+struct caret_effects folio_state_caret(const struct folio_state *_Nonnull state)
+{
+    return folio_settings_caret(state->settings);
+}
+
+struct caret_effects folio_state_caret_shown(const struct folio_state *_Nonnull state)
+{
+    struct caret_effects caret = folio_settings_caret(state->settings);
+    if (!folio_state_motion_available(state))
+        caret.motion = caret.sparks = false;
+    return caret;
+}
+
+enum folio_state_outcome folio_state_set_caret(struct folio_state *_Nonnull state,
+                                               struct caret_effects caret)
+{
+    if (state->settings_notice != FOLIO_STATE_READY)
+        return state->settings_notice;
+    struct caret_effects current = folio_settings_caret(state->settings);
+    caret.duration = caret_glide_time_clamped(caret.duration);
+    if (current.motion == caret.motion && current.duration == caret.duration &&
+        current.sparks == caret.sparks)
+        return FOLIO_STATE_READY;
+    struct folio_settings *_Nullable changed = nullptr;
+    if (folio_settings_with_caret(state->settings, caret, &changed) != FOLIO_SETTINGS_READY)
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    return store_settings_change(state, changed);
+}
+
+bool folio_state_note_header(const struct folio_state *_Nonnull state)
+{
+    return folio_settings_note_header(state->settings);
+}
+
+enum folio_state_outcome folio_state_set_note_header(struct folio_state *_Nonnull state,
+                                                     bool note_header)
+{
+    if (state->settings_notice != FOLIO_STATE_READY)
+        return state->settings_notice;
+    if (folio_settings_note_header(state->settings) == note_header)
+        return FOLIO_STATE_READY;
+    struct folio_settings *_Nullable changed = nullptr;
+    if (folio_settings_with_note_header(state->settings, note_header, &changed) !=
+        FOLIO_SETTINGS_READY)
         return FOLIO_STATE_OUT_OF_MEMORY;
     return store_settings_change(state, changed);
 }
@@ -1257,7 +2182,7 @@ static enum folio_state_outcome adopt_settings_change(struct folio_state *_Nonnu
                                                       enum folio_language language)
 {
     struct markdown_rtf *_Nullable pane = nullptr;
-    if (!render_pane_document(state, palette.rtf, language, &pane))
+    if (!render_pane_document(state, &palette, language, &pane))
     {
         folio_settings_destroy(changed);
         return FOLIO_STATE_OUT_OF_MEMORY;
@@ -1287,7 +2212,7 @@ static enum folio_state_outcome adopt_display_palette(struct folio_state *_Nonnu
         return FOLIO_STATE_READY;
     }
     struct markdown_rtf *_Nullable pane = nullptr;
-    if (!render_pane_document(state, palette.rtf, folio_state_language(state), &pane))
+    if (!render_pane_document(state, &palette, folio_state_language(state), &pane))
     {
         return FOLIO_STATE_OUT_OF_MEMORY;
     }
@@ -1381,9 +2306,12 @@ size_t folio_state_note_count(const struct folio_state *_Nonnull state)
     return total_notes(state);
 }
 
-enum folio_state_outcome folio_state_toggle_category(struct folio_state *_Nonnull state,
-                                                     size_t index)
+/* 開閉の意図の共通の入口: 絞り込み・同期・番号の確かめと、書く前の読み直し（#1069 / ADR0117 の
+ * 第5段）。読み直しで番号が変われば *index を新しい番号にする。 */
+static enum folio_state_outcome prepare_expansion(struct folio_state *_Nonnull state,
+                                                  size_t *_Nonnull index)
 {
+    state->ledger_notice = false;
     if (folio_state_filtering(state))
     {
         /* 絞り込み中は台帳を書く操作を断る（ADR 0024 の決定 4）。 */
@@ -1394,11 +2322,16 @@ enum folio_state_outcome folio_state_toggle_category(struct folio_state *_Nonnul
     {
         return synced;
     }
-
-    if (index >= category_ledger_count(state->categories))
+    if (*index >= category_ledger_count(state->categories))
     {
         return FOLIO_STATE_NO_SUCH_CATEGORY;
     }
+    return refresh_categories(state, index, nullptr);
+}
+
+/* 読み直した台帳の index 番目の開閉を反転して書く。書けたときだけ差し替える。 */
+static enum folio_state_outcome toggle_fresh(struct folio_state *_Nonnull state, size_t index)
+{
     struct category_ledger *_Nullable toggled = nullptr;
     enum folio_state_outcome outcome =
         from_category_ledger(category_ledger_toggled(state->categories, index, &toggled));
@@ -1418,6 +2351,22 @@ enum folio_state_outcome folio_state_toggle_category(struct folio_state *_Nonnul
     layout_changed(state);
     settle_cursor(state);
     return FOLIO_STATE_READY;
+}
+
+enum folio_state_outcome folio_state_toggle_category(struct folio_state *_Nonnull state,
+                                                     size_t index)
+{
+    /* The click means "the opposite of what the list showed". If the category was already
+     * turned that way outside, nothing is written (independent review of #1087). */
+    bool wanted = index < category_ledger_count(state->categories) &&
+                  !category_ledger_expanded(state->categories, index);
+    enum folio_state_outcome outcome = prepare_expansion(state, &index);
+    if (outcome != FOLIO_STATE_READY ||
+        category_ledger_expanded(state->categories, index) == wanted)
+    {
+        return outcome;
+    }
+    return toggle_fresh(state, index);
 }
 
 /* 展開したあとのカーソル（ADR 0015 の決定 3）。選択がその中にあればそのノート、
@@ -1455,52 +2404,94 @@ static enum folio_state_outcome cursor_after_expanded(struct folio_state *_Nonnu
     return cursor_into(state, index, untitled);
 }
 
-static enum folio_state_outcome adopt_expansion(struct folio_state *_Nonnull state, size_t index,
-                                                bool expanded, bool *_Nonnull changed)
-{
-    *changed = false;
-    if (folio_state_filtering(state))
-    {
-        return FOLIO_STATE_FILTERED;
-    }
-    enum folio_state_outcome synced = synchronize(state);
-    if (synced != FOLIO_STATE_READY)
-    {
-        return synced;
-    }
-
-    if (index >= category_ledger_count(state->categories))
-    {
-        return FOLIO_STATE_NO_SUCH_CATEGORY;
-    }
-    if (category_ledger_expanded(state->categories, index) == expanded)
-    {
-        /* 変わらないなら書く理由が無い（ADR 0013 の決定 5）。カーソルもそのまま。 */
-        return FOLIO_STATE_READY;
-    }
-    enum folio_state_outcome outcome = folio_state_toggle_category(state, index);
-    *changed = outcome == FOLIO_STATE_READY;
-    return outcome;
-}
-
+/* 開閉を expanded にする。比べるのは読み直した後の台帳（外で開閉が変わっていても逆に倒さない）。
+ * 変わらないなら書く理由が無い（ADR 0013 の決定 5）。 */
 enum folio_state_outcome folio_state_set_expansion(struct folio_state *_Nonnull state, size_t index,
                                                    bool expanded)
 {
-    bool changed = false;
-    return adopt_expansion(state, index, expanded, &changed);
+    enum folio_state_outcome outcome = prepare_expansion(state, &index);
+    if (outcome != FOLIO_STATE_READY ||
+        category_ledger_expanded(state->categories, index) == expanded)
+    {
+        return outcome;
+    }
+    return toggle_fresh(state, index);
+}
+
+/* 読み直した台帳から、開閉の違う番号だけを反転した 1 つの台帳を作る。違いが無ければ *out は
+ * nullptr のまま READY。 */
+static enum folio_state_outcome all_expanded(const struct category_ledger *_Nonnull ledger,
+                                             bool expanded,
+                                             struct category_ledger *_Nullable *_Nonnull out)
+{
+    struct category_ledger *_Nullable current = nullptr;
+    for (size_t index = 0; index < category_ledger_count(ledger); ++index)
+    {
+        if (category_ledger_expanded(ledger, index) == expanded)
+            continue;
+        struct category_ledger *_Nullable next = nullptr;
+        enum folio_state_outcome outcome = from_category_ledger(
+            category_ledger_toggled(current != nullptr ? current : ledger, index, &next));
+        category_ledger_destroy(current);
+        if (outcome != FOLIO_STATE_READY)
+            return outcome;
+        current = next;
+    }
+    *out = current;
+    return FOLIO_STATE_READY;
+}
+
+enum folio_state_outcome folio_state_set_all_expanded(struct folio_state *_Nonnull state,
+                                                      bool expanded)
+{
+    state->ledger_notice = false;
+    if (folio_state_filtering(state))
+        return FOLIO_STATE_FILTERED; /* 絞り込み中は台帳を書く操作を断る（ADR 0024 の決定 4） */
+    enum folio_state_outcome outcome = synchronize(state);
+    if (outcome == FOLIO_STATE_READY)
+        outcome = refresh_categories(state, nullptr, nullptr);
+    struct category_ledger *_Nullable changed = nullptr;
+    if (outcome == FOLIO_STATE_READY)
+        outcome = all_expanded(state->categories, expanded, &changed);
+    if (outcome != FOLIO_STATE_READY || changed == nullptr)
+        return outcome;
+    enum persistence_outcome stored =
+        state->port.write_category_ledger(state->port.adapter, changed);
+    if (stored != PERSISTENCE_STORED)
+    {
+        category_ledger_destroy(changed);
+        return from_store(stored);
+    }
+    category_ledger_destroy(state->categories);
+    state->categories = changed;
+    layout_changed(state);
+    settle_cursor(state);
+    return FOLIO_STATE_READY;
 }
 
 enum folio_state_outcome folio_state_set_category_expanded(struct folio_state *_Nonnull state,
                                                            size_t index, bool expanded,
                                                            enum folio_untitled_policy untitled)
 {
-    bool changed = false;
-    enum folio_state_outcome outcome = adopt_expansion(state, index, expanded, &changed);
-    if (outcome != FOLIO_STATE_READY || !changed)
+    /* The caller decided whether to save first, and will compare the selection's place, from the
+     * list it had. If the list was read again here, those are of the old list: nothing is opened
+     * or closed, the list is the fresh one and the user presses again (independent review of
+     * #1087: an open edit must not be replaced on the strength of a stale list). */
+    uint64_t before = state->adoptions;
+    enum folio_state_outcome outcome = prepare_expansion(state, &index);
+    if (outcome == FOLIO_STATE_READY && state->adoptions != before)
     {
+        return FOLIO_STATE_LEDGER_CHANGED_OUTSIDE;
+    }
+    if (outcome != FOLIO_STATE_READY ||
+        category_ledger_expanded(state->categories, index) == expanded)
+    {
+        /* 変わらないならカーソルもそのまま。 */
         return outcome;
     }
-    return cursor_after_expanded(state, index, expanded, untitled);
+    outcome = toggle_fresh(state, index);
+    return outcome == FOLIO_STATE_READY ? cursor_after_expanded(state, index, expanded, untitled)
+                                        : outcome;
 }
 
 static bool same_color(struct rgb_color left, struct rgb_color right)
@@ -1511,6 +2502,7 @@ static bool same_color(struct rgb_color left, struct rgb_color right)
 enum folio_state_outcome folio_state_recolor_category(struct folio_state *_Nonnull state,
                                                       size_t index, struct rgb_color color)
 {
+    state->ledger_notice = false;
     enum folio_state_outcome synced = synchronize(state);
     if (synced != FOLIO_STATE_READY)
     {
@@ -1520,6 +2512,11 @@ enum folio_state_outcome folio_state_recolor_category(struct folio_state *_Nonnu
     if (index >= category_ledger_count(state->categories))
     {
         return FOLIO_STATE_NO_SUCH_CATEGORY;
+    }
+    synced = refresh_categories(state, &index, nullptr);
+    if (synced != FOLIO_STATE_READY)
+    {
+        return synced;
     }
     if (same_color(category_ledger_color(state->categories, index), color))
     {
@@ -1576,9 +2573,30 @@ static void move_notes(struct note_ledger *_Nonnull *_Nonnull items, size_t from
     items[to] = moved;
 }
 
+/* カテゴリを動かした後、番号でカテゴリを指すものを同じカテゴリへ付け替える。 */
+static void move_places(struct folio_state *_Nonnull state, size_t from, size_t to)
+{
+    move_notes(state->notes, from, to);
+    if (state->document != FOLIO_DOCUMENT_NONE)
+    {
+        state->selected_category = moved_index(from, to, state->selected_category);
+    }
+    if (state->cursor_any)
+    {
+        /* ノート/カテゴリどちらのcursorも同じ行を指したまま移る。 */
+        state->cursor_category = moved_index(from, to, state->cursor_category);
+    }
+    if (state->index_pending)
+    {
+        /* A ledger can still wait here while its index cannot be read again (stage 4). */
+        state->pending_category = moved_index(from, to, state->pending_category);
+    }
+}
+
 enum folio_state_outcome folio_state_move_category(struct folio_state *_Nonnull state, size_t from,
                                                    size_t to)
 {
+    state->ledger_notice = false;
     if (folio_state_filtering(state))
     {
         return FOLIO_STATE_FILTERED;
@@ -1598,6 +2616,12 @@ enum folio_state_outcome folio_state_move_category(struct folio_state *_Nonnull 
     {
         return FOLIO_STATE_READY;
     }
+    /* 動かすカテゴリと置く先のカテゴリを、読み直した台帳で名前から引き直す（第5段）。 */
+    synced = refresh_categories(state, &from, &to);
+    if (synced != FOLIO_STATE_READY)
+    {
+        return synced;
+    }
     struct category_ledger *_Nullable moved = nullptr;
     enum folio_state_outcome outcome =
         from_category_ledger(category_ledger_moved(state->categories, from, to, &moved));
@@ -1614,16 +2638,7 @@ enum folio_state_outcome folio_state_move_category(struct folio_state *_Nonnull 
     category_ledger_destroy(state->categories);
     state->categories = moved;
     index_changed(state);
-    move_notes(state->notes, from, to);
-    if (state->document != FOLIO_DOCUMENT_NONE)
-    {
-        state->selected_category = moved_index(from, to, state->selected_category);
-    }
-    if (state->cursor_any)
-    {
-        /* ノート/カテゴリどちらのcursorも同じ行を指したまま移る。 */
-        state->cursor_category = moved_index(from, to, state->cursor_category);
-    }
+    move_places(state, from, to);
     return FOLIO_STATE_READY;
 }
 
@@ -1660,6 +2675,8 @@ static enum folio_state_outcome store_notes(struct folio_state *_Nonnull state, 
     return FOLIO_STATE_READY;
 }
 
+/* お気に入りを先に並べる設定で、このカテゴリに星があるか。そのときは手動の並べ替えを受けない（ADR0090）。
+ */
 /* 同じカテゴリ内の並び替え（ADR 0007 の決定 3）。 */
 static enum folio_state_outcome reorder_note(struct folio_state *_Nonnull state, size_t category,
                                              size_t from, size_t to)
@@ -1671,9 +2688,17 @@ static enum folio_state_outcome reorder_note(struct folio_state *_Nonnull state,
     }
     if (from == to)
     {
-        return FOLIO_STATE_READY;
+        return FOLIO_STATE_READY; /* nothing to write, so nothing is read again */
     }
-    return store_notes(state, category, from, to);
+    /* #1069: both the moved note and the note it is dropped on are found again by name. The
+     * place is one of the manual order whatever the shown order is (#1382): the layout turns the
+     * line into it, so stars forbid nothing here. */
+    enum folio_state_outcome refreshed = refresh_notes(state, category, &from, &to);
+    if (refreshed != FOLIO_STATE_READY)
+    {
+        return refreshed;
+    }
+    return from == to ? FOLIO_STATE_READY : store_notes(state, category, from, to);
 }
 
 /* 台帳に同じ名前があるか。判定はバイト単位（name_list と同じ・ADR 0008 の文脈）。 */
@@ -1742,23 +2767,26 @@ static void renumber_selection(struct folio_state *_Nonnull state, struct note_r
     settle_cursor(state);
 }
 
-/* (e) 移動先 → 移動元 の順に書き戻す。どちらかが書けなければ索引は移動後のまま LEDGER_STALE。 */
-static enum folio_state_outcome store_both(struct folio_state *_Nonnull state, size_t to,
-                                           size_t from)
+/* mdの移動前に、移動先の星を永続化する（ADR0090）。失敗時は同じ同期で戻す。 */
+static enum folio_state_outcome move_prepared(struct folio_state *_Nonnull state,
+                                              struct note_ref from, struct note_ref to,
+                                              const struct note_ledger *_Nonnull destination)
 {
-    enum persistence_outcome grown = state->port.write_note_ledger(
-        state->port.adapter, category_ledger_name(state->categories, to), state->notes[to]);
-    enum persistence_outcome shrunk = state->port.write_note_ledger(
-        state->port.adapter, category_ledger_name(state->categories, from), state->notes[from]);
-    if (grown == PERSISTENCE_OUT_OF_MEMORY || shrunk == PERSISTENCE_OUT_OF_MEMORY)
-    {
-        return FOLIO_STATE_OUT_OF_MEMORY;
-    }
-    if (grown != PERSISTENCE_STORED || shrunk != PERSISTENCE_STORED)
-    {
-        return FOLIO_STATE_LEDGER_STALE;
-    }
-    return FOLIO_STATE_READY;
+    enum persistence_outcome stored = state->port.write_note_ledger(
+        state->port.adapter, category_ledger_name(state->categories, to.category), destination);
+    if (stored != PERSISTENCE_STORED)
+        return from_store(stored);
+    enum persistence_outcome moved = state->port.move_note(
+        state->port.adapter, category_ledger_name(state->categories, from.category),
+        note_ledger_name(state->notes[from.category], from.note),
+        category_ledger_name(state->categories, to.category));
+    if (moved == PERSISTENCE_STORED)
+        return FOLIO_STATE_READY;
+    state->index_pending = true;
+    state->pending_category = to.category;
+    if (synchronize_index(state) != FOLIO_STATE_READY)
+        return FOLIO_STATE_MOVE_ROLLBACK_PENDING;
+    return from_store(moved);
 }
 
 /* (b) 移動後の 2 つの台帳を作る。どちらかが作れなければ両方捨てる。 */
@@ -1772,7 +2800,7 @@ static enum folio_state_outcome transfer_ledgers(const struct folio_state *_Nonn
     {
         outcome = from_note_ledger(note_ledger_inserted(
             state->notes[to.category], to.note,
-            note_ledger_name(state->notes[from.category], from.note), &pair[1]));
+            note_ledger_entry(state->notes[from.category], from.note), &pair[1]));
     }
     if (outcome != FOLIO_STATE_READY)
     {
@@ -1800,11 +2828,62 @@ static enum folio_state_outcome recopy_move(struct folio_state *_Nonnull state,
     return FOLIO_STATE_READY;
 }
 
-/* 別のカテゴリへ移す（ADR 0008 の決定 3 の (a)〜(e)）。md の rename が先で、台帳が追随する。 */
+/* #1069 / ADR0117 (stage 4): both categories are read again before the destination ledger is
+ * written. The moved note, and the note it is dropped before, are found again by name; a drop
+ * at the end stays at the end. A name that came to the destination from outside is NAME_TAKEN
+ * here, before anything is written. */
+static enum folio_state_outcome refresh_transfer(struct folio_state *_Nonnull state,
+                                                 struct note_ref *_Nonnull from,
+                                                 struct note_ref *_Nonnull to)
+{
+    bool end = to->note >= note_ledger_count(state->notes[to->category]);
+    enum folio_state_outcome outcome = refresh_notes(state, from->category, &from->note, nullptr);
+    if (outcome == FOLIO_STATE_READY)
+    {
+        outcome = refresh_notes(state, to->category, end ? nullptr : &to->note, nullptr);
+    }
+    if (outcome != FOLIO_STATE_READY)
+    {
+        return outcome;
+    }
+    if (end)
+    {
+        to->note = note_ledger_count(state->notes[to->category]);
+    }
+    return transfer_allowed(state, *from, *to);
+}
+
+/* 別カテゴリへ移す。移動先台帳→md→移動元台帳の順で星を守る（ADR0090）。 */
+/* カテゴリの間を移したノートの件は、移した先を指す（同じカテゴリの中の並べ替えは何も変えない）。 */
+static void follow_transfer(struct folio_state *_Nonnull state, struct note_ref from,
+                            size_t category)
+{
+    if (from.category == category)
+        return;
+    const char *_Nonnull note = note_ledger_name(state->notes[from.category], from.note);
+    struct bookmark_entry old = {.category = category_ledger_name(state->categories, from.category),
+                                 .note = note,
+                                 .line = 0,
+                                 .text = ""};
+    struct bookmark_entry moved = {.category = category_ledger_name(state->categories, category),
+                                   .note = note,
+                                   .line = 0,
+                                   .text = ""};
+    retarget_bookmarks(state, &old, &moved);
+}
+
 static enum folio_state_outcome transfer_note(struct folio_state *_Nonnull state,
                                               struct note_ref from, struct note_ref to)
 {
-    enum folio_state_outcome outcome = transfer_allowed(state, from, to);
+    /* Only the places are asked of the lists in memory. Whether the name is free in the
+     * destination is asked after both lists were read again: a note of that name deleted
+     * outside must not keep refusing the move (review of #1069, stage 4). */
+    if (from.note >= note_ledger_count(state->notes[from.category]) ||
+        to.note > note_ledger_count(state->notes[to.category]))
+    {
+        return FOLIO_STATE_NO_SUCH_NOTE;
+    }
+    enum folio_state_outcome outcome = refresh_transfer(state, &from, &to);
     if (outcome != FOLIO_STATE_READY)
     {
         return outcome;
@@ -1815,20 +2894,18 @@ static enum folio_state_outcome transfer_note(struct folio_state *_Nonnull state
     {
         return outcome;
     }
-    enum persistence_outcome moved = state->port.move_note(
-        state->port.adapter, category_ledger_name(state->categories, from.category),
-        note_ledger_name(state->notes[from.category], from.note),
-        category_ledger_name(state->categories, to.category));
-    if (moved != PERSISTENCE_STORED)
+    outcome = move_prepared(state, from, to, pair[1]);
+    if (outcome != FOLIO_STATE_READY)
     {
         note_ledger_destroy(pair[1]);
         note_ledger_destroy(pair[0]);
-        return from_store(moved);
+        return outcome;
     }
     if (state->document == FOLIO_DOCUMENT_NAMED && state->selected_category == from.category &&
         state->selected_note == from.note)
         image_origin_changed(state);
     enum folio_state_outcome copied = recopy_move(state, from, to.category);
+    follow_transfer(state, from, to.category);
     note_ledger_destroy(state->notes[from.category]);
     state->notes[from.category] = pair[0];
     note_ledger_destroy(state->notes[to.category]);
@@ -1836,18 +2913,21 @@ static enum folio_state_outcome transfer_note(struct folio_state *_Nonnull state
     index_changed(state);
     renumber_selection(state, from, to);
     folio_state_refresh_note_times(state);
-    enum folio_state_outcome stored = store_both(state, to.category, from.category);
+    state->index_pending = true;
+    state->pending_category = from.category;
+    enum folio_state_outcome stored = published_index(synchronize_index(state));
     return stored != FOLIO_STATE_READY ? stored : copied;
 }
 
 enum folio_state_outcome folio_state_move_note(struct folio_state *_Nonnull state,
                                                struct note_ref from, struct note_ref to)
 {
+    state->ledger_notice = false;
     if (folio_state_filtering(state))
     {
         return FOLIO_STATE_FILTERED;
     }
-    enum folio_state_outcome synced = synchronize(state);
+    enum folio_state_outcome synced = synchronize_places(state);
     if (synced != FOLIO_STATE_READY)
     {
         return synced;
@@ -1858,11 +2938,45 @@ enum folio_state_outcome folio_state_move_note(struct folio_state *_Nonnull stat
     {
         return FOLIO_STATE_NO_SUCH_CATEGORY;
     }
+    /* The place is one of the manual order, also while favorites come first: the drawer's layout
+     * keeps the line inside the notes of the same kind (starred or not) and turns it into a
+     * ledger place (#1382; before that a reorder under stars was refused and a move went to the
+     * destination's end, #1317). */
     if (from.category == to.category)
     {
         return reorder_note(state, from.category, from.note, to.note);
     }
     return transfer_note(state, from, to);
+}
+
+enum folio_state_outcome folio_state_move_note_to_category(struct folio_state *_Nonnull state,
+                                                           struct note_ref from, size_t category)
+{
+    state->ledger_notice = false;
+    if (folio_state_filtering(state))
+    {
+        return FOLIO_STATE_FILTERED;
+    }
+    /* The end is counted after the lists are current, as folio_state_move_note sees them. */
+    enum folio_state_outcome synced = synchronize_places(state);
+    if (synced != FOLIO_STATE_READY)
+    {
+        return synced;
+    }
+    size_t count = category_ledger_count(state->categories);
+    if (from.category >= count || category >= count)
+    {
+        return FOLIO_STATE_NO_SUCH_CATEGORY;
+    }
+    if (from.category == category)
+    {
+        return FOLIO_STATE_READY;
+    }
+    /* The drag is refused while favorites come first, because a drop position in that view is
+     * not a position in the manual order. The end of another category is the same place in
+     * both, so this move is not (ADR0111). The stars follow as in any transfer. */
+    struct note_ref end = {.category = category, .note = note_ledger_count(state->notes[category])};
+    return transfer_note(state, from, end);
 }
 
 /* Prepare both projections before adopting a replacement (ADR0050). */
@@ -1875,7 +2989,7 @@ static enum folio_state_outcome prepare_note_edit(const struct folio_state *_Non
     {
         return FOLIO_STATE_READY;
     }
-    return markdown_rtf_plain(body, state->palette.rtf, ui_font_face(folio_state_language(state)),
+    return markdown_rtf_plain(body, &state->palette, ui_font_face(folio_state_language(state)),
                               edit) == MARKDOWN_RTF_CONVERTED
                ? FOLIO_STATE_READY
                : FOLIO_STATE_OUT_OF_MEMORY;
@@ -1899,7 +3013,7 @@ static enum folio_state_outcome render_note(struct folio_state *_Nonnull state,
     }
     struct markdown_rtf *_Nullable rendered = nullptr;
     enum markdown_rtf_outcome converted = markdown_rtf_create(
-        body, state->palette.rtf, ui_font_face(folio_state_language(state)), &rendered);
+        body, &state->palette, view_locale(folio_state_language(state)), &rendered);
     if (converted != MARKDOWN_RTF_CONVERTED)
     {
         note_text_destroy(body);
@@ -1915,6 +3029,7 @@ static enum folio_state_outcome render_note(struct folio_state *_Nonnull state,
     }
     discard_view(state);
     markdown_rtf_destroy(state->edit);
+    discard_history_diff(state);
     note_text_destroy(state->body);
     state->pane = rendered;
     state->edit = edit;
@@ -1959,7 +3074,7 @@ enum folio_state_outcome folio_state_select_note(struct folio_state *_Nonnull st
         return FOLIO_STATE_NAME_REQUIRED;
     }
 
-    enum folio_state_outcome synced = synchronize(state);
+    enum folio_state_outcome synced = synchronize_places(state);
     if (synced != FOLIO_STATE_READY)
     {
         return synced;
@@ -1978,7 +3093,7 @@ enum folio_state_outcome folio_state_select_note(struct folio_state *_Nonnull st
                     note_ledger_name(state->notes[category], note));
     if (outcome == FOLIO_STATE_READY)
     {
-        state->document = FOLIO_DOCUMENT_NAMED;
+        document_changed(state, FOLIO_DOCUMENT_NAMED);
         state->selected_category = category;
         state->selected_note = note;
         folio_state_refresh_note_times(state);
@@ -1998,8 +3113,10 @@ static bool shown_note_from(const struct folio_state *_Nonnull state, size_t cat
         return false;
     }
     size_t count = note_ledger_count(state->notes[category]);
-    for (size_t note = at; note < count; ++note)
+    for (size_t position = at; position < count; ++position)
     {
+        size_t note =
+            note_ledger_ordered(state->notes[category], folio_state_note_order(state), position);
         if (shown_note(state, category, note))
         {
             *out = note;
@@ -2022,9 +3139,11 @@ static bool shown_note_before(const struct folio_state *_Nonnull state, size_t c
     while (reach > 0)
     {
         reach -= 1;
-        if (shown_note(state, category, reach))
+        size_t note =
+            note_ledger_ordered(state->notes[category], folio_state_note_order(state), reach);
+        if (shown_note(state, category, note))
         {
-            *out = reach;
+            *out = note;
             return true;
         }
     }
@@ -2078,27 +3197,30 @@ static bool last_stop(const struct folio_state *_Nonnull state, struct drawer_cu
 
 /* from と同じカテゴリで、from の次に来るノート行の番号（見えるノート数以上なら次は無い）。
  * カテゴリ行のカーソルの次は、そのカテゴリの中の 1 本目になる。 */
-static size_t after_in(struct drawer_cursor from)
+static size_t after_in(const struct folio_state *_Nonnull state, struct drawer_cursor from)
 {
     switch (from.kind)
     {
     case DRAWER_ROW_CATEGORY:
         return 0;
     case DRAWER_ROW_NOTE:
-        return from.ref.note + 1;
+        return note_ledger_position(state->notes[from.ref.category], folio_state_note_order(state),
+                                    from.ref.note) +
+               1;
     }
     return 0;
 }
 
 /* from と同じカテゴリで、from より前を探し始める位置。カテゴリ行のカーソルは中へ戻らない。 */
-static size_t before_in(struct drawer_cursor from)
+static size_t before_in(const struct folio_state *_Nonnull state, struct drawer_cursor from)
 {
     switch (from.kind)
     {
     case DRAWER_ROW_CATEGORY:
         return 0;
     case DRAWER_ROW_NOTE:
-        return from.ref.note;
+        return note_ledger_position(state->notes[from.ref.category], folio_state_note_order(state),
+                                    from.ref.note);
     }
     return 0;
 }
@@ -2116,7 +3238,7 @@ static bool next_stop(const struct folio_state *_Nonnull state, struct drawer_cu
 {
     size_t note = 0;
     if (holds_category(state, from.ref.category) &&
-        shown_note_from(state, from.ref.category, after_in(from), &note))
+        shown_note_from(state, from.ref.category, after_in(state, from), &note))
     {
         *out = on_note(from.ref.category, note);
         return true;
@@ -2139,7 +3261,7 @@ static bool previous_stop(const struct folio_state *_Nonnull state, struct drawe
 {
     size_t note = 0;
     if (holds_category(state, from.ref.category) &&
-        shown_note_before(state, from.ref.category, before_in(from), &note))
+        shown_note_before(state, from.ref.category, before_in(state, from), &note))
     {
         *out = on_note(from.ref.category, note);
         return true;
@@ -2380,9 +3502,9 @@ enum folio_state_outcome folio_state_new_note(struct folio_state *_Nonnull state
     struct markdown_rtf *_Nullable pane = nullptr;
     struct markdown_rtf *_Nullable edit = nullptr;
     if (note_text_create("", 0, &body) != NOTE_TEXT_ACCEPTED ||
-        markdown_rtf_empty(state->palette.rtf, ui_font_face(folio_state_language(state)), &pane) !=
+        markdown_rtf_empty(&state->palette, ui_font_face(folio_state_language(state)), &pane) !=
             MARKDOWN_RTF_CONVERTED ||
-        markdown_rtf_plain(body, state->palette.rtf, ui_font_face(folio_state_language(state)),
+        markdown_rtf_plain(body, &state->palette, ui_font_face(folio_state_language(state)),
                            &edit) != MARKDOWN_RTF_CONVERTED)
     {
         note_text_destroy(body);
@@ -2390,13 +3512,14 @@ enum folio_state_outcome folio_state_new_note(struct folio_state *_Nonnull state
         markdown_rtf_destroy(edit);
         return FOLIO_STATE_OUT_OF_MEMORY;
     }
+    discard_history_diff(state);
     note_text_destroy(state->body);
     discard_view(state);
     markdown_rtf_destroy(state->edit);
     state->body = body;
     state->pane = pane;
     state->edit = edit;
-    state->document = FOLIO_DOCUMENT_UNTITLED;
+    document_changed(state, FOLIO_DOCUMENT_UNTITLED);
     state->selected_category = category;
     folio_state_refresh_note_times(state);
     state->images.cancel(state->images.adapter);
@@ -2406,19 +3529,25 @@ enum folio_state_outcome folio_state_new_note(struct folio_state *_Nonnull state
     return FOLIO_STATE_READY;
 }
 
-/* 書き戻す直前に、いまファイルにある本文を履歴へ写させる（ADR 0012 の決定 2）。
- * 元の md が無ければ写すものが無いので、そのまま書き戻しへ進む。 */
-static enum folio_state_outcome archive_before_store(struct folio_state *_Nonnull state)
+static enum folio_state_outcome note_store_result(enum note_store_outcome outcome)
 {
-    enum persistence_outcome archived = state->port.archive_note(
-        state->port.adapter, category_ledger_name(state->categories, state->selected_category),
-        note_ledger_name(state->notes[state->selected_category], state->selected_note));
-    if (archived == PERSISTENCE_STORED || archived == PERSISTENCE_ABSENT)
+    switch (outcome)
     {
+    case NOTE_STORE_STORED:
+    case NOTE_STORE_UNCHANGED:
         return FOLIO_STATE_READY;
+    case NOTE_STORE_SOURCE_CHANGED:
+        return FOLIO_STATE_NOTE_SOURCE_CHANGED;
+    case NOTE_STORE_SOURCE_UNREADABLE:
+        return FOLIO_STATE_NOTE_UNREADABLE;
+    case NOTE_STORE_HISTORY_FAILED:
+        return FOLIO_STATE_HISTORY_FAILED;
+    case NOTE_STORE_WRITE_FAILED:
+        return FOLIO_STATE_NOTE_STORE_FAILED;
+    case NOTE_STORE_OUT_OF_MEMORY:
+        return FOLIO_STATE_OUT_OF_MEMORY;
     }
-    return archived == PERSISTENCE_OUT_OF_MEMORY ? FOLIO_STATE_OUT_OF_MEMORY
-                                                 : FOLIO_STATE_HISTORY_FAILED;
+    return FOLIO_STATE_NOTE_STORE_FAILED;
 }
 
 /* 保存できた本文で写しを差し替え、絞り込み中なら一致集合も作り直す（ADR 0024 の決定 1 / 4）。
@@ -2448,44 +3577,44 @@ static enum folio_state_outcome refresh_copy(struct folio_state *_Nonnull state)
 }
 
 /* 正規化済みの本文を書き戻し、表示値も作り直す。書けなければ何も変えない（ADR 0006 の決定 6）。
- * 履歴を残せなければ書き戻しにも進まない（ADR 0012 の決定 2）。 */
+ * 履歴を残せなければ書き戻しにも進まない（ADR 0012 の決定 2）。どの保存も、ファイルが読んだ本文の
+ * ままであることを保存先に確かめさせる（ADR0119 の決定 4）。 */
 static enum folio_state_outcome store_edited(struct folio_state *_Nonnull state,
-                                             struct note_text *_Nonnull edited)
+                                             struct note_text *_Nonnull edited,
+                                             enum note_save_mode mode)
 {
-    if (note_text_equals(state->body, edited))
+    bool same = note_text_equals(state->body, edited);
+    if (same && mode == NOTE_SAVE_EDITS)
     {
         note_text_destroy(edited);
         return FOLIO_STATE_READY;
     }
     struct markdown_rtf *_Nullable rendered = nullptr;
-    if (markdown_rtf_create(edited, state->palette.rtf, ui_font_face(folio_state_language(state)),
+    if (!same &&
+        markdown_rtf_create(edited, &state->palette, view_locale(folio_state_language(state)),
                             &rendered) != MARKDOWN_RTF_CONVERTED)
     {
         note_text_destroy(edited);
         return FOLIO_STATE_OUT_OF_MEMORY;
     }
-    /* 表示の準備だけで失敗する間は履歴を回転させない（#617）。 */
-    enum folio_state_outcome archived = archive_before_store(state);
-    if (archived != FOLIO_STATE_READY)
+    const struct note_store_request request = {
+        .category = category_ledger_name(state->categories, state->selected_category),
+        .note = note_ledger_name(state->notes[state->selected_category], state->selected_note),
+        .body = edited,
+        .expected = state->body,
+        .recreate = mode == NOTE_SAVE_EDITS};
+    enum note_store_outcome stored = state->port.store_note(state->port.adapter, &request);
+    if (stored != NOTE_STORE_STORED)
     {
         markdown_rtf_destroy(rendered);
         note_text_destroy(edited);
-        return archived;
-    }
-    enum persistence_outcome stored = state->port.write_note(
-        state->port.adapter, category_ledger_name(state->categories, state->selected_category),
-        note_ledger_name(state->notes[state->selected_category], state->selected_note), edited);
-    if (stored != PERSISTENCE_STORED)
-    {
-        markdown_rtf_destroy(rendered);
-        note_text_destroy(edited);
-        return stored == PERSISTENCE_OUT_OF_MEMORY ? FOLIO_STATE_OUT_OF_MEMORY
-                                                   : FOLIO_STATE_NOTE_STORE_FAILED;
+        return note_store_result(stored);
     }
     stored_note(state);
     discard_view(state);
     folio_state_refresh_note_times(state);
     state->pane = rendered;
+    discard_history_diff(state);
     note_text_destroy(state->body);
     state->body = edited;
     /* 保存で 1.md が積まれ、持っている版の番号がずれた（ADR 0038 の決定 10）。 */
@@ -2535,7 +3664,8 @@ static enum folio_state_outcome edited_text(const struct folio_state *_Nonnull s
 }
 
 static enum folio_state_outcome save_note(struct folio_state *_Nonnull state,
-                                          const char16_t *_Nonnull units, size_t count)
+                                          const char16_t *_Nonnull units, size_t count,
+                                          enum note_save_mode mode)
 {
     if (state->document == FOLIO_DOCUMENT_UNTITLED)
     {
@@ -2560,7 +3690,7 @@ static enum folio_state_outcome save_note(struct folio_state *_Nonnull state,
     {
         return outcome;
     }
-    return store_edited(state, edited);
+    return store_edited(state, edited, mode);
 }
 
 /* 公開できなかった理由を意図の結果へ写す。準備の失敗が先で、次に書けなかった理由。 */
@@ -2572,6 +3702,20 @@ static enum folio_state_outcome unpublished(enum folio_state_outcome prepared,
         return prepared;
     }
     return stored == PERSISTENCE_UNWRITABLE ? FOLIO_STATE_NOTE_STORE_FAILED : translate(stored);
+}
+
+/* #1069 / ADR0117 stage 7: a note was not created because a file of that name is already in the
+ * folder, made outside while the app runs. Read the category again so the note that holds the
+ * name is in the list the refusal is shown over; the refusal stays the outcome. Called after the
+ * caller has let go of what it prepared. A failed read leaves the list as it was. */
+static void show_taken(struct folio_state *_Nonnull state, size_t category,
+                       enum persistence_outcome stored)
+{
+    if (stored != PERSISTENCE_NAME_TAKEN)
+        return;
+    enum folio_state_outcome shown = refresh_notes(state, category, nullptr, nullptr);
+    if (shown != FOLIO_STATE_READY)
+        return; /* the refusal is what the user is told; the list stays the one in memory */
 }
 
 /* First save and import share publication and ledger ownership. Caller prepared the ledger. */
@@ -2610,10 +3754,11 @@ static enum folio_state_outcome create_edited(struct folio_state *_Nonnull state
     struct note_ledger *_Nullable ledger = nullptr;
     struct markdown_rtf *_Nullable rendered = nullptr;
     size_t index = note_ledger_count(state->notes[category]);
-    enum folio_state_outcome prepared =
-        from_note_ledger(note_ledger_inserted(state->notes[category], index, name, &ledger));
+    enum folio_state_outcome prepared = from_note_ledger(
+        note_ledger_inserted(state->notes[category], index,
+                             (struct note_entry){.name = name, .favorite = false}, &ledger));
     if (prepared == FOLIO_STATE_READY &&
-        markdown_rtf_create(edited, state->palette.rtf, ui_font_face(folio_state_language(state)),
+        markdown_rtf_create(edited, &state->palette, view_locale(folio_state_language(state)),
                             &rendered) != MARKDOWN_RTF_CONVERTED)
     {
         prepared = FOLIO_STATE_OUT_OF_MEMORY;
@@ -2628,13 +3773,15 @@ static enum folio_state_outcome create_edited(struct folio_state *_Nonnull state
         note_ledger_destroy(ledger);
         markdown_rtf_destroy(rendered);
         note_text_destroy(edited);
+        show_taken(state, category, stored);
         return unpublished(prepared, stored);
     }
     discard_view(state);
     state->pane = rendered;
+    discard_history_diff(state);
     note_text_destroy(state->body);
     state->body = edited;
-    state->document = FOLIO_DOCUMENT_NAMED;
+    document_changed(state, FOLIO_DOCUMENT_NAMED);
     state->selected_category = category;
     state->selected_note = index;
     folio_state_refresh_note_times(state);
@@ -2643,9 +3790,12 @@ static enum folio_state_outcome create_edited(struct folio_state *_Nonnull state
     {
         cursor_to_selection(state);
     }
-    enum folio_state_outcome synced = published_index(synchronize_index(state));
-    /* 新しく公開したノートも写しと一致集合に入れる（ADR 0024 の決定 4）。 */
+    /* 新しく公開したノートも写しと一致集合に入れる（ADR 0024 の決定 4）。
+     * 台帳の同期より先に行う（#1069, stage 4）: 同期は台帳とフォルダを読み直すので確保がある。
+     * 写しの確保の失敗を、同期の中の失敗と取り違えない。同期が一覧を入れ替えたら、写しは
+     * そこで最初から読み直される。 */
     enum folio_state_outcome copied = refresh_copy(state);
+    enum folio_state_outcome synced = published_index(synchronize_index(state));
     return synced != FOLIO_STATE_READY ? synced : copied;
 }
 
@@ -2778,8 +3928,9 @@ static enum folio_state_outcome import_body(struct folio_state *_Nonnull state,
     const char *name = note_name_stem(destination->name);
     const char *folder = category_ledger_name(state->categories, category);
     struct note_ledger *_Nullable ledger = nullptr;
-    enum folio_state_outcome prepared = from_note_ledger(note_ledger_inserted(
-        state->notes[category], note_ledger_count(state->notes[category]), name, &ledger));
+    enum folio_state_outcome prepared = from_note_ledger(
+        note_ledger_inserted(state->notes[category], note_ledger_count(state->notes[category]),
+                             (struct note_entry){.name = name, .favorite = false}, &ledger));
     if (prepared != FOLIO_STATE_READY)
         return prepared;
     if (state->corpus_loaded &&
@@ -2793,6 +3944,7 @@ static enum folio_state_outcome import_body(struct folio_state *_Nonnull state,
     {
         note_corpus_remove(state->corpus, folder, name);
         note_ledger_destroy(ledger);
+        show_taken(state, category, published);
         return unpublished(FOLIO_STATE_READY, published);
     }
     return published_index(synchronize_index(state));
@@ -3123,7 +4275,15 @@ enum folio_state_outcome folio_state_rename_note(struct folio_state *_Nonnull st
     {
         return FOLIO_STATE_NAME_REQUIRED;
     }
+    state->ledger_notice = false;
     enum folio_state_outcome synced = synchronize(state);
+    if (synced != FOLIO_STATE_READY)
+    {
+        return synced;
+    }
+    /* #1069 / ADR0117 stage 6: the plan freezes the finished ledger into the rename's record, so
+     * the ledger is read again first. The open note stays and is followed by its name. */
+    synced = refresh_notes(state, state->selected_category, nullptr, nullptr);
     if (synced != FOLIO_STATE_READY)
     {
         return synced;
@@ -3140,7 +4300,7 @@ enum folio_state_outcome folio_state_rename_note(struct folio_state *_Nonnull st
         return FOLIO_STATE_NAME_TAKEN;
     }
     /* 改名の前に既存の保存を成功させる。閲覧中は save_note が何もせずに戻る。 */
-    enum folio_state_outcome saved = save_note(state, units, count);
+    enum folio_state_outcome saved = save_note(state, units, count, NOTE_SAVE_EDITS);
     if (saved != FOLIO_STATE_READY)
     {
         return saved;
@@ -3180,6 +4340,7 @@ static enum folio_state_outcome publish_trash(struct folio_state *_Nonnull state
 {
     const char *_Nonnull category = category_ledger_name(state->categories, target.category);
     const char *_Nonnull note = note_ledger_name(state->notes[target.category], target.note);
+    bool current = trashing_current(state, target);
     enum folio_state_outcome moved =
         from_trash(state->port.trash_note(state->port.adapter, category, note));
     if (moved != FOLIO_STATE_READY)
@@ -3211,6 +4372,13 @@ static enum folio_state_outcome publish_trash(struct folio_state *_Nonnull state
             state->cursor_note -= 1;
         }
     }
+    /* The open note is the one just binned: its place names no note of the new ledger (the
+     * caller empties the document next). Reading the index again must neither keep nor follow
+     * the note that now stands at that place (review of #1069, stage 4). */
+    if (current)
+    {
+        state->selected_note = note_ledger_count(ledger);
+    }
     state->index_pending = true;
     state->pending_category = target.category;
     return published_index(synchronize_index(state));
@@ -3225,10 +4393,9 @@ static enum folio_state_outcome finish_trash(struct folio_state *_Nonnull state,
     bool current = trashing_current(state, target);
     struct note_text *_Nullable body = nullptr;
     struct markdown_rtf *_Nullable pane = nullptr;
-    if (current &&
-        (note_text_create("", 0, &body) != NOTE_TEXT_ACCEPTED ||
-         markdown_rtf_empty(state->palette.rtf, ui_font_face(folio_state_language(state)), &pane) !=
-             MARKDOWN_RTF_CONVERTED))
+    if (current && (note_text_create("", 0, &body) != NOTE_TEXT_ACCEPTED ||
+                    markdown_rtf_empty(&state->palette, ui_font_face(folio_state_language(state)),
+                                       &pane) != MARKDOWN_RTF_CONVERTED))
     {
         note_text_destroy(body);
         markdown_rtf_destroy(pane);
@@ -3239,11 +4406,12 @@ static enum folio_state_outcome finish_trash(struct folio_state *_Nonnull state,
     enum folio_state_outcome outcome = publish_trash(state, target, ledger, filter);
     if (current && (outcome == FOLIO_STATE_READY || outcome == FOLIO_STATE_LEDGER_STALE))
     {
+        discard_history_diff(state);
         note_text_destroy(state->body);
         discard_view(state);
         state->body = body;
         state->pane = pane;
-        state->document = FOLIO_DOCUMENT_NONE;
+        document_changed(state, FOLIO_DOCUMENT_NONE);
         folio_state_refresh_note_times(state);
         state->mode = PANE_MODE_VIEW;
         settle_cursor(state);
@@ -3262,9 +4430,52 @@ static enum folio_state_outcome finish_trash(struct folio_state *_Nonnull state,
     return outcome;
 }
 
-enum folio_state_outcome folio_state_trash_note(struct folio_state *_Nonnull state,
-                                                struct note_ref target,
-                                                const char16_t *_Nonnull units, size_t count)
+/* target のノートを指す件を除いた一覧を作る。件が 1 つも無ければ作らない（out は nullptr）。 */
+static enum bookmark_list_outcome bookmarks_without(const struct folio_state *_Nonnull state,
+                                                    struct note_ref target,
+                                                    struct bookmark_list *_Nullable *_Nonnull out)
+{
+    if (!bookmarks_follow(state))
+        return BOOKMARK_LIST_ACCEPTED;
+    struct bookmark_entry note = {
+        .category = category_ledger_name(state->categories, target.category),
+        .note = note_ledger_name(state->notes[target.category], target.note),
+        .line = 0,
+        .text = ""};
+    return bookmark_list_without(state->bookmarks, &note, out);
+}
+
+/* 名前を、たどった所の名前の長さの配列へ写す。収まらなければ空のまま。 */
+static void copy_visit_name(const char *_Nonnull name, char *_Nonnull out)
+{
+    size_t length = strlen(name);
+    if (length <= visit_trail_name_limit)
+        memcpy(out, name, length + 1);
+}
+
+/* target のノートの名前の写し。一覧を替えた後では読めないので、替える前に取る。 */
+static void copy_visit_names(const struct folio_state *_Nonnull state, struct note_ref target,
+                             struct visit_names *_Nonnull out)
+{
+    copy_visit_name(category_ledger_name(state->categories, target.category), out->category);
+    copy_visit_name(note_ledger_name(state->notes[target.category], target.note), out->note);
+}
+
+/* ごみ箱へ移したノートへは、戻らない・進まない（ADR 0134 の決定 6）。空の名前の件は無いので、
+ * 写せなかった名前では何も捨てない。 */
+static void forget_visits(struct folio_state *_Nonnull state, bool binned,
+                          const struct visit_names *_Nonnull names)
+{
+    if (binned)
+        visit_trail_forget(
+            state->trail,
+            &(struct visit_place){.category = names->category, .note = names->note, .line = 1});
+}
+
+/* The note to bin is there, and the repairs before the intent left the list as the caller saw
+ * it (synchronize_places). */
+static enum folio_state_outcome trash_target(struct folio_state *_Nonnull state,
+                                             struct note_ref target)
 {
     if (target.category >= state->notes_count)
     {
@@ -3274,14 +4485,21 @@ enum folio_state_outcome folio_state_trash_note(struct folio_state *_Nonnull sta
     {
         return FOLIO_STATE_NO_SUCH_NOTE;
     }
-    enum folio_state_outcome synced = synchronize(state);
+    return synchronize_places(state);
+}
+
+enum folio_state_outcome folio_state_trash_note(struct folio_state *_Nonnull state,
+                                                struct note_ref target,
+                                                const char16_t *_Nonnull units, size_t count)
+{
+    enum folio_state_outcome synced = trash_target(state, target);
     if (synced != FOLIO_STATE_READY)
     {
         return synced;
     }
     if (trashing_current(state, target) && state->mode == PANE_MODE_EDIT)
     {
-        enum folio_state_outcome saved = save_note(state, units, count);
+        enum folio_state_outcome saved = save_note(state, units, count, NOTE_SAVE_EDITS);
         if (saved != FOLIO_STATE_READY)
         {
             return saved;
@@ -3301,7 +4519,16 @@ enum folio_state_outcome folio_state_trash_note(struct folio_state *_Nonnull sta
         note_ledger_destroy(ledger);
         return FOLIO_STATE_OUT_OF_MEMORY;
     }
-    return finish_trash(state, target, ledger, filter);
+    /* ごみ箱へ移したノートの件は外す。名前は一覧を替える前に読むので、先に作っておく。 */
+    struct bookmark_list *_Nullable left = nullptr;
+    enum bookmark_list_outcome made = bookmarks_without(state, target, &left);
+    struct visit_names names = {.category = {0}, .note = {0}};
+    copy_visit_names(state, target, &names);
+    enum folio_state_outcome outcome = finish_trash(state, target, ledger, filter);
+    bool binned = outcome == FOLIO_STATE_READY || outcome == FOLIO_STATE_LEDGER_STALE;
+    forget_visits(state, binned, &names);
+    follow_bookmarks(state, binned ? made : BOOKMARK_LIST_INVALID, left);
+    return outcome;
 }
 
 /* カテゴリ名もディレクトリ名なので、大小文字だけ違う名前を衝突として断る（ADR 0039 の決定 10）。 */
@@ -3352,11 +4579,39 @@ prepare_category_rename(struct folio_state *_Nonnull state,
     return apply_prepared_rename(state, intent, target->category);
 }
 
+/* 読み直した台帳の上での改名: 名前の確かめ、編集中の保存、計画。 */
+static enum folio_state_outcome
+rename_fresh_category(struct folio_state *_Nonnull state,
+                      const struct category_rename_target *_Nonnull target,
+                      const char16_t *_Nonnull units, size_t count)
+{
+    const char *_Nonnull name = category_name_text(target->name);
+    if (strcmp(category_ledger_name(state->categories, target->category), name) == 0)
+    {
+        return FOLIO_STATE_NAME_UNCHANGED;
+    }
+    if (holds_folded_category(state, name))
+    {
+        return FOLIO_STATE_CATEGORY_NAME_TAKEN;
+    }
+    if (state->document == FOLIO_DOCUMENT_NAMED && state->mode == PANE_MODE_EDIT &&
+        state->selected_category == target->category)
+    {
+        enum folio_state_outcome saved = save_note(state, units, count, NOTE_SAVE_EDITS);
+        if (saved != FOLIO_STATE_READY)
+        {
+            return saved;
+        }
+    }
+    return prepare_category_rename(state, target);
+}
+
 enum folio_state_outcome
 folio_state_rename_category(struct folio_state *_Nonnull state,
                             const struct category_rename_target *_Nonnull target,
                             const char16_t *_Nonnull units, size_t count)
 {
+    state->ledger_notice = false;
     if (folio_state_filtering(state))
     {
         return FOLIO_STATE_FILTERED;
@@ -3370,25 +4625,14 @@ folio_state_rename_category(struct folio_state *_Nonnull state,
     {
         return synced;
     }
-    const char *_Nonnull name = category_name_text(target->name);
-    if (strcmp(category_ledger_name(state->categories, target->category), name) == 0)
+    /* #1069 / ADR0117 stage 6: the category is found again by name on the list read again. */
+    struct category_rename_target fresh = *target;
+    synced = refresh_categories(state, &fresh.category, nullptr);
+    if (synced != FOLIO_STATE_READY)
     {
-        return FOLIO_STATE_NAME_UNCHANGED;
+        return synced;
     }
-    if (holds_folded_category(state, name))
-    {
-        return FOLIO_STATE_CATEGORY_NAME_TAKEN;
-    }
-    if (state->document == FOLIO_DOCUMENT_NAMED && state->mode == PANE_MODE_EDIT &&
-        state->selected_category == target->category)
-    {
-        enum folio_state_outcome saved = save_note(state, units, count);
-        if (saved != FOLIO_STATE_READY)
-        {
-            return saved;
-        }
-    }
-    return prepare_category_rename(state, target);
+    return rename_fresh_category(state, &fresh, units, count);
 }
 
 /* 挿した台帳の結果。MALFORMED は完全一致の重複なので名前の衝突として返す。 */
@@ -3472,11 +4716,17 @@ static void adopt_category(struct folio_state *_Nonnull state,
 enum folio_state_outcome folio_state_create_category(struct folio_state *_Nonnull state,
                                                      const struct category_name *_Nonnull name)
 {
+    state->ledger_notice = false;
     if (folio_state_filtering(state))
     {
         return FOLIO_STATE_FILTERED;
     }
     enum folio_state_outcome synced = synchronize(state);
+    if (synced != FOLIO_STATE_READY)
+    {
+        return synced;
+    }
+    synced = refresh_categories(state, nullptr, nullptr);
     if (synced != FOLIO_STATE_READY)
     {
         return synced;
@@ -3572,12 +4822,35 @@ static void adopt_category_removal(struct folio_state *_Nonnull state, size_t ta
     {
         state->cursor_category -= 1;
     }
+    if (state->index_pending && state->pending_category == target)
+    {
+        state->index_pending = false; /* its folder is gone: nothing is left to write */
+    }
+    if (state->index_pending && state->pending_category > target)
+    {
+        state->pending_category -= 1;
+    }
     settle_cursor(state);
+}
+
+/* 削除の前の同期と読み直し。カテゴリを名前で引き直し、外で増えたノートも数えてから空か確かめる
+ * （#1069 / ADR0117 の第5段）。 */
+static enum folio_state_outcome refresh_for_removal(struct folio_state *_Nonnull state,
+                                                    size_t *_Nonnull category)
+{
+    enum folio_state_outcome outcome = synchronize(state);
+    if (outcome == FOLIO_STATE_READY)
+    {
+        outcome = refresh_categories(state, category, nullptr);
+    }
+    return outcome == FOLIO_STATE_READY ? refresh_notes(state, *category, nullptr, nullptr)
+                                        : outcome;
 }
 
 enum folio_state_outcome folio_state_delete_category(struct folio_state *_Nonnull state,
                                                      size_t category)
 {
+    state->ledger_notice = false;
     if (folio_state_filtering(state))
     {
         return FOLIO_STATE_FILTERED;
@@ -3586,7 +4859,7 @@ enum folio_state_outcome folio_state_delete_category(struct folio_state *_Nonnul
     {
         return FOLIO_STATE_NO_SUCH_CATEGORY;
     }
-    enum folio_state_outcome outcome = synchronize(state);
+    enum folio_state_outcome outcome = refresh_for_removal(state, &category);
     if (outcome != FOLIO_STATE_READY)
     {
         return outcome;
@@ -3620,7 +4893,14 @@ enum folio_state_outcome folio_state_delete_category(struct folio_state *_Nonnul
 enum folio_state_outcome folio_state_store_note(struct folio_state *_Nonnull state,
                                                 const char16_t *_Nonnull units, size_t count)
 {
-    return save_note(state, units, count);
+    return save_note(state, units, count, NOTE_SAVE_EDITS);
+}
+
+enum folio_state_outcome folio_state_store_note_checked(struct folio_state *_Nonnull state,
+                                                        const char16_t *_Nonnull units,
+                                                        size_t count)
+{
+    return save_note(state, units, count, NOTE_SAVE_CHECK_CURRENT);
 }
 
 /* 保存済み本文との差。note_changed と unsaved が共有する比較の 1 本（ARC-001）。 */
@@ -3682,7 +4962,7 @@ uint64_t folio_state_store_revision(const struct folio_state *_Nonnull state)
 enum folio_state_outcome folio_state_end_edit(struct folio_state *_Nonnull state,
                                               const char16_t *_Nonnull units, size_t count)
 {
-    enum folio_state_outcome outcome = save_note(state, units, count);
+    enum folio_state_outcome outcome = save_note(state, units, count, NOTE_SAVE_EDITS);
     if (outcome == FOLIO_STATE_READY)
     {
         state->mode = PANE_MODE_VIEW;
@@ -3716,6 +4996,16 @@ enum folio_layout_mode folio_state_layout_mode(const struct folio_state *_Nonnul
 void folio_state_set_layout_mode(struct folio_state *_Nonnull state, enum folio_layout_mode mode)
 {
     state->layout_mode = mode;
+}
+
+bool folio_state_outline(const struct folio_state *_Nonnull state)
+{
+    return state->outline;
+}
+
+void folio_state_set_outline(struct folio_state *_Nonnull state, bool open)
+{
+    state->outline = open;
 }
 
 /* 走査の結果を閉じた値へ写す（ADR 0028 の決定 6。写像はここ 1 か所）。 */
@@ -3973,7 +5263,7 @@ static void clear_index_filter(struct folio_state *_Nonnull state)
 {
     if (state->filter != nullptr)
     {
-        index_changed(state);
+        row_mapping_changed(state);
     }
     utf8_text_destroy(state->index_term);
     index_filter_destroy(state->filter);
@@ -3986,6 +5276,10 @@ static void cancel_index_request(struct folio_state *_Nonnull state)
     restart_corpus_load(state);
     utf8_text_destroy(state->index_request);
     state->index_request = nullptr;
+    note_tags_destroy(state->index_tags);
+    state->index_tags = nullptr;
+    state->tag_revision += 1;
+    state->tag_mode = TAG_MATCH_ALL;
 }
 
 /* 新しい語と一致集合を受け取り、前のものと入れ替える。 */
@@ -3995,7 +5289,7 @@ static void adopt_index_filter(struct folio_state *_Nonnull state, struct utf8_t
     clear_index_filter(state);
     state->index_term = term;
     state->filter = filter;
-    index_changed(state);
+    row_mapping_changed(state);
 }
 
 static enum folio_state_outcome synchronize_filter(struct folio_state *_Nonnull state)
@@ -4003,12 +5297,14 @@ static enum folio_state_outcome synchronize_filter(struct folio_state *_Nonnull 
     return state->rename != nullptr || state->copy_pending ? synchronize(state) : FOLIO_STATE_READY;
 }
 
-enum folio_state_outcome folio_state_set_index_filter(struct folio_state *_Nonnull state,
-                                                      const char16_t *_Nonnull units, size_t count)
+static enum folio_state_outcome request_index_filter(struct folio_state *_Nonnull state,
+                                                     const char16_t *_Nonnull units, size_t count)
 {
-    if (count == 0)
+    if (count == 0 && (state->index_tags == nullptr || note_tags_count(state->index_tags) == 0))
     {
+        enum tag_match_mode mode = state->tag_mode;
         cancel_index_request(state);
+        state->tag_mode = mode;
         clear_index_filter(state);
         state->scroll = 0;
         settle_cursor(state);
@@ -4034,6 +5330,143 @@ enum folio_state_outcome folio_state_set_index_filter(struct folio_state *_Nonnu
     return FOLIO_STATE_READY;
 }
 
+enum folio_state_outcome folio_state_set_index_filter(struct folio_state *_Nonnull state,
+                                                      const char16_t *_Nonnull units, size_t count)
+{
+    enum note_scope before = listed_scope(state);
+    enum folio_state_outcome outcome = request_index_filter(state, units, count);
+    listed_scope_settled(state, before);
+    return outcome;
+}
+
+static void adopt_tag_query(struct folio_state *_Nonnull state, struct note_tags *_Nonnull tags,
+                            struct utf8_text *_Nonnull term, enum tag_match_mode mode)
+{
+    discard_index_build(state);
+    if (state->index_request == term)
+        state->index_request = nullptr;
+    if (state->index_term == term)
+        state->index_term = nullptr;
+    clear_index_filter(state);
+    utf8_text_destroy(state->index_request);
+    note_tags_destroy(state->index_tags);
+    state->index_tags = tags;
+    state->tag_revision += 1;
+    state->tag_mode = mode;
+    state->index_request = term;
+    state->scroll = 0;
+    if (note_tags_count(tags) == 0 && utf8_text_length(term) == 0)
+    {
+        cancel_index_request(state);
+        state->tag_mode = mode;
+        settle_cursor(state);
+    }
+}
+
+enum folio_state_outcome folio_state_set_tag_filter(struct folio_state *_Nonnull state,
+                                                    const struct note_tags *_Nonnull tags,
+                                                    enum tag_match_mode mode)
+{
+    enum folio_state_outcome synced = synchronize_filter(state);
+    if (synced != FOLIO_STATE_READY)
+        return synced;
+    struct note_tags *_Nullable owned = nullptr;
+    if (note_tags_copy(tags, &owned) != NOTE_TAGS_READY)
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    struct utf8_text *_Nullable term =
+        state->index_request == nullptr ? state->index_term : state->index_request;
+    if (term == nullptr && utf8_text_create(u"", 0, &term) != UTF8_TEXT_CONVERTED)
+    {
+        note_tags_destroy(owned);
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    }
+    adopt_tag_query(state, owned, term, mode);
+    return FOLIO_STATE_READY;
+}
+
+enum search_scope folio_state_search_scope(const struct folio_state *_Nonnull state)
+{
+    return state->search_scope;
+}
+
+bool folio_state_search_scope_offered(const struct folio_state *_Nonnull state)
+{
+    return folio_state_conditions_active(state) && listed_term_length(state) > 0;
+}
+
+/* いまの検索語で、絞り込みを取り直す。語の持ち主を要求へ移すだけで、タグの条件と改訂は
+ * 変えない（adopt_tag_query と同じ持ち替え）。 */
+static void restart_index_request(struct folio_state *_Nonnull state)
+{
+    struct utf8_text *_Nullable term =
+        state->index_request != nullptr ? state->index_request : state->index_term;
+    if (term == nullptr)
+        return;
+    discard_index_build(state);
+    state->index_request = nullptr;
+    if (state->index_term == term)
+        state->index_term = nullptr;
+    clear_index_filter(state);
+    state->index_request = term;
+}
+
+enum folio_state_outcome folio_state_set_search_scope(struct folio_state *_Nonnull state,
+                                                      enum search_scope scope)
+{
+    if (state->search_scope == scope)
+        return FOLIO_STATE_READY;
+    /* 語とタグの両方があるときだけ、作ってある絞り込みが範囲に依る（お気に入りは外で掛ける）。 */
+    bool rebuilt = listed_term_length(state) > 0 && state->index_tags != nullptr &&
+                   note_tags_count(state->index_tags) > 0;
+    enum folio_state_outcome synced = rebuilt ? synchronize_filter(state) : FOLIO_STATE_READY;
+    if (synced != FOLIO_STATE_READY)
+        return synced;
+    state->search_scope = scope;
+    if (rebuilt)
+        restart_index_request(state);
+    state->scroll = 0;
+    layout_changed(state);
+    settle_cursor(state);
+    return FOLIO_STATE_READY;
+}
+
+const struct note_tags *_Nullable folio_state_tag_filter(const struct folio_state *_Nonnull state)
+{
+    return state->index_tags;
+}
+
+enum tag_match_mode folio_state_tag_match_mode(const struct folio_state *_Nonnull state)
+{
+    return state->tag_mode;
+}
+
+uint64_t folio_state_tag_filter_revision(const struct folio_state *_Nonnull state)
+{
+    return state->tag_revision;
+}
+
+bool folio_state_conditions_active(const struct folio_state *_Nonnull state)
+{
+    return state->note_scope != NOTE_SCOPE_ALL ||
+           (state->index_tags != nullptr && note_tags_count(state->index_tags) > 0);
+}
+
+enum folio_state_outcome folio_state_clear_conditions(struct folio_state *_Nonnull state)
+{
+    struct note_tags *_Nullable empty = nullptr;
+    if (note_tags_empty(&empty) != NOTE_TAGS_READY)
+    {
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    }
+    enum folio_state_outcome outcome = folio_state_set_tag_filter(state, empty, TAG_MATCH_ALL);
+    note_tags_destroy(empty);
+    if (outcome == FOLIO_STATE_READY)
+    {
+        folio_state_set_note_scope(state, NOTE_SCOPE_ALL);
+    }
+    return outcome;
+}
+
 /* 完成するまで採用せず、最新の要求だけを既存build/adoptへ渡す。 */
 static enum folio_state_outcome finish_index_request(struct folio_state *_Nonnull state)
 {
@@ -4056,38 +5489,141 @@ static enum folio_state_outcome finish_index_request(struct folio_state *_Nonnul
     return FOLIO_STATE_READY;
 }
 
-enum folio_state_outcome folio_state_continue_index_filter(struct folio_state *_Nonnull state)
+void folio_state_close_tag_catalog(struct folio_state *_Nonnull state)
 {
-    if (state->index_request == nullptr)
+    tag_catalog_destroy(state->catalog);
+    state->catalog = nullptr;
+    state->catalog_status = TAG_CATALOG_UNREQUESTED;
+}
+
+void folio_state_request_tag_catalog(struct folio_state *_Nonnull state)
+{
+    folio_state_close_tag_catalog(state);
+    state->catalog_status = TAG_CATALOG_PREPARING;
+}
+
+enum tag_catalog_status folio_state_tag_catalog_status(const struct folio_state *_Nonnull state)
+{
+    return state->catalog_status;
+}
+
+const struct tag_catalog *_Nonnull folio_state_tag_catalog(const struct folio_state *_Nonnull state)
+{
+    return state->catalog;
+}
+
+bool folio_state_index_work_pending(const struct folio_state *_Nonnull state)
+{
+    return state->index_request != nullptr || state->catalog_status == TAG_CATALOG_PREPARING ||
+           state->tag_phase == TAG_MANAGEMENT_PREPARING;
+}
+
+static void catalog_notes_destroy(const struct note_tags *_Nullable *_Nullable notes)
+{
+    free(notes);
+}
+
+static enum folio_state_outcome build_tag_catalog(struct folio_state *_Nonnull state)
+{
+    /* Every failed allocation, including the input array, ends this explicit request. */
+    state->catalog_status = TAG_CATALOG_FAILED;
+    size_t count = 0;
+    if (!index_note_count(state, &count) || count >= SIZE_MAX / sizeof(const struct note_tags *))
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    const struct note_tags *_Nullable *_Nullable notes = malloc((count + 1) * sizeof *notes);
+    if (notes == nullptr)
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    size_t at = 0;
+    for (size_t category = 0; category < state->notes_count; ++category)
+        for (size_t note = 0; note < note_ledger_count(state->notes[category]); ++note)
+            notes[at++] = filter_entry(state, located(category, note), true).tags;
+    enum tag_catalog_outcome built = tag_catalog_create(notes, count, &state->catalog);
+    catalog_notes_destroy(notes);
+    state->catalog_status = built == TAG_CATALOG_READY ? TAG_CATALOG_AVAILABLE : TAG_CATALOG_FAILED;
+    return built == TAG_CATALOG_READY ? FOLIO_STATE_READY : FOLIO_STATE_OUT_OF_MEMORY;
+}
+
+static void stop_index_preparation(struct folio_state *_Nonnull state,
+                                   enum folio_state_outcome reason)
+{
+    if (state->index_request != nullptr)
+        cancel_index_request(state);
+    if (state->catalog_status == TAG_CATALOG_PREPARING)
+        state->catalog_status = TAG_CATALOG_FAILED;
+    if (state->tag_phase == TAG_MANAGEMENT_PREPARING)
     {
-        return FOLIO_STATE_READY;
+        state->tag_notice = reason;
+        state->tag_phase = TAG_MANAGEMENT_RESULT;
     }
+}
+
+static enum folio_state_outcome prepare_corpus_entry(struct folio_state *_Nonnull state)
+{
+    struct note_ref ref = located(state->corpus_category, state->corpus_note);
+    enum folio_state_outcome loaded =
+        discovery_source_reused(state, ref) ? FOLIO_STATE_READY : load_corpus_note(state, ref);
+    if (loaded == FOLIO_STATE_READY && state->tag_phase == TAG_MANAGEMENT_PREPARING)
+        loaded = prepare_tag_management_note(state);
+    if (loaded == FOLIO_STATE_READY)
+        state->corpus_note += 1;
+    return loaded;
+}
+
+static enum folio_state_outcome prepare_corpus_next(struct folio_state *_Nonnull state)
+{
     enum folio_state_outcome loaded = synchronize_filter(state);
     if (loaded == FOLIO_STATE_READY && corpus_next_present(state))
-    {
-        loaded = load_corpus_note(state);
-        state->corpus_note += 1;
-    }
+        loaded = prepare_corpus_entry(state);
+    return loaded;
+}
+
+static enum folio_state_outcome prepare_index_corpus(struct folio_state *_Nonnull state)
+{
+    enum folio_state_outcome loaded = prepare_corpus_next(state);
     if (loaded != FOLIO_STATE_READY)
     {
-        cancel_index_request(state);
+        stop_index_preparation(state, loaded);
         return loaded;
     }
+    if (state->corpus_loaded && state->tag_phase == TAG_MANAGEMENT_PREPARING)
+        state->tag_phase = TAG_MANAGEMENT_PREVIEW;
+    if (state->corpus_loaded && state->catalog_status == TAG_CATALOG_PREPARING)
+        return build_tag_catalog(state);
+    return FOLIO_STATE_READY;
+}
+
+static enum folio_state_outcome step_index_work(struct folio_state *_Nonnull state)
+{
+    if (!folio_state_index_work_pending(state))
+        return FOLIO_STATE_READY;
+    enum folio_state_outcome loaded = prepare_index_corpus(state);
+    if (loaded != FOLIO_STATE_READY || state->index_request == nullptr)
+        return loaded;
     if (!state->corpus_loaded)
         return FOLIO_STATE_READY;
     if (state->index_build == nullptr)
     {
-        enum folio_state_outcome created =
-            create_index_build(state, state->index_request, &state->index_build);
+        struct index_filter_query query = list_query(state, state->index_request);
+        enum folio_state_outcome created = create_index_build(state, &query, &state->index_build);
         if (created != FOLIO_STATE_READY)
         {
             cancel_index_request(state);
             return created;
         }
     }
-    size_t work = index_matching_work_budget;
-    step_filter(state, state->index_build, &state->index_cursor, &work);
+    struct index_filter_progress progress = {
+        .cursor = state->index_cursor, .work = index_matching_work_budget, .uses_body = true};
+    step_filter(state, state->index_build, &progress);
+    state->index_cursor = progress.cursor;
     return finish_index_request(state);
+}
+
+enum folio_state_outcome folio_state_continue_index_filter(struct folio_state *_Nonnull state)
+{
+    enum note_scope before = listed_scope(state);
+    enum folio_state_outcome outcome = step_index_work(state);
+    listed_scope_settled(state, before);
+    return outcome;
 }
 
 bool folio_state_index_filter_pending(const struct folio_state *_Nonnull state)
@@ -4097,7 +5633,8 @@ bool folio_state_index_filter_pending(const struct folio_state *_Nonnull state)
 
 bool folio_state_filtering(const struct folio_state *_Nonnull state)
 {
-    return state->index_request != nullptr || state->filter != nullptr;
+    return state->index_request != nullptr || state->filter != nullptr ||
+           state->note_scope == NOTE_SCOPE_FAVORITES;
 }
 
 const char *_Nonnull folio_state_index_filter_term(const struct folio_state *_Nonnull state)
@@ -4111,7 +5648,14 @@ const char *_Nonnull folio_state_index_filter_term(const struct folio_state *_No
 
 size_t folio_state_index_filter_count(const struct folio_state *_Nonnull state)
 {
-    return state->filter == nullptr ? total_notes(state) : index_filter_count(state->filter);
+    if (listed_scope(state) == NOTE_SCOPE_ALL)
+        return state->filter == nullptr ? total_notes(state) : index_filter_count(state->filter);
+    size_t count = 0;
+    for (size_t category = 0; category < state->notes_count; ++category)
+        for (size_t note = 0; note < note_ledger_count(state->notes[category]); ++note)
+            if (shown_note(state, category, note))
+                count += 1;
+    return count;
 }
 
 const char *_Nonnull folio_state_search_term(const struct folio_state *_Nonnull state)
@@ -4218,7 +5762,7 @@ static enum folio_state_outcome place_edit_rtf(struct folio_state *_Nonnull stat
                                                const struct note_text *_Nonnull body)
 {
     struct markdown_rtf *_Nullable rendered = nullptr;
-    if (markdown_rtf_plain(body, state->palette.rtf, ui_font_face(folio_state_language(state)),
+    if (markdown_rtf_plain(body, &state->palette, ui_font_face(folio_state_language(state)),
                            &rendered) != MARKDOWN_RTF_CONVERTED)
     {
         return FOLIO_STATE_OUT_OF_MEMORY;
@@ -4243,12 +5787,556 @@ size_t folio_state_edit_rtf_length(const struct folio_state *_Nonnull state)
     return state->edit == nullptr ? 0 : markdown_rtf_length(state->edit);
 }
 
+/* 見比べを捨てる。版の本文や body を手放す前に呼ぶ（行は本文の中を指している）。 */
+static void discard_history_diff(struct folio_state *_Nonnull state)
+{
+    line_diff_destroy(state->history_diff);
+    state->history_diff = nullptr;
+    state->history_diff_state = HISTORY_DIFF_NONE;
+}
+
+/* 変えた一覧を、先に書いてから採用する。書けなければ changed を捨て、元の一覧のまま。 */
+static enum folio_state_outcome store_bookmarks(struct folio_state *_Nonnull state,
+                                                struct bookmark_list *_Nonnull changed)
+{
+    enum persistence_outcome stored = state->port.write_bookmarks(state->port.adapter, changed);
+    if (stored != PERSISTENCE_STORED)
+    {
+        bookmark_list_destroy(changed);
+        return from_store(stored);
+    }
+    bookmark_list_destroy(state->bookmarks);
+    state->bookmarks = changed;
+    return FOLIO_STATE_READY;
+}
+
+static enum folio_state_outcome from_bookmarks(enum bookmark_list_outcome outcome)
+{
+    switch (outcome)
+    {
+    case BOOKMARK_LIST_ACCEPTED:
+        return FOLIO_STATE_READY;
+    case BOOKMARK_LIST_FULL:
+        return FOLIO_STATE_BOOKMARKS_FULL;
+    case BOOKMARK_LIST_OUT_OF_MEMORY:
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    case BOOKMARK_LIST_MALFORMED:
+    case BOOKMARK_LIST_UNSUPPORTED_VERSION:
+    case BOOKMARK_LIST_INVALID:
+    case BOOKMARK_LIST_DUPLICATE:
+        break;
+    }
+    return FOLIO_STATE_STORE_FAILED;
+}
+
+/* いまのノートの line 行目を指す件（text は空）。名前のあるノートを選んでいなければ false。 */
+static bool current_place(const struct folio_state *_Nonnull state, size_t line,
+                          struct bookmark_entry *_Nonnull out)
+{
+    if (state->document != FOLIO_DOCUMENT_NAMED)
+        return false;
+    *out = (struct bookmark_entry){
+        .category = category_ledger_name(state->categories, state->selected_category),
+        .note = note_ledger_name(state->notes[state->selected_category], state->selected_note),
+        .line = line,
+        .text = ""};
+    return true;
+}
+
+static enum folio_state_outcome bookmark_refusal(const struct folio_state *_Nonnull state)
+{
+    if (state->document == FOLIO_DOCUMENT_NONE)
+        return FOLIO_STATE_NOTHING_SELECTED;
+    if (state->document == FOLIO_DOCUMENT_UNTITLED)
+        return FOLIO_STATE_NAME_REQUIRED;
+    return state->bookmarks_notice;
+}
+
+enum folio_state_outcome folio_state_toggle_bookmark(struct folio_state *_Nonnull state,
+                                                     size_t line, bool *_Nonnull now)
+{
+    struct bookmark_entry place = {.category = "", .note = "", .line = 0, .text = ""};
+    enum folio_state_outcome refused = bookmark_refusal(state);
+    if (refused != FOLIO_STATE_READY || !current_place(state, line, &place) ||
+        state->bookmarks == nullptr)
+        return refused != FOLIO_STATE_READY ? refused : FOLIO_STATE_NOTHING_SELECTED;
+    char text[bookmark_list_text_limit + 1] = {0};
+    if (state->body != nullptr)
+        bookmark_place_text(note_text_bytes(state->body), note_text_length(state->body), line,
+                            text);
+    place.text = text;
+    size_t index = 0;
+    bool present = bookmark_list_find(state->bookmarks, &place, &index);
+    struct bookmark_list *_Nullable changed = nullptr;
+    enum folio_state_outcome outcome =
+        from_bookmarks(present ? bookmark_list_removed(state->bookmarks, index, &changed)
+                               : bookmark_list_added(state->bookmarks, &place, &changed));
+    if (outcome == FOLIO_STATE_READY && changed != nullptr)
+        outcome = store_bookmarks(state, changed);
+    if (outcome == FOLIO_STATE_READY)
+        *now = !present;
+    return outcome;
+}
+
+bool folio_state_bookmarked(const struct folio_state *_Nonnull state, size_t line)
+{
+    struct bookmark_entry place = {.category = "", .note = "", .line = 0, .text = ""};
+    size_t index = 0;
+    return state->bookmarks != nullptr && current_place(state, line, &place) &&
+           bookmark_list_find(state->bookmarks, &place, &index);
+}
+
+size_t folio_state_bookmark_lines(const struct folio_state *_Nonnull state, size_t *_Nonnull lines,
+                                  size_t capacity)
+{
+    struct bookmark_entry place = {.category = "", .note = "", .line = 0, .text = ""};
+    if (state->bookmarks == nullptr || !current_place(state, 1, &place))
+        return 0;
+    size_t count = 0;
+    for (size_t at = 0; at < bookmark_list_count(state->bookmarks) && count < capacity; ++at)
+    {
+        struct bookmark_entry entry = place;
+        if (bookmark_list_at(state->bookmarks, at, &entry) &&
+            strcmp(entry.category, place.category) == 0 && strcmp(entry.note, place.note) == 0)
+        {
+            lines[count] = entry.line;
+            count += 1;
+        }
+    }
+    return count;
+}
+
+enum folio_state_outcome folio_state_bookmarks_outcome(const struct folio_state *_Nonnull state)
+{
+    return state->bookmarks_notice;
+}
+
+size_t folio_state_bookmark_count(const struct folio_state *_Nonnull state)
+{
+    return state->bookmarks == nullptr ? 0 : bookmark_list_count(state->bookmarks);
+}
+
+bool folio_state_bookmark_at(const struct folio_state *_Nonnull state, size_t index,
+                             struct bookmark_entry *_Nonnull out)
+{
+    return state->bookmarks != nullptr && bookmark_list_at(state->bookmarks, index, out);
+}
+
+/* 名前の指すノートの、いまの一覧での場所。何も読まない・変えない。 */
+static enum folio_state_outcome named_target(const struct folio_state *_Nonnull state,
+                                             const char *_Nonnull wanted_category,
+                                             const char *_Nonnull wanted_note,
+                                             struct note_ref *_Nonnull out)
+{
+    size_t count = category_ledger_count(state->categories);
+    for (size_t category = 0; category < count && category < state->notes_count; ++category)
+    {
+        if (strcmp(category_ledger_name(state->categories, category), wanted_category) != 0)
+            continue;
+        size_t note = 0;
+        if (!note_ledger_find(state->notes[category], wanted_note, &note))
+            return FOLIO_STATE_NO_SUCH_NOTE;
+        *out = (struct note_ref){.category = category, .note = note};
+        return FOLIO_STATE_READY;
+    }
+    return FOLIO_STATE_NO_SUCH_CATEGORY;
+}
+
+enum folio_state_outcome folio_state_bookmark_target(const struct folio_state *_Nonnull state,
+                                                     size_t index, struct note_ref *_Nonnull out)
+{
+    struct bookmark_entry entry = {.category = "", .note = "", .line = 0, .text = ""};
+    if (!folio_state_bookmark_at(state, index, &entry))
+        return FOLIO_STATE_NO_SUCH_NOTE;
+    return named_target(state, entry.category, entry.note, out);
+}
+
+void folio_state_visit(struct folio_state *_Nonnull state, size_t line)
+{
+    struct bookmark_entry here = {.category = "", .note = "", .line = 0, .text = ""};
+    if (!current_place(state, line, &here))
+        return;
+    enum visit_trail_outcome kept = visit_trail_visit(
+        state->trail,
+        &(struct visit_place){.category = here.category, .note = here.note, .line = line});
+    (void)kept; /* 覚えられない名前（長すぎる）の所は、覚えないだけ */
+}
+
+void folio_state_mark_visit(struct folio_state *_Nonnull state, size_t line)
+{
+    struct bookmark_entry here = {.category = "", .note = "", .line = 0, .text = ""};
+    struct visit_place kept = {.category = "", .note = "", .line = 0};
+    if (current_place(state, line, &here) &&
+        visit_trail_at(state->trail, visit_trail_position(state->trail), &kept) &&
+        strcmp(kept.category, here.category) == 0 && strcmp(kept.note, here.note) == 0)
+        visit_trail_mark(state->trail, line);
+}
+
+bool folio_state_visit_target(struct folio_state *_Nonnull state, enum visit_direction direction,
+                              struct note_ref *_Nonnull out, size_t *_Nonnull line)
+{
+    struct visit_place place = {.category = "", .note = "", .line = 0};
+    while (visit_trail_peek(state->trail, direction, &place))
+    {
+        if (named_target(state, place.category, place.note, out) == FOLIO_STATE_READY)
+        {
+            *line = place.line;
+            return true;
+        }
+        /* 無くなったノートの件は捨てて、その先を見る（決定 6）。 */
+        visit_trail_forget(state->trail, &place);
+    }
+    return false;
+}
+
+bool folio_state_can_visit(const struct folio_state *_Nonnull state, enum visit_direction direction)
+{
+    struct visit_place place = {.category = "", .note = "", .line = 0};
+    return visit_trail_peek(state->trail, direction, &place);
+}
+
+bool folio_state_visit_peek(const struct folio_state *_Nonnull state,
+                            enum visit_direction direction, struct visit_place *_Nonnull out)
+{
+    return visit_trail_peek(state->trail, direction, out);
+}
+
+void folio_state_visit_step(struct folio_state *_Nonnull state, enum visit_direction direction)
+{
+    visit_trail_step(state->trail, direction);
+}
+
+void folio_state_close_bookmarks(struct folio_state *_Nonnull state)
+{
+    note_text_destroy(state->bookmark_body);
+    state->bookmark_body = nullptr;
+    state->bookmark_target = 0;
+}
+
+enum folio_state_outcome folio_state_preview_bookmark(struct folio_state *_Nonnull state,
+                                                      size_t index)
+{
+    folio_state_close_bookmarks(state);
+    struct note_ref ref = {.category = 0, .note = 0};
+    enum folio_state_outcome located = folio_state_bookmark_target(state, index, &ref);
+    struct bookmark_entry entry = {.category = "", .note = "", .line = 0, .text = ""};
+    if (located != FOLIO_STATE_READY || !folio_state_bookmark_at(state, index, &entry))
+        return located != FOLIO_STATE_READY ? located : FOLIO_STATE_NO_SUCH_NOTE;
+    struct note_text *_Nullable body = nullptr;
+    enum persistence_outcome read =
+        state->port.read_note(state->port.adapter, entry.category, entry.note, &body);
+    if (read != PERSISTENCE_LOADED || body == nullptr)
+    {
+        note_text_destroy(body);
+        return read == PERSISTENCE_OUT_OF_MEMORY ? FOLIO_STATE_OUT_OF_MEMORY
+                                                 : FOLIO_STATE_NOTE_UNREADABLE;
+    }
+    state->bookmark_body = body;
+    state->bookmark_target = bookmark_place_resolve(note_text_bytes(body), note_text_length(body),
+                                                    entry.line, entry.text);
+    return FOLIO_STATE_READY;
+}
+
+size_t folio_state_bookmark_preview_count(const struct folio_state *_Nonnull state)
+{
+    if (state->bookmark_body == nullptr)
+        return 0;
+    struct note_byte_span span = {0, 0};
+    return line_place_span(note_text_bytes(state->bookmark_body),
+                           note_text_length(state->bookmark_body), line_place_last, &span);
+}
+
+size_t folio_state_bookmark_preview_target(const struct folio_state *_Nonnull state)
+{
+    return state->bookmark_target;
+}
+
+bool folio_state_bookmark_preview_line(const struct folio_state *_Nonnull state, size_t at,
+                                       struct history_diff_line *_Nonnull out)
+{
+    if (at >= folio_state_bookmark_preview_count(state) || state->bookmark_body == nullptr)
+        return false;
+    const char *_Nonnull bytes = note_text_bytes(state->bookmark_body);
+    struct note_byte_span span = {0, 0};
+    size_t line = line_place_span(bytes, note_text_length(state->bookmark_body), at + 1, &span);
+    *out = (struct history_diff_line){.kind = LINE_DIFF_SAME,
+                                      .text = bytes + span.start,
+                                      .length = span.end - span.start,
+                                      .line = line};
+    return true;
+}
+
+size_t folio_state_bookmark_line(const struct folio_state *_Nonnull state, size_t index)
+{
+    struct bookmark_entry entry = {.category = "", .note = "", .line = 0, .text = ""};
+    if (!folio_state_bookmark_at(state, index, &entry) || state->body == nullptr)
+        return 1;
+    return bookmark_place_resolve(note_text_bytes(state->body), note_text_length(state->body),
+                                  entry.line, entry.text);
+}
+
+/* 並びを、いまの一覧と絞り込みの字で作り直す。作れなければ前の並びを捨てる（古い番号を残さない）。
+ */
+static enum folio_state_outcome rebuild_bookmark_view(struct folio_state *_Nonnull state)
+{
+    bookmark_view_destroy(state->bookmark_view);
+    state->bookmark_view = nullptr;
+    if (state->bookmarks == nullptr)
+        return FOLIO_STATE_READY;
+    return from_bookmarks(
+        bookmark_view_create(state->bookmarks, state->bookmark_query, &state->bookmark_view));
+}
+
+enum folio_state_outcome folio_state_filter_bookmarks(struct folio_state *_Nonnull state,
+                                                      const char *_Nonnull query)
+{
+    size_t length = strlen(query);
+    if (length > bookmark_list_name_limit)
+    {
+        length = bookmark_list_name_limit;
+        while (length > 0 && ((unsigned char)query[length] & 0xC0U) == 0x80U)
+            --length; /* 文字の途中では切らない */
+    }
+    memcpy(state->bookmark_query, query, length);
+    state->bookmark_query[length] = '\0';
+    return rebuild_bookmark_view(state);
+}
+
+size_t folio_state_bookmark_row_count(const struct folio_state *_Nonnull state)
+{
+    return state->bookmark_view == nullptr ? 0 : bookmark_view_count(state->bookmark_view);
+}
+
+size_t folio_state_bookmark_shown(const struct folio_state *_Nonnull state)
+{
+    return state->bookmark_view == nullptr ? 0 : bookmark_view_entries(state->bookmark_view);
+}
+
+bool folio_state_bookmark_row(const struct folio_state *_Nonnull state, size_t row,
+                              struct bookmark_view_row *_Nonnull out)
+{
+    return state->bookmark_view != nullptr && bookmark_view_at(state->bookmark_view, row, out);
+}
+
+bool folio_state_bookmark_row_of(const struct folio_state *_Nonnull state, size_t index,
+                                 size_t *_Nonnull row)
+{
+    return state->bookmark_view != nullptr &&
+           bookmark_view_row_of(state->bookmark_view, index, row);
+}
+
+void folio_state_leave_bookmarks(struct folio_state *_Nonnull state)
+{
+    folio_state_close_bookmarks(state);
+    bookmark_view_destroy(state->bookmark_view);
+    state->bookmark_view = nullptr;
+    state->bookmark_query[0] = '\0';
+    state->removed_held = false;
+}
+
+bool folio_state_bookmark_removed(const struct folio_state *_Nonnull state)
+{
+    return state->removed_held;
+}
+
+/* index 番目の件を「元に戻す」の控えに写す。名前と字は上限の中にある（一覧が受け付けた長さ）。 */
+static void hold_removed(struct folio_state *_Nonnull state, size_t index)
+{
+    struct bookmark_entry entry = {.category = "", .note = "", .line = 0, .text = ""};
+    state->removed_held = bookmark_list_at(state->bookmarks, index, &entry);
+    state->removed_index = index;
+    state->removed_line = entry.line;
+    memcpy(state->removed_category, entry.category, strlen(entry.category) + 1);
+    memcpy(state->removed_note, entry.note, strlen(entry.note) + 1);
+    memcpy(state->removed_text, entry.text, strlen(entry.text) + 1);
+}
+
+enum folio_state_outcome folio_state_remove_bookmark(struct folio_state *_Nonnull state,
+                                                     size_t index)
+{
+    if (state->bookmarks_notice != FOLIO_STATE_READY)
+        return state->bookmarks_notice;
+    if (state->bookmarks == nullptr || index >= bookmark_list_count(state->bookmarks))
+        return FOLIO_STATE_NO_SUCH_NOTE;
+    struct bookmark_list *_Nullable changed = nullptr;
+    enum folio_state_outcome outcome =
+        from_bookmarks(bookmark_list_removed(state->bookmarks, index, &changed));
+    if (outcome != FOLIO_STATE_READY || changed == nullptr)
+        return outcome;
+    bool listed = state->bookmark_view != nullptr;
+    if (listed)
+        hold_removed(state, index); /* 名前は一覧を替える前に写す */
+    outcome = store_bookmarks(state, changed);
+    if (outcome != FOLIO_STATE_READY)
+    {
+        state->removed_held = false;
+        return outcome;
+    }
+    folio_state_close_bookmarks(state);
+    return listed ? rebuild_bookmark_view(state) : FOLIO_STATE_READY;
+}
+
+enum folio_state_outcome folio_state_restore_bookmark(struct folio_state *_Nonnull state,
+                                                      size_t *_Nonnull index)
+{
+    if (!state->removed_held || state->bookmarks == nullptr)
+        return FOLIO_STATE_NO_SUCH_NOTE;
+    if (state->bookmarks_notice != FOLIO_STATE_READY)
+        return state->bookmarks_notice;
+    struct bookmark_entry entry = {.category = state->removed_category,
+                                   .note = state->removed_note,
+                                   .line = state->removed_line,
+                                   .text = state->removed_text};
+    struct bookmark_list *_Nullable changed = nullptr;
+    enum folio_state_outcome outcome = from_bookmarks(
+        bookmark_list_inserted(state->bookmarks, state->removed_index, &entry, &changed));
+    if (outcome == FOLIO_STATE_READY && changed != nullptr)
+        outcome = store_bookmarks(state, changed);
+    if (outcome != FOLIO_STATE_READY)
+        return outcome;
+    state->removed_held = false;
+    size_t count = bookmark_list_count(state->bookmarks);
+    *index = state->removed_index < count ? state->removed_index : count - 1;
+    folio_state_close_bookmarks(state);
+    return rebuild_bookmark_view(state);
+}
+
+enum folio_state_outcome folio_state_compare_history(struct folio_state *_Nonnull state,
+                                                     size_t index)
+{
+    discard_history_diff(state);
+    const struct note_text *_Nullable version = folio_state_history_body(state, index);
+    if (version == nullptr || state->body == nullptr)
+        return FOLIO_STATE_HISTORY_UNREADABLE;
+    struct line_diff_text older = {note_text_bytes(version), note_text_length(version)};
+    struct line_diff_text newer = {note_text_bytes(state->body), note_text_length(state->body)};
+    enum line_diff_outcome compared = line_diff_create(&older, &newer, &state->history_diff);
+    if (compared == LINE_DIFF_OUT_OF_MEMORY)
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    state->history_diff_row = index;
+    state->history_diff_state =
+        compared == LINE_DIFF_READY ? HISTORY_DIFF_LINES : HISTORY_DIFF_TOO_DIFFERENT;
+    return FOLIO_STATE_READY;
+}
+
+enum history_diff_state folio_state_history_diff_state(const struct folio_state *_Nonnull state)
+{
+    return state->history_diff_state;
+}
+
+size_t folio_state_history_diff_count(const struct folio_state *_Nonnull state)
+{
+    return state->history_diff == nullptr ? 0 : line_diff_count(state->history_diff);
+}
+
+size_t folio_state_history_diff_changes(const struct folio_state *_Nonnull state)
+{
+    return state->history_diff == nullptr ? 0 : line_diff_changes(state->history_diff);
+}
+
+size_t folio_state_history_diff_kind_count(const struct folio_state *_Nonnull state,
+                                           enum line_diff_kind kind)
+{
+    return state->history_diff == nullptr ? 0 : line_diff_kind_count(state->history_diff, kind);
+}
+
+size_t folio_state_history_digest_count(const struct folio_state *_Nonnull state)
+{
+    return state->history_diff == nullptr ? 0 : line_diff_digest_count(state->history_diff);
+}
+
+/* 違いの行を、本文の中を指す表示値へ写す。 */
+static bool diff_line_view(const struct folio_state *_Nonnull state,
+                           const struct line_diff_row *_Nonnull row,
+                           struct history_diff_line *_Nonnull out)
+{
+    const struct note_text *_Nullable version =
+        folio_state_history_body(state, state->history_diff_row);
+    if (version == nullptr || state->body == nullptr)
+        return false;
+    const struct note_text *source = row->kind == LINE_DIFF_ONLY_NEW ? state->body : version;
+    bool gap = row->kind == LINE_DIFF_GAP;
+    out->kind = row->kind;
+    out->text = gap ? "" : note_text_bytes(source) + row->offset;
+    out->length = gap ? 0 : row->length;
+    out->line = gap ? row->length : row->line;
+    return true;
+}
+
+/* 見比べた版の本文。見比べが無ければ nullptr。 */
+static const struct note_text *_Nullable compared_version(const struct folio_state *_Nonnull state)
+{
+    return state->history_diff_state == HISTORY_DIFF_NONE
+               ? nullptr
+               : folio_state_history_body(state, state->history_diff_row);
+}
+
+size_t folio_state_history_full_count(const struct folio_state *_Nonnull state)
+{
+    const struct note_text *_Nullable version = compared_version(state);
+    if (version == nullptr)
+        return 0;
+    if (state->history_diff != nullptr)
+        return line_diff_kind_count(state->history_diff, LINE_DIFF_SAME) +
+               line_diff_kind_count(state->history_diff, LINE_DIFF_ONLY_OLD);
+    struct line_diff_text text = {note_text_bytes(version), note_text_length(version)};
+    return line_diff_text_lines(&text);
+}
+
+/* 見比べの行のうち、版の側にある行（SAME と ONLY_OLD）の at 番目。 */
+static bool version_row(const struct line_diff *_Nonnull diff, size_t at,
+                        struct line_diff_row *_Nonnull out)
+{
+    size_t seen = 0;
+    for (size_t index = 0; line_diff_at(diff, index, out); ++index)
+    {
+        if (out->kind == LINE_DIFF_ONLY_NEW)
+            continue;
+        if (seen == at)
+            return true;
+        seen += 1;
+    }
+    return false;
+}
+
+bool folio_state_history_full_line(const struct folio_state *_Nonnull state, size_t at,
+                                   struct history_diff_line *_Nonnull out)
+{
+    const struct note_text *_Nullable version = compared_version(state);
+    if (version == nullptr)
+        return false;
+    struct line_diff_row row = {0};
+    struct line_diff_text text = {note_text_bytes(version), note_text_length(version)};
+    bool found = state->history_diff != nullptr ? version_row(state->history_diff, at, &row)
+                                                : line_diff_text_line(&text, at, &row);
+    return found && diff_line_view(state, &row, out);
+}
+
+bool folio_state_history_digest_line(const struct folio_state *_Nonnull state, size_t at,
+                                     struct history_diff_line *_Nonnull out)
+{
+    struct line_diff_row row = {0};
+    return state->history_diff != nullptr && line_diff_digest_at(state->history_diff, at, &row) &&
+           diff_line_view(state, &row, out);
+}
+
+bool folio_state_history_diff_line(const struct folio_state *_Nonnull state, size_t at,
+                                   struct history_diff_line *_Nonnull out)
+{
+    struct line_diff_row row = {0};
+    return state->history_diff != nullptr && line_diff_at(state->history_diff, at, &row) &&
+           diff_line_view(state, &row, out);
+}
+
 void folio_state_close_history(struct folio_state *_Nonnull state)
 {
+    discard_history_diff(state);
     for (size_t index = 0; index < state->history_count; ++index)
     {
         note_text_destroy(state->history[index]);
         state->history[index] = nullptr;
+        note_file_times_destroy(state->history_times[index]);
+        state->history_times[index] = nullptr;
     }
     state->history_count = 0;
 }
@@ -4280,10 +6368,48 @@ static bool read_version(struct folio_state *_Nonnull state,
         note_text_destroy(body);
         body = nullptr;
     }
+    /* 時刻は取れなくても行は出す。確保の失敗だけは、一覧ごとやめる。 */
+    struct note_file_times *_Nullable times = nullptr;
+    enum persistence_outcome timed =
+        state->port.read_history_times(state->port.adapter, which, &times);
+    if (timed != PERSISTENCE_LOADED)
+    {
+        note_file_times_destroy(times);
+        times = nullptr;
+    }
+    if (timed == PERSISTENCE_OUT_OF_MEMORY)
+    {
+        note_text_destroy(body);
+        return false;
+    }
     state->history[state->history_count] = body;
+    state->history_times[state->history_count] = times;
     state->history_versions[state->history_count] = which->version;
     state->history_count += 1;
     return true;
+}
+
+/* index 行の版が「いつ」のものか（#1419 / ADR 0130）。履歴のファイルの時刻は、その版が次の保存で
+ * 置き換えられた時刻なので、保存された時刻は 1 つ古い版（番号が 1 つ大きい行）の時刻で分かる。
+ * 1 つ古い版が無い・時刻が読めないときは、自分の時刻「より前」までしか分からない。 */
+static void history_moment(const struct folio_state *_Nonnull state, size_t index,
+                           struct history_row_view *_Nonnull out)
+{
+    out->when = HISTORY_WHEN_UNKNOWN;
+    out->moment = "";
+    size_t older = index + 1;
+    if (older < state->history_count && state->history_times[older] != nullptr &&
+        state->history_versions[older] == state->history_versions[index] + 1)
+    {
+        out->when = HISTORY_WHEN_SAVED;
+        out->moment = note_file_times_updated(state->history_times[older]);
+        return;
+    }
+    if (state->history_times[index] != nullptr)
+    {
+        out->when = HISTORY_WHEN_BEFORE;
+        out->moment = note_file_times_updated(state->history_times[index]);
+    }
 }
 
 enum folio_state_outcome folio_state_open_history(struct folio_state *_Nonnull state)
@@ -4337,6 +6463,7 @@ bool folio_state_history_row(const struct folio_state *_Nonnull state, size_t in
     }
     const struct note_text *_Nullable body = state->history[index];
     out->version = state->history_versions[index];
+    history_moment(state, index, out);
     out->readable = body != nullptr;
     out->first_line = "";
     out->first_line_length = 0;
@@ -4387,6 +6514,12 @@ static const enum ui_text failure_lines[] = {
 
     [FOLIO_STATE_WEB_LINK_REJECTED] = UI_TEXT_FAILURE_WEB_LINK_REJECTED,
     [FOLIO_STATE_WEB_LINK_UNAVAILABLE] = UI_TEXT_FAILURE_WEB_LINK_UNAVAILABLE,
+    [FOLIO_STATE_CODE_COPY_REJECTED] = UI_TEXT_FAILURE_CODE_COPY_REJECTED,
+    [FOLIO_STATE_SOURCE_UNMAPPED] = UI_TEXT_FAILURE_SOURCE_UNMAPPED,
+    [FOLIO_STATE_LEDGER_CHANGED_OUTSIDE] = UI_TEXT_FAILURE_LEDGER_CHANGED_OUTSIDE,
+    [FOLIO_STATE_LEDGER_REFRESHED] = UI_TEXT_FAILURE_LEDGER_REFRESHED,
+    [FOLIO_STATE_CLIPBOARD_BUSY] = UI_TEXT_FAILURE_CLIPBOARD_BUSY,
+    [FOLIO_STATE_CLIPBOARD_UNAVAILABLE] = UI_TEXT_FAILURE_CLIPBOARD_UNAVAILABLE,
     [FOLIO_STATE_READY] = UI_TEXT_EMPTY,
     [FOLIO_STATE_DATA_UNREADABLE] = UI_TEXT_FAILURE_DATA_UNREADABLE,
     [FOLIO_STATE_LEDGER_MALFORMED] = UI_TEXT_FAILURE_LEDGER_MALFORMED,
@@ -4414,7 +6547,10 @@ static const enum ui_text failure_lines[] = {
     [FOLIO_STATE_RENAME_JOURNAL_BROKEN] = UI_TEXT_FAILURE_RENAME_JOURNAL_BROKEN,
     [FOLIO_STATE_RENAME_HALTED] = UI_TEXT_FAILURE_RENAME_HALTED,
     [FOLIO_STATE_SEARCH_MALFORMED] = UI_TEXT_FAILURE_SEARCH_MALFORMED,
+    [FOLIO_STATE_DISCOVERY_QUERY_LIMIT] = UI_TEXT_FAILURE_DISCOVERY_QUERY_LIMIT,
+    [FOLIO_STATE_DISCOVERY_QUERY_INVALID] = UI_TEXT_FAILURE_DISCOVERY_QUERY_INVALID,
     [FOLIO_STATE_FILTERED] = UI_TEXT_FAILURE_FILTERED,
+    [FOLIO_STATE_MOVE_ROLLBACK_PENDING] = UI_TEXT_FAILURE_MOVE_ROLLBACK_PENDING,
     [FOLIO_STATE_SETTINGS_UNREADABLE] = UI_TEXT_FAILURE_SETTINGS_UNREADABLE,
     [FOLIO_STATE_SETTINGS_STORE_FAILED] = UI_TEXT_FAILURE_SETTINGS_STORE_FAILED,
     [FOLIO_STATE_APPEARANCE_UNAVAILABLE] = UI_TEXT_FAILURE_APPEARANCE_UNAVAILABLE,
@@ -4430,6 +6566,11 @@ static const enum ui_text failure_lines[] = {
     [FOLIO_STATE_REPLACE_TOO_LARGE] = UI_TEXT_FAILURE_REPLACE_TOO_LARGE,
     [FOLIO_STATE_REPLACE_STALE] = UI_TEXT_FAILURE_REPLACE_STALE,
     [FOLIO_STATE_REPLACE_BAD_SPAN] = UI_TEXT_FAILURE_REPLACE_BAD_SPAN,
+    [FOLIO_STATE_TAG_INVALID] = UI_TEXT_FAILURE_TAG_INVALID,
+    [FOLIO_STATE_TAG_LIMIT] = UI_TEXT_FAILURE_TAG_LIMIT,
+    [FOLIO_STATE_TAGS_UNAVAILABLE] = UI_TEXT_FAILURE_TAGS_UNAVAILABLE,
+    [FOLIO_STATE_TAGS_STALE] = UI_TEXT_FAILURE_TAGS_STALE,
+    [FOLIO_STATE_NOTE_SOURCE_CHANGED] = UI_TEXT_FAILURE_NOTE_SOURCE_CHANGED,
     [FOLIO_STATE_OUT_OF_MEMORY] = UI_TEXT_FAILURE_OUT_OF_MEMORY,
     [FOLIO_STATE_NAME_REQUIRED] = UI_TEXT_FAILURE_NAME_REQUIRED,
     [FOLIO_STATE_INVALID_NAME] = UI_TEXT_FAILURE_INVALID_NAME,
@@ -4438,6 +6579,8 @@ static const enum ui_text failure_lines[] = {
     [FOLIO_STATE_FONT_BUNDLE_UNAVAILABLE] = UI_TEXT_FAILURE_FONT_BUNDLE_UNAVAILABLE,
     [FOLIO_STATE_HISTORY_EMPTY] = UI_TEXT_FAILURE_HISTORY_EMPTY,
     [FOLIO_STATE_HISTORY_UNREADABLE] = UI_TEXT_FAILURE_HISTORY_UNREADABLE,
+    [FOLIO_STATE_BOOKMARKS_UNREADABLE] = UI_TEXT_FAILURE_BOOKMARKS_UNREADABLE,
+    [FOLIO_STATE_BOOKMARKS_FULL] = UI_TEXT_FAILURE_BOOKMARKS_FULL,
     [FOLIO_STATE_CATEGORY_NAME_INVALID] = UI_TEXT_FAILURE_CATEGORY_NAME_INVALID,
     [FOLIO_STATE_CATEGORY_NAME_TAKEN] = UI_TEXT_FAILURE_CATEGORY_NAME_TAKEN,
     [FOLIO_STATE_CATEGORY_NOT_CREATED] = UI_TEXT_FAILURE_CATEGORY_NOT_CREATED,
@@ -4473,6 +6616,7 @@ void folio_state_destroy(struct folio_state *_Nullable state)
         note_ledger_destroy(state->notes[index]);
     }
     free(state->notes);
+    folio_state_close_discovery(state);
     note_file_times_destroy(state->file_times);
     /* 未完了の意図は永続的な記録の側に残る。ここで捨てるのはメモリだけ（ADR 0022 の決定 7）。 */
     rename_plan_destroy(state->rename);
@@ -4480,18 +6624,28 @@ void folio_state_destroy(struct folio_state *_Nullable state)
     category_ledger_destroy(state->categories);
     discard_view(state);
     markdown_rtf_destroy(state->edit);
+    discard_history_diff(state);
     note_text_destroy(state->body);
     utf8_text_destroy(state->search_term);
     utf8_text_destroy(state->index_term);
     index_filter_build_destroy(state->index_build);
     utf8_text_destroy(state->index_request);
+    note_tags_destroy(state->index_tags);
+    folio_state_close_tag_catalog(state);
+    folio_state_close_tag_management(state);
+    image_adoption_destroy(state->image_adoption);
     index_filter_destroy(state->filter);
+    folio_state_close_tag_edit(state);
     note_corpus_destroy(state->corpus);
     folio_settings_destroy(state->settings);
     /* 下見は次の下見か破棄まで残る。捨てる契機は数え上げない（ADR 0028 の決定 6）。 */
     replace_preview_destroy(state->preview);
     free(state->found);
     folio_state_close_history(state);
+    folio_state_close_bookmarks(state);
+    bookmark_view_destroy(state->bookmark_view);
+    bookmark_list_destroy(state->bookmarks);
+    visit_trail_destroy(state->trail);
     free(state);
 }
 
@@ -4525,6 +6679,74 @@ uint64_t folio_state_image_origin_revision(const struct folio_state *_Nonnull st
 {
     return state->image_origin_revision;
 }
+enum image_adoption_start
+folio_state_begin_image_adoption(struct folio_state *_Nonnull state,
+                                 struct storage_path *_Nonnull const *_Nonnull paths, size_t count)
+{
+    if (state->image_adoption != nullptr)
+        return IMAGE_ADOPTION_BUSY;
+    if (state->document == FOLIO_DOCUMENT_NONE || category_rename_pending(state))
+        return IMAGE_ADOPTION_NO_NOTE;
+    if (state->document == FOLIO_DOCUMENT_UNTITLED)
+        return IMAGE_ADOPTION_UNTITLED;
+    if (state->mode != PANE_MODE_EDIT)
+        return IMAGE_ADOPTION_VIEWING;
+    struct note_identity *_Nullable destination = nullptr;
+    enum folio_state_outcome captured = folio_state_capture_note(
+        state, located(state->selected_category, state->selected_note), &destination);
+    if (captured != FOLIO_STATE_READY || destination == nullptr)
+        return captured == FOLIO_STATE_OUT_OF_MEMORY ? IMAGE_ADOPTION_OUT_OF_MEMORY
+                                                     : IMAGE_ADOPTION_NO_NOTE;
+    enum image_adoption_start start =
+        image_adoption_create(destination, paths, count, &state->image_adoption);
+    if (start != IMAGE_ADOPTION_STARTED)
+        note_identity_destroy(destination);
+    return start;
+}
+
+bool folio_state_image_adoption_lands(const struct folio_state *_Nonnull state)
+{
+    if (state->image_adoption == nullptr || !image_adoption_landable(state->image_adoption) ||
+        state->mode != PANE_MODE_EDIT || state->document != FOLIO_DOCUMENT_NAMED ||
+        category_rename_pending(state))
+        return false;
+    struct note_ref ref = located(0, 0);
+    return folio_state_resolve_note(state, image_adoption_destination(state->image_adoption),
+                                    &ref) == FOLIO_STATE_READY &&
+           ref.category == state->selected_category && ref.note == state->selected_note;
+}
+
+enum image_adoption_step folio_state_continue_image_adoption(struct folio_state *_Nonnull state)
+{
+    if (state->image_adoption == nullptr ||
+        image_adoption_summary_of(state->image_adoption).finished)
+        return IMAGE_ADOPTION_IDLE;
+    if (!folio_state_image_adoption_lands(state))
+    {
+        image_adoption_stop(state->image_adoption);
+        return IMAGE_ADOPTION_FINISHED;
+    }
+    return image_adoption_advance(state->image_adoption, &state->images);
+}
+
+struct image_adoption_summary
+folio_state_image_adoption_summary(const struct folio_state *_Nonnull state)
+{
+    return state->image_adoption == nullptr ? (struct image_adoption_summary){.finished = true}
+                                            : image_adoption_summary_of(state->image_adoption);
+}
+
+const char *_Nonnull folio_state_image_adoption_text(const struct folio_state *_Nonnull state)
+{
+    return state->image_adoption == nullptr ? "" : image_adoption_text(state->image_adoption);
+}
+
+void folio_state_close_image_adoption(struct folio_state *_Nonnull state)
+{
+    image_adoption_destroy(state->image_adoption);
+    state->image_adoption = nullptr;
+}
+
 enum image_outcome folio_state_request_image(struct folio_state *_Nonnull state, size_t index,
                                              uint64_t *_Nonnull ticket)
 {
@@ -4597,7 +6819,8 @@ static enum folio_state_outcome query_held_note(const struct folio_state *_Nonnu
     if (state->document == FOLIO_DOCUMENT_NONE)
         return FOLIO_STATE_NOTHING_SELECTED;
     bool named = command == FOLIO_COMMAND_RENAME || command == FOLIO_COMMAND_TRASH_NOTE ||
-                 command == FOLIO_COMMAND_HISTORY;
+                 command == FOLIO_COMMAND_HISTORY || command == FOLIO_COMMAND_TOGGLE_FAVORITE ||
+                 command == FOLIO_COMMAND_TOGGLE_BOOKMARK || command == FOLIO_COMMAND_MOVE_NOTE;
     bool editing = command == FOLIO_COMMAND_REPLACE || command == FOLIO_COMMAND_SUBSTITUTE ||
                    command == FOLIO_COMMAND_DISCARD_EDITS;
     if (named && state->document == FOLIO_DOCUMENT_UNTITLED)
@@ -4659,8 +6882,1610 @@ enum folio_state_outcome folio_state_recolor_availability(const struct folio_sta
     return holds_category(state, category) ? FOLIO_STATE_READY : FOLIO_STATE_NO_SUCH_CATEGORY;
 }
 
+enum folio_state_outcome folio_state_refresh_lists(struct folio_state *_Nonnull state,
+                                                   bool *_Nonnull changed)
+{
+    *changed = false;
+    /* No synchronize here: this is not an intent of the user's. A waiting ledger is written and
+     * an unfinished rename resumed by the next intent, never by a change in the folder (which
+     * such a write would raise again). While a rename waits, the names on disk may already be
+     * the new ones, so nothing is read (independent review of #1070). */
+    if (state->rename != nullptr)
+        return FOLIO_STATE_READY;
+    uint64_t before = state->adoptions;
+    enum folio_state_outcome outcome = refresh_categories(state, nullptr, nullptr);
+    if (outcome == FOLIO_STATE_READY)
+    {
+        /* One category that cannot be read does not keep the others stale. */
+        for (size_t category = 0; category < state->notes_count; ++category)
+        {
+            enum folio_state_outcome read = refresh_notes(state, category, nullptr, nullptr);
+            if (outcome == FOLIO_STATE_READY)
+                outcome = read;
+        }
+    }
+    *changed = state->adoptions != before;
+    state->ledger_notice = false; /* this is no intent of the user's: its caller tells, or not */
+    return outcome;
+}
+
+enum folio_state_outcome folio_state_document_stale(struct folio_state *_Nonnull state,
+                                                    bool *_Nonnull stale)
+{
+    *stale = false;
+    if (state->document != FOLIO_DOCUMENT_NAMED || state->rename != nullptr ||
+        state->body == nullptr)
+        return FOLIO_STATE_READY;
+    struct note_text *_Nullable body = nullptr;
+    enum persistence_outcome read = state->port.read_note(
+        state->port.adapter, category_ledger_name(state->categories, state->selected_category),
+        note_ledger_name(state->notes[state->selected_category], state->selected_note), &body);
+    if (read == PERSISTENCE_OUT_OF_MEMORY)
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    if (read == PERSISTENCE_LOADED && body != nullptr)
+        *stale = !note_text_equals(body, state->body);
+    note_text_destroy(body);
+    return FOLIO_STATE_READY;
+}
+
+enum folio_state_outcome folio_state_reload_document(struct folio_state *_Nonnull state)
+{
+    if (state->document != FOLIO_DOCUMENT_NAMED)
+        return FOLIO_STATE_NOTHING_SELECTED;
+    enum folio_state_outcome outcome =
+        render_note(state, category_ledger_name(state->categories, state->selected_category),
+                    note_ledger_name(state->notes[state->selected_category], state->selected_note));
+    if (outcome != FOLIO_STATE_READY)
+        return outcome;
+    /* The same note with another body: what was derived from the old one goes. */
+    if (state->image_adoption != nullptr)
+        image_adoption_stop(state->image_adoption);
+    folio_state_close_tag_edit(state);
+    folio_state_refresh_note_times(state);
+    folio_state_close_history(state);
+    state->select_notice = FOLIO_STATE_READY;
+    open_uneditable_in_view(state);
+    /* The body shown is the file's from here on. A search copy that could not be replaced
+     * stays pending, and the next intent's synchronize replaces it. */
+    if (refresh_copy(state) != FOLIO_STATE_READY)
+        state->copy_pending = true;
+    return FOLIO_STATE_READY;
+}
+
+/* 名前（ASCII の大小は問わない）のカテゴリの番号。 */
+static bool locate_category(const struct folio_state *_Nonnull state, const char *_Nonnull name,
+                            size_t *_Nonnull out)
+{
+    size_t count = category_ledger_count(state->categories);
+    for (size_t index = 0; index < count; ++index)
+    {
+        if (same_folded(category_ledger_name(state->categories, index), name))
+        {
+            *out = index;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool locate_note(const struct note_ledger *_Nonnull ledger, const char *_Nonnull name,
+                        size_t *_Nonnull out)
+{
+    size_t count = note_ledger_count(ledger);
+    for (size_t index = 0; index < count; ++index)
+    {
+        if (same_folded(note_ledger_name(ledger, index), name))
+        {
+            *out = index;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* 依頼のファイルを 1 つ取り出して検証する。*taken は、ファイルが 1 つ無くなったか。 */
+static enum folio_state_outcome take_request_file(struct folio_state *_Nonnull state,
+                                                  char *_Nonnull buffer,
+                                                  struct open_request *_Nullable *_Nonnull out,
+                                                  bool *_Nonnull taken)
+{
+    size_t length = 0;
+    *taken = false;
+    switch (state->port.take_open_request(state->port.adapter, buffer, open_request_file_limit,
+                                          &length))
+    {
+    case REQUEST_NONE:
+        return FOLIO_STATE_READY;
+    case REQUEST_TAKEN:
+        *taken = true;
+        /* A file that is no valid request is dropped here: it was removed when it was taken. */
+        return open_request_create_json(buffer, length, out) == OPEN_REQUEST_OUT_OF_MEMORY
+                   ? FOLIO_STATE_OUT_OF_MEMORY
+                   : FOLIO_STATE_READY;
+    case REQUEST_OUT_OF_MEMORY:
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    }
+    return FOLIO_STATE_OUT_OF_MEMORY;
+}
+
+enum folio_state_outcome folio_state_take_open_request(struct folio_state *_Nonnull state,
+                                                       struct open_request *_Nullable *_Nonnull out,
+                                                       bool *_Nonnull pending)
+{
+    /* Files that are no valid request are passed over here, so that each of them does not cost
+     * the caller a turn of its own; the bound keeps one call short whatever the folder holds. */
+    constexpr size_t looked_limit = 32;
+    *pending = false;
+    char *_Nullable buffer = malloc(open_request_file_limit);
+    if (buffer == nullptr)
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    enum folio_state_outcome outcome = FOLIO_STATE_READY;
+    bool taken = true;
+    size_t looked = 0;
+    while (outcome == FOLIO_STATE_READY && taken && *out == nullptr && looked < looked_limit)
+    {
+        outcome = take_request_file(state, buffer, out, &taken);
+        looked += 1;
+    }
+    /* More may wait behind a request that was found, or behind the bound. */
+    *pending = outcome == FOLIO_STATE_READY && taken;
+    free(buffer);
+    return outcome;
+}
+
+enum folio_state_outcome
+folio_state_take_last_open_request(struct folio_state *_Nonnull state,
+                                   struct open_request *_Nullable *_Nonnull out,
+                                   bool *_Nonnull pending)
+{
+    /* 依頼のフォルダが 1 度に候補にするのは 32 個まで。その倍まで見れば、たまった分は 1
+     * 回で尽きる。 それでも残れば pending で知らせる。 */
+    constexpr size_t round_limit = 64;
+    *pending = true;
+    for (size_t round = 0; *pending && round < round_limit; ++round)
+    {
+        struct open_request *_Nullable next = nullptr;
+        enum folio_state_outcome outcome = folio_state_take_open_request(state, &next, pending);
+        if (outcome != FOLIO_STATE_READY)
+            return outcome;
+        if (next != nullptr)
+        {
+            open_request_destroy(*out);
+            *out = next;
+        }
+    }
+    return FOLIO_STATE_READY;
+}
+
+/* 名前のあるノートを開いていて、選んでいる位置が台帳の中にある。 */
+static bool named_note_selected(const struct folio_state *_Nonnull state)
+{
+    return state->document == FOLIO_DOCUMENT_NAMED &&
+           state->selected_category < state->notes_count &&
+           state->selected_note < note_ledger_count(state->notes[state->selected_category]);
+}
+
+/* number を付けた名前が空いていれば out へ足す（READY）。使われていれば NAME_TAKEN。 */
+/* 作った名前が、ノートの名前として使えるか（長すぎないか）。 */
+static enum folio_state_outcome aside_usable(const struct text_buffer *_Nonnull candidate)
+{
+    struct note_name *_Nullable probe = nullptr;
+    enum note_name_outcome accepted =
+        note_name_create(text_buffer_bytes(candidate), text_buffer_length(candidate), &probe);
+    note_name_destroy(probe);
+    if (accepted == NOTE_NAME_ACCEPTED)
+        return FOLIO_STATE_READY;
+    return accepted == NOTE_NAME_OUT_OF_MEMORY ? FOLIO_STATE_OUT_OF_MEMORY
+                                               : FOLIO_STATE_INVALID_NAME;
+}
+
+/* number を付けた名前が空いていれば out へ足す（READY）。使われていれば NAME_TAKEN。名前として
+ * 使えなければ INVALID_NAME（番号を変えても長さは縮まらないので、呼ぶ側はそこでやめる）。 */
+static enum folio_state_outcome aside_candidate(const struct note_ledger *_Nonnull ledger,
+                                                const char *_Nonnull stem, size_t number,
+                                                struct text_buffer *_Nonnull out)
+{
+    struct text_buffer *_Nullable candidate = nullptr;
+    if (text_buffer_create(&candidate) != TEXT_BUFFER_ACCEPTED || candidate == nullptr)
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    note_name_numbered(candidate, stem, number);
+    enum folio_state_outcome outcome = FOLIO_STATE_OUT_OF_MEMORY;
+    if (text_buffer_finish(candidate) == TEXT_BUFFER_ACCEPTED)
+        outcome = aside_usable(candidate);
+    if (outcome == FOLIO_STATE_READY && holds_folded_name(ledger, text_buffer_bytes(candidate)))
+        outcome = FOLIO_STATE_NAME_TAKEN;
+    if (outcome == FOLIO_STATE_READY)
+        text_buffer_append_text(out, text_buffer_bytes(candidate));
+    text_buffer_destroy(candidate);
+    if (outcome == FOLIO_STATE_READY && text_buffer_finish(out) != TEXT_BUFFER_ACCEPTED)
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    return outcome;
+}
+
+enum folio_state_outcome folio_state_aside_name(const struct folio_state *_Nonnull state,
+                                                struct text_buffer *_Nonnull out)
+{
+    constexpr size_t number_limit = 1000;
+    if (!named_note_selected(state))
+        return FOLIO_STATE_NOTHING_SELECTED;
+    const struct note_ledger *ledger = state->notes[state->selected_category];
+    const char *stem = note_ledger_name(ledger, state->selected_note);
+    for (size_t number = 1; number <= number_limit; ++number)
+    {
+        enum folio_state_outcome outcome = aside_candidate(ledger, stem, number, out);
+        if (outcome != FOLIO_STATE_NAME_TAKEN)
+            return outcome;
+    }
+    return FOLIO_STATE_NAME_TAKEN;
+}
+
+static enum folio_state_outcome aside_note_name(const struct folio_state *_Nonnull state,
+                                                struct note_name *_Nullable *_Nonnull out)
+{
+    struct text_buffer *_Nullable text = nullptr;
+    if (text_buffer_create(&text) != TEXT_BUFFER_ACCEPTED || text == nullptr)
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    enum folio_state_outcome outcome = folio_state_aside_name(state, text);
+    if (outcome == FOLIO_STATE_READY)
+    {
+        enum note_name_outcome accepted =
+            note_name_create(text_buffer_bytes(text), text_buffer_length(text), out);
+        if (accepted != NOTE_NAME_ACCEPTED)
+            outcome = accepted == NOTE_NAME_OUT_OF_MEMORY ? FOLIO_STATE_OUT_OF_MEMORY
+                                                          : FOLIO_STATE_INVALID_NAME;
+    }
+    text_buffer_destroy(text);
+    return outcome;
+}
+
+enum folio_state_outcome folio_state_keep_aside(struct folio_state *_Nonnull state,
+                                                const char16_t *_Nonnull units, size_t count)
+{
+    if (state->mode != PANE_MODE_EDIT || !named_note_selected(state))
+        return FOLIO_STATE_NOT_EDITING;
+    struct note_name *_Nullable name = nullptr;
+    enum folio_state_outcome outcome = aside_note_name(state, &name);
+    if (outcome != FOLIO_STATE_READY || name == nullptr)
+        return outcome == FOLIO_STATE_READY ? FOLIO_STATE_OUT_OF_MEMORY : outcome;
+    struct note_destination destination = {.category = state->selected_category, .name = name};
+    outcome = folio_state_store_new(state, &destination, units, count);
+    note_name_destroy(name);
+    return outcome;
+}
+
+enum folio_state_outcome
+folio_state_locate_open_request(struct folio_state *_Nonnull state,
+                                const struct open_request *_Nonnull request,
+                                struct note_ref *_Nonnull out)
+{
+    state->ledger_notice = false;
+    enum folio_state_outcome outcome = synchronize(state);
+    if (outcome == FOLIO_STATE_READY)
+        outcome = refresh_categories(state, nullptr, nullptr);
+    if (outcome != FOLIO_STATE_READY)
+        return outcome;
+    struct note_ref found = {0, 0};
+    if (!locate_category(state, category_name_text(open_request_category(request)),
+                         &found.category))
+        return FOLIO_STATE_NO_SUCH_CATEGORY;
+    outcome = refresh_notes(state, found.category, nullptr, nullptr);
+    if (outcome != FOLIO_STATE_READY)
+        return outcome;
+    if (!locate_note(state->notes[found.category], note_name_stem(open_request_note(request)),
+                     &found.note))
+        return FOLIO_STATE_NO_SUCH_NOTE;
+    *out = found;
+    return FOLIO_STATE_READY;
+}
+
+enum open_place_kind folio_state_open_place(const struct folio_state *_Nonnull state,
+                                            const struct open_request *_Nonnull request,
+                                            struct note_byte_span *_Nonnull out)
+{
+    if (state->document == FOLIO_DOCUMENT_NONE || state->body == nullptr)
+        return OPEN_PLACE_NONE;
+    return open_place_find(note_text_bytes(state->body), note_text_length(state->body), request,
+                           out);
+}
+
+bool folio_state_line_span(const struct folio_state *_Nonnull state, size_t line,
+                           struct note_byte_span *_Nonnull out)
+{
+    if (state->document == FOLIO_DOCUMENT_NONE || state->body == nullptr)
+        return false;
+    (void)line_place_span(note_text_bytes(state->body), note_text_length(state->body), line, out);
+    return true;
+}
+
+enum folio_state_outcome folio_state_open_paragraphs(const struct folio_state *_Nonnull state,
+                                                     struct note_byte_span source,
+                                                     size_t view_total,
+                                                     struct markdown_source_selection *_Nonnull out)
+{
+    if (!folio_state_source_mapped(state, view_total) ||
+        !markdown_source_lookup_paragraphs(markdown_rtf_source_map(state->pane), source, out))
+        return FOLIO_STATE_SOURCE_UNMAPPED;
+    return FOLIO_STATE_READY;
+}
+
+bool folio_state_find_category(const struct folio_state *_Nonnull state, const char *_Nonnull name,
+                               size_t *_Nonnull out)
+{
+    return category_ledger_find(state->categories, name, out);
+}
+
 const char *_Nonnull folio_state_note_name(const struct folio_state *_Nonnull state,
                                            struct note_ref target)
 {
     return note_ledger_name(state->notes[target.category], target.note);
+}
+
+void folio_state_close_tag_edit(struct folio_state *_Nonnull state)
+{
+    tag_edit_snapshot_destroy(state->tag_edit);
+    note_tags_destroy(state->edit_tags);
+    state->tag_edit = nullptr;
+    state->edit_tags = nullptr;
+}
+
+static struct tag_edit_identity tag_destination(const struct folio_state *_Nonnull state)
+{
+    return (struct tag_edit_identity){
+        .category = category_ledger_name(state->categories, state->selected_category),
+        .note = folio_state_document_name(state)};
+}
+
+static enum folio_state_outcome tag_source(const struct folio_state *_Nonnull state,
+                                           const char16_t *_Nonnull units, size_t count,
+                                           struct note_text *_Nullable *_Nonnull out)
+{
+    if (state->document == FOLIO_DOCUMENT_NONE)
+        return FOLIO_STATE_NOTHING_SELECTED;
+    if (state->mode == PANE_MODE_EDIT)
+        return edited_text(state, units, count, out);
+    if (note_text_editability(state->body) == NOTE_TEXT_EDITOR_ALTERS)
+        return FOLIO_STATE_NOTE_UNEDITABLE;
+    return text_outcome(note_text_from_editor(note_text_bytes(state->body),
+                                              note_text_length(state->body),
+                                              note_text_line_ending(state->body), out));
+}
+
+enum folio_state_outcome folio_state_note_tag_count(const struct folio_state *_Nonnull state,
+                                                    const char16_t *_Nonnull units, size_t count,
+                                                    size_t *_Nonnull out)
+{
+    if (state->document == FOLIO_DOCUMENT_NONE)
+        return FOLIO_STATE_NOTHING_SELECTED;
+    struct note_text *_Nullable edited = nullptr;
+    if (state->mode == PANE_MODE_EDIT)
+    {
+        enum folio_state_outcome outcome = edited_text(state, units, count, &edited);
+        if (outcome != FOLIO_STATE_READY)
+            return outcome;
+    }
+    const struct note_metadata *_Nonnull metadata =
+        note_text_metadata(edited == nullptr ? state->body : edited);
+    enum folio_state_outcome outcome = FOLIO_STATE_TAGS_UNAVAILABLE;
+    if (note_metadata_available(metadata))
+    {
+        *out = note_tags_count(note_metadata_tags(metadata));
+        outcome = FOLIO_STATE_READY;
+    }
+    note_text_destroy(edited);
+    return outcome;
+}
+
+static enum folio_state_outcome tag_set_outcome(enum note_tags_outcome made)
+{
+    switch (made)
+    {
+    case NOTE_TAGS_READY:
+        return FOLIO_STATE_READY;
+    case NOTE_TAGS_TOO_MANY:
+        return FOLIO_STATE_TAG_LIMIT;
+    case NOTE_TAGS_OUT_OF_MEMORY:
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    }
+    return FOLIO_STATE_OUT_OF_MEMORY;
+}
+
+enum folio_state_outcome folio_state_note_tags(const struct folio_state *_Nonnull state,
+                                               const char16_t *_Nonnull units, size_t count,
+                                               struct note_tags *_Nullable *_Nonnull out)
+{
+    if (state->document == FOLIO_DOCUMENT_NONE)
+        return FOLIO_STATE_NOTHING_SELECTED;
+    struct note_text *_Nullable edited = nullptr;
+    if (state->mode == PANE_MODE_EDIT)
+    {
+        enum folio_state_outcome outcome = edited_text(state, units, count, &edited);
+        if (outcome != FOLIO_STATE_READY)
+            return outcome;
+    }
+    const struct note_metadata *_Nonnull metadata =
+        note_text_metadata(edited == nullptr ? state->body : edited);
+    enum folio_state_outcome outcome = FOLIO_STATE_TAGS_UNAVAILABLE;
+    struct note_tags *_Nullable copy = nullptr;
+    if (note_metadata_available(metadata))
+        outcome = tag_set_outcome(note_tags_copy(note_metadata_tags(metadata), &copy));
+    note_text_destroy(edited);
+    if (outcome == FOLIO_STATE_READY)
+        *out = copy;
+    return outcome;
+}
+
+/* Take the prepared body only when the full replacement session exists. */
+static enum folio_state_outcome adopt_tag_session(struct folio_state *_Nonnull state,
+                                                  struct note_text *_Nonnull body)
+{
+    const struct note_metadata *_Nonnull metadata = note_text_metadata(body);
+    if (!note_metadata_available(metadata))
+        return FOLIO_STATE_TAGS_UNAVAILABLE;
+    struct note_tags *_Nullable tags = nullptr;
+    enum folio_state_outcome copied =
+        tag_set_outcome(note_tags_copy(note_metadata_tags(metadata), &tags));
+    if (copied != FOLIO_STATE_READY)
+        return copied;
+    struct tag_edit_snapshot *_Nullable snapshot = nullptr;
+    struct tag_edit_identity identity = tag_destination(state);
+    if (tag_edit_snapshot_create(body, &identity, &snapshot) != TAG_EDIT_SNAPSHOT_READY)
+    {
+        note_tags_destroy(tags);
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    }
+    folio_state_close_tag_edit(state);
+    state->tag_edit = snapshot;
+    state->edit_tags = tags;
+    return FOLIO_STATE_READY;
+}
+
+enum folio_state_outcome folio_state_begin_tag_edit(struct folio_state *_Nonnull state,
+                                                    const char16_t *_Nonnull units, size_t count)
+{
+    struct note_text *_Nullable body = nullptr;
+    enum folio_state_outcome result = tag_source(state, units, count, &body);
+    if (result == FOLIO_STATE_READY)
+        result = adopt_tag_session(state, body);
+    if (result != FOLIO_STATE_READY)
+        note_text_destroy(body);
+    return result;
+}
+
+const struct note_tags *_Nullable folio_state_edit_tags(const struct folio_state *_Nonnull state)
+{
+    return state->edit_tags;
+}
+
+enum folio_state_outcome folio_state_toggle_edit_tag(struct folio_state *_Nonnull state,
+                                                     const struct note_tag *_Nonnull tag)
+{
+    if (state->edit_tags == nullptr)
+        return FOLIO_STATE_TAGS_STALE;
+    struct note_tags *_Nullable tags = nullptr;
+    enum note_tag_presence presence =
+        note_tags_contains(state->edit_tags, tag) ? NOTE_TAG_ABSENT : NOTE_TAG_PRESENT;
+    enum folio_state_outcome result =
+        tag_set_outcome(note_tags_with(state->edit_tags, tag, presence, &tags));
+    if (result == FOLIO_STATE_READY)
+    {
+        note_tags_destroy(state->edit_tags);
+        state->edit_tags = tags;
+    }
+    return result;
+}
+
+static enum folio_state_outcome tag_name_outcome(enum note_tag_outcome made)
+{
+    switch (made)
+    {
+    case NOTE_TAG_READY:
+        return FOLIO_STATE_READY;
+    case NOTE_TAG_EMPTY:
+    case NOTE_TAG_INVALID:
+        return FOLIO_STATE_TAG_INVALID;
+    case NOTE_TAG_TOO_LONG:
+        return FOLIO_STATE_TAG_LIMIT;
+    case NOTE_TAG_OUT_OF_MEMORY:
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    }
+    return FOLIO_STATE_TAG_INVALID;
+}
+
+enum folio_state_outcome folio_state_enter_edit_tag(struct folio_state *_Nonnull state,
+                                                    const char16_t *_Nonnull units, size_t count)
+{
+    if (state->edit_tags == nullptr)
+        return FOLIO_STATE_TAGS_STALE;
+    struct utf8_text *_Nullable text = nullptr;
+    enum utf8_text_outcome converted = utf8_text_create(units, count, &text);
+    if (converted != UTF8_TEXT_CONVERTED)
+        return converted == UTF8_TEXT_OUT_OF_MEMORY ? FOLIO_STATE_OUT_OF_MEMORY
+                                                    : FOLIO_STATE_TAG_INVALID;
+    struct note_tag *_Nullable tag = nullptr;
+    enum folio_state_outcome made =
+        tag_name_outcome(note_tag_create(utf8_text_bytes(text), utf8_text_length(text), &tag));
+    utf8_text_destroy(text);
+    if (made == FOLIO_STATE_READY && !note_tags_contains(state->edit_tags, tag))
+        made = folio_state_toggle_edit_tag(state, tag);
+    note_tag_destroy(tag);
+    return made;
+}
+
+static enum folio_state_outcome tag_edit_outcome(enum note_tag_edit_outcome made)
+{
+    switch (made)
+    {
+    case NOTE_TAG_EDIT_READY:
+    case NOTE_TAG_EDIT_UNCHANGED:
+        return FOLIO_STATE_READY;
+    case NOTE_TAG_EDIT_UNAVAILABLE:
+        return FOLIO_STATE_TAGS_UNAVAILABLE;
+    case NOTE_TAG_EDIT_LIMIT:
+        return FOLIO_STATE_TAG_LIMIT;
+    case NOTE_TAG_EDIT_OUT_OF_MEMORY:
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    }
+    return FOLIO_STATE_TAGS_UNAVAILABLE;
+}
+
+enum folio_state_outcome folio_state_apply_tag_edit(struct folio_state *_Nonnull state,
+                                                    const char16_t *_Nonnull units, size_t count,
+                                                    struct replace_edit *_Nullable *_Nonnull out)
+{
+    if (state->tag_edit == nullptr)
+        return FOLIO_STATE_TAGS_STALE;
+    struct note_text *_Nullable current = nullptr;
+    enum folio_state_outcome result = tag_source(state, units, count, &current);
+    if (result != FOLIO_STATE_READY)
+        return result;
+    struct tag_edit_identity identity = tag_destination(state);
+    bool holds = tag_edit_snapshot_holds(state->tag_edit, current, &identity);
+    note_text_destroy(current);
+    if (!holds)
+        return FOLIO_STATE_TAGS_STALE;
+    const struct note_text *_Nonnull source = tag_edit_snapshot_text(state->tag_edit);
+    struct replace_edit *_Nullable edit = nullptr;
+    result =
+        tag_edit_outcome(note_metadata_edit(note_text_metadata(source), state->edit_tags, &edit));
+    if (result == FOLIO_STATE_READY)
+        *out = edit;
+    return result;
+}
+
+static void tag_current_destroy(struct folio_state *_Nonnull state)
+{
+    note_text_destroy(state->tag_current_body);
+    markdown_rtf_destroy(state->tag_current_view);
+    markdown_rtf_destroy(state->tag_current_edit);
+    state->tag_current_body = nullptr;
+    state->tag_current_view = nullptr;
+    state->tag_current_edit = nullptr;
+}
+
+static void tag_request_destroy(struct note_tag *_Nullable from, struct note_tag *_Nullable to,
+                                struct tag_update *_Nullable *_Nullable updates,
+                                enum tag_apply_status *_Nullable results)
+{
+    note_tag_destroy(from);
+    note_tag_destroy(to);
+    free(updates);
+    free(results);
+}
+
+void folio_state_close_tag_management(struct folio_state *_Nonnull state)
+{
+    for (size_t at = 0; at < state->tag_prepared; ++at)
+        tag_update_destroy(state->tag_updates[at]);
+    tag_request_destroy(state->tag_from, state->tag_to, state->tag_updates, state->tag_results);
+    tag_current_destroy(state);
+    state->tag_from = nullptr;
+    state->tag_to = nullptr;
+    state->tag_updates = nullptr;
+    state->tag_results = nullptr;
+    state->tag_total = 0;
+    state->tag_prepared = 0;
+    state->tag_next = 0;
+    state->tag_phase = TAG_MANAGEMENT_CLOSED;
+    state->tag_notice = FOLIO_STATE_READY;
+    state->tag_merging = false;
+}
+
+/* Reuse the sole corpus reader; cached bodies are unavailable to matching until this pass finishes.
+ */
+static void invalidate_corpus_dependents(struct folio_state *_Nonnull state)
+{
+    discard_index_build(state);
+    if (state->index_request == nullptr && state->index_term != nullptr)
+    {
+        state->index_request = state->index_term;
+        state->index_term = nullptr;
+    }
+    index_filter_destroy(state->filter);
+    state->filter = nullptr;
+    folio_state_close_tag_catalog(state);
+    if (discovery_uses_body(state))
+        invalidate_discovery(state);
+    layout_changed(state);
+}
+
+static void fresh_tag_corpus(struct folio_state *_Nonnull state)
+{
+    state->corpus_loaded = false;
+    state->corpus_category = 0;
+    state->corpus_note = 0;
+    state->copy_pending = false;
+    discovery_fresh_pass(state);
+    invalidate_corpus_dependents(state);
+}
+
+static enum folio_state_outcome copy_management_tag(const struct note_tag *_Nullable source,
+                                                    struct note_tag *_Nullable *_Nonnull out)
+{
+    if (source == nullptr)
+    {
+        *out = nullptr;
+        return FOLIO_STATE_READY;
+    }
+    return note_tag_create(note_tag_bytes(source), note_tag_length(source), out) == NOTE_TAG_READY
+               ? FOLIO_STATE_READY
+               : FOLIO_STATE_OUT_OF_MEMORY;
+}
+
+enum folio_state_outcome folio_state_prepare_tag_management(struct folio_state *_Nonnull state,
+                                                            const struct note_tag *_Nonnull from,
+                                                            const struct note_tag *_Nullable to)
+{
+    enum folio_state_outcome synced = synchronize(state);
+    if (synced != FOLIO_STATE_READY)
+        return synced;
+    size_t count = 0;
+    if (!index_note_count(state, &count) || count >= SIZE_MAX / sizeof(struct tag_update *) ||
+        count >= SIZE_MAX / sizeof(enum tag_apply_status))
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    struct note_tag *owned_from = nullptr;
+    struct note_tag *owned_to = nullptr;
+    enum folio_state_outcome copied = copy_management_tag(from, &owned_from);
+    if (copied == FOLIO_STATE_READY)
+        copied = copy_management_tag(to, &owned_to);
+    struct tag_update *_Nullable *_Nullable updates = calloc(count + 1, sizeof *updates);
+    enum tag_apply_status *_Nullable results = calloc(count + 1, sizeof *results);
+    if (copied != FOLIO_STATE_READY || updates == nullptr || results == nullptr)
+    {
+        tag_request_destroy(owned_from, owned_to, updates, results);
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    }
+    folio_state_close_tag_management(state);
+    state->tag_from = owned_from;
+    state->tag_to = owned_to;
+    state->tag_updates = updates;
+    state->tag_results = results;
+    state->tag_total = count;
+    state->tag_rows = state->ledger_revision;
+    state->tag_phase = TAG_MANAGEMENT_PREPARING;
+    fresh_tag_corpus(state);
+    return FOLIO_STATE_READY;
+}
+
+static enum tag_apply_status prepared_tag_status(enum tag_update_kind kind)
+{
+    switch (kind)
+    {
+    case TAG_UPDATE_CHANGE:
+        return TAG_APPLY_PENDING;
+    case TAG_UPDATE_NO_MATCH:
+        return TAG_APPLY_NOT_TARGET;
+    case TAG_UPDATE_UNREADABLE:
+        return TAG_APPLY_UNREADABLE;
+    case TAG_UPDATE_UNAVAILABLE:
+        return TAG_APPLY_UNAVAILABLE;
+    case TAG_UPDATE_LIMIT:
+        return TAG_APPLY_LIMIT;
+    }
+    return TAG_APPLY_UNAVAILABLE;
+}
+
+static bool management_target_exists(const struct tag_update_request *_Nonnull request)
+{
+    if (request->source == nullptr || request->to == nullptr ||
+        note_tag_equal(request->from, request->to))
+        return false;
+    const struct note_metadata *metadata = note_text_metadata(request->source);
+    return note_metadata_available(metadata) &&
+           note_tags_contains(note_metadata_tags(metadata), request->to);
+}
+
+static enum folio_state_outcome prepare_tag_management_note(struct folio_state *_Nonnull state)
+{
+    if (state->tag_rows != state->ledger_revision || state->tag_prepared >= state->tag_total)
+        return FOLIO_STATE_TAGS_STALE;
+    const char *category = category_ledger_name(state->categories, state->corpus_category);
+    const char *note = note_ledger_name(state->notes[state->corpus_category], state->corpus_note);
+    const struct tag_update_request request = {category, note,
+                                               note_corpus_body(state->corpus, category, note),
+                                               state->tag_from, state->tag_to};
+    struct tag_update *update = nullptr;
+    if (tag_update_create(&request, &update) != TAG_UPDATE_READY)
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    size_t at = state->tag_prepared;
+    state->tag_updates[at] = update;
+    state->tag_results[at] = prepared_tag_status(tag_update_kind(update));
+    state->tag_merging = state->tag_merging || management_target_exists(&request);
+    state->tag_prepared += 1;
+    return FOLIO_STATE_READY;
+}
+
+const struct tag_update *_Nonnull folio_state_tag_management_at(
+    const struct folio_state *_Nonnull state, size_t index)
+{
+    return state->tag_updates[index];
+}
+
+enum tag_apply_status folio_state_tag_management_status(const struct folio_state *_Nonnull state,
+                                                        size_t index)
+{
+    return state->tag_results[index];
+}
+
+static void count_tag_status(struct tag_management_summary *_Nonnull summary,
+                             enum tag_apply_status status)
+{
+    switch (status)
+    {
+    case TAG_APPLY_NOT_TARGET:
+        break;
+    case TAG_APPLY_PENDING:
+        summary->pending += 1;
+        break;
+    case TAG_APPLY_CHANGED:
+        summary->changed += 1;
+        break;
+    case TAG_APPLY_UNCHANGED:
+    case TAG_APPLY_UNREADABLE:
+    case TAG_APPLY_UNAVAILABLE:
+    case TAG_APPLY_LIMIT:
+    case TAG_APPLY_CONFLICT:
+        summary->skipped += 1;
+        break;
+    case TAG_APPLY_HISTORY_FAILED:
+    case TAG_APPLY_WRITE_FAILED:
+    case TAG_APPLY_OUT_OF_MEMORY:
+        summary->failed += 1;
+        break;
+    }
+}
+
+const struct note_tag *_Nonnull folio_state_tag_management_source(
+    const struct folio_state *_Nonnull state)
+{
+    return state->tag_from;
+}
+
+enum tag_management_phase folio_state_tag_management_phase(const struct folio_state *_Nonnull state)
+{
+    return state->tag_phase;
+}
+
+const struct note_tag *_Nullable folio_state_tag_management_target(
+    const struct folio_state *_Nonnull state)
+{
+    return state->tag_to;
+}
+
+struct tag_management_summary
+folio_state_tag_management_summary(const struct folio_state *_Nonnull state)
+{
+    struct tag_management_summary summary = {.phase = state->tag_phase,
+                                             .notice = state->tag_notice,
+                                             .total = state->tag_total,
+                                             .prepared = state->tag_prepared,
+                                             .merging = state->tag_merging};
+    for (size_t at = 0; at < state->tag_prepared; ++at)
+        count_tag_status(&summary, state->tag_results[at]);
+    return summary;
+}
+
+static bool current_tag_target(const struct folio_state *_Nonnull state,
+                               const struct tag_update *_Nonnull update)
+{
+    return state->document == FOLIO_DOCUMENT_NAMED &&
+           strcmp(tag_update_category(update),
+                  category_ledger_name(state->categories, state->selected_category)) == 0 &&
+           strcmp(tag_update_note(update), folio_state_document_name(state)) == 0;
+}
+
+/* Every resource needed to adopt the selected body exists before the file can change. */
+static enum folio_state_outcome stage_tag_current(struct folio_state *_Nonnull state,
+                                                  const struct note_text *_Nonnull body)
+{
+    tag_current_destroy(state);
+    if (note_text_copy(body, &state->tag_current_body) != NOTE_TEXT_ACCEPTED ||
+        markdown_rtf_create(body, &state->palette, view_locale(folio_state_language(state)),
+                            &state->tag_current_view) != MARKDOWN_RTF_CONVERTED)
+    {
+        tag_current_destroy(state);
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    }
+    enum folio_state_outcome prepared = prepare_note_edit(state, body, &state->tag_current_edit);
+    if (prepared != FOLIO_STATE_READY)
+        tag_current_destroy(state);
+    return prepared;
+}
+
+static void adopt_tag_current(struct folio_state *_Nonnull state)
+{
+    discard_view(state);
+    discard_history_diff(state);
+    note_text_destroy(state->body);
+    markdown_rtf_destroy(state->edit);
+    state->body = state->tag_current_body;
+    state->pane = state->tag_current_view;
+    state->edit = state->tag_current_edit;
+    state->tag_current_body = nullptr;
+    state->tag_current_view = nullptr;
+    state->tag_current_edit = nullptr;
+    folio_state_close_history(state);
+    folio_state_close_tag_edit(state);
+    folio_state_refresh_note_times(state);
+    state->images.cancel(state->images.adapter);
+    open_uneditable_in_view(state);
+}
+
+static enum tag_apply_status applied_tag_status(enum note_store_outcome outcome)
+{
+    switch (outcome)
+    {
+    case NOTE_STORE_STORED:
+        return TAG_APPLY_CHANGED;
+    case NOTE_STORE_UNCHANGED:
+        return TAG_APPLY_UNCHANGED;
+    case NOTE_STORE_SOURCE_CHANGED:
+        return TAG_APPLY_CONFLICT;
+    case NOTE_STORE_SOURCE_UNREADABLE:
+        return TAG_APPLY_UNREADABLE;
+    case NOTE_STORE_HISTORY_FAILED:
+        return TAG_APPLY_HISTORY_FAILED;
+    case NOTE_STORE_WRITE_FAILED:
+        return TAG_APPLY_WRITE_FAILED;
+    case NOTE_STORE_OUT_OF_MEMORY:
+        return TAG_APPLY_OUT_OF_MEMORY;
+    }
+    return TAG_APPLY_WRITE_FAILED;
+}
+
+static enum tag_management_step apply_tag_management_note(struct folio_state *_Nonnull state,
+                                                          size_t index)
+{
+    const struct tag_update *update = state->tag_updates[index];
+    const struct note_text *_Nullable before = tag_update_source(update);
+    const struct note_text *_Nullable after = tag_update_body(update);
+    if (before == nullptr || after == nullptr)
+    {
+        state->tag_results[index] = TAG_APPLY_UNAVAILABLE;
+        return TAG_MANAGEMENT_PROGRESSED;
+    }
+    bool current = current_tag_target(state, update);
+    if (current && stage_tag_current(state, after) != FOLIO_STATE_READY)
+    {
+        state->tag_results[index] = TAG_APPLY_OUT_OF_MEMORY;
+        return TAG_MANAGEMENT_PROGRESSED;
+    }
+    const struct note_store_request request = {.category = tag_update_category(update),
+                                               .note = tag_update_note(update),
+                                               .body = after,
+                                               .expected = before,
+                                               .recreate = false};
+    enum note_store_outcome saved = state->port.store_note(state->port.adapter, &request);
+    state->tag_results[index] = applied_tag_status(saved);
+    if (saved != NOTE_STORE_STORED)
+    {
+        tag_current_destroy(state);
+        return TAG_MANAGEMENT_PROGRESSED;
+    }
+    stored_note(state);
+    if (current)
+        adopt_tag_current(state);
+    fresh_tag_corpus(state);
+    return current ? TAG_MANAGEMENT_CURRENT_CHANGED : TAG_MANAGEMENT_PROGRESSED;
+}
+
+static bool tag_management_identity_holds(struct folio_state *_Nonnull state)
+{
+    if (state->tag_rows == state->ledger_revision)
+        return true;
+    state->tag_notice = FOLIO_STATE_TAGS_STALE;
+    state->tag_phase = TAG_MANAGEMENT_RESULT;
+    return false;
+}
+
+enum folio_state_outcome folio_state_apply_tag_management(struct folio_state *_Nonnull state)
+{
+    if (state->tag_phase != TAG_MANAGEMENT_PREVIEW || !tag_management_identity_holds(state))
+        return FOLIO_STATE_TAGS_STALE;
+    if (folio_state_tag_management_summary(state).pending == 0)
+        return FOLIO_STATE_NAME_UNCHANGED;
+    state->tag_next = 0;
+    state->tag_phase = TAG_MANAGEMENT_APPLYING;
+    return FOLIO_STATE_READY;
+}
+
+void folio_state_stop_tag_management(struct folio_state *_Nonnull state)
+{
+    if (state->tag_phase == TAG_MANAGEMENT_PREPARING || state->tag_phase == TAG_MANAGEMENT_APPLYING)
+    {
+        state->tag_notice = FOLIO_STATE_CANCELLED;
+        state->tag_phase = TAG_MANAGEMENT_RESULT;
+    }
+}
+
+static enum tag_management_step continue_tag_preparation(struct folio_state *_Nonnull state)
+{
+    enum folio_state_outcome outcome = folio_state_continue_index_filter(state);
+    if (outcome != FOLIO_STATE_READY)
+    {
+        state->tag_notice = outcome;
+        state->tag_phase = TAG_MANAGEMENT_RESULT;
+    }
+    return state->tag_phase == TAG_MANAGEMENT_PREPARING ? TAG_MANAGEMENT_PROGRESSED
+                                                        : TAG_MANAGEMENT_FINISHED;
+}
+
+static enum tag_management_step continue_tag_application(struct folio_state *_Nonnull state)
+{
+    while (state->tag_next < state->tag_prepared)
+    {
+        size_t index = state->tag_next++;
+        if (state->tag_results[index] == TAG_APPLY_PENDING)
+            return apply_tag_management_note(state, index);
+    }
+    state->tag_phase = TAG_MANAGEMENT_RESULT;
+    return TAG_MANAGEMENT_FINISHED;
+}
+
+enum tag_management_step folio_state_continue_tag_management(struct folio_state *_Nonnull state)
+{
+    switch (state->tag_phase)
+    {
+    case TAG_MANAGEMENT_CLOSED:
+    case TAG_MANAGEMENT_PREVIEW:
+    case TAG_MANAGEMENT_RESULT:
+        return TAG_MANAGEMENT_IDLE;
+    case TAG_MANAGEMENT_PREPARING:
+        return tag_management_identity_holds(state) ? continue_tag_preparation(state)
+                                                    : TAG_MANAGEMENT_FINISHED;
+    case TAG_MANAGEMENT_APPLYING:
+        return tag_management_identity_holds(state) ? continue_tag_application(state)
+                                                    : TAG_MANAGEMENT_FINISHED;
+    }
+    return TAG_MANAGEMENT_IDLE;
+}
+
+enum folio_state_outcome folio_state_capture_note(const struct folio_state *_Nonnull state,
+                                                  struct note_ref ref,
+                                                  struct note_identity *_Nullable *_Nonnull out)
+{
+    if (ref.category >= state->notes_count)
+        return FOLIO_STATE_NO_SUCH_CATEGORY;
+    if (ref.note >= note_ledger_count(state->notes[ref.category]))
+        return FOLIO_STATE_NO_SUCH_NOTE;
+    return note_identity_create(category_ledger_name(state->categories, ref.category),
+                                note_ledger_name(state->notes[ref.category], ref.note),
+                                out) == NOTE_IDENTITY_READY
+               ? FOLIO_STATE_READY
+               : FOLIO_STATE_OUT_OF_MEMORY;
+}
+
+static enum folio_state_outcome resolve_named_note(const struct folio_state *_Nonnull state,
+                                                   size_t category, const char *_Nonnull name,
+                                                   struct note_ref *_Nonnull out)
+{
+    for (size_t note = 0; note < note_ledger_count(state->notes[category]); ++note)
+    {
+        if (strcmp(name, note_ledger_name(state->notes[category], note)) == 0)
+        {
+            *out = located(category, note);
+            return FOLIO_STATE_READY;
+        }
+    }
+    return FOLIO_STATE_NO_SUCH_NOTE;
+}
+
+enum folio_state_outcome folio_state_resolve_note(const struct folio_state *_Nonnull state,
+                                                  const struct note_identity *_Nonnull identity,
+                                                  struct note_ref *_Nonnull out)
+{
+    for (size_t category = 0; category < state->notes_count; ++category)
+        if (strcmp(note_identity_category(identity),
+                   category_ledger_name(state->categories, category)) == 0)
+            return resolve_named_note(state, category, note_identity_note(identity), out);
+    return FOLIO_STATE_NO_SUCH_CATEGORY;
+}
+
+static bool discovery_uses_tags(const struct folio_state *_Nonnull state)
+{
+    return state->discovery_tags != nullptr && note_tags_count(state->discovery_tags) != 0;
+}
+
+static bool discovery_uses_body(const struct folio_state *_Nonnull state)
+{
+    if (discovery_uses_tags(state))
+        return true;
+    switch (state->discovery_mode)
+    {
+    case DISCOVERY_MODE_NAMES:
+        return false;
+    case DISCOVERY_MODE_BODY:
+        return true;
+    }
+}
+
+static void discovery_changed(struct folio_state *_Nonnull state)
+{
+    if (state->discovery_revision != UINT64_MAX)
+        state->discovery_revision += 1;
+}
+
+static void discovery_results_changed(struct folio_state *_Nonnull state)
+{
+    if (state->discovery_results_revision != UINT64_MAX)
+        state->discovery_results_revision += 1;
+    discovery_changed(state);
+}
+
+static void discard_discovery_results(struct folio_state *_Nonnull state)
+{
+    index_filter_build_destroy(state->discovery_build);
+    index_filter_destroy(state->discovery_results);
+    note_excerpt_destroy(state->discovery_excerpt);
+    state->discovery_build = nullptr;
+    state->discovery_results = nullptr;
+    state->discovery_excerpt = nullptr;
+    state->discovery_cursor = (struct note_ref){0};
+    state->discovery_preview = DISCOVERY_PREVIEW_NONE;
+    state->discovery_selected = 0;
+    discovery_results_changed(state);
+}
+
+static void invalidate_discovery(struct folio_state *_Nonnull state)
+{
+    if (state->discovery_phase == DISCOVERY_CLOSED)
+        return;
+    discard_discovery_results(state);
+    if (state->discovery_query == nullptr)
+    {
+        state->discovery_phase = DISCOVERY_FAILED;
+        return;
+    }
+    state->discovery_notice = FOLIO_STATE_READY;
+    if (state->discovery_mode == DISCOVERY_MODE_BODY &&
+        utf8_text_length(state->discovery_query) == 0)
+    {
+        state->discovery_phase = DISCOVERY_INPUT;
+        return;
+    }
+    state->discovery_phase =
+        discovery_uses_body(state) && (!state->discovery_corpus_started || !state->corpus_loaded)
+            ? DISCOVERY_PREPARING
+            : DISCOVERY_MATCHING;
+}
+
+static void discard_discovery_sources(struct folio_state *_Nonnull state)
+{
+    free(state->discovery_sources);
+    state->discovery_sources = nullptr;
+    state->discovery_source_count = 0;
+    state->discovery_source_checked = 0;
+    state->discovery_unreadable = 0;
+    state->discovery_unsupported = 0;
+    state->discovery_corpus_started = false;
+}
+
+static void refresh_discovery(struct folio_state *_Nonnull state)
+{
+    if (state->discovery_phase == DISCOVERY_CLOSED)
+        return;
+    discard_discovery_sources(state);
+    invalidate_discovery(state);
+    state->discovery_refresh = true;
+}
+
+void folio_state_close_discovery(struct folio_state *_Nonnull state)
+{
+    discard_discovery_results(state);
+    utf8_text_destroy(state->discovery_query);
+    note_tags_destroy(state->discovery_tags);
+    note_identity_destroy(state->discovery_identity);
+    discard_discovery_sources(state);
+    state->discovery_query = nullptr;
+    state->discovery_tags = nullptr;
+    state->discovery_identity = nullptr;
+    state->discovery_phase = DISCOVERY_CLOSED;
+    state->discovery_mode = DISCOVERY_MODE_NAMES;
+    state->discovery_notice = FOLIO_STATE_READY;
+    state->discovery_refresh = false;
+}
+
+enum folio_state_outcome folio_state_open_discovery(struct folio_state *_Nonnull state)
+{
+    enum folio_state_outcome synced = synchronize_filter(state);
+    if (synced != FOLIO_STATE_READY)
+        return synced;
+    folio_state_close_discovery(state);
+    if (utf8_text_create(u"", 0, &state->discovery_query) != UTF8_TEXT_CONVERTED)
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    if (state->index_tags != nullptr &&
+        note_tags_copy(state->index_tags, &state->discovery_tags) != NOTE_TAGS_READY)
+    {
+        folio_state_close_discovery(state);
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    }
+    state->discovery_tag_mode = state->tag_mode;
+    state->discovery_scope = state->note_scope;
+    state->discovery_order = folio_state_note_order(state);
+    state->discovery_phase = DISCOVERY_MATCHING;
+    refresh_discovery(state);
+    return FOLIO_STATE_READY;
+}
+
+static enum folio_state_outcome fail_discovery(struct folio_state *_Nonnull state,
+                                               enum folio_state_outcome reason)
+{
+    discard_discovery_results(state);
+    state->discovery_phase = DISCOVERY_FAILED;
+    state->discovery_notice = reason;
+    return reason;
+}
+
+static enum folio_state_outcome discovery_query_status(const struct utf8_text *_Nonnull query)
+{
+    const char *_Nonnull bytes = utf8_text_bytes(query);
+    size_t length = utf8_text_length(query);
+    size_t scalars = 0;
+    for (size_t at = 0; at < length; ++scalars)
+    {
+        uint32_t point = 0;
+        at += utf8_text_decode(bytes + at, length - at, &point);
+        if (point == 0 || point == '\r' || point == '\n')
+            return FOLIO_STATE_DISCOVERY_QUERY_INVALID;
+    }
+    return scalars <= 256 && length <= 1024 ? FOLIO_STATE_READY : FOLIO_STATE_DISCOVERY_QUERY_LIMIT;
+}
+
+enum folio_state_outcome folio_state_query_discovery(struct folio_state *_Nonnull state,
+                                                     const char16_t *_Nonnull units, size_t count)
+{
+    if (state->discovery_phase == DISCOVERY_CLOSED)
+        return FOLIO_STATE_CANCELLED;
+    discard_discovery_results(state);
+    utf8_text_destroy(state->discovery_query);
+    state->discovery_query = nullptr;
+    if (count > 512)
+        return fail_discovery(state, FOLIO_STATE_DISCOVERY_QUERY_LIMIT);
+    struct utf8_text *_Nullable query = nullptr;
+    enum utf8_text_outcome converted = utf8_text_create(units, count, &query);
+    if (converted != UTF8_TEXT_CONVERTED)
+        return fail_discovery(state, converted == UTF8_TEXT_OUT_OF_MEMORY
+                                         ? FOLIO_STATE_OUT_OF_MEMORY
+                                         : FOLIO_STATE_DISCOVERY_QUERY_INVALID);
+    enum folio_state_outcome valid = discovery_query_status(query);
+    if (valid != FOLIO_STATE_READY)
+    {
+        utf8_text_destroy(query);
+        return fail_discovery(state, valid);
+    }
+    state->discovery_query = query;
+    invalidate_discovery(state);
+    return FOLIO_STATE_READY;
+}
+
+enum folio_state_outcome folio_state_set_discovery_mode(struct folio_state *_Nonnull state,
+                                                        enum discovery_mode mode)
+{
+    if (state->discovery_phase == DISCOVERY_CLOSED)
+        return FOLIO_STATE_CANCELLED;
+    if (state->discovery_mode != mode)
+    {
+        state->discovery_mode = mode;
+        invalidate_discovery(state);
+    }
+    return FOLIO_STATE_READY;
+}
+
+static size_t discovery_source_index(const struct folio_state *_Nonnull state, struct note_ref ref)
+{
+    size_t at = ref.note;
+    for (size_t category = 0; category < ref.category; ++category)
+        at += note_ledger_count(state->notes[category]);
+    return at;
+}
+
+static bool discovery_source_reused(const struct folio_state *_Nonnull state, struct note_ref ref)
+{
+    return state->discovery_corpus_started && state->discovery_sources != nullptr &&
+           state->discovery_sources[discovery_source_index(state, ref)] != DISCOVERY_SOURCE_UNREAD;
+}
+
+static void discovery_fresh_pass(struct folio_state *_Nonnull state)
+{
+    if (state->discovery_sources == nullptr)
+        return;
+    for (size_t at = 0; at < state->discovery_source_count; ++at)
+        state->discovery_sources[at] = DISCOVERY_SOURCE_UNREAD;
+    state->discovery_source_checked = state->discovery_unreadable = state->discovery_unsupported =
+        0;
+    state->discovery_corpus_started = true;
+}
+
+static void discovery_source_changed(struct folio_state *_Nonnull state, size_t at,
+                                     enum discovery_source source)
+{
+    enum discovery_source previous = state->discovery_sources[at];
+    state->discovery_source_checked += previous == DISCOVERY_SOURCE_UNREAD ? 1 : 0;
+    state->discovery_unreadable -= previous == DISCOVERY_SOURCE_UNREADABLE ? 1 : 0;
+    state->discovery_unsupported -= previous == DISCOVERY_SOURCE_UNSUPPORTED ? 1 : 0;
+    state->discovery_sources[at] = source;
+    state->discovery_unreadable += source == DISCOVERY_SOURCE_UNREADABLE ? 1 : 0;
+    state->discovery_unsupported += source == DISCOVERY_SOURCE_UNSUPPORTED ? 1 : 0;
+}
+
+static void observe_discovery_source(struct folio_state *_Nonnull state, struct note_ref ref)
+{
+    if (state->discovery_sources == nullptr)
+        return;
+    struct index_filter_entry entry = filter_entry(state, ref, true);
+    enum discovery_source source = DISCOVERY_SOURCE_READY;
+    if (entry.body == nullptr)
+        source = DISCOVERY_SOURCE_UNREADABLE;
+    if (entry.body != nullptr && entry.tags == nullptr)
+        source = DISCOVERY_SOURCE_UNSUPPORTED;
+    discovery_source_changed(state, discovery_source_index(state, ref), source);
+}
+
+static enum folio_state_outcome prepare_discovery_sources(struct folio_state *_Nonnull state)
+{
+    if (!state->discovery_refresh)
+        return FOLIO_STATE_READY;
+    size_t count = 0;
+    if (!index_note_count(state, &count) || count >= SIZE_MAX / sizeof *state->discovery_sources)
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    state->discovery_sources = calloc(count + 1, sizeof *state->discovery_sources);
+    if (state->discovery_sources == nullptr)
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    state->discovery_source_count = count;
+    state->discovery_refresh = false;
+    return FOLIO_STATE_READY;
+}
+
+static enum index_match_scope discovery_match_scope(enum discovery_mode mode)
+{
+    switch (mode)
+    {
+    case DISCOVERY_MODE_NAMES:
+        return INDEX_MATCH_NAMES;
+    case DISCOVERY_MODE_BODY:
+        return INDEX_MATCH_BODY;
+    }
+}
+
+static struct index_filter_query discovery_query(const struct folio_state *_Nonnull state)
+{
+    return (struct index_filter_query){
+        .term = utf8_text_bytes(state->discovery_query),
+        .length = utf8_text_length(state->discovery_query),
+        .tags = state->discovery_tags,
+        .mode = state->discovery_tag_mode,
+        .scope = discovery_match_scope(state->discovery_mode),
+        .favorites_only = state->discovery_scope == NOTE_SCOPE_FAVORITES,
+        .favorites_first = state->discovery_order == NOTE_ORDER_FAVORITES_FIRST};
+}
+
+static size_t discovery_restored_selection(const struct folio_state *_Nonnull state)
+{
+    struct note_ref previous = {0};
+    if (state->discovery_identity == nullptr ||
+        folio_state_resolve_note(state, state->discovery_identity, &previous) != FOLIO_STATE_READY)
+        return 0;
+    size_t count = index_filter_ranked_count(state->discovery_results);
+    for (size_t index = 0; index < count; ++index)
+    {
+        struct note_ref ref = index_filter_ranked(state->discovery_results, index).ref;
+        if (ref.category == previous.category && ref.note == previous.note)
+            return index;
+    }
+    return 0;
+}
+
+enum folio_state_outcome folio_state_select_discovery(struct folio_state *_Nonnull state,
+                                                      size_t index)
+{
+    if (state->discovery_phase != DISCOVERY_READY ||
+        index >= index_filter_ranked_count(state->discovery_results))
+        return FOLIO_STATE_NO_SUCH_NOTE;
+    struct note_identity *_Nullable identity = nullptr;
+    enum folio_state_outcome captured = folio_state_capture_note(
+        state, index_filter_ranked(state->discovery_results, index).ref, &identity);
+    note_excerpt_destroy(state->discovery_excerpt);
+    note_identity_destroy(state->discovery_identity);
+    state->discovery_excerpt = nullptr;
+    state->discovery_identity = identity;
+    state->discovery_selected = index;
+    state->discovery_notice = captured;
+    state->discovery_preview =
+        captured == FOLIO_STATE_READY ? DISCOVERY_PREVIEW_WAITING : DISCOVERY_PREVIEW_FAILED;
+    discovery_changed(state);
+    return captured;
+}
+
+static enum folio_state_outcome finish_discovery(struct folio_state *_Nonnull state)
+{
+    switch (index_filter_finish(&state->discovery_build, &state->discovery_results))
+    {
+    case INDEX_FILTER_FINISH_NOT_READY:
+        return FOLIO_STATE_READY;
+    case INDEX_FILTER_FINISH_OUT_OF_MEMORY:
+        return fail_discovery(state, FOLIO_STATE_OUT_OF_MEMORY);
+    case INDEX_FILTER_FINISH_ACCEPTED:
+        break;
+    }
+    state->discovery_phase = DISCOVERY_READY;
+    discovery_results_changed(state);
+    if (index_filter_ranked_count(state->discovery_results) != 0)
+        return folio_state_select_discovery(state, discovery_restored_selection(state));
+    note_identity_destroy(state->discovery_identity);
+    state->discovery_identity = nullptr;
+    return FOLIO_STATE_READY;
+}
+
+static enum folio_state_outcome match_discovery(struct folio_state *_Nonnull state)
+{
+    if (state->discovery_build == nullptr)
+    {
+        struct index_filter_query query = discovery_query(state);
+        enum folio_state_outcome created =
+            create_index_build(state, &query, &state->discovery_build);
+        if (created != FOLIO_STATE_READY)
+            return fail_discovery(state, created);
+    }
+    struct index_filter_progress progress = {.cursor = state->discovery_cursor,
+                                             .work = index_matching_work_budget,
+                                             .uses_body = discovery_uses_body(state)};
+    step_filter(state, state->discovery_build, &progress);
+    state->discovery_cursor = progress.cursor;
+    return finish_discovery(state);
+}
+
+static const struct note_text *_Nullable discovery_source_text(
+    const struct folio_state *_Nonnull state, struct note_ref ref)
+{
+    return note_corpus_body(state->corpus, category_ledger_name(state->categories, ref.category),
+                            note_ledger_name(state->notes[ref.category], ref.note));
+}
+
+static enum folio_state_outcome preview_discovery(struct folio_state *_Nonnull state)
+{
+    struct index_ranked_note row =
+        index_filter_ranked(state->discovery_results, state->discovery_selected);
+    struct note_ref ref = row.ref;
+    size_t at = discovery_source_index(state, ref);
+    enum folio_state_outcome read = FOLIO_STATE_READY;
+    if (state->discovery_sources[at] == DISCOVERY_SOURCE_UNREAD)
+    {
+        invalidate_corpus_dependents(state);
+        read = load_corpus_note(state, ref);
+    }
+    state->discovery_preview = DISCOVERY_PREVIEW_FAILED;
+    state->discovery_notice = read;
+    discovery_changed(state);
+    if (read != FOLIO_STATE_READY)
+        return read;
+    const struct note_text *_Nullable body = discovery_source_text(state, ref);
+    if (body == nullptr)
+    {
+        state->discovery_preview = DISCOVERY_PREVIEW_UNREADABLE;
+        return FOLIO_STATE_READY;
+    }
+    enum note_excerpt_outcome excerpt = NOTE_EXCERPT_INVALID_RANGE;
+    switch (state->discovery_mode)
+    {
+    case DISCOVERY_MODE_NAMES:
+        excerpt = note_excerpt_create(body, &state->discovery_excerpt);
+        break;
+    case DISCOVERY_MODE_BODY:
+        excerpt = note_excerpt_create_match(body, &row.match, &state->discovery_excerpt);
+        break;
+    }
+    if (excerpt != NOTE_EXCERPT_READY)
+    {
+        state->discovery_notice = excerpt == NOTE_EXCERPT_OUT_OF_MEMORY ? FOLIO_STATE_OUT_OF_MEMORY
+                                                                        : FOLIO_STATE_NO_SUCH_NOTE;
+        return state->discovery_notice;
+    }
+    state->discovery_preview = DISCOVERY_PREVIEW_READY;
+    return FOLIO_STATE_READY;
+}
+
+static enum folio_state_outcome prepare_discovery_pass(struct folio_state *_Nonnull state)
+{
+    enum folio_state_outcome prepared = prepare_discovery_sources(state);
+    if (prepared == FOLIO_STATE_READY && discovery_uses_body(state) &&
+        !state->discovery_corpus_started)
+        fresh_tag_corpus(state);
+    return prepared;
+}
+
+enum folio_state_outcome folio_state_continue_discovery(struct folio_state *_Nonnull state)
+{
+    if (!folio_state_discovery_work_pending(state))
+        return FOLIO_STATE_READY;
+    enum folio_state_outcome prepared = prepare_discovery_pass(state);
+    if (prepared != FOLIO_STATE_READY)
+        return fail_discovery(state, prepared);
+    if (state->discovery_preview == DISCOVERY_PREVIEW_WAITING)
+        return preview_discovery(state);
+    if (discovery_uses_body(state) && !state->corpus_loaded)
+    {
+        prepared = prepare_corpus_next(state);
+        if (prepared != FOLIO_STATE_READY)
+            return fail_discovery(state, prepared);
+        if (!state->corpus_loaded)
+            return FOLIO_STATE_READY;
+    }
+    state->discovery_phase = DISCOVERY_MATCHING;
+    return match_discovery(state);
+}
+
+bool folio_state_discovery_work_pending(const struct folio_state *_Nonnull state)
+{
+    return state->discovery_phase == DISCOVERY_PREPARING ||
+           state->discovery_phase == DISCOVERY_MATCHING ||
+           state->discovery_preview == DISCOVERY_PREVIEW_WAITING;
+}
+
+struct discovery_summary folio_state_discovery_summary(const struct folio_state *_Nonnull state)
+{
+    struct discovery_summary summary = {
+        .phase = state->discovery_phase,
+        .mode = state->discovery_mode,
+        .preview = state->discovery_preview,
+        .notice = state->discovery_notice,
+        .selected = state->discovery_selected,
+        .revision = state->discovery_revision,
+        .results_revision = state->discovery_results_revision,
+        .unreadable = state->discovery_unreadable,
+        .unsupported = discovery_uses_tags(state) ? state->discovery_unsupported : 0,
+        .source_total = state->discovery_source_count,
+        .source_checked = state->discovery_source_checked};
+    if (state->discovery_results != nullptr)
+    {
+        summary.total = index_filter_count(state->discovery_results);
+        summary.shown = index_filter_ranked_count(state->discovery_results);
+    }
+    return summary;
+}
+
+struct index_ranked_note folio_state_discovery_row(const struct folio_state *_Nonnull state,
+                                                   size_t index)
+{
+    return index_filter_ranked(state->discovery_results, index);
+}
+
+static bool discovery_body_row_ready(const struct folio_state *_Nonnull state, size_t index)
+{
+    return state->discovery_phase == DISCOVERY_READY &&
+           state->discovery_mode == DISCOVERY_MODE_BODY && state->discovery_results != nullptr &&
+           index < index_filter_ranked_count(state->discovery_results);
+}
+
+enum folio_state_outcome folio_state_discovery_snippet(const struct folio_state *_Nonnull state,
+                                                       size_t index, char *_Nonnull out,
+                                                       struct note_snippet_clip *_Nonnull clip)
+{
+    if (!discovery_body_row_ready(state, index))
+        return FOLIO_STATE_CANCELLED;
+    struct index_ranked_note row = index_filter_ranked(state->discovery_results, index);
+    const struct note_text *_Nullable body = discovery_source_text(state, row.ref);
+    if (body == nullptr)
+        return FOLIO_STATE_NO_SUCH_NOTE;
+    *clip = note_excerpt_snippet(body, &row.match, out);
+    return FOLIO_STATE_READY;
+}
+
+enum folio_state_outcome
+folio_state_prepare_discovery_target(const struct folio_state *_Nonnull state,
+                                     struct discovery_target *_Nullable *_Nonnull out)
+{
+    if (!discovery_body_row_ready(state, state->discovery_selected) ||
+        state->discovery_identity == nullptr)
+        return FOLIO_STATE_CANCELLED;
+    struct index_ranked_note row =
+        index_filter_ranked(state->discovery_results, state->discovery_selected);
+    const struct note_text *_Nullable body = discovery_source_text(state, row.ref);
+    if (body == nullptr)
+        return FOLIO_STATE_NO_SUCH_NOTE;
+    switch (discovery_target_create(state->discovery_identity, body, &row.match, out))
+    {
+    case DISCOVERY_TARGET_READY:
+        return FOLIO_STATE_READY;
+    case DISCOVERY_TARGET_OUT_OF_MEMORY:
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    case DISCOVERY_TARGET_UNEDITABLE:
+        return FOLIO_STATE_NOTE_UNEDITABLE;
+    case DISCOVERY_TARGET_INVALID_RANGE:
+        return FOLIO_STATE_CANCELLED;
+    }
+}
+
+enum discovery_target_check
+folio_state_check_discovery_target(const struct folio_state *_Nonnull state,
+                                   const struct discovery_target *_Nonnull target,
+                                   struct note_search_span *_Nonnull selection)
+{
+    if (state->document != FOLIO_DOCUMENT_NAMED || state->mode != PANE_MODE_EDIT)
+        return DISCOVERY_TARGET_UNAVAILABLE;
+    struct note_ref ref = {0};
+    if (folio_state_resolve_note(state, discovery_target_identity(target), &ref) !=
+            FOLIO_STATE_READY ||
+        ref.category != state->selected_category || ref.note != state->selected_note)
+        return DISCOVERY_TARGET_UNAVAILABLE;
+    if (!note_text_equals(state->body, discovery_target_body(target)))
+        return DISCOVERY_TARGET_CHANGED;
+    *selection = discovery_target_selection(target);
+    return DISCOVERY_TARGET_CURRENT;
+}
+
+const struct note_excerpt *_Nullable folio_state_discovery_excerpt(
+    const struct folio_state *_Nonnull state)
+{
+    return state->discovery_excerpt;
+}
+
+const struct note_tags *_Nullable folio_state_discovery_tags(
+    const struct folio_state *_Nonnull state)
+{
+    return state->discovery_tags;
+}
+
+enum note_scope folio_state_discovery_scope(const struct folio_state *_Nonnull state)
+{
+    return state->discovery_scope;
+}
+
+enum note_order folio_state_discovery_order(const struct folio_state *_Nonnull state)
+{
+    return state->discovery_order;
+}
+
+enum tag_match_mode folio_state_discovery_tag_mode(const struct folio_state *_Nonnull state)
+{
+    return state->discovery_tag_mode;
+}
+
+void folio_state_clear_discovery_conditions(struct folio_state *_Nonnull state)
+{
+    discard_discovery_results(state);
+    note_tags_destroy(state->discovery_tags);
+    state->discovery_tags = nullptr;
+    state->discovery_scope = NOTE_SCOPE_ALL;
+    invalidate_discovery(state);
+}
+
+void folio_state_clear_discovery_scope(struct folio_state *_Nonnull state)
+{
+    state->discovery_scope = NOTE_SCOPE_ALL;
+    invalidate_discovery(state);
+}
+
+enum folio_state_outcome folio_state_remove_discovery_tag(struct folio_state *_Nonnull state,
+                                                          size_t index)
+{
+    if (state->discovery_tags == nullptr || index >= note_tags_count(state->discovery_tags))
+        return FOLIO_STATE_TAG_INVALID;
+    struct note_tags *_Nullable changed = nullptr;
+    if (note_tags_with(state->discovery_tags, note_tags_at(state->discovery_tags, index),
+                       NOTE_TAG_ABSENT, &changed) != NOTE_TAGS_READY)
+        return fail_discovery(state, FOLIO_STATE_OUT_OF_MEMORY);
+    discard_discovery_results(state);
+    note_tags_destroy(state->discovery_tags);
+    state->discovery_tags = changed;
+    invalidate_discovery(state);
+    return FOLIO_STATE_READY;
 }

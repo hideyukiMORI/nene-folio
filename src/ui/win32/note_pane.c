@@ -1,18 +1,30 @@
 #include "note_pane.h"
 
 #include "caret_command.h"
+#include "code_copy_target.h"
 #include "folio_message.h"
+#include "footnote_target.h"
 #include "line_index.h"
+#include "menu_request.h"
+#include "note_pane_caret.h"
+#include "note_pane_code_button.h"
+#include "note_pane_headings.h"
 #include "note_pane_images.h"
+#include "note_pane_jump.h"
 #include "note_pane_links.h"
+#include "note_pane_ole.h"
 #include "note_pane_table.h"
+#include "note_pane_tail.h"
 #include "pane_mode.h"
 #include "pane_zoom_command.h"
 #include "rtf_stream.h"
 #include "ui_pointer.h"
+#include "utf8_text.h"
+#include "view_motion.h"
 
 #include <limits.h>
 #include <richedit.h>
+#include <shellapi.h>
 #include <stdlib.h>
 #include <string.h>
 #include <tom.h>
@@ -25,10 +37,18 @@ struct note_pane
     WNDPROC _Nullable original;
     COLORREF background; /* 実効paletteから受けた描画色。無効時も同じ地を使う（ADR0066）。 */
     bool composing;
+    struct view_motion_keys view_keys; /* 閲覧の、打ちかけの移動の鍵（#1409 / ADR 0126） */
     HACCEL _Nullable navigation;
     HACCEL _Nullable zoom_keys;
     HACCEL _Nullable link_keys;
     struct note_pane_links *_Nullable links; /* Derived native positions, absent while editing. */
+    /* #975 / ADR0114: the viewed note's headings, made on first use after each load. */
+    struct note_pane_headings *_Nullable headings;
+    bool headings_tried;
+    /* コピー操作の札へ描画時に重ねるボタン（ADR0098 第3版）。links を借りる。 */
+    struct note_pane_code_button *_Nullable code_button;
+    struct note_pane_caret *_Nullable caret;
+    struct note_pane_jump *_Nullable jump; /* 札で跳ぶ（#1411 / ADR 0128） */
     struct note_pane_images *_Nullable images;
     int zoom_percent; /* 表示倍率の唯一の所有値。RTF投入がnative倍率を戻すので再適用する。 */
     int zoom_wheel_delta;
@@ -51,6 +71,7 @@ struct note_pane
     bool lines_stale;                   /* 次に番号を描くときに作り直す */
     enum note_pane_readiness readiness;
     bool recolor_undo_pending; /* 自分が停止したUndo。再開成功まで新たな停止をしない。 */
+    float tail_base;           /* #1387: 最後の段落が投入時に持っていた後ろの間隔（ポイント） */
     bool recolor_input_locked; /* Undo停止中の入力だけを止め、本文のREADYは保持する。 */
 };
 
@@ -59,6 +80,7 @@ static bool finish_recolor(struct note_pane *_Nonnull pane, ITextDocument *_Nonn
 static bool display_line_top(const struct note_pane *_Nonnull pane, LRESULT display,
                              size_t *_Nonnull position, LONG *_Nonnull top);
 static void cancel_scroll(struct note_pane *_Nonnull pane);
+static void pad_tail(struct note_pane *_Nonnull pane, bool fresh);
 static ITextRange *_Nullable measuring_range(struct note_pane *_Nonnull pane);
 
 static const wchar_t library_name[] = L"Msftedit.dll";
@@ -159,6 +181,78 @@ static HRESULT move_caret(ITextSelection *_Nonnull selection, enum caret_command
     return E_INVALIDARG;
 }
 
+/* The position a line move starts from: the moving (active) end when extending, otherwise
+ * the end the collapsed caret goes to (the start for up, the end for down). The other end is
+ * the anchor that an extension keeps. */
+static LONG edge_origin(ITextSelection *_Nonnull selection, bool down, bool extend,
+                        LONG *_Nonnull anchor)
+{
+    LONG start = 0;
+    LONG end = 0;
+    long flags = 0;
+    if (FAILED(selection->lpVtbl->GetStart(selection, &start)) ||
+        FAILED(selection->lpVtbl->GetEnd(selection, &end)) ||
+        FAILED(selection->lpVtbl->GetFlags(selection, &flags)))
+        return -1;
+    bool start_active = (flags & tomSelStartActive) != 0;
+    *anchor = start_active ? end : start;
+    if (extend)
+        return start_active ? start : end;
+    return down ? end : start;
+}
+
+/* #854: like Notepad, a line move up from the first display line lands at the start of the
+ * document and a line move down from the last one at the end of its text; with Shift the
+ * selection extends to the same place (the native control would also take the hidden final
+ * paragraph mark). Anywhere else the native move is kept. Display lines, so wrapping is the
+ * same rule. */
+static bool edge_move(struct note_pane *_Nonnull pane, bool down, bool extend)
+{
+    if (pane->selection == nullptr || pane->composing ||
+        pane->readiness == NOTE_PANE_READINESS_STREAMING)
+        return false;
+    LONG anchor = 0;
+    LONG origin = edge_origin(pane->selection, down, extend, &anchor);
+    if (origin < 0)
+        return false;
+    LRESULT line = SendMessageW(pane->handle, EM_EXLINEFROMCHAR, 0, origin);
+    LRESULT edge = down ? SendMessageW(pane->handle, EM_GETLINECOUNT, 0, 0) - 1 : 0;
+    if (line != edge)
+        return false;
+    cancel_scroll(pane);
+    GETTEXTLENGTHEX query = {.flags = GTL_NUMCHARS | GTL_PRECISE, .codepage = unicode_codepage};
+    LONG target =
+        down ? (LONG)SendMessageW(pane->handle, EM_GETTEXTLENGTHEX, (WPARAM)&query, 0) : 0;
+    /* EM_SETSEL keeps the first position as the anchor and makes the second one active. */
+    SendMessageW(pane->handle, EM_SETSEL, (WPARAM)(extend ? anchor : target), target);
+    SendMessageW(pane->handle, EM_SCROLLCARET, 0, 0);
+    return true;
+}
+
+static bool edge_key(struct note_pane *_Nonnull pane, UINT message, WPARAM key)
+{
+    if (message != WM_KEYDOWN || (key != VK_UP && key != VK_DOWN))
+        return false;
+    if (GetKeyState(VK_CONTROL) < 0 || GetKeyState(VK_MENU) < 0)
+        return false;
+    return edge_move(pane, key == VK_DOWN, GetKeyState(VK_SHIFT) < 0);
+}
+
+static bool edge_command(struct note_pane *_Nonnull pane, enum caret_command command)
+{
+    switch (command)
+    {
+    case CARET_COMMAND_DOWN:
+        return edge_move(pane, true, false);
+    case CARET_COMMAND_UP:
+        return edge_move(pane, false, false);
+    case CARET_COMMAND_LEFT:
+    case CARET_COMMAND_RIGHT:
+        return false;
+    }
+    return false;
+}
+
 static bool navigation_command(struct note_pane *_Nonnull pane, WPARAM command)
 {
     if (HIWORD(command) != 1 || pane->selection == nullptr)
@@ -172,6 +266,8 @@ static bool navigation_command(struct note_pane *_Nonnull pane, WPARAM command)
         {
             continue;
         }
+        if (edge_command(pane, navigation_bindings[index].command))
+            return true;
         cancel_scroll(pane);
         if (FAILED(move_caret(pane->selection, navigation_bindings[index].command)))
         {
@@ -182,12 +278,268 @@ static bool navigation_command(struct note_pane *_Nonnull pane, WPARAM command)
     return false;
 }
 
+/* #1409 / ADR 0126: 閲覧の本文の Vim 風の移動。どの鍵がどの移動かは core の view_motion が決め、
+ * ここは RichEdit の選択（キャレット）と送り位置を動かすだけ。本文・Undo・保存の状態は変えない。
+ * 送りは project_scroll（ADR 0026 の 1 本の道）を通す。 */
+static LONG client_height(const struct note_pane *_Nonnull pane);
+static bool project_scroll(struct note_pane *_Nonnull pane, LONG pixels);
+
+/* キャレットの左上（欄の中の画素）と、その行の下端。行の高さを隣の行との差で測らない
+ * （見出し・段落の間・折り返しの終わりで狂う）。 */
+static bool caret_extent(const struct note_pane *_Nonnull pane, POINT *_Nonnull top,
+                         LONG *_Nonnull bottom)
+{
+    ITextSelection *_Nonnull selection = pane->selection;
+    LONG left = 0;
+    return selection->lpVtbl->GetPoint(
+               selection, tomStart | TA_TOP | TA_LEFT | tomClientCoord | tomAllowOffClient, &top->x,
+               &top->y) == S_OK &&
+           selection->lpVtbl->GetPoint(
+               selection, tomStart | TA_BOTTOM | TA_LEFT | tomClientCoord | tomAllowOffClient,
+               &left, bottom) == S_OK;
+}
+
+static LONG scroll_y(const struct note_pane *_Nonnull pane)
+{
+    POINT position = {0};
+    SendMessageW(pane->handle, EM_GETSCROLLPOS, 0, (LPARAM)&position);
+    return position.y;
+}
+
+/* キャレットの行を、欄の上（0）・中（1）・下（2）へ送る。キャレットは動かさない。 */
+static void caret_line_to(struct note_pane *_Nonnull pane, int where)
+{
+    POINT top = {0};
+    LONG bottom = 0;
+    if (!caret_extent(pane, &top, &bottom))
+        return;
+    LONG room = client_height(pane) - (bottom - top.y);
+    LONG target = room < 0 ? 0 : room * where / 2;
+    (void)project_scroll(pane, top.y - target);
+}
+
+/* 欄の中の点にいちばん近い文字へキャレットを置く。 */
+static void caret_to_point(struct note_pane *_Nonnull pane, LONG x, LONG y)
+{
+    POINTL point = {.x = x, .y = y};
+    LONG place = (LONG)SendMessageW(pane->handle, EM_CHARFROMPOS, 0, (LPARAM)&point);
+    SendMessageW(pane->handle, EM_SETSEL, (WPARAM)place, place);
+}
+
+/* キャレットを、見えている上（0）・中（1）・下（2）の行の頭へ置く。下は、全体が見えている行。 */
+static void caret_to_screen(struct note_pane *_Nonnull pane, int where)
+{
+    LONG height = client_height(pane);
+    caret_to_point(pane, 0, (height - 1) * where / 2);
+    ITextSelection *_Nonnull selection = pane->selection;
+    (void)selection->lpVtbl->HomeKey(selection, tomLine, tomMove, nullptr);
+    POINT top = {0};
+    LONG bottom = 0;
+    if (where == 2 && caret_extent(pane, &top, &bottom) && bottom > height)
+        (void)selection->lpVtbl->MoveUp(selection, tomLine, 1, tomMove, nullptr);
+}
+
+/* 半画面ぶん送り、キャレットは画面の上で同じ高さの行へ置く。端で送り切れなかった分は、
+ * キャレットだけがその向きへ動く。キャレットが見えていなければ、先に画面の中ほどへ置く。 */
+static void half_page(struct note_pane *_Nonnull pane, bool down, LONG count)
+{
+    LONG height = client_height(pane);
+    POINT top = {0};
+    LONG bottom = 0;
+    if (!caret_extent(pane, &top, &bottom))
+        return;
+    if (top.y < 0 || top.y >= height)
+    {
+        caret_to_screen(pane, 1);
+        if (!caret_extent(pane, &top, &bottom))
+            return;
+    }
+    LONG wanted = (down ? 1 : -1) * (height / 2) * count;
+    LONG before = scroll_y(pane);
+    (void)project_scroll(pane, wanted);
+    LONG rest = wanted - (scroll_y(pane) - before);
+    LONG y = (top.y + bottom) / 2 + rest;
+    y = y < 0 ? 0 : y;
+    y = y > height - 1 ? height - 1 : y;
+    caret_to_point(pane, top.x, y);
+}
+
+/* RichEdit の単位の移動 1 つで済むものの、向きと単位。表に無い種類は 0（動かさない）。 */
+constexpr unsigned char way_left = 1;
+constexpr unsigned char way_right = 2;
+constexpr unsigned char way_up = 3;
+constexpr unsigned char way_down = 4;
+constexpr unsigned char way_home = 5;
+constexpr unsigned char way_end = 6;
+static const unsigned char motion_way[VIEW_MOTION_PARAGRAPH_NEXT + 1] = {
+    [VIEW_MOTION_LEFT] = way_left,
+    [VIEW_MOTION_RIGHT] = way_right,
+    [VIEW_MOTION_UP] = way_up,
+    [VIEW_MOTION_DOWN] = way_down,
+    [VIEW_MOTION_WORD_PREVIOUS] = way_left,
+    [VIEW_MOTION_WORD_NEXT] = way_right,
+    [VIEW_MOTION_LINE_START] = way_home,
+    [VIEW_MOTION_LINE_END] = way_end,
+    [VIEW_MOTION_DOCUMENT_START] = way_home,
+    [VIEW_MOTION_DOCUMENT_END] = way_end,
+    [VIEW_MOTION_PARAGRAPH_PREVIOUS] = way_up,
+    [VIEW_MOTION_PARAGRAPH_NEXT] = way_down,
+};
+static const long motion_unit[VIEW_MOTION_PARAGRAPH_NEXT + 1] = {
+    [VIEW_MOTION_LEFT] = tomCharacter,
+    [VIEW_MOTION_RIGHT] = tomCharacter,
+    [VIEW_MOTION_UP] = tomLine,
+    [VIEW_MOTION_DOWN] = tomLine,
+    [VIEW_MOTION_WORD_PREVIOUS] = tomWord,
+    [VIEW_MOTION_WORD_NEXT] = tomWord,
+    [VIEW_MOTION_LINE_START] = tomLine,
+    [VIEW_MOTION_LINE_END] = tomLine,
+    [VIEW_MOTION_DOCUMENT_START] = tomStory,
+    [VIEW_MOTION_DOCUMENT_END] = tomStory,
+    [VIEW_MOTION_PARAGRAPH_PREVIOUS] = tomParagraph,
+    [VIEW_MOTION_PARAGRAPH_NEXT] = tomParagraph,
+};
+
+static HRESULT unit_motion(struct note_pane *_Nonnull pane, enum view_motion_kind kind, long count)
+{
+    ITextSelection *_Nonnull selection = pane->selection;
+    long unit = motion_unit[kind];
+    switch (motion_way[kind])
+    {
+    case way_left:
+        return selection->lpVtbl->MoveLeft(selection, unit, count, tomMove, nullptr);
+    case way_right:
+        return selection->lpVtbl->MoveRight(selection, unit, count, tomMove, nullptr);
+    case way_up:
+        return selection->lpVtbl->MoveUp(selection, unit, count, tomMove, nullptr);
+    case way_down:
+        return selection->lpVtbl->MoveDown(selection, unit, count, tomMove, nullptr);
+    case way_home:
+        return selection->lpVtbl->HomeKey(selection, unit, tomMove, nullptr);
+    case way_end:
+        return selection->lpVtbl->EndKey(selection, unit, tomMove, nullptr);
+    default:
+        /* 表に無い種類（数や 1 打目の途中など）は、動かさない。 */
+        return S_FALSE;
+    }
+}
+
+/* 画面の上の場所で決まるもの。扱ったら true。 */
+static bool screen_motion(struct note_pane *_Nonnull pane, enum view_motion_kind kind, LONG count)
+{
+    switch (kind)
+    {
+    case VIEW_MOTION_SCREEN_TOP:
+    case VIEW_MOTION_SCREEN_MIDDLE:
+    case VIEW_MOTION_SCREEN_BOTTOM:
+        caret_to_screen(pane, kind - VIEW_MOTION_SCREEN_TOP);
+        return true;
+    case VIEW_MOTION_CARET_TO_TOP:
+    case VIEW_MOTION_CARET_TO_MIDDLE:
+    case VIEW_MOTION_CARET_TO_BOTTOM:
+        caret_line_to(pane, kind - VIEW_MOTION_CARET_TO_TOP);
+        return true;
+    case VIEW_MOTION_HALF_PAGE_DOWN:
+    case VIEW_MOTION_HALF_PAGE_UP:
+        half_page(pane, kind == VIEW_MOTION_HALF_PAGE_DOWN, count);
+        return true;
+    case VIEW_MOTION_NONE:
+    case VIEW_MOTION_CONSUMED:
+    case VIEW_MOTION_LEFT:
+    case VIEW_MOTION_DOWN:
+    case VIEW_MOTION_UP:
+    case VIEW_MOTION_RIGHT:
+    case VIEW_MOTION_WORD_NEXT:
+    case VIEW_MOTION_WORD_PREVIOUS:
+    case VIEW_MOTION_LINE_START:
+    case VIEW_MOTION_LINE_END:
+    case VIEW_MOTION_DOCUMENT_START:
+    case VIEW_MOTION_DOCUMENT_END:
+    case VIEW_MOTION_LINE_NUMBER: /* 主窓が、原文の行から段落を引いて置く */
+    case VIEW_MOTION_PARAGRAPH_PREVIOUS:
+    case VIEW_MOTION_PARAGRAPH_NEXT:
+        return false;
+    }
+    return false;
+}
+
+/* #1411 / ADR 0128: 札で跳ぶ。閲覧（読み取り専用）で、準備ができていて、変換の途中でないときだけ
+ * 始まる。 */
+bool note_pane_jump_start(struct note_pane *_Nonnull pane)
+{
+    if (pane->jump == nullptr || pane->composing || pane->readiness != NOTE_PANE_READINESS_READY ||
+        (GetWindowLongPtrW(pane->handle, GWL_STYLE) & ES_READONLY) == 0)
+        return false;
+    cancel_scroll(pane);
+    return note_pane_jump_begin(pane->jump);
+}
+
+bool note_pane_jumping(const struct note_pane *_Nonnull pane)
+{
+    return pane->jump != nullptr && note_pane_jump_active(pane->jump);
+}
+
+void note_pane_jump_stop(struct note_pane *_Nonnull pane)
+{
+    if (pane->jump != nullptr)
+        note_pane_jump_cancel(pane->jump);
+}
+
+/* 札の字を 1 つ。札の字でなければやめる。行き先が決まったら、そこへキャレットを置く。 */
+void note_pane_jump_letter(struct note_pane *_Nonnull pane, unsigned character)
+{
+    if (pane->jump == nullptr)
+        return;
+    bool upper = character >= 'A' && character <= 'Z';
+    /* 札の字は英小文字だけ。それ以外（制御文字・記号・日本語）は、どの札にも合わずにやめる。 */
+    char letter = character > 'z' ? '\0' : (char)(upper ? character - 'A' + 'a' : character);
+    LONG place = 0;
+    if (note_pane_jump_key(pane->jump, letter, &place) == NOTE_PANE_JUMP_ARRIVED)
+        SendMessageW(pane->handle, EM_SETSEL, (WPARAM)place, place);
+}
+
+struct view_motion_keys *_Nonnull note_pane_view_keys(struct note_pane *_Nonnull pane)
+{
+    return &pane->view_keys;
+}
+
+void note_pane_view_motion(struct note_pane *_Nonnull pane, enum view_motion_kind kind,
+                           unsigned count)
+{
+    if (pane->selection == nullptr || pane->composing ||
+        pane->readiness != NOTE_PANE_READINESS_READY ||
+        (GetWindowLongPtrW(pane->handle, GWL_STYLE) & ES_READONLY) == 0)
+        return;
+    cancel_scroll(pane);
+    LONG before = scroll_y(pane);
+    /* 端で動けないのは失敗ではない（S_FALSE）。本当の失敗だけ音で知らせる。 */
+    if (!screen_motion(pane, kind, (LONG)count) && FAILED(unit_motion(pane, kind, (long)count)))
+        MessageBeep(MB_ICONWARNING);
+    /* キャレットの移動で RichEdit が自分で送ったときも、行番号・ミニマップ・目次へ知らせる。 */
+    if (scroll_y(pane) != before)
+        SendMessageW(GetParent(pane->handle), folio_message_pane_scrolled, 0, 0);
+}
+
+/* 打ちかけの移動の鍵は、鍵が本文を離れる・押される・中身が入れ替わる・表示が切り替わるときに
+ * 忘れる。 */
+static void forget_view_keys(struct note_pane *_Nonnull pane, UINT message)
+{
+    if (message == WM_KILLFOCUS || message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN ||
+        message == WM_MBUTTONDOWN || message == EM_STREAMIN || message == EM_SETTEXTEX ||
+        message == WM_SETTEXT || message == EM_SETREADONLY)
+        view_motion_reset(&pane->view_keys);
+}
+
 /* nativeの投影はここだけで変更し、成功した値だけを所有する。投入中にも同じ経路を使う。 */
 static bool apply_zoom(struct note_pane *_Nonnull pane, int percent)
 {
     if (SendMessageW(pane->handle, EM_SETZOOM, (WPARAM)percent, zoom_normal) == 0)
         return false;
     pane->zoom_percent = percent;
+    if (pane->code_button != nullptr)
+        note_pane_code_button_zoom(pane->code_button, percent);
+    if (pane->jump != nullptr)
+        note_pane_jump_zoom(pane->jump, percent);
     return true;
 }
 
@@ -482,20 +834,133 @@ static bool pane_wheel(struct note_pane *_Nonnull pane, UINT message, WPARAM key
     return true;
 }
 
+/* 外から来る文字（貼り付けと、OLE の投下）を、いま本文へ入れてよいか。判定はここだけ（ARC-001）:
+ * 準備中・変換の途中・着色の錠・欄か主窓が入力を止めているあいだ・読み取り専用は断る。 */
+static bool text_open(const struct note_pane *_Nonnull pane)
+{
+    return pane->handle != nullptr && pane->readiness == NOTE_PANE_READINESS_READY &&
+           !pane->composing && !pane->recolor_undo_pending && !pane->recolor_input_locked &&
+           IsWindowEnabled(pane->handle) && IsWindowEnabled(GetAncestor(pane->handle, GA_ROOT)) &&
+           (GetWindowLongPtrW(pane->handle, GWL_STYLE) & ES_READONLY) == 0;
+}
+
 /* Keep native replacement/Undo, but never import the clipboard's character or paragraph format. */
 static void paste_text(struct note_pane *_Nonnull pane)
 {
-    if (pane->readiness != NOTE_PANE_READINESS_READY || pane->composing ||
-        pane->recolor_undo_pending || pane->recolor_input_locked ||
-        !IsWindowEnabled(pane->handle) || !IsWindowEnabled(GetAncestor(pane->handle, GA_ROOT)) ||
-        (GetWindowLongPtrW(pane->handle, GWL_STYLE) & ES_READONLY) != 0)
+    if (!text_open(pane))
         return;
     cancel_scroll(pane);
     SendMessageW(pane->handle, EM_PASTESPECIAL, CF_UNICODETEXT, 0);
 }
 
+/* #883: a right click outside the selection first moves the caret there (inside it, the selection
+ * stays), as Windows text fields do. */
+static void place_for_menu(struct note_pane *_Nonnull pane, LPARAM position)
+{
+    /* #908: while composing or not ready the press is left to the control and the IME, like
+     * the menu itself (open_text_menu refuses in the same states). */
+    if (pane->readiness != NOTE_PANE_READINESS_READY || pane->composing)
+        return;
+    POINTL point = {GET_X_LPARAM(position), GET_Y_LPARAM(position)};
+    LONG at = (LONG)SendMessageW(pane->handle, EM_CHARFROMPOS, 0, (LPARAM)&point);
+    CHARRANGE range = {0};
+    SendMessageW(pane->handle, EM_EXGETSEL, 0, (LPARAM)&range);
+    if (range.cpMin == range.cpMax || at < range.cpMin || at > range.cpMax)
+        SendMessageW(pane->handle, EM_SETSEL, (WPARAM)at, (LPARAM)at);
+    SetFocus(pane->handle);
+}
+
+/* The menu key and Shift+F10 open the menu under the selection's end (or the caret), kept inside
+ * the pane when that is scrolled out of view. */
+static RECT caret_anchor(const struct note_pane *_Nonnull pane)
+{
+    CHARRANGE range = {0};
+    SendMessageW(pane->handle, EM_EXGETSEL, 0, (LPARAM)&range);
+    POINTL top = {0};
+    SendMessageW(pane->handle, EM_POSFROMCHAR, (WPARAM)&top, range.cpMax);
+    LONG line = (LONG)SendMessageW(pane->handle, EM_EXLINEFROMCHAR, 0, range.cpMax);
+    LONG next = (LONG)SendMessageW(pane->handle, EM_LINEINDEX, (WPARAM)(line + 1), 0);
+    POINTL below = {top.x, top.y + MulDiv(20, (int)GetDpiForWindow(pane->handle), 96)};
+    if (next > range.cpMax)
+        SendMessageW(pane->handle, EM_POSFROMCHAR, (WPARAM)&below, next);
+    RECT client = {0};
+    GetClientRect(pane->handle, &client);
+    POINT corner = {top.x, top.y};
+    if (!PtInRect(&client, corner))
+        return (RECT){client.left + 8, client.top + 8, client.left + 8, client.top + 8};
+    return (RECT){top.x, top.y, top.x, below.y > top.y ? below.y : top.y};
+}
+
+/* #908: a code block's Copy action is a link field too (`nenefolio-code:N`, ADR0098). It is not
+ * a link to open or copy, so the menu on it is the plain viewing one. */
+static bool web_target(const struct utf8_text *_Nonnull target)
+{
+    size_t slot = 0;
+    /* #945: a footnote number's link is internal too. */
+    return code_copy_target_parse(utf8_text_bytes(target), utf8_text_length(target), &slot) ==
+               CODE_COPY_TARGET_OTHER &&
+           footnote_target_parse(utf8_text_bytes(target), utf8_text_length(target), &slot) ==
+               FOOTNOTE_TARGET_OTHER;
+}
+
+static void open_text_menu(struct note_pane *_Nonnull pane, LPARAM position)
+{
+    if (pane->readiness != NOTE_PANE_READINESS_READY || pane->composing)
+        return;
+    bool keyboard = position == -1;
+    RECT anchor = {0};
+    if (keyboard)
+        anchor = caret_anchor(pane);
+    else
+    {
+        POINT point = {GET_X_LPARAM(position), GET_Y_LPARAM(position)};
+        ScreenToClient(pane->handle, &point);
+        anchor = (RECT){point.x, point.y, point.x, point.y};
+    }
+    HWND parent = GetParent(pane->handle);
+    MapWindowPoints(pane->handle, parent, (POINT *)&anchor, 2);
+    bool viewing = (GetWindowLongPtrW(pane->handle, GWL_STYLE) & ES_READONLY) != 0;
+    struct menu_request request = {.context = viewing ? FOLIO_MENU_TEXT_VIEW : FOLIO_MENU_TEXT_EDIT,
+                                   .anchor = anchor,
+                                   .keyboard = keyboard};
+    /* #900: on a link (the caret is there after a right click) the link's actions come first. */
+    struct utf8_text *_Nullable target = nullptr;
+    if (viewing && note_pane_link_selection(pane, &target) == NOTE_PANE_LINK_READY &&
+        web_target(target))
+        request.context = FOLIO_MENU_TEXT_LINK;
+    utf8_text_destroy(target);
+    SendMessageW(parent, folio_message_open_menu, 0, (LPARAM)&request);
+}
+
+/* #1062 / ADR0120: WM_DROPFILES で落とされたファイルは、ここで受けて主窓へ渡す（RichEdit には
+ * 渡さない）。位置は、落とした点の下の文字。取り込むかどうかは主窓と application が決める。
+ * #1195: 本物のドラッグがこの形で来るのは閲覧表示。編集表示では RichEdit の OLE の投下先が受け、
+ * note_pane_ole が同じ主窓の道へ渡す。 */
+static void files_dropped(struct note_pane *_Nonnull pane, HDROP _Nonnull drop)
+{
+    POINT point = {0};
+    (void)DragQueryPoint(drop, &point);
+    POINTL where = {point.x, point.y};
+    LRESULT at = SendMessageW(pane->handle, EM_CHARFROMPOS, 0, (LPARAM)&where);
+    SendMessageW(GetParent(pane->handle), folio_message_files_dropped, (WPARAM)(at < 0 ? 0 : at),
+                 (LPARAM)drop);
+    DragFinish(drop);
+}
+
 static bool pane_input(struct note_pane *_Nonnull pane, UINT message, WPARAM keys, LPARAM parameter)
 {
+    if (message == WM_DROPFILES)
+    {
+        files_dropped(pane, (HDROP)keys);
+        return true;
+    }
+    if (message == WM_RBUTTONDOWN)
+        place_for_menu(pane, parameter);
+    if (message == WM_CONTEXTMENU)
+    {
+        open_text_menu(pane, parameter);
+        return true;
+    }
     if (message == WM_PASTE)
     {
         paste_text(pane);
@@ -509,7 +974,267 @@ static bool pane_input(struct note_pane *_Nonnull pane, UINT message, WPARAM key
     }
     if (message == WM_COMMAND && parameter == 0)
         return zoom_command(pane, keys) || navigation_command(pane, keys);
+    if (edge_key(pane, message, keys))
+        return true;
     return pane_wheel(pane, message, keys, parameter);
+}
+
+static bool pane_writable(const struct note_pane *_Nonnull pane)
+{
+    return !pane->recolor_undo_pending && !pane->recolor_input_locked &&
+           IsWindowEnabled(pane->handle) &&
+           (GetWindowLongPtrW(pane->handle, GWL_STYLE) & ES_READONLY) == 0;
+}
+
+static bool pane_selected(const struct note_pane *_Nonnull pane)
+{
+    CHARRANGE range = {0};
+    SendMessageW(pane->handle, EM_EXGETSEL, 0, (LPARAM)&range);
+    return range.cpMax > range.cpMin;
+}
+
+static bool paragraph_mark(wchar_t value)
+{
+    return value == 0x0D || value == 0x07;
+}
+
+/* The marks before `first`, before `last` and in all of the raw text. */
+static size_t count_marks(const wchar_t *_Nonnull text, size_t length,
+                          struct markdown_source_selection at,
+                          struct markdown_source_selection *_Nonnull out)
+{
+    size_t marks = 0;
+    for (size_t index = 0; index < length; ++index)
+    {
+        if (index == at.first)
+            out->first = marks;
+        if (index == at.last)
+            out->last = marks;
+        marks += paragraph_mark(text[index]) ? 1 : 0;
+    }
+    if (at.first >= length)
+        out->first = marks;
+    if (at.last >= length)
+        out->last = marks;
+    return marks;
+}
+
+/* The raw text of the view (the caller frees it), or nullptr when it is not ready or there is
+ * no memory. Raw positions are the positions EM_EXSETSEL takes. */
+static wchar_t *_Nullable raw_text(struct note_pane *_Nonnull pane, size_t *_Nonnull read)
+{
+    if (pane->readiness != NOTE_PANE_READINESS_READY || pane->composing)
+        return nullptr;
+    GETTEXTLENGTHEX measure = {GTL_NUMCHARS | GTL_PRECISE, 1200};
+    LRESULT length = SendMessageW(pane->handle, EM_GETTEXTLENGTHEX, (WPARAM)&measure, 0);
+    if (length < 0 || (size_t)length >= SIZE_MAX / sizeof(wchar_t) - 1)
+        return nullptr;
+    wchar_t *_Nullable text = calloc((size_t)length + 1, sizeof *text);
+    if (text == nullptr)
+        return nullptr;
+    GETTEXTEX request = {(DWORD)(((size_t)length + 1) * sizeof *text), GT_RAWTEXT, 1200, nullptr,
+                         nullptr};
+    *read = (size_t)SendMessageW(pane->handle, EM_GETTEXTEX, (WPARAM)&request, (LPARAM)text);
+    return text;
+}
+
+bool note_pane_paragraph_total(struct note_pane *_Nonnull pane, size_t *_Nonnull total)
+{
+    size_t read = 0;
+    wchar_t *_Nullable text = raw_text(pane, &read);
+    if (text == nullptr)
+        return false;
+    struct markdown_source_selection unused = {0, 0};
+    *total = count_marks(text, read, (struct markdown_source_selection){0, 0}, &unused);
+    free(text);
+    return true;
+}
+
+/* The position after the `ordinal`th mark (0 for the first paragraph), or `length` + 1 when the
+ * text has fewer marks. */
+static size_t paragraph_start(const wchar_t *_Nonnull text, size_t length, size_t ordinal)
+{
+    size_t marks = 0;
+    size_t index = 0;
+    while (marks < ordinal && index < length)
+    {
+        marks += paragraph_mark(text[index]) ? 1 : 0;
+        index += 1;
+    }
+    return marks == ordinal ? index : length + 1;
+}
+
+/* #1410 / ADR 0127: キャレットを ordinal 番目（0 から）の段落の頭へ置き、見える所へ送る。
+ * 段落が足りなければ最後の段落。 */
+bool note_pane_caret_paragraph(struct note_pane *_Nonnull pane, size_t ordinal)
+{
+    if (pane->readiness != NOTE_PANE_READINESS_READY)
+        return false;
+    size_t read = 0;
+    wchar_t *_Nullable text = raw_text(pane, &read);
+    if (text == nullptr)
+        return false;
+    size_t start = 0;
+    size_t marks = 0;
+    for (size_t index = 0; index + 1 < read && marks < ordinal; ++index)
+    {
+        if (paragraph_mark(text[index]))
+        {
+            marks += 1;
+            start = index + 1;
+        }
+    }
+    free(text);
+    cancel_scroll(pane);
+    CHARRANGE caret = {(LONG)start, (LONG)start};
+    SendMessageW(pane->handle, EM_EXSETSEL, 0, (LPARAM)&caret);
+    SendMessageW(pane->handle, EM_SCROLLCARET, 0, 0);
+    return true;
+}
+
+bool note_pane_select_paragraphs(struct note_pane *_Nonnull pane,
+                                 struct markdown_source_selection paragraphs)
+{
+    size_t read = 0;
+    wchar_t *_Nullable text = raw_text(pane, &read);
+    if (text == nullptr)
+        return false;
+    size_t start = paragraph_start(text, read, paragraphs.first);
+    size_t after = paragraph_start(text, read, paragraphs.last);
+    free(text);
+    if (start > read || paragraphs.last <= paragraphs.first)
+        return false;
+    /* `after` is past the last paragraph's mark; without that mark the selection ends on the
+     * paragraph's own text. A last paragraph without a mark ends with the text. */
+    size_t end = after > read ? read : after - 1;
+    CHARRANGE caret = {(LONG)start, (LONG)start};
+    SendMessageW(pane->handle, EM_EXSETSEL, 0, (LPARAM)&caret);
+    SendMessageW(pane->handle, EM_SCROLLCARET, 0, 0);
+    CHARRANGE range = {(LONG)start, (LONG)(end < start ? start : end)};
+    SendMessageW(pane->handle, EM_EXSETSEL, 0, (LPARAM)&range);
+    return true;
+}
+
+static LONG caret_height(const struct note_pane *_Nonnull pane)
+{
+    CHARRANGE at = {0};
+    SendMessageW(pane->handle, EM_EXGETSEL, 0, (LPARAM)&at);
+    POINTL place = {0};
+    SendMessageW(pane->handle, EM_POSFROMCHAR, (WPARAM)&place, at.cpMin);
+    return place.y;
+}
+
+LONG note_pane_caret_into_view(struct note_pane *_Nonnull pane)
+{
+    if (pane->handle == nullptr || pane->readiness != NOTE_PANE_READINESS_READY)
+        return 0;
+    CHARRANGE at = {0};
+    SendMessageW(pane->handle, EM_EXGETSEL, 0, (LPARAM)&at);
+    POINTL place = {0};
+    SendMessageW(pane->handle, EM_POSFROMCHAR, (WPARAM)&place, at.cpMin);
+    RECT client = {0};
+    GetClientRect(pane->handle, &client);
+    if (place.y >= 0 && place.y < client.bottom)
+        return place.y;
+    LRESULT line = SendMessageW(pane->handle, EM_GETFIRSTVISIBLELINE, 0, 0);
+    LRESULT first = SendMessageW(pane->handle, EM_LINEINDEX, (WPARAM)line, 0);
+    CHARRANGE moved = {(LONG)first, (LONG)first};
+    SendMessageW(pane->handle, EM_EXSETSEL, 0, (LPARAM)&moved);
+    LONG height = caret_height(pane);
+    return height < 0 ? 0 : height;
+}
+
+void note_pane_select_at(struct note_pane *_Nonnull pane, size_t position, LONG height)
+{
+    note_pane_select(pane, position, position);
+    if (pane->handle == nullptr)
+        return;
+    POINT scroll = {0};
+    SendMessageW(pane->handle, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
+    scroll.y += caret_height(pane) - height;
+    scroll.y = scroll.y < 0 ? 0 : scroll.y;
+    pane->scroll_projecting = true;
+    SendMessageW(pane->handle, EM_SETSCROLLPOS, 0, (LPARAM)&scroll);
+    pane->scroll_projecting = false;
+}
+
+bool note_pane_paragraph_selection(struct note_pane *_Nonnull pane,
+                                   struct markdown_source_selection *_Nonnull out,
+                                   size_t *_Nonnull total)
+{
+    size_t read = 0;
+    wchar_t *_Nullable text = raw_text(pane, &read);
+    if (text == nullptr)
+        return false;
+    CHARRANGE range = {0};
+    SendMessageW(pane->handle, EM_EXGETSEL, 0, (LPARAM)&range);
+    size_t first = (size_t)(range.cpMin < 0 ? 0 : range.cpMin);
+    size_t last = range.cpMax > range.cpMin ? (size_t)range.cpMax - 1 : first;
+    *total = count_marks(text, read, (struct markdown_source_selection){first, last}, out);
+    free(text);
+    return true;
+}
+
+bool note_pane_text_edit_available(const struct note_pane *_Nonnull pane, enum folio_text_edit edit)
+{
+    if (pane->readiness != NOTE_PANE_READINESS_READY || pane->composing)
+        return false;
+    switch (edit)
+    {
+    case FOLIO_TEXT_EDIT_NONE:
+        return false;
+    case FOLIO_TEXT_EDIT_UNDO:
+        return pane_writable(pane) && SendMessageW(pane->handle, EM_CANUNDO, 0, 0) != 0;
+    case FOLIO_TEXT_EDIT_CUT:
+        return pane_writable(pane) && pane_selected(pane);
+    case FOLIO_TEXT_EDIT_COPY:
+        return pane_selected(pane);
+    case FOLIO_TEXT_EDIT_PASTE:
+        return pane_writable(pane) && IsClipboardFormatAvailable(CF_UNICODETEXT);
+    case FOLIO_TEXT_EDIT_SELECT_ALL:
+        return GetWindowTextLengthW(pane->handle) > 0;
+    case FOLIO_TEXT_EDIT_OPEN_LINK:
+    case FOLIO_TEXT_EDIT_COPY_LINK:
+        return note_pane_link_available(pane);
+    case FOLIO_TEXT_EDIT_EDIT_HERE:
+    case FOLIO_TEXT_EDIT_COPY_MARKDOWN:
+        return !pane_writable(pane); /* the reading view; the window asks the source map */
+    }
+    return false;
+}
+
+/* The same messages the keys reach: paste goes through paste_text (WM_PASTE), never the
+ * clipboard's formatting. */
+void note_pane_text_edit(struct note_pane *_Nonnull pane, enum folio_text_edit edit)
+{
+    if (!note_pane_text_edit_available(pane, edit))
+        return;
+    SetFocus(pane->handle);
+    switch (edit)
+    {
+    case FOLIO_TEXT_EDIT_NONE:
+        return;
+    case FOLIO_TEXT_EDIT_UNDO:
+        SendMessageW(pane->handle, EM_UNDO, 0, 0);
+        return;
+    case FOLIO_TEXT_EDIT_CUT:
+        SendMessageW(pane->handle, WM_CUT, 0, 0);
+        return;
+    case FOLIO_TEXT_EDIT_COPY:
+        SendMessageW(pane->handle, WM_COPY, 0, 0);
+        return;
+    case FOLIO_TEXT_EDIT_PASTE:
+        SendMessageW(pane->handle, WM_PASTE, 0, 0);
+        return;
+    case FOLIO_TEXT_EDIT_SELECT_ALL:
+        SendMessageW(pane->handle, EM_SETSEL, 0, -1);
+        return;
+    case FOLIO_TEXT_EDIT_OPEN_LINK:
+    case FOLIO_TEXT_EDIT_COPY_LINK:
+    case FOLIO_TEXT_EDIT_EDIT_HERE:
+    case FOLIO_TEXT_EDIT_COPY_MARKDOWN:
+        return; /* the window runs these through the link, source and clipboard paths */
+    }
 }
 
 static LRESULT enable_pane(struct note_pane *_Nonnull pane, WPARAM enabled, LPARAM parameter)
@@ -555,6 +1280,74 @@ static bool paint_background(const struct note_pane *_Nonnull pane, UINT message
     return message == WM_ERASEBKGND;
 }
 
+/* コピー操作のボタンの装飾（ADR0098 第3版）。nativeが描く前に札の矩形を更新領域から外し、
+ * 描いた後に重ねる。済みの表示を戻すタイマーは RichEdit へ渡さない。 */
+static bool decorate_before(struct note_pane *_Nonnull pane, UINT message, WPARAM wparam,
+                            LPARAM lparam)
+{
+    if (pane->code_button == nullptr)
+        return false;
+    if (message == WM_LBUTTONDOWN)
+        note_pane_code_button_press(pane->code_button, lparam);
+    if (message == WM_PAINT)
+        note_pane_code_button_exclude(pane->code_button);
+    return message == WM_TIMER && note_pane_code_button_timer(pane->code_button, wparam);
+}
+
+/* #1411 / ADR 0128: 札は、鍵が本文を離れる・押される・送られる・大きさが変わる・中身が入れ替わる
+ * ときにやめる。 */
+static void jump_before(struct note_pane *_Nonnull pane, UINT message)
+{
+    if (pane->jump == nullptr || !note_pane_jump_active(pane->jump))
+        return;
+    switch (message)
+    {
+    case WM_KILLFOCUS:
+    case WM_LBUTTONDOWN:
+    case WM_RBUTTONDOWN:
+    case WM_MBUTTONDOWN:
+    case WM_MOUSEWHEEL:
+    case WM_VSCROLL:
+    case WM_HSCROLL:
+    case WM_SIZE:
+    case EM_SETSCROLLPOS:
+    case EM_STREAMIN:
+    case EM_SETTEXTEX:
+    case WM_SETTEXT:
+    case EM_SETREADONLY:
+    case EM_SETZOOM:
+        note_pane_jump_cancel(pane->jump);
+        return;
+    default:
+        return; /* Win32 messages are an open set. */
+    }
+}
+
+static void decorate_after(struct note_pane *_Nonnull pane, UINT message, WPARAM wparam,
+                           LPARAM lparam)
+{
+    if (pane->code_button == nullptr)
+        return;
+    if (message == WM_PAINT)
+        note_pane_code_button_paint(pane->code_button, nullptr);
+    else if (message == WM_PRINTCLIENT)
+        note_pane_code_button_paint(pane->code_button, (HDC)wparam);
+    else
+        note_pane_code_button_input(pane->code_button, message, wparam, lparam);
+}
+
+/* #1195: OLE のコールバック（prepare_drop）を持つ RichEdit は、右ボタンを離したときにコールバックへ
+ * メニューを尋ね、WM_CONTEXTMENU を作らせなくなる（2026-11-23 の実験）。離した知らせだけは
+ * RichEdit へ渡さず、窓の既定の処理へ回して、コールバックが無いときと同じに WM_CONTEXTMENU を
+ * 作らせる（メニューは pane_input が出す）。 */
+static LRESULT pane_forward(struct note_pane *_Nonnull pane, UINT message, WPARAM wparam,
+                            LPARAM lparam)
+{
+    if (message == WM_RBUTTONUP)
+        return DefWindowProcW(pane->handle, message, wparam, lparam);
+    return CallWindowProcW(pane->original, pane->handle, message, wparam, lparam);
+}
+
 static LRESULT CALLBACK pane_procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
     struct note_pane *_Nullable pane = (struct note_pane *)GetWindowLongPtrW(window, GWLP_USERDATA);
@@ -563,6 +1356,8 @@ static LRESULT CALLBACK pane_procedure(HWND window, UINT message, WPARAM wparam,
         return DefWindowProcW(window, message, wparam, lparam);
     }
     interrupt_scroll(pane, message);
+    forget_view_keys(pane, message);
+    jump_before(pane, message);
     note_pane_links_input(pane->links, message, lparam);
     if (message == WM_ENABLE)
     {
@@ -572,6 +1367,8 @@ static LRESULT CALLBACK pane_procedure(HWND window, UINT message, WPARAM wparam,
     }
     if (paint_background(pane, message, wparam, lparam))
         return 1;
+    if (decorate_before(pane, message, wparam, lparam))
+        return 0;
     if (pane_input(pane, message, wparam, lparam))
     {
         return 0;
@@ -585,8 +1382,11 @@ static LRESULT CALLBACK pane_procedure(HWND window, UINT message, WPARAM wparam,
     {
         pane->composing = false;
     }
-    LRESULT result = CallWindowProcW(pane->original, pane->handle, message, wparam, lparam);
+    LRESULT result = pane_forward(pane, message, wparam, lparam);
     note_pane_links_finish_input(pane->links, message);
+    decorate_after(pane, message, wparam, lparam);
+    if (pane->caret != nullptr)
+        note_pane_caret_after(pane->caret, message, wparam, pane->composing);
     ui_pointer_after(window, message);
     return result;
 }
@@ -718,6 +1518,20 @@ static bool extend_background(const struct note_pane *_Nonnull pane)
     return (styles & SES_EXTENDBACKCOLOR) != 0;
 }
 
+/* #1195 / ADR0120: 編集できる RichEdit は OLE の投下先を自分で登録する。コールバックを渡して、
+ * 落とされたファイルを物として埋め込ませず、主窓の取り込みの道（files_dropped と同じ行き先）へ
+ * 回させる。RichEdit が参照を持つので、ここの参照は放す（欄の窓が壊れるときに RichEdit が放す）。
+ */
+static bool prepare_drop(struct note_pane *_Nonnull pane)
+{
+    IRichEditOleCallback *_Nullable callback = nullptr;
+    if (!note_pane_ole_create(pane->handle, &callback) || callback == nullptr)
+        return false;
+    LRESULT taken = SendMessageW(pane->handle, EM_SETOLECALLBACK, 0, (LPARAM)callback);
+    callback->lpVtbl->Release(callback);
+    return taken != 0;
+}
+
 enum note_pane_outcome note_pane_create(HWND _Nonnull parent, COLORREF background, COLORREF text,
                                         struct note_pane *_Nullable *_Nonnull out)
 {
@@ -738,13 +1552,20 @@ enum note_pane_outcome note_pane_create(HWND _Nonnull parent, COLORREF backgroun
     DWORD style = WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | ES_MULTILINE | ES_READONLY |
                   ES_AUTOVSCROLL | ES_NOHIDESEL | WS_VSCROLL | ES_DISABLENOSCROLL;
     pane->handle =
-        CreateWindowExW(0, class_name, L"", style, 0, 0, 0, 0, parent,
+        CreateWindowExW(WS_EX_ACCEPTFILES, class_name, L"", style, 0, 0, 0, 0, parent,
                         (HMENU)(INT_PTR)note_pane_control_id, GetModuleHandleW(nullptr), nullptr);
     if (pane->handle == nullptr || !subclass_pane(pane) || !prepare_navigation(pane) ||
-        !extend_background(pane) || !prepare_scroll(pane))
+        !extend_background(pane) || !prepare_scroll(pane) || !prepare_drop(pane))
     {
         note_pane_destroy(pane);
         return NOTE_PANE_NOT_CREATED;
+    }
+    if (note_pane_code_button_create(pane->handle, &pane->code_button) != NOTE_PANE_CREATED ||
+        note_pane_caret_create(pane->handle, &pane->caret) != NOTE_PANE_CREATED ||
+        note_pane_jump_create(pane->handle, &pane->jump) != NOTE_PANE_CREATED)
+    {
+        note_pane_destroy(pane);
+        return NOTE_PANE_OUT_OF_MEMORY;
     }
     SendMessageW(pane->handle, EM_SHOWSCROLLBAR, SB_VERT, FALSE);
     set_background(pane, background);
@@ -760,7 +1581,7 @@ enum note_pane_outcome note_pane_create(HWND _Nonnull parent, COLORREF backgroun
     /* 鍵の通知を親の WM_NOTIFY へ上げる（Ctrl+S と Esc）。ENM_KEYEVENTS は消さない。
      * スクロールと本文の増減は番号の帯の契機なので足す（ADR 0026 の決定 4）。 */
     SendMessageW(pane->handle, EM_SETEVENTMASK, 0,
-                 ENM_KEYEVENTS | ENM_SCROLL | ENM_CHANGE | ENM_LINK);
+                 ENM_KEYEVENTS | ENM_SCROLL | ENM_CHANGE | ENM_LINK | ENM_DROPFILES);
     *out = pane;
     return NOTE_PANE_CREATED;
 }
@@ -773,6 +1594,13 @@ HWND _Nullable note_pane_handle(const struct note_pane *_Nonnull pane)
 bool note_pane_composing(const struct note_pane *_Nonnull pane)
 {
     return pane->composing;
+}
+
+bool note_pane_text_open(HWND _Nonnull window)
+{
+    const struct note_pane *_Nullable pane =
+        (const struct note_pane *)GetWindowLongPtrW(window, GWLP_USERDATA);
+    return pane != nullptr && pane->handle == window && text_open(pane);
 }
 
 bool note_pane_translate(const struct note_pane *_Nonnull pane, const MSG *_Nonnull message,
@@ -819,6 +1647,10 @@ static bool prepare_links(struct note_pane *_Nonnull pane, enum pane_mode mode)
     if (document == nullptr)
         return false;
     enum note_pane_link_outcome outcome = note_pane_links_create(document, &pane->links);
+    if (outcome == NOTE_PANE_LINK_READY && pane->code_button != nullptr)
+        note_pane_code_button_attach(pane->code_button, pane->links, document);
+    if (outcome == NOTE_PANE_LINK_READY && pane->jump != nullptr)
+        note_pane_jump_attach(pane->jump, document);
     document->lpVtbl->Release(document);
     return outcome == NOTE_PANE_LINK_READY;
 }
@@ -833,6 +1665,24 @@ static enum note_pane_load_outcome failed_load(struct note_pane *_Nonnull pane, 
     SendMessageW(pane->handle, EM_SETMODIFY, (WPARAM)(modified != 0), 0);
     pane->readiness = NOTE_PANE_READINESS_UNAVAILABLE;
     return NOTE_PANE_LOAD_FAILED;
+}
+
+/* 前の文書から派生させた画像・リンクの位置と、それを借りる装飾を、投入の前に手放す。 */
+static void discard_derived(struct note_pane *_Nonnull pane)
+{
+    note_pane_images_destroy(pane->images);
+    pane->images = nullptr;
+    if (pane->code_button != nullptr)
+        note_pane_code_button_attach(pane->code_button, nullptr, nullptr);
+    if (pane->caret != nullptr)
+        note_pane_caret_reset(pane->caret);
+    if (pane->jump != nullptr)
+        note_pane_jump_attach(pane->jump, nullptr);
+    note_pane_links_destroy(pane->links);
+    pane->links = nullptr;
+    note_pane_headings_destroy(pane->headings);
+    pane->headings = nullptr;
+    pane->headings_tried = false;
 }
 
 enum note_pane_load_outcome note_pane_load(struct note_pane *_Nonnull pane,
@@ -854,10 +1704,7 @@ enum note_pane_load_outcome note_pane_load(struct note_pane *_Nonnull pane,
     }
     cancel_scroll(pane);
     pane->readiness = NOTE_PANE_READINESS_STREAMING;
-    note_pane_images_destroy(pane->images);
-    pane->images = nullptr;
-    note_pane_links_destroy(pane->links);
-    pane->links = nullptr;
+    discard_derived(pane);
     pane->table_width = 0;
     LRESULT modified = SendMessageW(pane->handle, EM_GETMODIFY, 0, 0);
     SendMessageW(pane->handle, EM_EXLIMITTEXT, 0, editor_limit);
@@ -883,6 +1730,7 @@ enum note_pane_load_outcome note_pane_load(struct note_pane *_Nonnull pane,
     }
     EnableWindow(pane->handle, TRUE);
     pane->readiness = NOTE_PANE_READINESS_READY;
+    pad_tail(pane, true);
     return NOTE_PANE_LOAD_READY;
 }
 
@@ -978,6 +1826,206 @@ static bool layout_tables(struct note_pane *_Nonnull pane, enum pane_mode mode)
     return placed;
 }
 
+/* #1387: 最後の段落の「後ろの間隔」に、見えている高さの半分を足す。最後の行を表示の真ん中あたり
+ * まで送れる。本文の文字は変えず（保存・検索・段落の対応に触れない）、Undo にも残さない。
+ * base はその段落が初めに持っていた間隔（閲覧の RTF の \sa、編集では全段落の共通の値）。 */
+static float tail_room(const struct note_pane *_Nonnull pane)
+{
+    RECT client = {0};
+    GetClientRect(pane->handle, &client);
+    UINT dpi = GetDpiForWindow(pane->handle);
+    float points =
+        (float)(client.bottom - client.top) / 2.0f * 72.0f / (float)(dpi == 0 ? 96 : dpi);
+    return points * 100.0f / (float)pane->zoom_percent;
+}
+
+static ITextPara *_Nullable paragraph_at(ITextDocument *_Nonnull document, long position,
+                                         long *_Nullable start)
+{
+    ITextRange *_Nullable range = nullptr;
+    if (FAILED(document->lpVtbl->Range(document, position, position, &range)) || range == nullptr)
+        return nullptr;
+    ITextPara *_Nullable paragraph = nullptr;
+    long delta = 0;
+    if (SUCCEEDED(range->lpVtbl->Expand(range, tomParagraph, &delta)) &&
+        (start == nullptr || SUCCEEDED(range->lpVtbl->GetStart(range, start))))
+        (void)range->lpVtbl->GetPara(range, &paragraph);
+    range->lpVtbl->Release(range);
+    return paragraph;
+}
+
+static bool differs(float left, float right)
+{
+    float gap = left - right;
+    return gap > 0.25f || gap < -0.25f;
+}
+
+static long story_length(ITextDocument *_Nonnull document)
+{
+    ITextRange *_Nullable story = nullptr;
+    long length = 0;
+    if (SUCCEEDED(document->lpVtbl->Range(document, 0, 0, &story)) && story != nullptr)
+    {
+        (void)story->lpVtbl->GetStoryLength(story, &length);
+        story->lpVtbl->Release(story);
+    }
+    return length;
+}
+
+/* 編集で最後の段落を割ると、上の段落も同じ間隔を継ぐ。そのときだけ最後より前を base に戻す。 */
+static void reset_body(ITextDocument *_Nonnull document, long end, float base)
+{
+    ITextRange *_Nullable body = nullptr;
+    if (FAILED(document->lpVtbl->Range(document, 0, end, &body)) || body == nullptr)
+        return;
+    ITextPara *_Nullable paragraph = nullptr;
+    if (SUCCEEDED(body->lpVtbl->GetPara(body, &paragraph)) && paragraph != nullptr)
+    {
+        (void)paragraph->lpVtbl->SetSpaceAfter(paragraph, base);
+        paragraph->lpVtbl->Release(paragraph);
+    }
+    body->lpVtbl->Release(body);
+}
+
+/* 編集で、最後の段落のすぐ上の段落が base と違う間隔を持っているか（割ったときに継いだ）。 */
+static bool leaked_above(const struct note_pane *_Nonnull pane, ITextDocument *_Nonnull document,
+                         long last_start)
+{
+    if (!pane_writable(pane) || last_start <= 0)
+        return false;
+    ITextPara *_Nullable previous = paragraph_at(document, last_start - 1, nullptr);
+    if (previous == nullptr)
+        return false;
+    float before = pane->tail_base;
+    (void)previous->lpVtbl->GetSpaceAfter(previous, &before);
+    previous->lpVtbl->Release(previous);
+    return differs(before, pane->tail_base);
+}
+
+static void apply_tail(struct note_pane *_Nonnull pane, ITextDocument *_Nonnull document,
+                       ITextPara *_Nonnull last, const struct note_pane_tail *_Nonnull plan)
+{
+    bool leaked = leaked_above(pane, document, plan->last_start);
+    if (!leaked && !differs(plan->now, plan->wanted))
+        return;
+    if (pane->recolor_undo_pending || FAILED(document->lpVtbl->Undo(document, tomSuspend, nullptr)))
+        return;
+    LRESULT modified = SendMessageW(pane->handle, EM_GETMODIFY, 0, 0);
+    /* 書式を変えると RichEdit がキャレットへ寄せることがある。読んでいた位置はそのまま。 */
+    POINT scroll = {0};
+    SendMessageW(pane->handle, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
+    /* 閲覧の本文は読み取り専用で、TOM の書式の変更も断られる。付け直すあいだだけ外す。 */
+    bool locked = (GetWindowLongPtrW(pane->handle, GWL_STYLE) & ES_READONLY) != 0;
+    if (locked)
+        SendMessageW(pane->handle, EM_SETREADONLY, FALSE, 0);
+    if (leaked)
+        reset_body(document, plan->last_start, pane->tail_base);
+    (void)last->lpVtbl->SetSpaceAfter(last, plan->wanted);
+    if (locked)
+        SendMessageW(pane->handle, EM_SETREADONLY, TRUE, 0);
+    (void)finish_recolor(pane, document);
+    pane->scroll_projecting = true;
+    SendMessageW(pane->handle, EM_SETSCROLLPOS, 0, (LPARAM)&scroll);
+    pane->scroll_projecting = false;
+    SendMessageW(pane->handle, EM_SETMODIFY, (WPARAM)(modified != 0), 0);
+}
+
+/* 本文が余白なしで表示の高さを越えるか（スクロールが出るときだけ、下に余白を足す）。
+ * 最後の字の下端は、その段落に付けた余白に動かされない。 */
+static bool last_bottom(const struct note_pane *_Nonnull pane, ITextDocument *_Nonnull document,
+                        long length, LONG *_Nonnull bottom)
+{
+    ITextRange *_Nullable range = nullptr;
+    if (length <= 0 || FAILED(document->lpVtbl->Range(document, length - 1, length, &range)) ||
+        range == nullptr)
+        return false;
+    POINT end = {0};
+    HRESULT placed = range->lpVtbl->GetPoint(
+        range, tomEnd | TA_BOTTOM | TA_LEFT | tomAllowOffClient, &end.x, &end.y);
+    range->lpVtbl->Release(range);
+    if (FAILED(placed) || !ScreenToClient(pane->handle, &end))
+        return false;
+    *bottom = end.y;
+    return true;
+}
+
+static LONG client_height(const struct note_pane *_Nonnull pane)
+{
+    RECT client = {0};
+    GetClientRect(pane->handle, &client);
+    return client.bottom - client.top;
+}
+
+static bool overflows(const struct note_pane *_Nonnull pane, ITextDocument *_Nonnull document,
+                      long length)
+{
+    LONG bottom = 0;
+    if (!last_bottom(pane, document, length, &bottom))
+        return false;
+    POINT scroll = {0};
+    SendMessageW(pane->handle, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
+    return bottom + scroll.y > client_height(pane);
+}
+
+/* 本文を流し直すと、RichEdit は前の本文の縦の画素位置を残す。新しい本文の終わりを越えていると
+ * 余白より下が空いて見え、次に送ったときに飛ぶ。最後の行が余白の上（真ん中）に来る所まで戻す。 */
+static void settle_scroll(struct note_pane *_Nonnull pane, ITextDocument *_Nonnull document,
+                          long length, bool padded)
+{
+    LONG bottom = 0;
+    POINT scroll = {0};
+    SendMessageW(pane->handle, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
+    if (scroll.y <= 0 || !last_bottom(pane, document, length, &bottom))
+        return;
+    UINT dpi = GetDpiForWindow(pane->handle);
+    LONG base = (LONG)(pane->tail_base * (float)(dpi == 0 ? 96 : dpi) / 72.0f *
+                       (float)pane->zoom_percent / 100.0f);
+    LONG height = client_height(pane);
+    LONG lowest = padded ? height / 2 - base : height;
+    if (bottom >= lowest - 2)
+        return;
+    scroll.y = padded ? scroll.y - (lowest - bottom) : 0;
+    scroll.y = scroll.y < 0 ? 0 : scroll.y;
+    pane->scroll_projecting = true;
+    SendMessageW(pane->handle, EM_SETSCROLLPOS, 0, (LPARAM)&scroll);
+    pane->scroll_projecting = false;
+}
+
+static void pad_document(struct note_pane *_Nonnull pane, ITextDocument *_Nonnull document,
+                         bool fresh)
+{
+    long length = story_length(document);
+    long last_start = 0;
+    ITextPara *_Nullable last = paragraph_at(document, length > 0 ? length - 1 : 0, &last_start);
+    if (last == nullptr)
+        return;
+    struct note_pane_tail plan = {.last_start = last_start};
+    (void)last->lpVtbl->GetSpaceAfter(last, &plan.now);
+    if (fresh)
+        pane->tail_base = plan.now;
+    bool padded = overflows(pane, document, length);
+    plan.wanted = pane->tail_base + (padded ? tail_room(pane) : 0.0f);
+    apply_tail(pane, document, last, &plan);
+    last->lpVtbl->Release(last);
+    settle_scroll(pane, document, length, padded);
+}
+
+static void pad_tail(struct note_pane *_Nonnull pane, bool fresh)
+{
+    if (pane->handle == nullptr || pane->readiness != NOTE_PANE_READINESS_READY)
+        return;
+    ITextDocument *_Nullable document = text_document(pane);
+    if (document == nullptr)
+        return;
+    pad_document(pane, document, fresh);
+    document->lpVtbl->Release(document);
+}
+
+void note_pane_settle_tail(struct note_pane *_Nonnull pane)
+{
+    pad_tail(pane, false);
+}
+
 enum note_pane_load_outcome note_pane_reflow(struct note_pane *_Nonnull pane, enum pane_mode mode)
 {
     if (pane->handle == nullptr)
@@ -987,7 +2035,10 @@ enum note_pane_load_outcome note_pane_reflow(struct note_pane *_Nonnull pane, en
     if (pane->readiness != NOTE_PANE_READINESS_READY)
         return NOTE_PANE_LOAD_FAILED;
     if (layout_tables(pane, mode))
+    {
+        pad_tail(pane, false);
         return NOTE_PANE_LOAD_READY;
+    }
     return failed_load(pane, SendMessageW(pane->handle, EM_GETMODIFY, 0, 0));
 }
 
@@ -1193,6 +2244,109 @@ bool note_pane_visible_rows(struct note_pane *_Nonnull pane, struct gutter_row *
     return true;
 }
 
+/* position の表示行の上端と baseline を、主窓の client 座標で row に書く。見えていなければ false。
+ */
+static bool place_row(struct note_pane *_Nonnull pane, ITextRange *_Nonnull range, size_t position,
+                      struct gutter_row *_Nonnull row)
+{
+    RECT bounds = {0, 0, 0, 0};
+    GetClientRect(pane->handle, &bounds);
+    POINT origin = {.x = 0, .y = 0};
+    MapWindowPoints(pane->handle, GetParent(pane->handle), &origin, 1);
+    POINTL point = {.x = 0, .y = 0};
+    SendMessageW(pane->handle, EM_POSFROMCHAR, (WPARAM)&point, (LPARAM)position);
+    LONG baseline = 0;
+    if (point.y >= bounds.bottom || !row_baseline(range, position, &baseline) || baseline <= 0)
+        return false;
+    row->top = origin.y + (int)point.y;
+    row->baseline = origin.y + (int)baseline;
+    row->height = (int)(baseline - point.y);
+    return true;
+}
+
+/* rows の number に入れた文字位置を、その表示行の場所に置き換える。見えているものだけを前へ詰めて、
+ * 数を返す。 */
+static size_t place_rows(struct note_pane *_Nonnull pane, struct gutter_row *_Nonnull rows,
+                         size_t count)
+{
+    ITextRange *_Nullable range = measuring_range(pane);
+    if (range == nullptr)
+        return 0;
+    size_t shown = 0;
+    for (size_t at = 0; at < count; ++at)
+    {
+        struct gutter_row row = {.top = 0, .height = 0, .baseline = 0, .number = 0};
+        if (!place_row(pane, range, rows[at].number, &row))
+            continue;
+        rows[shown] = row;
+        shown += 1;
+    }
+    range->lpVtbl->Release(range);
+    return shown;
+}
+
+size_t note_pane_line_places(struct note_pane *_Nonnull pane, const size_t *_Nonnull numbers,
+                             size_t count, struct gutter_row *_Nonnull rows)
+{
+    if (pane->handle == nullptr || !refresh_lines(pane))
+        return 0;
+    size_t found = 0;
+    for (size_t at = 0; at < count; ++at)
+    {
+        size_t position = 0;
+        if (line_index_start(pane->lines, numbers[at], &position) != LINE_INDEX_READY)
+            continue;
+        rows[found].number = position;
+        found += 1;
+    }
+    return place_rows(pane, rows, found);
+}
+
+/* index から先へ、段落の記号を need 個越えた位置。足りなければ read + 1。 */
+static size_t after_marks(const wchar_t *_Nonnull text, size_t read, size_t index, size_t need)
+{
+    while (need > 0 && index < read)
+    {
+        need -= paragraph_mark(text[index]) ? 1 : 0;
+        index += 1;
+    }
+    return need == 0 ? index : read + 1;
+}
+
+/* rows の number に入れた段落の番号（昇順）を、生の本文の 1 回の走査で文字位置に置き換える。
+ * 段落が足りなくなったら、そこで止める。置き換えた数を返す。 */
+static size_t paragraph_positions(const wchar_t *_Nonnull text, size_t read,
+                                  struct gutter_row *_Nonnull rows, size_t count)
+{
+    size_t index = 0;
+    size_t passed = 0;
+    size_t found = 0;
+    while (found < count)
+    {
+        index = after_marks(text, read, index, rows[found].number - passed);
+        if (index > read)
+            break;
+        passed = rows[found].number;
+        rows[found].number = index;
+        found += 1;
+    }
+    return found;
+}
+
+size_t note_pane_paragraph_places(struct note_pane *_Nonnull pane, const size_t *_Nonnull ordinals,
+                                  size_t count, struct gutter_row *_Nonnull rows)
+{
+    size_t read = 0;
+    wchar_t *_Nullable text = raw_text(pane, &read);
+    if (text == nullptr)
+        return 0;
+    for (size_t at = 0; at < count; ++at)
+        rows[at].number = ordinals[at];
+    size_t found = paragraph_positions(text, read, rows, count);
+    free(text);
+    return place_rows(pane, rows, found);
+}
+
 size_t note_pane_line_digits(struct note_pane *_Nonnull pane)
 {
     /* 作り直せなかった（確保失敗・流し込み中）ときも、古い表があればその桁数を答える。
@@ -1300,6 +2454,167 @@ void note_pane_select(struct note_pane *_Nonnull pane, size_t start, size_t end)
     CHARRANGE range = note_pane_links_native(pane->links, (struct note_search_span){start, end});
     SendMessageW(pane->handle, EM_EXSETSEL, 0, (LPARAM)&range);
     SendMessageW(pane->handle, EM_SCROLLCARET, 0, 0);
+}
+
+bool note_pane_show_footnote(struct note_pane *_Nonnull pane, bool back, size_t number)
+{
+    CHARRANGE range = {0};
+    if (pane->handle == nullptr || !note_pane_links_footnote(pane->links, back, number, &range))
+        return false;
+    /* A caret, not a selection: a link is activated from a caret (Ctrl+Enter) or a click with
+     * nothing selected, so the way back works from where the jump lands. */
+    range.cpMax = range.cpMin;
+    SendMessageW(pane->handle, EM_EXSETSEL, 0, (LPARAM)&range);
+    SendMessageW(pane->handle, EM_SCROLLCARET, 0, 0);
+    return true;
+}
+
+/* The index is made the first time it is asked for after a load; the editing view (no links)
+ * has none. A failure leaves the note without headings until the next load. */
+static const struct note_pane_headings *_Nullable headings_of(struct note_pane *_Nonnull pane)
+{
+    if (pane->handle == nullptr || pane->links == nullptr || pane->headings_tried)
+        return pane->headings;
+    pane->headings_tried = true;
+    ITextDocument *_Nullable document = text_document(pane);
+    if (document == nullptr)
+        return nullptr;
+    if (note_pane_headings_create(document, &pane->headings) != NOTE_PANE_LINK_READY)
+        pane->headings = nullptr;
+    document->lpVtbl->Release(document);
+    return pane->headings;
+}
+
+size_t note_pane_heading_count(struct note_pane *_Nonnull pane)
+{
+    return note_pane_headings_count(headings_of(pane));
+}
+
+bool note_pane_heading(struct note_pane *_Nonnull pane, size_t index,
+                       struct note_pane_heading *_Nonnull out)
+{
+    if (index >= note_pane_heading_count(pane))
+        return false;
+    *out = note_pane_headings_at(pane->headings, index);
+    return true;
+}
+
+/* Characters that stand for an object or for table structure are not a heading's text. */
+static bool label_structure(char16_t unit)
+{
+    return unit == 0xFFFC || (unit >= 0xFFF9 && unit <= 0xFFFB);
+}
+
+static bool label_blank(char16_t unit)
+{
+    return unit == u'\t' || unit == u'\v' || unit == u' ';
+}
+
+/* What a row shows of the paragraph's text: up to its end, without the structure characters,
+ * with breaks inside it as spaces, trimmed. */
+static size_t heading_label(const char16_t *_Nonnull text, size_t length,
+                            struct note_pane_heading_label *_Nonnull out)
+{
+    size_t limit = (size_t)note_pane_heading_label_capacity - 1;
+    size_t written = 0;
+    for (size_t at = 0; at < length && text[at] != u'\r' && written < limit; ++at)
+    {
+        bool blank = label_blank(text[at]);
+        if (label_structure(text[at]) || (blank && written == 0))
+            continue;
+        out->units[written++] = blank ? u' ' : text[at];
+    }
+    while (written != 0 && out->units[written - 1] == u' ')
+        --written;
+    out->units[written] = u'\0';
+    return written;
+}
+
+size_t note_pane_heading_text(struct note_pane *_Nonnull pane, size_t index,
+                              struct note_pane_heading_label *_Nonnull out)
+{
+    constexpr LONG window = 1024;
+    struct note_pane_heading heading = {0};
+    out->units[0] = u'\0';
+    if (pane->readiness != NOTE_PANE_READINESS_READY || pane->composing ||
+        !note_pane_heading(pane, index, &heading))
+        return 0;
+    char16_t text[window + 1];
+    TEXTRANGEW range = {.chrg = {heading.position, heading.position + window},
+                        .lpstrText = (wchar_t *)text};
+    LRESULT taken = SendMessageW(pane->handle, EM_GETTEXTRANGE, 0, (LPARAM)&range);
+    if (taken <= 0 || taken > window)
+        return 0;
+    size_t length =
+        note_pane_links_compact_from(pane->links, (size_t)heading.position, text, (size_t)taken);
+    return heading_label(text, length, out);
+}
+
+/* The heading being read is the last one at or above the first visible line. */
+bool note_pane_heading_current(struct note_pane *_Nonnull pane, size_t *_Nonnull out)
+{
+    size_t count = note_pane_heading_count(pane);
+    if (count == 0 || pane->readiness != NOTE_PANE_READINESS_READY)
+        return false;
+    LRESULT line = SendMessageW(pane->handle, EM_GETFIRSTVISIBLELINE, 0, 0);
+    LRESULT anchor = SendMessageW(pane->handle, EM_LINEINDEX, (WPARAM)line, 0);
+    size_t low = 0;
+    size_t high = count;
+    while (low < high)
+    {
+        size_t middle = low + (high - low) / 2;
+        if (note_pane_headings_at(pane->headings, middle).position <= anchor)
+            low = middle + 1;
+        else
+            high = middle;
+    }
+    if (low == 0)
+        return false;
+    *out = low - 1;
+    return true;
+}
+
+/* After a pixel scroll the first visible line can be cut off at the top; counting lines then
+ * leaves the heading's line cut off too. Bring its top edge to the top of the view. */
+static void align_heading_line(struct note_pane *_Nonnull pane, LONG position)
+{
+    POINTL place = {0};
+    SendMessageW(pane->handle, EM_POSFROMCHAR, (WPARAM)&place, position);
+    if (place.y >= 0)
+        return;
+    POINT current = {0};
+    SendMessageW(pane->handle, EM_GETSCROLLPOS, 0, (LPARAM)&current);
+    note_pane_scroll_pixels(pane, (int)(current.y + place.y));
+}
+
+bool note_pane_heading_in_view(struct note_pane *_Nonnull pane, size_t index)
+{
+    struct note_pane_heading heading = {0};
+    RECT client = {0};
+    if (pane->readiness != NOTE_PANE_READINESS_READY || !note_pane_heading(pane, index, &heading) ||
+        !GetClientRect(pane->handle, &client))
+        return false;
+    POINTL place = {0};
+    SendMessageW(pane->handle, EM_POSFROMCHAR, (WPARAM)&place, heading.position);
+    return place.y >= 0 && place.y < client.bottom;
+}
+
+bool note_pane_show_heading(struct note_pane *_Nonnull pane, size_t index)
+{
+    struct note_pane_heading heading = {0};
+    if (pane->readiness != NOTE_PANE_READINESS_READY || pane->composing ||
+        !note_pane_heading(pane, index, &heading))
+        return false;
+    /* A caret at the heading, and the heading's line at the top of the view (or as near as the
+     * end of the note allows). A scroll still running would carry the line away again. */
+    cancel_scroll(pane);
+    CHARRANGE range = {heading.position, heading.position};
+    SendMessageW(pane->handle, EM_EXSETSEL, 0, (LPARAM)&range);
+    LRESULT line = SendMessageW(pane->handle, EM_EXLINEFROMCHAR, 0, range.cpMin);
+    LRESULT first = SendMessageW(pane->handle, EM_GETFIRSTVISIBLELINE, 0, 0);
+    SendMessageW(pane->handle, EM_LINESCROLL, 0, line - first);
+    align_heading_line(pane, heading.position);
+    return true;
 }
 
 void note_pane_restore_selection(struct note_pane *_Nonnull pane, struct note_search_span span)
@@ -1464,6 +2779,26 @@ void note_pane_replace(struct note_pane *_Nonnull pane, struct note_search_span 
     SendMessageW(pane->handle, EM_REPLACESEL, TRUE, (LPARAM)units);
 }
 
+static LONG body_units(const struct note_pane *_Nonnull pane)
+{
+    GETTEXTLENGTHEX count = {.flags = GTL_PRECISE | GTL_NUMCHARS, .codepage = 1200};
+    return (LONG)SendMessageW(pane->handle, EM_GETTEXTLENGTHEX, (WPARAM)&count, 0);
+}
+
+bool note_pane_insert(struct note_pane *_Nonnull pane, size_t position,
+                      const char16_t *_Nonnull units)
+{
+    if (pane->handle == nullptr || pane->readiness != NOTE_PANE_READINESS_READY ||
+        pane->composing || !pane_writable(pane))
+        return false;
+    LONG added = 0;
+    while (units[added] != 0)
+        ++added;
+    LONG before = body_units(pane);
+    note_pane_replace(pane, (struct note_search_span){position, position}, units);
+    return body_units(pane) - before == added;
+}
+
 bool note_pane_selection(const struct note_pane *_Nonnull pane, size_t *_Nonnull start,
                          size_t *_Nonnull end)
 {
@@ -1513,6 +2848,30 @@ enum note_pane_link_outcome note_pane_link_click(struct note_pane *_Nonnull pane
         !note_pane_links_clicked(pane->links, pane->handle, notice))
         return NOTE_PANE_LINK_ABSENT;
     return link_target(pane, notice->chrg, out);
+}
+
+void note_pane_code_palette(struct note_pane *_Nonnull pane,
+                            const struct theme_palette *_Nonnull theme)
+{
+    if (pane->code_button != nullptr)
+        note_pane_code_button_palette(pane->code_button, theme);
+    if (pane->caret != nullptr)
+        note_pane_caret_palette(pane->caret, theme);
+    if (pane->jump != nullptr)
+        note_pane_jump_palette(pane->jump, theme);
+}
+
+void note_pane_caret_shown(struct note_pane *_Nonnull pane, struct caret_effects effects)
+{
+    if (pane->caret != nullptr)
+        note_pane_caret_effects(pane->caret, effects);
+}
+
+void note_pane_code_copied(struct note_pane *_Nonnull pane, size_t slot,
+                           const char16_t *_Nonnull text)
+{
+    if (pane->code_button != nullptr)
+        note_pane_code_button_done(pane->code_button, slot, text);
 }
 
 enum image_outcome note_pane_prepare_images(struct note_pane *_Nonnull pane, size_t count)
@@ -1610,6 +2969,12 @@ void note_pane_destroy(struct note_pane *_Nullable pane)
         return;
     }
     cancel_scroll(pane);
+    note_pane_code_button_destroy(pane->code_button);
+    pane->code_button = nullptr;
+    note_pane_caret_destroy(pane->caret);
+    pane->caret = nullptr;
+    note_pane_jump_destroy(pane->jump);
+    pane->jump = nullptr;
     if (pane->scroll_timer != nullptr)
     {
         SetWindowLongPtrW(pane->scroll_timer, GWLP_USERDATA, 0);
@@ -1638,6 +3003,7 @@ void note_pane_destroy(struct note_pane *_Nullable pane)
     }
     line_index_destroy(pane->lines);
     note_pane_links_destroy(pane->links);
+    note_pane_headings_destroy(pane->headings);
     note_pane_images_destroy(pane->images);
     free(pane->numbered);
     free(pane->taken);

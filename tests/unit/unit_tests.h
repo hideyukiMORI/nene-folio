@@ -17,8 +17,22 @@ void require(bool condition, const char *_Nonnull description);
 
 void run_storage_tests(void);
 void run_web_link_tests(void);
+void run_open_request_tests(void);
+void run_bounded_text_tests(void);
+void run_open_place_tests(void);
 void run_storage_state_tests(void);
+void run_window_placement_tests(void);
 void run_text_tests(void);
+void run_tag_tests(void);
+void run_tag_management_tests(void);
+void run_discovery_tests(void);
+void run_body_discovery_tests(void);
+void run_discovery_state_tests(void);
+void run_body_discovery_state_tests(void);
+void run_tag_management_state_tests(void);
+void run_tag_allocation_tests(void);
+void run_tag_filter_state_tests(void);
+void run_tag_filter_allocation_tests(void);
 void run_editor_eligibility_text_tests(void);
 void run_editor_eligibility_state_tests(void);
 void run_size_overflow_tests(void);
@@ -50,6 +64,9 @@ void run_json_tests(void);
 void run_ledger_tests(void);
 void run_layout_tests(void);
 void run_filter_layout_tests(void);
+void run_favorite_state_tests(void);
+void run_favorite_allocation_tests(void);
+void run_favorite_state_allocation_tests(void);
 void run_state_tests(void);
 void run_save_state_tests(void);
 [[nodiscard]] size_t run_save_preparation_allocation_tests(void);
@@ -110,6 +127,12 @@ void run_theme_tests(void);
 void run_theme_state_tests(void);
 void run_system_contrast_tests(void);
 void run_line_index_tests(void);
+void run_caret_tests(void);
+void run_line_diff_tests(void);
+void run_history_compare_tests(void);
+void run_bookmark_tests(void);
+void run_bookmark_state_tests(void);
+void run_visit_trail_tests(void);
 void run_replace_tests(void);
 void run_replace_template_tests(void);
 void run_replace_state_tests(void);
@@ -134,6 +157,13 @@ void test_adapter_second_notes(struct persistence_adapter *_Nonnull adapter,
  * 長く生きること。 */
 void test_adapter_history(struct persistence_adapter *_Nonnull adapter, size_t version,
                           const char *_Nullable body);
+/* data/bookmarks.json の偽物の中身（nullptr なら無い）と、書けるかどうか。書かれた字面も読める。 */
+void test_adapter_bookmarks(struct persistence_adapter *_Nonnull adapter,
+                            const char *_Nullable text, bool writable);
+[[nodiscard]] const char *_Nonnull test_adapter_bookmarks_written(
+    const struct persistence_adapter *_Nonnull adapter);
+/* version の版を「読めない」にする（一覧には残り、中身は無い）。 */
+void test_adapter_history_unreadable(struct persistence_adapter *_Nonnull adapter, size_t version);
 /* create_category が呼ばれた回数（ADR 0039 の決定 10。確保の失敗が port に届かない証拠）。 */
 [[nodiscard]] size_t
 test_adapter_category_creates(const struct persistence_adapter *_Nonnull adapter);
@@ -161,11 +191,18 @@ struct folio_ports;
     const struct appearance_port *_Nonnull appearance, const struct regex_port *_Nonnull regex);
 
 void run_accessibility_state_tests(void);
+void run_motion_state_tests(void);
 
 void run_menu_availability_tests(void);
 struct transfer_port;
 [[nodiscard]] const struct transfer_port *_Nonnull test_transfer_port(void);
 void run_transfer_tests(void);
+void run_tag_transfer_tests(void);
+struct clipboard_port;
+/* 書き込みを数えて覚えるだけの偽のクリップボード（code_copy_tests が持つ）。 */
+[[nodiscard]] const struct clipboard_port *_Nonnull test_clipboard_port(void);
+void run_code_copy_tests(void);
+void run_source_map_tests(void);
 struct image_port;
 [[nodiscard]] const struct image_port *_Nonnull test_image_port(void);
 void run_image_tests(void);

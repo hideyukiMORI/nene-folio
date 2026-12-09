@@ -15,6 +15,7 @@
  *   - この単位で新しく足した 5 つの ID（HELP_EX_SET_LANGUAGE・SETTINGS_LANGUAGE と 3 つの自称） */
 #include "folio_command.h"
 #include "folio_language.h"
+#include "folio_shortcut.h"
 #include "ui_text.h"
 #include "ui_text_request.h"
 #include "unit_tests.h"
@@ -24,6 +25,191 @@
 
 /* 変更前の文言（機械的に写した）。ui_text.c の表と 1 字も違ってはいけない。 */
 static const char *_Nonnull const expected[] = {
+    [UI_TEXT_COMMAND_DISCOVER_NOTES] = "ノートを探す",
+    [UI_TEXT_COMMAND_MOVE_NOTE] = "カテゴリを移動",
+    [UI_TEXT_MOVE_TITLE] = "移動先のカテゴリを選ぶ",
+    [UI_TEXT_MOVE_FILTER] = "カテゴリ名で検索",
+    [UI_TEXT_MOVE_GUIDANCE] = "↑↓で選ぶ・Enterで移動・Escでやめる",
+    [UI_TEXT_MOVE_COUNT] = "{k} / {n} 件",
+    [UI_TEXT_MOVE_EMPTY] = "一致するカテゴリがありません",
+    [UI_TEXT_MOVE_SOURCE] = "移すノート: {from} / {name}",
+    [UI_TEXT_MOVE_CURRENT] = "{name}（いまのカテゴリ）",
+    [UI_TEXT_DISCOVERY_INPUT] = "名前・カテゴリ（文字を飛ばしても当たる）",
+    [UI_TEXT_DISCOVERY_CONDITIONS] = "この検索だけ: {from} / タグ{n}件 ({name}) / {to}",
+    [UI_TEXT_DISCOVERY_ALL] = "すべてのノート",
+    [UI_TEXT_DISCOVERY_FAVORITES] = "お気に入りのみ",
+    [UI_TEXT_DISCOVERY_MANUAL] = "手動順",
+    [UI_TEXT_DISCOVERY_FAVORITES_FIRST] = "お気に入り優先",
+    [UI_TEXT_DISCOVERY_TAG_REMOVE] = "{name} を解除 ({k}/{n})",
+    [UI_TEXT_DISCOVERY_STAR_CLEAR] = "星の条件を解除",
+    [UI_TEXT_DISCOVERY_CLEAR] = "条件を全解除",
+    [UI_TEXT_DISCOVERY_PREVIOUS_TAG] = "前のタグ",
+    [UI_TEXT_DISCOVERY_NEXT_TAG] = "次のタグ",
+    [UI_TEXT_DISCOVERY_OPEN] = "開く",
+    [UI_TEXT_DISCOVERY_RESULTS] = "結果を見る",
+    [UI_TEXT_DISCOVERY_PREVIEW] = "原文を見る",
+    [UI_TEXT_DISCOVERY_PREPARING] = "保存済み本文を確認中 {k}/{n}",
+    [UI_TEXT_DISCOVERY_MATCHING] = "名前を検索中…",
+    [UI_TEXT_DISCOVERY_READY] = "{n}件の一致、{k}件を表示{from}",
+    [UI_TEXT_DISCOVERY_RANKED] =
+        "{n}件の一致、上位{k}件を表示（完全→前方→部分→あいまいの順）{from}",
+    [UI_TEXT_DISCOVERY_FIRST] = "{n}件の一致、先頭の{k}件を表示{from}",
+    [UI_TEXT_DISCOVERY_INCOMPLETE] = " / 読取不能{k}件・タグ解析不可{n}件",
+    [UI_TEXT_DISCOVERY_PREVIEW_NONE] = "候補を選ぶと保存済み原文を表示します。",
+    [UI_TEXT_DISCOVERY_PREVIEW_WAIT] = "原文を読み込み中…",
+    [UI_TEXT_DISCOVERY_PREVIEW_UNREADABLE] = "このノートの保存済み本文を読み取れません。",
+    [UI_TEXT_DISCOVERY_PREVIEW_TITLE] = "{from} / {name}",
+    [UI_TEXT_DISCOVERY_FULL] = "原文 {n}行",
+    [UI_TEXT_DISCOVERY_LINE_LIMIT] = "原文の先頭{n}行を表示（行数上限）",
+    [UI_TEXT_DISCOVERY_BYTE_LIMIT] = "原文の先頭{n}行までを表示（16KiB上限）",
+    [UI_TEXT_DISCOVERY_ROW] = "{from} / {name} — {to}",
+    [UI_TEXT_DISCOVERY_MATCH_ALL] = "全件",
+    [UI_TEXT_DISCOVERY_NAME_EXACT] = "名前の完全一致",
+    [UI_TEXT_DISCOVERY_NAME_PREFIX] = "名前の前方一致",
+    [UI_TEXT_DISCOVERY_NAME_CONTAINS] = "名前の部分一致",
+    [UI_TEXT_DISCOVERY_NAME_SUBSEQUENCE] = "名前のあいまい一致",
+    [UI_TEXT_DISCOVERY_CATEGORY_EXACT] = "カテゴリの完全一致",
+    [UI_TEXT_DISCOVERY_CATEGORY_PREFIX] = "カテゴリの前方一致",
+    [UI_TEXT_DISCOVERY_CATEGORY_CONTAINS] = "カテゴリの部分一致",
+    [UI_TEXT_DISCOVERY_CATEGORY_SUBSEQUENCE] = "カテゴリのあいまい一致",
+    [UI_TEXT_DISCOVERY_HINT] =
+        "候補の移動はプレビューだけ。Enterで開く、Ctrl+Enterで編集表示で開く、Escで閉じる。",
+    [UI_TEXT_DISCOVERY_MODE_LABEL] = "検索対象",
+    [UI_TEXT_DISCOVERY_MODE_NAMES] = "名前",
+    [UI_TEXT_DISCOVERY_MODE_BODY] = "本文",
+    [UI_TEXT_DISCOVERY_BODY_INPUT] = "保存済み本文（書いたとおりに探す）",
+    [UI_TEXT_DISCOVERY_BODY_EMPTY] = "本文の検索語を入力してください。",
+    [UI_TEXT_DISCOVERY_BODY_MATCHING] = "本文を検索中…",
+    [UI_TEXT_DISCOVERY_BODY_OPEN] = "一致行を開く",
+    [UI_TEXT_DISCOVERY_EDIT_OPEN] = "編集で開く",
+    [UI_TEXT_DISCOVERY_KEY_OPEN] = "Enter",
+    [UI_TEXT_DISCOVERY_KEY_EDIT] = "Ctrl+Enter",
+    [UI_TEXT_DISCOVERY_KEY_NAMES] = "Alt+←",
+    [UI_TEXT_DISCOVERY_KEY_BODY] = "Alt+→",
+    [UI_TEXT_DISCOVERY_BODY_FIRST] = "本文の最初の一致",
+    [UI_TEXT_DISCOVERY_BODY_SNIPPET] = "最初の一致 {k}行: {from}{name}{to}",
+    [UI_TEXT_DISCOVERY_BODY_RANGE] = "原文 {k}–{n}行{from}{to}{name}",
+    [UI_TEXT_DISCOVERY_BODY_LEADING] = " / 先頭行の一部を省略",
+    [UI_TEXT_DISCOVERY_BODY_TRAILING] = " / 末尾行の一部を省略",
+    [UI_TEXT_DISCOVERY_BODY_LINE_LIMIT] = " / 80行上限",
+    [UI_TEXT_DISCOVERY_BODY_BYTE_LIMIT] = " / 16KiB上限",
+    [UI_TEXT_DISCOVERY_BODY_HINT] =
+        "保存済み本文の最初の一致。Enterで閲覧表示、Ctrl+Enterで編集表示へ開きます。",
+    [UI_TEXT_DISCOVERY_CHANGED] =
+        "保存内容が検索時から変わったため、一致箇所へは移動していません。",
+    [UI_TEXT_DISCOVERY_ELLIPSIS] = "…",
+    [UI_TEXT_OPEN_LINK_INVALID] = "リンクの形が正しくないため、開けませんでした。",
+    [UI_TEXT_OPEN_LINK_BUSY] = "ほかの操作の途中です。終えてから、もう一度リンクを開いてください。",
+    [UI_TEXT_OPEN_LINK_NO_CATEGORY] = "リンクのカテゴリが見つかりません。何も開いていません。",
+    [UI_TEXT_OPEN_LINK_NO_NOTE] = "リンクのノートが見つかりません。何も開いていません。",
+    [UI_TEXT_OPEN_LINK_LINES] = "指定の文は見つかりませんでした。指定の行を選んでいます。",
+    [UI_TEXT_OPEN_LINK_ELSEWHERE] =
+        "指定の行の近くには無く、ノート内の別の場所の文を選んでいます。",
+    [UI_TEXT_OPEN_LINK_NO_PLACE] = "指定の箇所は見つかりませんでした。ノートを開きました。",
+    [UI_TEXT_OUTSIDE_RELOADED] = "外部の変更を読み込みました。",
+    [UI_TEXT_OUTSIDE_CHANGED] = "このノートは外部で変更されました。編集中の本文はそのままです。",
+    [UI_TEXT_DISCARD_KEPT] = "ファイルを読み直せなかったため、最後に読んだ本文に戻しました。",
+    [UI_TEXT_IMAGE_DROP_VIEWING] = "編集表示で落としてください。閲覧表示では画像を取り込みません。",
+    [UI_TEXT_IMAGE_DROP_UNTITLED] = "名前を付けて保存してから、画像を落としてください。",
+    [UI_TEXT_IMAGE_DROP_NO_NOTE] = "ノートを開いてから、画像を落としてください。",
+    [UI_TEXT_IMAGE_DROP_BUSY] = "前の画像を取り込んでいます。終わってから落としてください。",
+    [UI_TEXT_IMAGE_DROP_PROGRESS] = "画像を取り込んでいます（{k}/{n}）",
+    [UI_TEXT_IMAGE_DROP_TAKEN] = "{n}件の画像を取り込みました。",
+    [UI_TEXT_IMAGE_DROP_SOME_NOT_IMAGE] =
+        "{n}件を取り込みました。{k}件はPNGでもJPEGでもないため、取り込んでいません。",
+    [UI_TEXT_IMAGE_DROP_SOME_TOO_LARGE] =
+        "{n}件を取り込みました。{k}件は16MBを超えるため、取り込んでいません。",
+    [UI_TEXT_IMAGE_DROP_SOME_UNREADABLE] =
+        "{n}件を取り込みました。{k}件は読めないため、取り込んでいません。",
+    [UI_TEXT_IMAGE_DROP_SOME_NOT_STORED] =
+        "{n}件を取り込みました。{k}件はimagesフォルダへ書けないため、取り込んでいません。",
+    [UI_TEXT_IMAGE_DROP_SOME_BEYOND] = "{n}件を取り込みました。1回に取り込めるのは{offset}"
+                                       "件までで、残りの{k}件は取り込んでいません。",
+    [UI_TEXT_IMAGE_DROP_SOME_MIXED] =
+        "{n}件を取り込みました。{k}"
+        "件は取り込んでいません（画像でない・大きすぎる・読めない・上限を超えたなど）。",
+    [UI_TEXT_IMAGE_DROP_NONE_NOT_IMAGE] = "取り込んでいません。PNGかJPEGの画像を落としてください。",
+    [UI_TEXT_IMAGE_DROP_NONE_TOO_LARGE] = "取り込んでいません。1枚は16MBまでです。",
+    [UI_TEXT_IMAGE_DROP_NONE_UNREADABLE] = "取り込んでいません。ファイルを読めません。",
+    [UI_TEXT_IMAGE_DROP_NONE_NOT_STORED] = "取り込んでいません。imagesフォルダへ書けません。",
+    [UI_TEXT_IMAGE_DROP_NONE_MIXED] =
+        "取り込んでいません。画像でない・大きすぎる・読めないファイルでした。",
+    [UI_TEXT_IMAGE_DROP_NOT_WRITTEN] =
+        "{n}件をimagesフォルダへ写しましたが、ノートが切り替わったため本文には書いていません。",
+    [UI_TEXT_IMAGE_DROP_NOT_INSERTED] =
+        "{n}件をimagesフォルダへ写しましたが、本文へ書き込めませんでした。",
+    [UI_TEXT_IMAGE_DROP_STOPPED] = "ノートが切り替わったため、画像を取り込んでいません。",
+    [UI_TEXT_REQUEST_PROMPT_TITLE] = "ノートを開く依頼",
+    [UI_TEXT_REQUEST_PROMPT_MESSAGE] =
+        "「{name}」を開く依頼が来ました。「{from}」に、保存していない変更があります。",
+    [UI_TEXT_REQUEST_PROMPT_SAVE] = "保存して開く(&S)",
+    [UI_TEXT_REQUEST_PROMPT_SAVE_HINT] = "「{from}」を保存してから開きます。",
+    [UI_TEXT_REQUEST_PROMPT_KEEP] = "別の名前で残して開く(&K)",
+    [UI_TEXT_REQUEST_PROMPT_KEEP_HINT] =
+        "編集中の本文を「{to}」として保存します。「{from}」のファイルは変えません。",
+    [UI_TEXT_REQUEST_PROMPT_DECLINE] = "開かない(&N)",
+    [UI_TEXT_REQUEST_PROMPT_DECLINE_HINT] = "このまま編集を続けます。",
+    [UI_TEXT_OUTSIDE_PROMPT_TITLE] = "外部で変更されたノート",
+    [UI_TEXT_OUTSIDE_PROMPT_MESSAGE] =
+        "「{from}」のファイルが、NeNe Folio "
+        "の外で変更されました。編集中の変更は、まだ保存していません。",
+    [UI_TEXT_OUTSIDE_PROMPT_KEEP] = "編集中の本文を別の名前で残す(&K)",
+    [UI_TEXT_OUTSIDE_PROMPT_KEEP_HINT] =
+        "編集中の本文を「{to}」として保存します。「{from}」は外部の版のままです。",
+    [UI_TEXT_OUTSIDE_PROMPT_RELOAD] = "外部の変更を読み込む(&R)",
+    [UI_TEXT_OUTSIDE_PROMPT_RELOAD_HINT] = "編集中の変更を捨てて、ファイルから読み直します。",
+    [UI_TEXT_OUTSIDE_PROMPT_CONTINUE] = "このまま編集を続ける(&C)",
+    [UI_TEXT_OUTSIDE_PROMPT_CONTINUE_HINT] = "保存すると、また聞きます。",
+    [UI_TEXT_REQUEST_KEPT] = "編集中の本文を「{to}」として残しました。",
+    [UI_TEXT_TAG_MANAGE_SOURCE] = "対象のタグ: {name}",
+    [UI_TEXT_TAG_MANAGE_CHANGE] = "変更内容",
+    [UI_TEXT_CODE_COPY] = "コピー",
+    [UI_TEXT_CODE_COPIED] = "コードをコピーしました。",
+    [UI_TEXT_FAILURE_CODE_COPY_REJECTED] = "このコードブロックはコピーできません。",
+    [UI_TEXT_FAILURE_SOURCE_UNMAPPED] = "この場所の原文を特定できません。",
+    [UI_TEXT_FAILURE_LEDGER_CHANGED_OUTSIDE] =
+        "一覧がアプリの外で変わっていたので読み直しました。操作は行っていません。",
+    [UI_TEXT_FAILURE_LEDGER_REFRESHED] = "アプリの外で変わった一覧を読み直しました。",
+    [UI_TEXT_FAILURE_CLIPBOARD_BUSY] =
+        "ほかのアプリがクリップボードを使用中です。もう一度お試しください。",
+    [UI_TEXT_FAILURE_CLIPBOARD_UNAVAILABLE] = "クリップボードへコピーできませんでした。",
+    [UI_TEXT_CODE_COPY_DONE] = "完了",
+    [UI_TEXT_COMMAND_MANAGE_TAGS] = "タグを管理",
+    [UI_TEXT_TAG_MANAGE_TITLE] = "タグの全体管理",
+    [UI_TEXT_TAG_MANAGE_RENAME] = "名前を変える",
+    [UI_TEXT_TAG_MANAGE_REMOVE] = "すべてから解除",
+    [UI_TEXT_TAG_MANAGE_PREPARE] = "対象を確認",
+    [UI_TEXT_TAG_MANAGE_APPLY] = "変更を実行",
+    [UI_TEXT_TAG_MANAGE_STOP] = "中止",
+    [UI_TEXT_TAG_MANAGE_RETRY] = "残りを確認し直す",
+    [UI_TEXT_TAG_MANAGE_BACK] = "戻る",
+    [UI_TEXT_TAG_MANAGE_CLOSE] = "閉じる",
+    [UI_TEXT_TAG_MANAGE_NAME] = "新しいタグ名",
+    [UI_TEXT_TAG_MANAGE_SCOPE] =
+        "全カテゴリの保存済みノートが対象です。検索・星・タグの絞り込みに関係なく変更します。",
+    [UI_TEXT_TAG_MANAGE_INTENT_RENAME] = "「{from}」→「{to}」",
+    [UI_TEXT_TAG_MANAGE_INTENT_REMOVE] = "「{name}」を解除（ノートは残ります）",
+    [UI_TEXT_TAG_MANAGE_MERGE] =
+        "既存のタグへ統合します。元の二つのタグへの一括取り消しはできません。",
+    [UI_TEXT_TAG_MANAGE_PREPARING] = "対象を確認中 {k} / {n}",
+    [UI_TEXT_TAG_MANAGE_PREVIEW] = "変更対象 {k}件 ・ 見送り {n}件",
+    [UI_TEXT_TAG_MANAGE_APPLYING] = "変更済み {k}件 ・ 未処理 {n}件",
+    [UI_TEXT_TAG_MANAGE_RESULT] = "変更済み {k}件 ・ 見送り {n}件 ・ 失敗 {offset}件",
+    [UI_TEXT_TAG_MANAGE_PENDING] = "未処理 {n}件。変更済みのノートは元に戻りません。",
+    [UI_TEXT_TAG_MANAGE_STOPPED] = "中止しました。変更済みのノートは元に戻りません。",
+    [UI_TEXT_TAG_MANAGE_ROW] = "{from} / {name} — {to}",
+    [UI_TEXT_TAG_MANAGE_READY] = "変更予定",
+    [UI_TEXT_TAG_MANAGE_CHANGED] = "変更済み",
+    [UI_TEXT_TAG_MANAGE_UNCHANGED] = "変更なし",
+    [UI_TEXT_TAG_MANAGE_UNREADABLE] = "読み取れません",
+    [UI_TEXT_TAG_MANAGE_UNAVAILABLE] = "タグを解釈できません",
+    [UI_TEXT_TAG_MANAGE_LIMIT] = "更新後に上限を超えます",
+    [UI_TEXT_TAG_MANAGE_CONFLICT] = "確認後に変更・削除されています",
+    [UI_TEXT_TAG_MANAGE_HISTORY_FAILED] = "履歴を保存できません",
+    [UI_TEXT_TAG_MANAGE_WRITE_FAILED] = "本文を保存できません",
+    [UI_TEXT_TAG_MANAGE_MEMORY_FAILED] = "メモリ不足",
+    [UI_TEXT_TAG_MANAGE_UNPROCESSED] = "未処理",
+
     [UI_TEXT_STATUS_NOTE_TIMES] = "更新 {from}  ·  作成 {to}",
     [UI_TEXT_STATUS_NOTE_UPDATED] = "更新 {from}",
     [UI_TEXT_STATUS_TIMES_UNAVAILABLE] = "日時を取得できません",
@@ -105,6 +291,25 @@ static const char *_Nonnull const expected[] = {
     [UI_TEXT_KEYS_DESC_FIND_BACKWARD] = "後方へ検索を始める",
     [UI_TEXT_KEYS_KEY_REPEAT] = "n",
     [UI_TEXT_KEYS_DESC_REPEAT] = "同じ向きで検索を繰り返す",
+    [UI_TEXT_KEYS_GROUP_VIEW_MOVE] = "閲覧の本文の移動",
+    [UI_TEXT_KEYS_KEY_MOVE_HJKL] = "h / j / k / l",
+    [UI_TEXT_KEYS_DESC_MOVE_HJKL] = "左・下・上・右へ（前に数を打つと、その回数）",
+    [UI_TEXT_KEYS_KEY_MOVE_WORD] = "w / b",
+    [UI_TEXT_KEYS_DESC_MOVE_WORD] = "次の語・前の語へ",
+    [UI_TEXT_KEYS_KEY_MOVE_LINE] = "0 / $",
+    [UI_TEXT_KEYS_DESC_MOVE_LINE] = "行の頭・行の終わりへ",
+    [UI_TEXT_KEYS_KEY_MOVE_DOCUMENT] = "gg / G",
+    [UI_TEXT_KEYS_DESC_MOVE_DOCUMENT] = "ノートの先頭・末尾へ",
+    [UI_TEXT_KEYS_KEY_MOVE_NUMBER] = "12G / :12",
+    [UI_TEXT_KEYS_DESC_MOVE_NUMBER] = "原文のその行へ（:$ は最後の行）",
+    [UI_TEXT_KEYS_KEY_MOVE_JUMP] = "s",
+    [UI_TEXT_KEYS_DESC_MOVE_JUMP] = "見えている所へ札で跳ぶ（行の札、次に語の札。Esc でやめる）",
+    [UI_TEXT_KEYS_KEY_MOVE_HALF] = "d / u",
+    [UI_TEXT_KEYS_DESC_MOVE_HALF] = "半画面ぶん下・上へ（Ctrl+d / Ctrl+u も同じ）",
+    [UI_TEXT_KEYS_KEY_MOVE_SCREEN] = "H / M / L",
+    [UI_TEXT_KEYS_DESC_MOVE_SCREEN] = "見えている上・中・下の行へ",
+    [UI_TEXT_KEYS_KEY_MOVE_CENTER] = "zt / zz / zb",
+    [UI_TEXT_KEYS_DESC_MOVE_CENTER] = "いまの行を画面の上・中・下へ送る",
     [UI_TEXT_KEYS_KEY_REVERSE] = "N",
     [UI_TEXT_KEYS_DESC_REVERSE] = "逆向きで検索を繰り返す（Shift+n）",
     [UI_TEXT_KEYS_GROUP_REPLACE] = "置換欄",
@@ -262,6 +467,9 @@ static const char *_Nonnull const expected[] = {
     [UI_TEXT_FAILURE_RENAME_HALTED] = "名前変更の記録と実ファイルが一致しません。data/.rename.json "
                                       "と data/<カテゴリ>/ を確認してください。",
     [UI_TEXT_FAILURE_SEARCH_MALFORMED] = "検索する語に壊れた文字があります。語は前のままです。",
+    [UI_TEXT_FAILURE_DISCOVERY_QUERY_LIMIT] = "検索語は256文字以内で入力してください。",
+    [UI_TEXT_FAILURE_DISCOVERY_QUERY_INVALID] =
+        "検索できない文字があります。検索語を入力し直してください。",
     [UI_TEXT_FAILURE_FILTERED] =
         "絞り込み中はこの操作ができません。絞り込みを解いてからやり直してください。",
     [UI_TEXT_FAILURE_SETTINGS_UNREADABLE] =
@@ -293,6 +501,9 @@ static const char *_Nonnull const expected[] = {
                                       "saveas）または名前変更（:rename）を使ってください。",
     [UI_TEXT_FAILURE_HISTORY_EMPTY] = "履歴はありません。",
     [UI_TEXT_FAILURE_HISTORY_UNREADABLE] = "その版は読めません。",
+    [UI_TEXT_FAILURE_BOOKMARKS_UNREADABLE] =
+        "ブックマークのファイルを読めません。直すまで、ブックマークは変えられません。",
+    [UI_TEXT_FAILURE_BOOKMARKS_FULL] = "ブックマークは 256 件までです。",
     [UI_TEXT_FAILURE_CATEGORY_NAME_INVALID] =
         "使えないカテゴリ名です。先頭のピリオド・予約名・末尾の空白やピリオド・区切りを避け、"
         "255バイト以内で指定してください。",
@@ -383,6 +594,15 @@ static const char *_Nonnull const expected[] = {
     [UI_TEXT_FAILURE_CATEGORY_NOT_SELECTED] = "カテゴリを選んでください。",
     [UI_TEXT_COMMAND_NEW_CATEGORY] = "新しいカテゴリ",
     [UI_TEXT_MENU_RECOLOR] = "色を変える…",
+    [UI_TEXT_MENU_UNDO] = "元に戻す",
+    [UI_TEXT_MENU_CUT] = "切り取り",
+    [UI_TEXT_MENU_COPY] = "コピー",
+    [UI_TEXT_MENU_PASTE] = "貼り付け",
+    [UI_TEXT_MENU_SELECT_ALL] = "すべて選択",
+    [UI_TEXT_MENU_OPEN_LINK] = "リンクを開く",
+    [UI_TEXT_MENU_COPY_LINK] = "リンクをコピー",
+    [UI_TEXT_MENU_EDIT_HERE] = "ここを編集",
+    [UI_TEXT_MENU_COPY_MARKDOWN] = "Markdownとしてコピー",
     [UI_TEXT_MENU_RENAME_NOTE] = "名前を変更…",
     [UI_TEXT_MENU_NEW_CATEGORY] = "新しいカテゴリ…",
     [UI_TEXT_MENU_NEW_NOTE_IN_CATEGORY] = "このカテゴリに新しいノート",
@@ -400,6 +620,8 @@ static const char *_Nonnull const expected[] = {
     /* #86 で足した。索引の頭の帯の右に出す「一致 / 総数」（ADR 0024 の 2026-09-22 の補正 7）。 */
     [UI_TEXT_STATUS_FILTER_PREPARING] = "準備中",
     [UI_TEXT_STATUS_FILTER_COUNT] = "{k} / {n}",
+    /* #1215: the count in the heading row says what it counts. */
+    [UI_TEXT_STATUS_NOTE_UNIT] = "ノート",
     [UI_TEXT_STATUS_SEARCH_FORWARD] = "このノート内を検索 / Enter: 次へ",
     [UI_TEXT_STATUS_SEARCH_BACKWARD] = "このノート内を検索 / Enter: 前へ",
     [UI_TEXT_STATUS_SEARCH_MALFORMED] = "検索できない文字があります",
@@ -449,8 +671,20 @@ static const char *_Nonnull const expected[] = {
     [UI_TEXT_HISTORY_GUIDANCE] = "1 が最新 / ↑↓ 選択 / Enter 戻す / Esc 閉じる",
     [UI_TEXT_HISTORY_ROW] = "{n}  {name}",
     [UI_TEXT_HISTORY_ROW_UNREADABLE] = "{n}  （読めません）",
+    [UI_TEXT_HISTORY_ROW_SAVED] = "{n}  {from}  {name}",
+    [UI_TEXT_HISTORY_ROW_BEFORE] = "{n}  {from} より前  {name}",
+    [UI_TEXT_HISTORY_ROW_UNREADABLE_SAVED] = "{n}  {from}  （読めません）",
+    [UI_TEXT_HISTORY_ROW_UNREADABLE_BEFORE] = "{n}  {from} より前  （読めません）",
+    [UI_TEXT_HISTORY_GUIDANCE_PREVIEW] =
+        "1 が最新 / ↑↓ 選択 / Tab 違い ⇄ 全文 / PgUp PgDn 送り / Enter 戻す / Esc 閉じる",
+    [UI_TEXT_HISTORY_PREVIEW_DIFF] = "いまとの違い（＋ 戻る {n} 行 / − 消える {k} 行）",
+    [UI_TEXT_HISTORY_PREVIEW_FULL] = "この版の全文（＋ はいまの本文に無い行）",
+    [UI_TEXT_HISTORY_PREVIEW_SAME] = "いまの本文と同じです",
+    [UI_TEXT_HISTORY_PREVIEW_LARGE] = "違いが大きいため、全文だけを表示しています",
+    [UI_TEXT_HISTORY_PREVIEW_UNREADABLE] = "この版は読めません",
     [UI_TEXT_APP_LOGO] = "NENE FOLIO",
     [UI_TEXT_TITLE_CATEGORIES] = "カテゴリ",
+    [UI_TEXT_INDEX_COUNTS] = "カテゴリ {k} ・ ノート {n}",
     [UI_TEXT_PROMPT_PENDING_EXPLANATION] =
         "「再試行」で同じ名前変更を続けます。「閉じる」は取り消しではありません。",
     [UI_TEXT_PROMPT_PENDING_RENAME] = "{from} → {to}",
@@ -499,7 +733,7 @@ static const char *_Nonnull const expected[] = {
     [UI_TEXT_NEW_NOTE_NO_CATEGORY] = "カテゴリがありません。先にカテゴリを作ります",
     [UI_TEXT_EMPTY_HEADING] = "ノートが選ばれていません",
     [UI_TEXT_EMPTY_BODY] = "左の一覧からノートを選ぶか、新しいノートを作ります",
-    [UI_TEXT_EMPTY_KEYS] = "すべてのノートを検索: Ctrl+Shift+F ／ ヘルプ: F1",
+    [UI_TEXT_EMPTY_KEYS] = "すべてのノートを検索: {from} ／ ヘルプ: {to}",
     [UI_TEXT_COMMAND_CAPTION] = "{name}",
     [UI_TEXT_COMMAND_INPUT_CAPTION] = "{name}…",
     [UI_TEXT_MENU_ACCESS_CAPTION] = "{name} ({from})",
@@ -509,6 +743,8 @@ static const char *_Nonnull const expected[] = {
     [UI_TEXT_KEY_TOGGLE_MODE] = "Ctrl+E",
     [UI_TEXT_KEY_OPERATIONS] = "Ctrl+M",
     [UI_TEXT_KEY_FILTER] = "Ctrl+Shift+F",
+    [UI_TEXT_KEY_DISCOVER] = "Ctrl+O",
+    [UI_TEXT_KEY_SETTINGS] = "Ctrl+,",
     [UI_TEXT_KEY_SEARCH_FORWARD] = "F3",
     [UI_TEXT_KEY_SEARCH_BACKWARD] = "Shift+F3",
     [UI_TEXT_KEY_SEARCH_NEXT] = "Enter",
@@ -570,12 +806,163 @@ static const char *_Nonnull const expected[] = {
     [UI_TEXT_STORAGE_SETTINGS_CHANGED] =
         "別の起動中アプリが保存先設定を変更しました。上書きせず、再起動して読み直してください。",
     [UI_TEXT_STORAGE_PICKER_FAILED] = "フォルダー選択を開けませんでした。パスを直接入力できます。",
+    [UI_TEXT_ABOUT_ENTRY] = "このアプリについて…",
+    [UI_TEXT_ABOUT_TITLE] = "このアプリについて",
+    [UI_TEXT_ABOUT_DESCRIPTION] = "手元のフォルダーに置く Markdown ノート。",
+    [UI_TEXT_ABOUT_LICENSE_HEADING] = "ライセンス",
+    [UI_TEXT_ABOUT_LICENSE] = "MIT License © 2026 HideyukiMORI",
+    [UI_TEXT_ABOUT_FONTS] =
+        "同梱書体 Noto Sans JP / SC・IBM Plex Mono は SIL Open Font License 1.1 です。",
+    [UI_TEXT_ABOUT_NOTICES] = "配色の出典と各ライセンスの全文は、同梱の THIRD_PARTY_NOTICES.txt と "
+                              "fonts フォルダーにあります。",
+    [UI_TEXT_ABOUT_LINKS_HEADING] = "リンク",
+    [UI_TEXT_ABOUT_LINK_REPOSITORY] = "GitHub",
+    [UI_TEXT_ABOUT_LINK_RELEASES] = "リリース",
+    [UI_TEXT_ABOUT_LINK_STORE] = "Microsoft Store",
+    [UI_TEXT_ABOUT_LINK_ISSUES] = "不具合の報告",
+    [UI_TEXT_ABOUT_LINKS_HINT] = "リンクは既定のブラウザーで開きます。",
+    [UI_TEXT_COMMAND_TOGGLE_FAVORITE] = "お気に入りの星を付け外しする",
+    [UI_TEXT_COMMAND_TOGGLE_FAVORITES_ONLY] = "お気に入りだけの表示を切り替える",
+    [UI_TEXT_COMMAND_TOGGLE_FAVORITES_FIRST] = "お気に入りの優先表示を切り替える",
+    [UI_TEXT_FAILURE_MOVE_ROLLBACK_PENDING] =
+        "ノートを移動できず、移動先の台帳も戻せませんでした。次の操作で台帳の同期を再試行します。",
+    [UI_TEXT_SETTINGS_FAVORITES_FIRST] = "お気に入りを先に表示",
+    [UI_TEXT_TITLE_FAVORITES] = "お気に入り",
+    [UI_TEXT_FILTER_GROUP] = "絞り込み",
+    [UI_TEXT_FILTER_CLEAR] = "× 解除",
+    [UI_TEXT_FILTER_CLEAR_NAME] = "絞り込みを解除",
+    [UI_TEXT_FILTER_TAGS] = "# タグ",
+    [UI_TEXT_FILTER_TAG_LABEL] = "# {name}",
+    [UI_TEXT_FILTER_TAG_REMOVE] = "タグ {name} を外す",
+    [UI_TEXT_FILTER_MORE] = "+{n}",
+    [UI_TEXT_FILTER_MORE_NAME] = "ほか {n} 個のタグ",
+    [UI_TEXT_FILTER_MATCH_GROUP] = "タグの条件",
+    [UI_TEXT_FILTER_MATCH_ALL] = "すべて含む",
+    [UI_TEXT_FILTER_MATCH_ANY] = "いずれか",
+    [UI_TEXT_SEARCH_SCOPE_GROUP] = "探す範囲",
+    [UI_TEXT_SEARCH_SCOPE_LABEL] = "範囲",
+    [UI_TEXT_SEARCH_SCOPE_ALL] = "すべてのノート",
+    [UI_TEXT_SEARCH_SCOPE_FILTERED] = "絞り込みの中",
+    [UI_TEXT_SEARCH_SCOPE_ALL_HELP] =
+        "お気に入りとタグの条件を掛けずに、すべてのノートから探します",
+    [UI_TEXT_SEARCH_SCOPE_FILTERED_HELP] = "お気に入りとタグの条件に合うノートの中から探します",
+    [UI_TEXT_EMPTY_FAVORITES] = "お気に入りはありません。\nノートの星で追加できます。",
+    [UI_TEXT_EMPTY_FAVORITES_FILTER] =
+        "一致するお気に入りはありません。\n検索語を変えるか、絞り込みを解除します。",
+    [UI_TEXT_NOTE_FAVORITE_ON] = "お気に入り",
+    [UI_TEXT_NOTE_FAVORITE_OFF] = "お気に入りではありません",
     [UI_TEXT_COMMAND_TOGGLE_MINIMAP] = "ミニマップの表示を切り替える",
     [UI_TEXT_KEY_MINIMAP] = "Ctrl+Shift+M",
+    [UI_TEXT_COMMAND_TOGGLE_OUTLINE] = "見出しの欄の表示を切り替える",
+    [UI_TEXT_KEY_OUTLINE] = "Ctrl+Shift+O",
+    [UI_TEXT_COMMAND_TOGGLE_NOTE_HEADER] = "ノートの上部の表示を切り替える",
+    [UI_TEXT_KEY_NOTE_HEADER] = "Ctrl+Shift+H",
+    [UI_TEXT_COMMAND_TOGGLE_BOOKMARK] = "いまの行のブックマークを付け外しする",
+    [UI_TEXT_KEY_BOOKMARK] = "Ctrl+Shift+B",
+    [UI_TEXT_BOOKMARK_ADDED] = "{n} 行目にブックマークを付けました。",
+    [UI_TEXT_COMMAND_BOOKMARKS] = "ブックマークの一覧を開く",
+    [UI_TEXT_KEY_BOOKMARKS] = "Ctrl+B",
+    [UI_TEXT_COMMAND_GO_BACK] = "前に見ていた所へ戻る",
+    [UI_TEXT_KEY_GO_BACK] = "Alt+←",
+    [UI_TEXT_COMMAND_GO_FORWARD] = "戻る前の所へ進む",
+    [UI_TEXT_KEY_GO_FORWARD] = "Alt+→",
+    [UI_TEXT_GO_NOWHERE_BACK] = "戻る先がありません。",
+    [UI_TEXT_GO_NOWHERE_FORWARD] = "進む先がありません。",
+    [UI_TEXT_TOOLTIP_GO_BACK] = "{name} {n} 行目へ戻る ({from})",
+    [UI_TEXT_TOOLTIP_GO_FORWARD] = "{name} {n} 行目へ進む ({from})",
+    [UI_TEXT_BOOKMARKS_TITLE] = "ブックマーク",
+    [UI_TEXT_BOOKMARK_ROW] = "{name}:{n}  {to}",
+    [UI_TEXT_BOOKMARK_GUIDANCE] = "↑↓ 選択 / Enter 開く / Delete 外す / Esc 閉じる",
+    [UI_TEXT_BOOKMARK_GUIDANCE_PREVIEW] =
+        "↑↓ 選択 / PgUp PgDn 送り / Enter 開く / Delete 外す / Esc 閉じる",
+    [UI_TEXT_BOOKMARK_PREVIEW] = "{from} / {name}（{n} 行目）",
+    [UI_TEXT_BOOKMARK_PREVIEW_MISSING] = "このノートは見つかりません。Delete で外せます。",
+    [UI_TEXT_BOOKMARK_PREVIEW_UNREADABLE] = "このノートは読めません。",
+    [UI_TEXT_BOOKMARKS_EMPTY] =
+        "ブックマークはまだありません。Ctrl+Shift+B で、いまの行に付けられます。",
+    [UI_TEXT_BOOKMARK_HEADING] = "{from} / {name}",
+    [UI_TEXT_BOOKMARK_FILTER] = "字・ノート名・カテゴリで絞り込む",
+    [UI_TEXT_BOOKMARK_COUNT] = "{n} 件",
+    [UI_TEXT_BOOKMARK_COUNT_OF] = "{k} / {n} 件",
+    [UI_TEXT_BOOKMARK_MISSING] = "見つかりません",
+    [UI_TEXT_BOOKMARK_BLANK] = "（字の無い行）",
+    [UI_TEXT_BOOKMARK_NO_MATCH] = "合うブックマークはありません。",
+    [UI_TEXT_BOOKMARK_NONE_LEFT] = "ブックマークはありません。",
+    [UI_TEXT_BOOKMARK_UNDO] = "ブックマークを外しました。Ctrl+Z か、この行を押すと元に戻せます。",
+    [UI_TEXT_BOOKMARK_REMOVED] = "{n} 行目のブックマークを外しました。",
+    [UI_TEXT_COMMAND_COLLAPSE_ALL] = "すべてのカテゴリを畳む",
+    [UI_TEXT_COMMAND_EXPAND_ALL] = "すべてのカテゴリを開く",
+    [UI_TEXT_KEY_COLLAPSE_ALL] = "Ctrl+Shift+[",
+    [UI_TEXT_KEY_EXPAND_ALL] = "Ctrl+Shift+]",
+    [UI_TEXT_NOTE_HEADER_HIDE] = "ノートの上部を隠す",
+    [UI_TEXT_NOTE_HEADER_SHOW] = "ノートの上部を表示",
+    [UI_TEXT_OUTLINE] = "見出し",
+    [UI_TEXT_OUTLINE_HELP] =
+        "行を押すとその見出しへ移ります。ホイールで欄を送れます。狭い窓と編集表示では隠れます。",
+    [UI_TEXT_OUTLINE_EMPTY] = "見出しはありません",
     [UI_TEXT_SETTINGS_MINIMAP] = "ミニマップを表示",
+    [UI_TEXT_SETTINGS_MOTION] = "動きの演出",
+    [UI_TEXT_SETTINGS_CARET_MOTION] = "キャレットを滑らかに動かす",
+    [UI_TEXT_SETTINGS_CARET_TIME] = "動きの時間",
+    [UI_TEXT_SETTINGS_CARET_SPARKS] = "打ったときに粒を出す",
+    [UI_TEXT_SETTINGS_WINDOW] = "前回の窓の位置と大きさで開く",
+    [UI_TEXT_MOTION_HELP] =
+        "「ノートを探す」の枠・選択・検索中に光を動かします。操作や結果は変わりません。",
+    [UI_TEXT_MOTION_STATIC] =
+        "「ノートを探す」の演出は現在静止中です。Windowsの設定がオフ、コントラスト "
+        "テーマ、または設定を確認できないためです。選択は保持されます。",
     [UI_TEXT_MINIMAP] = "ミニマップ",
     [UI_TEXT_MINIMAP_HELP] = "クリック・ドラッグ・ホイールで移動。↑↓、PageUp/Down、Home/"
                              "Endでも移動できます。狭い窓では自動で隠れます。",
+    [UI_TEXT_COMMAND_EDIT_TAGS] = "タグを編集",
+    [UI_TEXT_COMMAND_FILTER_TAGS] = "タグで絞り込み",
+    [UI_TEXT_TAG_EDIT_TITLE] = "このノートのタグ",
+    [UI_TEXT_TAG_FILTER_TITLE] = "タグで絞り込み",
+    [UI_TEXT_TAG_FILTER_TARGET] = "ノートの一覧",
+    [UI_TEXT_TAG_SURFACE_HEADING] = "{from} — {to}",
+    [UI_TEXT_TAG_SURFACE_TARGET] = " — {name}",
+    [UI_TEXT_TAG_ROW_COUNT] = "{n}",
+    [UI_TEXT_TAG_ROW_ATTACHED] = "付いている",
+    [UI_TEXT_TAG_ROW_DETACHED] = "付いていない",
+    [UI_TEXT_TAG_ROW_FILTERING] = "絞り込み中",
+    [UI_TEXT_TAG_ROW_NOT_FILTERING] = "絞り込んでいない",
+    [UI_TEXT_TAG_EDIT_INPUT] = "タグを探す・新しい名前を入力",
+    [UI_TEXT_TAG_FILTER_INPUT] = "タグを探す",
+    [UI_TEXT_TAG_ATTACH_NEW] = "＋「{name}」を新しいタグとして付ける",
+    [UI_TEXT_TAG_ATTACHED] = "付けました: {name}",
+    [UI_TEXT_TAG_DETACHED] = "外しました: {name}",
+    [UI_TEXT_TAG_APPLY] = "適用",
+    [UI_TEXT_TAG_CANCEL] = "取消",
+    [UI_TEXT_TAG_CLEAR] = "条件を解除",
+    [UI_TEXT_TAG_ALL] = "すべて含む",
+    [UI_TEXT_TAG_ANY] = "いずれか含む",
+    [UI_TEXT_TAG_CLEAR_HINT] = "タグ・検索語・お気に入りの条件をまとめて外します",
+    [UI_TEXT_TAG_ALL_HINT] = "選んだタグをすべて持つノートだけを出します",
+    [UI_TEXT_TAG_ANY_HINT] = "選んだタグのどれかを持つノートを出します",
+    [UI_TEXT_TAG_SELECTED] = "選択中 {n} 個",
+    [UI_TEXT_TAG_FILTER_MATCHING] = "選択中 {n} 個 ・ 該当 {k} 件",
+    [UI_TEXT_TAG_FILTER_COUNTING] = "選択中 {n} 個 ・ 数えています…",
+    [UI_TEXT_TAG_USAGE] = "{name} — 保存済み {n} 件",
+    [UI_TEXT_TAG_PREPARING] = "保存済みノートのタグを準備中…",
+    [UI_TEXT_TAG_UNAVAILABLE] = "{n} 件のタグを取得できません。使用数は不完全です。",
+    [UI_TEXT_TAG_EMPTY] = "保存済みのタグはまだありません。",
+    [UI_TEXT_TAG_NO_MATCH] = "一致するタグがありません。",
+    [UI_TEXT_TAG_EDIT_HINT] = "名前を打って Enter で付ける。札を押すと外れる。",
+    [UI_TEXT_TAG_FILTER_HINT] = "選択するとすぐ絞り込みます。検索・お気に入りも使えます。",
+    [UI_TEXT_TAG_STRIP_EMPTY] = "タグを追加…",
+    [UI_TEXT_TAG_STRIP_COUNT] = "タグ {n} 個を編集…",
+    [UI_TEXT_TAG_FILTER_EMPTY] = "タグで絞り込み…",
+    [UI_TEXT_TAG_FILTER_COUNT] = "タグ {n} 個 · {name}",
+    [UI_TEXT_TAG_STRIP_UNAVAILABLE] = "タグを取得できません",
+    [UI_TEXT_TAG_STRIP_ADD] = "＋ タグ",
+    [UI_TEXT_FAILURE_TAG_INVALID] = "タグ名が空か、使えない文字を含んでいます。",
+    [UI_TEXT_FAILURE_TAG_LIMIT] = "タグの長さ・個数、またはメタデータの上限を超えます。",
+    [UI_TEXT_FAILURE_TAGS_UNAVAILABLE] =
+        "このメタデータのタグは編集できません。原文を確認してください。",
+    [UI_TEXT_FAILURE_TAGS_STALE] = "本文か保存先が変わりました。タグの編集を開き直してください。",
+    [UI_TEXT_FAILURE_NOTE_SOURCE_CHANGED] =
+        "外部で変更されたため、保存していません。別名で保存するか、編集を破棄して読み直せます。",
+
 };
 
 constexpr size_t expected_count = sizeof expected / sizeof expected[0];
@@ -595,7 +982,7 @@ static size_t utf16_units_of(const char *_Nonnull utf8)
 /* 表の全 ID が、変更前と 1 字も違わないこと（同一性）。 */
 static void verify_identity(void)
 {
-    require(expected_count == UI_TEXT_FAILURE_WEB_LINK_UNAVAILABLE + 1,
+    require(expected_count == UI_TEXT_CODE_COPY_DONE + 1,
             "the expected table covers every id in the enumeration");
     for (size_t index = 0; index < expected_count; ++index)
     {
@@ -616,6 +1003,9 @@ static void verify_lines(void)
             require((index == UI_TEXT_EMPTY) == (line[0] == '\0'),
                     "only UI_TEXT_EMPTY is the empty string, in every column");
             require(utf16_units_of(line) <= ui_text_unit_limit, "the line fits in UTF-16");
+            /* 窓の状態の文の入れ物は、小さいもので256バイト。置換子の無い行は、そこへ切られずに
+             * 入る長さにしておく（切り詰めは落ちないが、文が途中で終わる。#1133）。 */
+            require(strlen(line) < 256, "the line fits a 256-byte destination whole");
         }
     }
 }
@@ -782,6 +1172,11 @@ static const char *_Nonnull const key_names[] = {
     "Ctrl+S",
     "Ctrl+Shift+S",
     "Ctrl+Shift+M",
+    "Ctrl+Shift+O",
+    "Ctrl+Shift+H",
+    "Ctrl+Shift+B",
+    "Ctrl+B",
+    "Delete",
     "Ctrl+Enter",
     "F1",
     "F2",
@@ -909,6 +1304,27 @@ static void verify_trash_notice(void)
     verify_vocabulary_of(UI_TEXT_KEYS_DESC_TRASH);
 }
 
+/* 履歴の行は、3 言語とも「{n}」と空白 2 つで始まる。描く側（draw_history_text）が、行の頭の
+ * 数字と空白を等幅で描くので、訳が形を変えたら、ここで気づく（#1262）。 */
+static void verify_history_row_shape(void)
+{
+    const enum ui_text rows[] = {UI_TEXT_HISTORY_ROW,
+                                 UI_TEXT_HISTORY_ROW_UNREADABLE,
+                                 UI_TEXT_HISTORY_ROW_SAVED,
+                                 UI_TEXT_HISTORY_ROW_BEFORE,
+                                 UI_TEXT_HISTORY_ROW_UNREADABLE_SAVED,
+                                 UI_TEXT_HISTORY_ROW_UNREADABLE_BEFORE};
+    for (size_t row = 0; row < sizeof rows / sizeof rows[0]; ++row)
+    {
+        for (size_t column = 0; column < folio_language_count; ++column)
+        {
+            const char *line = ui_text_line(rows[row], (enum folio_language)column);
+            require(strncmp(line, "{n}  ", 5) == 0 && line[5] != ' ',
+                    "a history row starts with its number and two spaces");
+        }
+    }
+}
+
 static void verify_opened_in_view_notice(void)
 {
     const char *const lines[] = {"閲覧で開きました。編集で保てない文字があります。",
@@ -1012,8 +1428,8 @@ static void verify_action_bar_texts(void)
         {"左の一覧からノートを選ぶか、新しいノートを作ります",
          "Choose a note from the list on the left, or create a new note",
          "从左侧列表选择笔记，或新建笔记"},
-        {"すべてのノートを検索: Ctrl+Shift+F ／ ヘルプ: F1",
-         "Search all notes: Ctrl+Shift+F / Help: F1", "搜索全部笔记: Ctrl+Shift+F ／ 帮助: F1"},
+        {"すべてのノートを検索: {from} ／ ヘルプ: {to}", "Search all notes: {from} / Help: {to}",
+         "搜索全部笔记: {from} ／ 帮助: {to}"},
     };
     for (size_t row = 0; row < sizeof ids / sizeof ids[0]; ++row)
     {
@@ -1060,6 +1476,20 @@ static void verify_action_bar_formats(void)
         require(ui_text_format(&request, line, sizeof line) == UI_TEXT_FORMAT_READY &&
                     same_text(line, "仕事 / メモ"),
                 "the saved breadcrumb name is the category and the note");
+        /* #1253: the guide's key line takes its key names from the binding table. The finished
+         * line is the one the catalogue used to spell out. */
+        const char *const keys[] = {"すべてのノートを検索: Ctrl+Shift+F ／ ヘルプ: F1",
+                                    "Search all notes: Ctrl+Shift+F / Help: F1",
+                                    "搜索全部笔记: Ctrl+Shift+F ／ 帮助: F1"};
+        request = (struct ui_text_request){
+            .id = UI_TEXT_EMPTY_KEYS,
+            .language = (enum folio_language)column,
+            .from = folio_shortcut_action_hint(FOLIO_SHORTCUT_ACTION_FILTER,
+                                               (enum folio_language)column),
+            .to = folio_shortcut_command_hint(FOLIO_COMMAND_HELP, (enum folio_language)column)};
+        require(ui_text_format(&request, line, sizeof line) == UI_TEXT_FORMAT_READY &&
+                    same_text(line, keys[column]),
+                "the guide's key line names the search key and the help key from the bindings");
     }
 }
 
@@ -1123,6 +1553,7 @@ void run_ui_text_tests(void)
     verify_fill();
     verify_language();
     verify_trash_notice();
+    verify_history_row_shape();
     verify_opened_in_view_notice();
     verify_category_not_selected();
     verify_rename_vocabulary();

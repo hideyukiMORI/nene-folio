@@ -149,26 +149,79 @@ static void continued_tokens(void)
     expect("pwsh", "@'\n\"#text\n'@; return",
            "{\\cf8 @'}\n{\\cf8 \"#text}\n{\\cf8 '@}; {\\cf7 return}");
     expect("pwsh", "@\"\n\n' here\n\"@", "{\\cf8 @\"}\n\n{\\cf8 ' here}\n{\\cf8 \"@}");
+    /* A here-string opens only when nothing but spaces follows the opener on its line. */
+    expect("pwsh", "@\" x", "@{\\cf8 \" x}");
+    expect("pwsh", "@'  \t\nbody\n'@", "{\\cf8 @'  \t}\n{\\cf8 body}\n{\\cf8 '@}");
+    /* Numbers: a leading dot, an exponent with a sign, and a sign that belongs to no exponent. */
+    expect("c", "x = .5 + 1e-5;", "x = {\\cf10 .5} + {\\cf10 1e-5};");
+    expect("c", "a.b - 1", "a.b - {\\cf10 1}");
+    expect("c", "1e+ x", "{\\cf10 1e}+ x");
+    expect("c", "0x1F+2", "{\\cf10 0x1F}+{\\cf10 2}");
     expect("pwsh", "\"a`\"b\" 'it''s'", "{\\cf8 \"a`\"b\"} {\\cf8 'it''s'}");
     expect("sql", "/* outer /* nested */ end */ SELECT",
            "{\\cf9 /* outer /* nested */ end */} {\\cf7 SELECT}");
     expect("sql", "\"some\"\"name\" 'x\ny'", "{\\cf8 \"some\"\"name\"} {\\cf8 'x}\n{\\cf8 y'}");
 }
 
+/* Every field of a palette takes part in the comparison: a field left out of it would let a theme
+ * change go by without the window being painted again. */
 static void colors(void)
 {
     struct theme_palette base = *folio_theme_palette(FOLIO_THEME_LIGHT);
     struct theme_palette changed = base;
-    require(theme_palette_equal(&base, &changed), "equal syntax palette");
-    struct rgb_color *roles[] = {&changed.rtf.code_keyword, &changed.rtf.code_string,
-                                 &changed.rtf.code_comment, &changed.rtf.code_number};
-    for (size_t at = 0; at < 4; ++at)
+    require(theme_palette_equal(&base, &changed), "equal palette");
+    struct rgb_color *roles[] = {
+        &changed.window,
+        &changed.pane,
+        &changed.status_background,
+        &changed.status_text,
+        &changed.header_text,
+        &changed.category_text,
+        &changed.note_text,
+        &changed.selected_background,
+        &changed.selected_text,
+        &changed.current_text,
+        &changed.editor_text,
+        &changed.chip_background,
+        &changed.chip_text,
+        &changed.border,
+        &changed.breadcrumb_background,
+        &changed.breadcrumb_text,
+        &changed.gutter_text,
+        &changed.dialog_surface,
+        &changed.dialog_border,
+        &changed.dialog_control,
+        &changed.dialog_secondary,
+        &changed.dialog_backdrop,
+        &changed.rtf.text,
+        &changed.rtf.heading,
+        &changed.rtf.muted,
+        &changed.rtf.link,
+        &changed.rtf.code_text,
+        &changed.rtf.code_background,
+        &changed.rtf.code_keyword,
+        &changed.rtf.code_string,
+        &changed.rtf.code_comment,
+        &changed.rtf.code_number,
+    };
+    require(sizeof roles / sizeof roles[0] ==
+                (sizeof(struct theme_palette) - sizeof(struct rtf_palette)) /
+                        sizeof(struct rgb_color) +
+                    sizeof(struct rtf_palette) / sizeof(struct rgb_color),
+            "the list names every color of the palette");
+    for (size_t at = 0; at < sizeof roles / sizeof roles[0]; ++at)
     {
-        *roles[at] = (struct rgb_color){0, 0, 0};
-        require(!theme_palette_equal(&base, &changed),
-                "syntax role participates in palette equality");
+        roles[at]->blue = (unsigned char)(roles[at]->blue ^ 1U);
+        require(!theme_palette_equal(&base, &changed) && !theme_palette_equal(&changed, &base),
+                "every color takes part in palette equality");
         changed = base;
     }
+    changed.dialog_backdrop_alpha = (unsigned char)(changed.dialog_backdrop_alpha ^ 1U);
+    require(!theme_palette_equal(&base, &changed), "the backdrop's opacity takes part");
+    changed = base;
+    changed.contrast = FOLIO_CONTRAST_HIGH;
+    require(base.contrast == FOLIO_CONTRAST_STANDARD && !theme_palette_equal(&base, &changed),
+            "the contrast takes part");
 }
 
 static void markdown_case(const char *_Nonnull source, const char *_Nonnull present,
@@ -177,8 +230,9 @@ static void markdown_case(const char *_Nonnull source, const char *_Nonnull pres
     struct note_text *text = nullptr;
     struct markdown_rtf *rtf = nullptr;
     require(note_text_create(source, strlen(source), &text) == NOTE_TEXT_ACCEPTED, "fence source");
-    require(markdown_rtf_create(text, rtf_palette_for(FOLIO_THEME_LIGHT), "Consolas", &rtf) ==
-                MARKDOWN_RTF_CONVERTED,
+    require(markdown_rtf_create(text, folio_theme_palette(FOLIO_THEME_LIGHT),
+                                (struct markdown_rtf_locale){"Consolas", FOLIO_LANGUAGE_JA},
+                                &rtf) == MARKDOWN_RTF_CONVERTED,
             "fence syntax conversion");
     if (strstr(markdown_rtf_text(rtf), present) == nullptr)
         fprintf(stderr, "source: %s\nexpected fragment: %s\nactual: %s\n", source, present,
@@ -187,7 +241,7 @@ static void markdown_case(const char *_Nonnull source, const char *_Nonnull pres
     require(strstr(markdown_rtf_text(rtf), absent) == nullptr, "fence does not leak syntax");
     require(same_text(note_text_bytes(text), source), "render preserves original Markdown");
     markdown_rtf_destroy(rtf);
-    require(markdown_rtf_plain(text, rtf_palette_for(FOLIO_THEME_LIGHT), "Consolas", &rtf) ==
+    require(markdown_rtf_plain(text, folio_theme_palette(FOLIO_THEME_LIGHT), "Consolas", &rtf) ==
                 MARKDOWN_RTF_CONVERTED,
             "plain conversion after syntax");
     require(strstr(markdown_rtf_text(rtf), "{\\cf7 ") == nullptr, "editing stays plain");
@@ -238,8 +292,11 @@ static void language_labels(void)
                   "extra");
     markdown_case("```text\n```", "{\\f0\\fs18\\cf9 text}\\sa120\\par\n}", "\\sb0");
     markdown_case("```unknown", "{\\f0\\fs18\\cf9 unknown}\\sa120\\par\n}", "\\sb0");
-    markdown_case("``` \t\nraw\n```", "\\sb120\\sa0", "\\fs18");
-    markdown_case("- > ```py\n  > return 1\n  > ```\n\ntail", "\\li1100\\ri180\\sb120\\sa80",
+    /* 言語の無いブロックの見出し行はコピーの操作だけで、ラベルの区間を持たない（ADR0098）。 */
+    markdown_case("``` \t\nraw\n```", "\\ri0\\sb40\\sa60\\sl-260\\slmult0 {\\field",
+                  "{\\f0\\fs18\\cf9 ");
+    markdown_case("``` \t\n```", "{\\f1\\fs20\\cf5\\highlight6}", "\\fs18");
+    markdown_case("- > ```py\n  > return 1\n  > ```\n\ntail", "\\qr\\li1100\\ri0\\sb40\\sa60",
                   "\\cf9 tail");
     markdown_case("```c\nint\n```\n```json\ntrue\n```", "{\\f0\\fs18\\cf9 json}", "{\\cf7 json}");
     char source[4096];

@@ -1,5 +1,7 @@
 #include "persistence_adapter.h"
+#include "request_file.h"
 
+#include "bookmark_list.h"
 #include "category_contents.h"
 #include "category_ledger.h"
 #include "data_lock.h"
@@ -10,6 +12,8 @@
 #include "name_list.h"
 #include "note_history.h"
 #include "note_ledger.h"
+#include "note_store_request.h"
+#include "note_store_validation.h"
 #include "note_text.h"
 #include "recycle_item.h"
 #include "recycle_readiness.h"
@@ -43,6 +47,7 @@ struct persistence_adapter
 static const wchar_t journal_leaf[] = L".rename.json";
 /* 設定（ADR 0025 の決定 1）。data/ の直下で、無ければ既定値で始める。 */
 static const wchar_t settings_leaf[] = L"settings.json";
+static const wchar_t bookmarks_leaf[] = L"bookmarks.json";
 static const wchar_t note_extension[] = L".md";
 constexpr size_t note_extension_length = 3;
 /* 履歴の置き場所（ADR 0012 の決定 1）。`.` で始まるのでカテゴリの走査には出ない（決定 4）。 */
@@ -581,47 +586,113 @@ static enum persistence_outcome read_history(struct persistence_adapter *_Nonnul
     return read_text(path, out);
 }
 
-/* いま md にある本文を履歴へ写す（FR-017 / ADR 0012）。バイト列はそのまま写すので、
- * 改行も BOM を含む全bytesも元のままになる。md が無ければ写すものが無い（ABSENT）。 */
-static enum persistence_outcome archive_note(struct persistence_adapter *_Nonnull adapter,
-                                             const char *_Nonnull category,
-                                             const char *_Nonnull note)
+/* 履歴の 1 版のファイルの時刻（#1419）。read_history と同じパス組みで、本文は読まない。 */
+static enum persistence_outcome read_history_times(struct persistence_adapter *_Nonnull adapter,
+                                                   const struct history_version *_Nonnull which,
+                                                   struct note_file_times *_Nullable *_Nonnull out)
 {
-    wchar_t leaf[MAX_PATH];
-    wchar_t source[path_capacity];
-    if (!note_leaf(note, leaf, MAX_PATH) || !compose(adapter, category, leaf, source) ||
-        !writable_data(adapter))
+    if (which->version < 1 || which->version > note_history_depth)
     {
-        return PERSISTENCE_UNWRITABLE;
+        return PERSISTENCE_MALFORMED;
     }
-    struct file_bytes *_Nullable bytes = nullptr;
-    enum persistence_outcome read = file_bytes_read(source, &bytes);
-    if (read == PERSISTENCE_ABSENT || read == PERSISTENCE_OUT_OF_MEMORY)
+    wchar_t directory[path_capacity];
+    wchar_t path[path_capacity];
+    if (!history_directory(adapter, which, false, directory) ||
+        !compose_version(directory, wide_length(directory), which->version, path))
     {
-        return read;
+        return PERSISTENCE_UNREADABLE;
     }
-    if (read != PERSISTENCE_LOADED)
-    {
-        return PERSISTENCE_UNWRITABLE;
-    }
-    enum persistence_outcome outcome = store_history(adapter, category, note, bytes);
-    file_bytes_destroy(bytes);
-    return outcome;
+    return file_times_read(path, out);
 }
 
-/* 本文を同じ md へ原子的に書き戻す（FR-006）。改行の形は core が既に揃えている。 */
-static enum persistence_outcome write_note(struct persistence_adapter *_Nonnull adapter,
-                                           const char *_Nonnull category, const char *_Nonnull note,
-                                           const struct note_text *_Nonnull body)
+static enum note_store_validation
+check_store_source(const struct note_store_request *_Nonnull request,
+                   const struct file_bytes *_Nonnull bytes)
+{
+    if (request->expected == nullptr)
+        return NOTE_STORE_MATCHED;
+    struct note_text *_Nullable current = nullptr;
+    enum note_text_outcome parsed =
+        note_text_create(file_bytes_data(bytes), file_bytes_length(bytes), &current);
+    if (parsed != NOTE_TEXT_ACCEPTED)
+        return parsed == NOTE_TEXT_OUT_OF_MEMORY ? NOTE_STORE_VALIDATION_OUT_OF_MEMORY
+                                                 : NOTE_STORE_INVALID_SOURCE;
+    bool same = note_text_equals(current, request->expected);
+    note_text_destroy(current);
+    return same ? NOTE_STORE_MATCHED : NOTE_STORE_DIFFERENT;
+}
+
+/* The compared raw read is the history source; no second independent source read. */
+static enum note_store_outcome publish_note_store(struct persistence_adapter *_Nonnull adapter,
+                                                  const struct note_store_request *_Nonnull request,
+                                                  const wchar_t *_Nonnull path,
+                                                  const struct file_bytes *_Nullable bytes)
+{
+    if (request->expected != nullptr && note_text_equals(request->expected, request->body))
+        return NOTE_STORE_UNCHANGED;
+    if (bytes != nullptr)
+    {
+        enum persistence_outcome archived =
+            store_history(adapter, request->category, request->note, bytes);
+        if (archived != PERSISTENCE_STORED)
+            return archived == PERSISTENCE_OUT_OF_MEMORY ? NOTE_STORE_OUT_OF_MEMORY
+                                                         : NOTE_STORE_HISTORY_FAILED;
+    }
+    enum persistence_outcome written = file_bytes_store(path, note_text_file_bytes(request->body),
+                                                        note_text_file_length(request->body));
+    if (written == PERSISTENCE_STORED)
+        return NOTE_STORE_STORED;
+    return written == PERSISTENCE_OUT_OF_MEMORY ? NOTE_STORE_OUT_OF_MEMORY
+                                                : NOTE_STORE_WRITE_FAILED;
+}
+
+static enum note_store_outcome checked_note_store(struct persistence_adapter *_Nonnull adapter,
+                                                  const struct note_store_request *_Nonnull request,
+                                                  const wchar_t *_Nonnull path,
+                                                  const struct file_bytes *_Nonnull bytes)
+{
+    switch (check_store_source(request, bytes))
+    {
+    case NOTE_STORE_MATCHED:
+        return publish_note_store(adapter, request, path, bytes);
+    case NOTE_STORE_DIFFERENT:
+        return NOTE_STORE_SOURCE_CHANGED;
+    case NOTE_STORE_INVALID_SOURCE:
+        /* The ordinary save was loaded from this file as text: bytes that are no text now were
+         * written outside, and the save says so (it is not the note that cannot be read). */
+        return request->recreate ? NOTE_STORE_SOURCE_CHANGED : NOTE_STORE_SOURCE_UNREADABLE;
+    case NOTE_STORE_VALIDATION_OUT_OF_MEMORY:
+        return NOTE_STORE_OUT_OF_MEMORY;
+    }
+    return NOTE_STORE_SOURCE_UNREADABLE;
+}
+
+/* ADR0093: one save entry, using existing raw history and atomic file publication.
+ * No handle spans comparison through publication; concurrent external replacement can still race.
+ */
+static enum note_store_outcome store_note(struct persistence_adapter *_Nonnull adapter,
+                                          const struct note_store_request *_Nonnull request)
 {
     wchar_t leaf[MAX_PATH];
     wchar_t path[path_capacity];
-    if (!note_leaf(note, leaf, MAX_PATH) || !compose(adapter, category, leaf, path) ||
-        !writable_data(adapter))
-    {
-        return PERSISTENCE_UNWRITABLE;
-    }
-    return file_bytes_store(path, note_text_file_bytes(body), note_text_file_length(body));
+    if (!note_leaf(request->note, leaf, MAX_PATH) ||
+        !compose(adapter, request->category, leaf, path) || !writable_data(adapter))
+        return NOTE_STORE_WRITE_FAILED;
+    struct file_bytes *_Nullable bytes = nullptr;
+    enum persistence_outcome read = file_bytes_read(path, &bytes);
+    /* The ordinary save (no expectation, or one that may write a removed file again) keeps its
+     * outcomes for a file that is gone or cannot be read; only the strict save refuses both. */
+    bool ordinary = request->expected == nullptr || request->recreate;
+    if (read == PERSISTENCE_ABSENT)
+        return ordinary ? publish_note_store(adapter, request, path, nullptr)
+                        : NOTE_STORE_SOURCE_CHANGED;
+    if (read == PERSISTENCE_OUT_OF_MEMORY)
+        return NOTE_STORE_OUT_OF_MEMORY;
+    if (read != PERSISTENCE_LOADED)
+        return ordinary ? NOTE_STORE_HISTORY_FAILED : NOTE_STORE_SOURCE_UNREADABLE;
+    enum note_store_outcome outcome = checked_note_store(adapter, request, path, bytes);
+    file_bytes_destroy(bytes);
+    return outcome;
 }
 
 /* 初回保存は同じパス生成と原子的書込を使い、既存mdの置換を許さない（ADR 0020）。 */
@@ -737,6 +808,47 @@ static enum persistence_outcome write_settings(struct persistence_adapter *_Nonn
         return PERSISTENCE_OUT_OF_MEMORY;
     }
     folio_settings_write(settings, writer);
+    return store_document(path, writer);
+}
+
+/* data/bookmarks.json を読む（ADR 0132）。版が違う・形が違うは、どちらも「読めない形」。 */
+static enum persistence_outcome read_bookmarks(struct persistence_adapter *_Nonnull adapter,
+                                               struct bookmark_list *_Nullable *_Nonnull out)
+{
+    wchar_t path[path_capacity];
+    if (!compose(adapter, nullptr, bookmarks_leaf, path))
+    {
+        return PERSISTENCE_UNREADABLE;
+    }
+    struct file_bytes *_Nullable bytes = nullptr;
+    enum persistence_outcome outcome = file_bytes_read(path, &bytes);
+    if (outcome != PERSISTENCE_LOADED)
+    {
+        return outcome;
+    }
+    enum bookmark_list_outcome parsed =
+        bookmark_list_parse(file_bytes_data(bytes), file_bytes_length(bytes), out);
+    file_bytes_destroy(bytes);
+    if (parsed == BOOKMARK_LIST_ACCEPTED)
+        return PERSISTENCE_LOADED;
+    return parsed == BOOKMARK_LIST_OUT_OF_MEMORY ? PERSISTENCE_OUT_OF_MEMORY
+                                                 : PERSISTENCE_MALFORMED;
+}
+
+static enum persistence_outcome write_bookmarks(struct persistence_adapter *_Nonnull adapter,
+                                                const struct bookmark_list *_Nonnull bookmarks)
+{
+    wchar_t path[path_capacity];
+    if (!compose(adapter, nullptr, bookmarks_leaf, path) || !writable_data(adapter))
+    {
+        return PERSISTENCE_UNWRITABLE;
+    }
+    struct json_writer *_Nullable writer = nullptr;
+    if (json_writer_create(&writer) != JSON_WRITER_ACCEPTED)
+    {
+        return PERSISTENCE_OUT_OF_MEMORY;
+    }
+    bookmark_list_write(bookmarks, writer);
     return store_document(path, writer);
 }
 
@@ -1755,6 +1867,18 @@ static enum category_remove_outcome remove_category(struct persistence_adapter *
                : CATEGORY_REMOVE_HISTORY_NOT_RECYCLED;
 }
 
+/* ADR0119 の決定 6: 依頼のファイルの置き場は data/.requests（`.` 始まりなのでカテゴリの走査には
+ * 出ない）。 */
+static enum request_outcome take_open_request(struct persistence_adapter *_Nonnull adapter,
+                                              char *_Nonnull buffer, size_t capacity,
+                                              size_t *_Nonnull length)
+{
+    wchar_t folder[path_capacity];
+    if (!compose(adapter, nullptr, L".requests", folder))
+        return REQUEST_NONE;
+    return request_file_take(folder, buffer, capacity, length);
+}
+
 struct persistence_port persistence_adapter_port(struct persistence_adapter *_Nonnull adapter)
 {
     struct persistence_port port = {
@@ -1765,11 +1889,13 @@ struct persistence_port persistence_adapter_port(struct persistence_adapter *_No
         .write_category_ledger = write_category_ledger,
         .read_settings = read_settings,
         .write_settings = write_settings,
+        .read_bookmarks = read_bookmarks,
+        .write_bookmarks = write_bookmarks,
         .read_note = read_note,
         .read_note_times = read_note_times,
-        .archive_note = archive_note,
+        .store_note = store_note,
         .read_history = read_history,
-        .write_note = write_note,
+        .read_history_times = read_history_times,
         .create_note = create_note,
         .create_category = create_category,
         .remove_category = remove_category,
@@ -1779,6 +1905,7 @@ struct persistence_port persistence_adapter_port(struct persistence_adapter *_No
         .recover_rename = recover_rename,
         .read_note_ledger = read_note_ledger,
         .write_note_ledger = write_note_ledger,
+        .take_open_request = take_open_request,
     };
     return port;
 }

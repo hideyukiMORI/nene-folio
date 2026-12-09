@@ -4,10 +4,14 @@
 #include "category_name.h"
 #include "folio_state.h"
 #include "folio_theme.h"
+#include "image_adoption.h"
+#include "image_adoption_notice.h"
 #include "image_bitmap.h"
 #include "image_export.h"
 #include "image_limits.h"
+#include "image_link.h"
 #include "image_port.h"
+#include "image_signature.h"
 #include "markdown_image_copy.h"
 #include "markdown_images.h"
 #include "markdown_rtf.h"
@@ -15,9 +19,12 @@
 #include "note_text.h"
 #include "persistence_port.h"
 #include "regex_port.h"
+#include "storage_path.h"
+#include "text_buffer.h"
 #include "theme_palette.h"
 #include "ui_font.h"
 #include "unit_tests.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 struct image_adapter
@@ -97,6 +104,40 @@ static enum image_outcome asset(struct image_adapter *_Nonnull adapter,
                                        .relative = contained ? target : ""};
     return image_asset_create(&source, out);
 }
+/* The drop cases script this fake: one entry per call, in order. Past the end of the script (and
+ * for every other test) nothing is taken in. */
+struct adopt_step
+{
+    enum image_adopt_outcome outcome;
+    const char *_Nonnull leaf;
+};
+static const struct adopt_step *_Nullable adopt_script;
+static size_t adopt_script_count;
+static size_t adopt_calls;
+static char adopt_category[64];
+static char adopt_source[128];
+static void script_adoption(const struct adopt_step *_Nullable steps, size_t count)
+{
+    adopt_script = steps;
+    adopt_script_count = count;
+    adopt_calls = 0;
+    adopt_category[0] = '\0';
+    adopt_source[0] = '\0';
+}
+static enum image_adopt_outcome adopt(struct image_adapter *_Nonnull adapter,
+                                      const char *_Nonnull category,
+                                      const struct storage_path *_Nonnull source,
+                                      struct text_buffer *_Nonnull leaf)
+{
+    (void)adapter;
+    size_t at = adopt_calls++;
+    (void)snprintf(adopt_category, sizeof adopt_category, "%s", category);
+    (void)snprintf(adopt_source, sizeof adopt_source, "%s", storage_path_text(source));
+    if (adopt_script == nullptr || at >= adopt_script_count)
+        return IMAGE_ADOPT_UNREADABLE;
+    text_buffer_append_text(leaf, adopt_script[at].leaf);
+    return adopt_script[at].outcome;
+}
 const struct image_port *_Nonnull test_image_port(void)
 {
     static const struct image_port port = {.adapter = &fake,
@@ -105,7 +146,8 @@ const struct image_port *_Nonnull test_image_port(void)
                                            .poll = poll,
                                            .phase = phase,
                                            .cancel = cancel,
-                                           .asset = asset};
+                                           .asset = asset,
+                                           .adopt = adopt};
     return &port;
 }
 static struct note_text *_Nonnull text(const char *_Nonnull source)
@@ -118,9 +160,10 @@ static struct note_text *_Nonnull text(const char *_Nonnull source)
 static struct markdown_rtf *_Nonnull render(const struct note_text *_Nonnull body)
 {
     struct markdown_rtf *_Nullable rendered = nullptr;
-    require(markdown_rtf_create(body, folio_theme_palette(FOLIO_THEME_LIGHT)->rtf,
-                                ui_font_face(FOLIO_LANGUAGE_JA),
-                                &rendered) == MARKDOWN_RTF_CONVERTED,
+    require(markdown_rtf_create(
+                body, folio_theme_palette(FOLIO_THEME_LIGHT),
+                (struct markdown_rtf_locale){ui_font_face(FOLIO_LANGUAGE_JA), FOLIO_LANGUAGE_JA},
+                &rendered) == MARKDOWN_RTF_CONVERTED,
             "image render");
     return rendered;
 }
@@ -237,6 +280,79 @@ static void copy_rejections(void)
     note_text_destroy(copy);
     note_text_destroy(body);
 }
+
+/* #863: export rewrites image destinations in source order. Reference images share their
+ * definition's span and come after inline images that follow them, so the relocations arrive
+ * out of order and repeated; the copy still rewrites each destination exactly once. */
+static void reference_relocation(void)
+{
+    const char source[] = "[p]: a.png\n\n![one][p] ![two](b.png) ![three][p]\n";
+    struct note_text *body = text(source);
+    struct markdown_rtf *rendered = render(body);
+    const struct markdown_images *images = markdown_rtf_images(rendered);
+    require(markdown_images_count(images) == 3, "two reference images and one inline image");
+    /* Inline images are collected before reference images, so the late inline image comes
+     * first: the spans arrive out of order, and the two references repeat one span. */
+    struct image_relocation relocations[3];
+    for (size_t index = 0; index < 3; ++index)
+    {
+        const struct image_source *image = markdown_images_at(images, index);
+        bool first = strcmp(image_source_target(image), "a.png") == 0;
+        relocations[index] = (struct image_relocation){
+            .source = image_source_span(image), .destination = first ? "x/a.png" : "x/b.png"};
+    }
+    require(relocations[0].source.start > relocations[1].source.start &&
+                relocations[1].source.start == relocations[2].source.start,
+            "the collector's order is out of source order with a repeated span");
+    struct note_text *_Nullable copy = nullptr;
+    require(markdown_image_copy_create(body, relocations, 3, &copy) == NOTE_TEXT_ACCEPTED,
+            "shared and out-of-order reference spans relocate");
+    require(strcmp(note_text_bytes(copy),
+                   "[p]: x/a.png\n\n![one][p] ![two](x/b.png) ![three][p]\n") == 0,
+            "each destination is rewritten once, the definition for both references");
+    note_text_destroy(copy);
+    relocations[2].destination = "x/other.png";
+    copy = nullptr;
+    require(markdown_image_copy_create(body, relocations, 3, &copy) != NOTE_TEXT_ACCEPTED &&
+                copy == nullptr,
+            "one span relocated to two places is refused");
+    markdown_rtf_destroy(rendered);
+    note_text_destroy(body);
+}
+
+/* #863: image references read their definition's destination through the same image path; the
+ * recorded span addresses the definition's bytes, so relocation rewrites the definition. */
+static void reference_contract(void)
+{
+    const char source[] = "![full][pic] ![pic][] ![PIC] ![miss][none] [link][pic]\r\n\r\n"
+                          "[pic]: <images/a\\(1\\).png> \"title\"\r\n";
+    struct note_text *body = text(source);
+    struct markdown_rtf *rendered = render(body);
+    const struct markdown_images *images = markdown_rtf_images(rendered);
+    require(markdown_images_count(images) == 3,
+            "the three image reference forms each add an image");
+    const char raw[] = "images/a\\(1\\).png";
+    for (size_t index = 0; index < 3; ++index)
+    {
+        const struct image_source *image = markdown_images_at(images, index);
+        struct note_search_span span = image_source_span(image);
+        require(span.end - span.start == strlen(raw) &&
+                    memcmp(source + span.start, raw, strlen(raw)) == 0,
+                "a reference image's span is its definition's destination in the source");
+        require(strcmp(image_source_target(image), "images/a(1).png") == 0,
+                "the definition's destination is decoded once");
+    }
+    const char *rtf = markdown_rtf_text(rendered);
+    require(strstr(rtf, "<nenefolio:image:2>") != nullptr && strstr(rtf, "full") != nullptr &&
+                strstr(rtf, "![miss][none]") != nullptr && strstr(rtf, "[pic]:") == nullptr,
+            "alt text shown, unknown labels stay text, the definition is not shown");
+    require(strstr(rtf, "{\\cf4\\ul link\\ul0}") != nullptr,
+            "a link reference to the same definition is still a link");
+    markdown_rtf_destroy(rendered);
+    note_text_destroy(body);
+    reference_relocation();
+}
+
 static void parser_contract(void)
 {
     const char source[] =
@@ -444,6 +560,36 @@ static void image_limits(void)
     note_text_destroy(body);
     free(source);
 }
+/* #865: a note with image references exports whole. The definition's destination and the
+ * inline image are rewritten once each; the shared image is included once. */
+static void export_references(void)
+{
+    const char source[] = "[p]: ../one/a.png \"t\"\r\n\r\n![x][p] ![y](../two/a.png) ![z][p]\r\n";
+    struct note_text *body = text(source);
+    struct archive_note entry = {.category = "A", .name = "one", .body = body};
+    struct image_export *_Nullable images = nullptr;
+    require(image_export_create(test_image_port(), IMAGE_EXPORT_ALL_LOCAL, 1, &images) ==
+                FOLIO_STATE_READY,
+            "explicit local inclusion for references");
+    require(image_export_append(images, &entry) == FOLIO_STATE_READY,
+            "a note with shared and out-of-order reference images exports");
+    require(archive_assets_count(image_export_assets(images)) == 2,
+            "the shared reference image is included once, the inline image once");
+    const char *copied = note_text_bytes(entry.body);
+    require(entry.body != body && strstr(copied, "../one/a.png") == nullptr &&
+                strstr(copied, "../two/a.png") == nullptr && strstr(copied, "\"t\"") != nullptr &&
+                strstr(copied, "![x][p] ![y](") != nullptr && strstr(copied, "![z][p]") != nullptr,
+            "the definition and the inline image point into the archive; the rest is unchanged");
+    require(strcmp(note_text_bytes(body), source) == 0, "original source survives inclusion");
+    struct note_archive *_Nullable archive = nullptr;
+    require(note_archive_create(&entry, 1, image_export_assets(images), &archive) ==
+                NOTE_ARCHIVE_READY,
+            "the archive is written");
+    note_archive_destroy(archive);
+    image_export_destroy(images);
+    note_text_destroy(body);
+}
+
 static void export_contract(void)
 {
     const char source[] = "![inside](images/a.png)\r\n![same](images/a.png)\r\n"
@@ -854,17 +1000,601 @@ static void allocation_contract(void)
     }
     note_text_destroy(body);
 }
+/* #1062 / ADR0120: the Markdown written for a copied image. What is written goes through the
+ * real render, and the reference it collects must be images/<the file's name>. */
+static void expect_link(const char *_Nonnull leaf, const char *_Nonnull expected)
+{
+    struct text_buffer *buffer = nullptr;
+    require(text_buffer_create(&buffer) == TEXT_BUFFER_ACCEPTED, "link buffer");
+    image_link_append(buffer, leaf, strlen(leaf));
+    require(text_buffer_finish(buffer) == TEXT_BUFFER_ACCEPTED, "link finished");
+    if (strcmp(text_buffer_bytes(buffer), expected) != 0)
+        fprintf(stderr, "image link: [%s] expected [%s]\n", text_buffer_bytes(buffer), expected);
+    require(strcmp(text_buffer_bytes(buffer), expected) == 0, "the Markdown written for an image");
+    struct note_text *body = text(text_buffer_bytes(buffer));
+    struct markdown_rtf *rendered = render(body);
+    const struct markdown_images *images = markdown_rtf_images(rendered);
+    char target[512];
+    require(snprintf(target, sizeof target, "images/%s", leaf) > 0, "target fits");
+    bool one = markdown_images_count(images) == 1;
+    bool same = one && strcmp(image_source_target(markdown_images_at(images, 0)), target) == 0 &&
+                image_source_recommended(markdown_images_at(images, 0));
+    if (!same)
+        fprintf(stderr, "image link: [%s] read as %zu image(s), first [%s]\n",
+                text_buffer_bytes(buffer), markdown_images_count(images),
+                one ? image_source_target(markdown_images_at(images, 0)) : "");
+    require(same, "the image reader finds the copied file from the written Markdown");
+    markdown_rtf_destroy(rendered);
+    note_text_destroy(body);
+    text_buffer_destroy(buffer);
+}
+
+/* Two images written on one line are still two images, each pointing at its own file. */
+static void expect_two_links(const char *_Nonnull first, const char *_Nonnull second)
+{
+    struct text_buffer *buffer = nullptr;
+    require(text_buffer_create(&buffer) == TEXT_BUFFER_ACCEPTED, "two links buffer");
+    image_link_append(buffer, first, strlen(first));
+    text_buffer_append_text(buffer, " and ");
+    image_link_append(buffer, second, strlen(second));
+    require(text_buffer_finish(buffer) == TEXT_BUFFER_ACCEPTED, "two links finished");
+    struct note_text *body = text(text_buffer_bytes(buffer));
+    struct markdown_rtf *rendered = render(body);
+    const struct markdown_images *images = markdown_rtf_images(rendered);
+    char targets[2][512];
+    require(snprintf(targets[0], sizeof targets[0], "images/%s", first) > 0 &&
+                snprintf(targets[1], sizeof targets[1], "images/%s", second) > 0,
+            "targets fit");
+    require(markdown_images_count(images) == 2 &&
+                strcmp(image_source_target(markdown_images_at(images, 0)), targets[0]) == 0 &&
+                strcmp(image_source_target(markdown_images_at(images, 1)), targets[1]) == 0,
+            "two images on one line are read as two images");
+    markdown_rtf_destroy(rendered);
+    note_text_destroy(body);
+    text_buffer_destroy(buffer);
+}
+
+static void expect_numbered(const char *_Nonnull leaf, size_t number, const char *_Nonnull expected)
+{
+    struct text_buffer *buffer = nullptr;
+    require(text_buffer_create(&buffer) == TEXT_BUFFER_ACCEPTED, "name buffer");
+    image_link_numbered(buffer, leaf, strlen(leaf), number);
+    require(text_buffer_finish(buffer) == TEXT_BUFFER_ACCEPTED &&
+                strcmp(text_buffer_bytes(buffer), expected) == 0,
+            "a numbered name keeps the extension");
+    text_buffer_destroy(buffer);
+}
+
+static void image_links(void)
+{
+    expect_link("photo.png", "![photo](images/photo.png)");
+    expect_link("夕焼け.png", "![夕焼け](images/夕焼け.png)");
+    expect_link("archive.tar.jpg", "![archive.tar](images/archive.tar.jpg)");
+    expect_link("my photo.jpg", "![my photo](<images/my photo.jpg>)");
+    expect_link("shot (1).png", "![shot (1)](<images/shot (1).png>)");
+    expect_link("100%.png", "![100%](images/100%25.png)");
+    expect_link("a%20b.png", "![a%20b](images/a%2520b.png)");
+    expect_link("a[b]c.png", "![abc](images/a[b]c.png)");
+    expect_link("noext", "![noext](images/noext)");
+    expect_link(".png", "![.png](images/.png)");
+    expect_link("it's_#1.PNG", "![it's_#1](images/it's_#1.PNG)");
+    expect_link("album/trip.2026.png", "![trip.2026](images/album/trip.2026.png)");
+    expect_link("a b/.hidden", "![.hidden](<images/a b/.hidden>)");
+    /* A name that carries a character reference, or a backtick: written as %XX, so the reader
+     * does not turn it into another name or into a code span. */
+    expect_link("Tom &amp; Jerry.png", "![Tom &amp; Jerry](<images/Tom %26amp; Jerry.png>)");
+    expect_link("R&#38;D.png", "![R&#38;D](images/R%26#38;D.png)");
+    expect_link("a`b.png", "![ab](images/a%60b.png)");
+    expect_two_links("a`b.png", "c`d.png");
+    static const unsigned char png[] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0};
+    static const unsigned char jpeg[] = {0xFF, 0xD8, 0xFF, 0xE0, 0};
+    static const unsigned char gif[] = {'G', 'I', 'F', '8', '9', 'a', 0, 0, 0};
+    require(image_signature_supported(png, sizeof png) &&
+                image_signature_supported(jpeg, sizeof jpeg) && image_signature_supported(png, 8) &&
+                image_signature_supported(jpeg, 3),
+            "PNG and JPEG are told by their first bytes");
+    require(!image_signature_supported(gif, sizeof gif) && !image_signature_supported(png, 7) &&
+                !image_signature_supported(jpeg, 2) && !image_signature_supported(png, 0),
+            "another format, or a file cut short, is not an image to take in");
+    expect_numbered("photo.png", 2, "photo-2.png");
+    expect_numbered("a.b.png", 10, "a.b-10.png");
+    expect_numbered("noext", 3, "noext-3");
+    expect_numbered(".png", 2, ".png-2");
+    expect_numbered("x.jpg", 1234567, "x-1234567.jpg");
+}
+
+/* #1062 / ADR0120 step 4: the application intent that takes dropped files in, one per call. */
+constexpr size_t dropped_capacity = 66;
+struct dropped_files
+{
+    struct storage_path *_Nullable paths[dropped_capacity];
+    size_t count;
+};
+static void drop(struct dropped_files *_Nonnull files, size_t count)
+{
+    files->count = count;
+    for (size_t at = 0; at < count; ++at)
+    {
+        char text[32];
+        int length = snprintf(text, sizeof text, "C:/drop/file-%02zu.png", at);
+        files->paths[at] = nullptr;
+        require(storage_path_create(text, (size_t)length, &files->paths[at]) ==
+                        STORAGE_PATH_READY &&
+                    files->paths[at] != nullptr,
+                "dropped path fixture");
+    }
+}
+static void pick_up(struct dropped_files *_Nonnull files)
+{
+    for (size_t at = 0; at < files->count; ++at)
+        storage_path_destroy(files->paths[at]);
+    files->count = 0;
+}
+static struct folio_state *_Nonnull adoption_state(struct persistence_adapter *_Nonnull adapter)
+{
+    static struct persistence_port disk;
+    static struct appearance_port appearance;
+    static struct regex_port regex;
+    disk = test_adapter_port(adapter);
+    appearance = test_appearance_port();
+    regex = test_regex_port();
+    struct folio_state *_Nullable state = nullptr;
+    require(folio_state_create(test_ports(&disk, &appearance, &regex), &state) ==
+                    FOLIO_STATE_READY &&
+                state != nullptr,
+            "image adoption state");
+    return state;
+}
+static struct persistence_adapter *_Nonnull adoption_adapter(void)
+{
+    return test_adapter_create(
+        "{\"version\":1,\"categories\":[{\"name\":\"A\",\"color\":\"#112233\",\"expanded\":true}]}",
+        "{\"version\":1,\"notes\":[\"one\",\"two\",\"three\"]}");
+}
+static struct storage_path *_Nonnull const *_Nonnull paths_of(struct dropped_files *_Nonnull files)
+{
+    return (struct storage_path *_Nonnull const *)files->paths;
+}
+static void adoption_refusals(void)
+{
+    struct persistence_adapter *adapter = adoption_adapter();
+    struct folio_state *state = adoption_state(adapter);
+    struct dropped_files files;
+    drop(&files, 2);
+    script_adoption(nullptr, 0);
+    struct image_adoption_summary idle = folio_state_image_adoption_summary(state);
+    require(idle.finished && idle.dropped == 0 && idle.pending == 0 && idle.taken == 0,
+            "no adoption reads as finished and empty");
+    require(folio_state_image_adoption_text(state)[0] == '\0' &&
+                !folio_state_image_adoption_lands(state) &&
+                folio_state_continue_image_adoption(state) == IMAGE_ADOPTION_IDLE,
+            "no adoption has no text, lands nowhere and has nothing to continue");
+    require(folio_state_begin_image_adoption(state, paths_of(&files), 2) == IMAGE_ADOPTION_NO_NOTE,
+            "a drop with no note open is refused");
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY,
+            "select the note");
+    require(folio_state_begin_image_adoption(state, paths_of(&files), 2) == IMAGE_ADOPTION_VIEWING,
+            "a drop onto the reading view is refused");
+    require(folio_state_begin_edit(state) == FOLIO_STATE_READY, "edit the note");
+    require(folio_state_begin_image_adoption(state, paths_of(&files), 0) == IMAGE_ADOPTION_NOTHING,
+            "an empty drop starts nothing");
+    require(folio_state_begin_image_adoption(state, paths_of(&files), 2) == IMAGE_ADOPTION_STARTED,
+            "a drop onto the editor of a named note starts");
+    require(folio_state_begin_image_adoption(state, paths_of(&files), 2) == IMAGE_ADOPTION_BUSY,
+            "a second drop waits until the first is closed");
+    require(adopt_calls == 0, "refusals and the start copy nothing");
+    folio_state_close_image_adoption(state);
+    require(folio_state_new_note(state, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY,
+            "an untitled draft");
+    require(folio_state_begin_image_adoption(state, paths_of(&files), 2) == IMAGE_ADOPTION_UNTITLED,
+            "a drop onto an untitled draft is refused");
+    require(adopt_calls == 0, "the untitled refusal copies nothing");
+    pick_up(&files);
+    folio_state_destroy(state);
+    test_adapter_destroy(adapter);
+}
+static void adoption_outcomes(void)
+{
+    static const struct adopt_step script[] = {
+        {IMAGE_ADOPT_COPIED, "a.png"},         {IMAGE_ADOPT_NOT_IMAGE, ""},
+        {IMAGE_ADOPT_PRESENT, "sub/b c.png"},  {IMAGE_ADOPT_TOO_LARGE, ""},
+        {IMAGE_ADOPT_UNREADABLE, ""},          {IMAGE_ADOPT_NOT_STORED, ""},
+        {IMAGE_ADOPT_OUT_OF_MEMORY, ""},       {IMAGE_ADOPT_COPIED, ""},
+        {IMAGE_ADOPT_NOT_IMAGE, "ignored.png"}};
+    constexpr size_t count = sizeof script / sizeof script[0];
+    struct persistence_adapter *adapter = adoption_adapter();
+    struct folio_state *state = adoption_state(adapter);
+    struct dropped_files files;
+    drop(&files, count);
+    script_adoption(script, count);
+    require(folio_state_select_note(state, 0, 1, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_edit(state) == FOLIO_STATE_READY &&
+                folio_state_begin_image_adoption(state, paths_of(&files), count) ==
+                    IMAGE_ADOPTION_STARTED,
+            "start a mixed drop");
+    char first[sizeof adopt_source];
+    (void)snprintf(first, sizeof first, "%s", storage_path_text(paths_of(&files)[0]));
+    pick_up(&files); /* the intent owns its own copies of the paths */
+    struct image_adoption_summary summary = folio_state_image_adoption_summary(state);
+    require(summary.dropped == count && summary.beyond == 0 && summary.pending == count &&
+                !summary.finished && folio_state_image_adoption_text(state)[0] == '\0',
+            "a started drop has everything pending and no text");
+    for (size_t at = 0; at + 1 < count; ++at)
+    {
+        require(folio_state_continue_image_adoption(state) == IMAGE_ADOPTION_PROGRESSED &&
+                    adopt_calls == at + 1,
+                "one call takes exactly one file");
+        if (at == 0)
+            require(strcmp(adopt_category, "A") == 0 && first[0] != '\0' &&
+                        strcmp(adopt_source, first) == 0,
+                    "the port gets the note's category and the dropped path");
+    }
+    require(folio_state_continue_image_adoption(state) == IMAGE_ADOPTION_FINISHED &&
+                folio_state_continue_image_adoption(state) == IMAGE_ADOPTION_IDLE &&
+                adopt_calls == count,
+            "the last file finishes the drop and nothing runs after it");
+    summary = folio_state_image_adoption_summary(state);
+    require(summary.finished && summary.pending == 0 && summary.taken == 2 &&
+                summary.not_image == 2 && summary.too_large == 1 && summary.unreadable == 1 &&
+                summary.not_stored == 2 && summary.out_of_memory == 1,
+            "every outcome is counted once; a copy without a name is not stored");
+    require(strcmp(folio_state_image_adoption_text(state),
+                   "![a](images/a.png)\n![b c](<images/sub/b c.png>)") == 0,
+            "the text is one image per line, with no line break before or after");
+    require(folio_state_image_adoption_lands(state), "the text still lands in the same note");
+    folio_state_close_image_adoption(state);
+    require(folio_state_image_adoption_summary(state).dropped == 0 &&
+                folio_state_image_adoption_text(state)[0] == '\0',
+            "closing forgets the drop");
+    script_adoption(nullptr, 0);
+    folio_state_destroy(state);
+    test_adapter_destroy(adapter);
+}
+static void adoption_separators(void)
+{
+    static const struct adopt_step script[] = {
+        {IMAGE_ADOPT_NOT_IMAGE, ""},   {IMAGE_ADOPT_COPIED, "a.png"},  {IMAGE_ADOPT_UNREADABLE, ""},
+        {IMAGE_ADOPT_COPIED, "b.png"}, {IMAGE_ADOPT_PRESENT, "b.png"}, {IMAGE_ADOPT_TOO_LARGE, ""}};
+    struct persistence_adapter *adapter = adoption_adapter();
+    struct folio_state *state = adoption_state(adapter);
+    struct dropped_files files;
+    drop(&files, 6);
+    script_adoption(script, 6);
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_edit(state) == FOLIO_STATE_READY &&
+                folio_state_begin_image_adoption(state, paths_of(&files), 6) ==
+                    IMAGE_ADOPTION_STARTED,
+            "start a drop that fails first and last");
+    while (folio_state_continue_image_adoption(state) == IMAGE_ADOPTION_PROGRESSED)
+        continue;
+    require(strcmp(folio_state_image_adoption_text(state),
+                   "![a](images/a.png)\n![b](images/b.png)\n![b](images/b.png)") == 0 &&
+                folio_state_image_adoption_summary(state).taken == 3 &&
+                !folio_state_image_adoption_summary(state).interrupted &&
+                folio_state_image_adoption_lands(state),
+            "failures before, between and after leave no stray line break; the same image "
+            "dropped twice is linked twice");
+    pick_up(&files);
+    script_adoption(nullptr, 0);
+    folio_state_destroy(state);
+    test_adapter_destroy(adapter);
+}
+static size_t adoption_lines(const char *_Nonnull text)
+{
+    size_t lines = text[0] == '\0' ? 0 : 1;
+    for (const char *at = text; *at != '\0'; ++at)
+        lines += *at == '\n';
+    return lines;
+}
+static void adoption_limit(void)
+{
+    static struct adopt_step script[dropped_capacity];
+    for (size_t at = 0; at < dropped_capacity; ++at)
+        script[at] = (struct adopt_step){IMAGE_ADOPT_COPIED, "x.png"};
+    struct persistence_adapter *adapter = adoption_adapter();
+    struct folio_state *state = adoption_state(adapter);
+    struct dropped_files files;
+    drop(&files, dropped_capacity);
+    script_adoption(script, dropped_capacity);
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_edit(state) == FOLIO_STATE_READY &&
+                folio_state_begin_image_adoption(state, paths_of(&files), dropped_capacity) ==
+                    IMAGE_ADOPTION_STARTED,
+            "start a drop over the limit");
+    struct image_adoption_summary summary = folio_state_image_adoption_summary(state);
+    require(summary.dropped == 66 && summary.beyond == 2 && summary.pending == 64,
+            "64 files are handled and the rest only counted");
+    size_t steps = 0;
+    while (folio_state_continue_image_adoption(state) == IMAGE_ADOPTION_PROGRESSED)
+        ++steps;
+    summary = folio_state_image_adoption_summary(state);
+    require(steps == 63 && adopt_calls == 64 && summary.taken == 64 && summary.beyond == 2 &&
+                summary.pending == 0 && summary.finished && !summary.interrupted &&
+                adoption_lines(folio_state_image_adoption_text(state)) == 64,
+            "the 64th file finishes the drop; the files past the limit are never read");
+    pick_up(&files);
+    script_adoption(nullptr, 0);
+    folio_state_destroy(state);
+    test_adapter_destroy(adapter);
+}
+/* The other ways of leaving the body the drop position pointed into. The note is being edited. */
+static void adoption_left(struct folio_state *_Nonnull state,
+                          struct dropped_files *_Nonnull dropped)
+{
+    static const struct adopt_step script[] = {{IMAGE_ADOPT_COPIED, "a.png"},
+                                               {IMAGE_ADOPT_COPIED, "b.png"},
+                                               {IMAGE_ADOPT_COPIED, "c.png"}};
+    /* Leaving the editor of the same note stops the drop as well. */
+    script_adoption(script, 3);
+    require(folio_state_begin_image_adoption(state, paths_of(dropped), 3) ==
+                    IMAGE_ADOPTION_STARTED &&
+                folio_state_continue_image_adoption(state) == IMAGE_ADOPTION_PROGRESSED &&
+                folio_state_end_edit(state, u"x", 1) == FOLIO_STATE_READY &&
+                folio_state_pane_mode(state) == PANE_MODE_VIEW,
+            "the note is saved back to the reading view while the drop is running");
+    require(!folio_state_image_adoption_lands(state) &&
+                folio_state_continue_image_adoption(state) == IMAGE_ADOPTION_FINISHED &&
+                adopt_calls == 1 && folio_state_image_adoption_summary(state).interrupted,
+            "the rest is left alone once the note is no longer being edited");
+    require(folio_state_begin_edit(state) == FOLIO_STATE_READY &&
+                !folio_state_image_adoption_lands(state),
+            "editing again does not revive the drop either");
+    folio_state_close_image_adoption(state);
+    /* Reading the body again from the file replaces what the drop position pointed into. */
+    script_adoption(script, 3);
+    require(folio_state_begin_image_adoption(state, paths_of(dropped), 3) ==
+                    IMAGE_ADOPTION_STARTED &&
+                folio_state_continue_image_adoption(state) == IMAGE_ADOPTION_PROGRESSED &&
+                folio_state_image_adoption_lands(state) &&
+                folio_state_reload_document(state) == FOLIO_STATE_READY,
+            "the body is read again while the drop is running");
+    require(!folio_state_image_adoption_lands(state) &&
+                folio_state_continue_image_adoption(state) == IMAGE_ADOPTION_IDLE &&
+                adopt_calls == 1 && folio_state_image_adoption_summary(state).pending == 2,
+            "a reloaded body ends the drop at once");
+    folio_state_close_image_adoption(state);
+}
+static void adoption_interrupted(void)
+{
+    static const struct adopt_step script[] = {{IMAGE_ADOPT_COPIED, "a.png"},
+                                               {IMAGE_ADOPT_COPIED, "b.png"},
+                                               {IMAGE_ADOPT_COPIED, "c.png"}};
+    struct persistence_adapter *adapter = adoption_adapter();
+    struct folio_state *state = adoption_state(adapter);
+    struct dropped_files files;
+    drop(&files, 3);
+    script_adoption(script, 3);
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_edit(state) == FOLIO_STATE_READY &&
+                folio_state_begin_image_adoption(state, paths_of(&files), 3) ==
+                    IMAGE_ADOPTION_STARTED &&
+                folio_state_continue_image_adoption(state) == IMAGE_ADOPTION_PROGRESSED,
+            "take the first of three");
+    require(folio_state_select_note(state, 0, 2, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY,
+            "another note is opened while the drop is running");
+    require(!folio_state_image_adoption_lands(state) &&
+                folio_state_continue_image_adoption(state) == IMAGE_ADOPTION_FINISHED &&
+                folio_state_continue_image_adoption(state) == IMAGE_ADOPTION_IDLE &&
+                adopt_calls == 1,
+            "the rest is left alone once the note is no longer the one dropped onto");
+    struct image_adoption_summary summary = folio_state_image_adoption_summary(state);
+    require(summary.finished && summary.interrupted && summary.taken == 1 && summary.pending == 2 &&
+                strcmp(folio_state_image_adoption_text(state), "![a](images/a.png)") == 0,
+            "what was taken in stays counted, and the untouched files stay pending");
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                !folio_state_image_adoption_lands(state),
+            "coming back to the note does not revive the drop: its position is stale");
+    require(folio_state_begin_image_adoption(state, paths_of(&files), 3) == IMAGE_ADOPTION_BUSY,
+            "an interrupted drop still has to be closed");
+    folio_state_close_image_adoption(state);
+    adoption_left(state, &files);
+    pick_up(&files);
+    script_adoption(nullptr, 0);
+    folio_state_destroy(state);
+    test_adapter_destroy(adapter);
+}
+/* Every allocation of a three-file drop fails once: the drop either does not start, or it
+ * finishes with each file counted as taken, as out of memory, or left pending (once the gathered
+ * text cannot grow, the rest is not copied), and the text holds exactly the links of the files
+ * counted as taken. */
+/* Runs one three-file drop whose nth allocation fails (0: none fails). Returns the allocations. */
+static size_t adoption_with_failure(struct folio_state *_Nonnull state,
+                                    struct dropped_files *_Nonnull files, size_t nth)
+{
+    allocation_probe_fail_at(nth);
+    enum image_adoption_start start = folio_state_begin_image_adoption(state, paths_of(files), 3);
+    while (folio_state_continue_image_adoption(state) == IMAGE_ADOPTION_PROGRESSED)
+        continue;
+    size_t allocations = allocation_probe_calls();
+    allocation_probe_fail_at(0);
+    struct image_adoption_summary summary = folio_state_image_adoption_summary(state);
+    if (start == IMAGE_ADOPTION_STARTED)
+        require(summary.finished && summary.interrupted == (summary.pending != 0) &&
+                    summary.taken + summary.out_of_memory + summary.pending == 3 &&
+                    (nth != 0 || summary.taken == 3) &&
+                    adoption_lines(folio_state_image_adoption_text(state)) == summary.taken,
+                "a failed allocation loses whole files, never part of a link");
+    else
+        require(nth != 0 && start == IMAGE_ADOPTION_OUT_OF_MEMORY && summary.dropped == 0,
+                "a drop that cannot be set up does not start");
+    folio_state_close_image_adoption(state);
+    return allocations;
+}
+static void adoption_allocations(void)
+{
+    /* Names long enough that the gathered text has to grow more than once. */
+    static const struct adopt_step script[] = {
+        {IMAGE_ADOPT_COPIED, "a-name-that-is-long-enough-to-make-the-gathered-text-grow-"
+                             "past-its-first-capacity-0123456789-0123456789-0123456789.png"},
+        {IMAGE_ADOPT_COPIED, "b-name-that-is-long-enough-to-make-the-gathered-text-grow-"
+                             "past-its-first-capacity-0123456789-0123456789-0123456789.png"},
+        {IMAGE_ADOPT_COPIED, "c-name-that-is-long-enough-to-make-the-gathered-text-grow-"
+                             "past-its-first-capacity-0123456789-0123456789-0123456789.png"}};
+    struct persistence_adapter *adapter = adoption_adapter();
+    struct folio_state *state = adoption_state(adapter);
+    struct dropped_files files;
+    drop(&files, 3);
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_edit(state) == FOLIO_STATE_READY,
+            "edit for the allocation sweep");
+    script_adoption(script, 3);
+    size_t allocations = adoption_with_failure(state, &files, 0);
+    require(adopt_calls == 3, "the sweep ran the drop");
+    for (size_t nth = 1; nth <= allocations; ++nth)
+    {
+        script_adoption(script, 3);
+        (void)adoption_with_failure(state, &files, nth);
+    }
+    pick_up(&files);
+    script_adoption(nullptr, 0);
+    folio_state_destroy(state);
+    test_adapter_destroy(adapter);
+}
+/* #1062 step 5: which line the window shows for a drop. */
+static bool notice_is(struct image_adoption_notice notice, enum ui_text id, size_t n, size_t k)
+{
+    return notice.id == id && notice.n == n && notice.k == k;
+}
+static void adoption_refusal_notices(void)
+{
+    require(image_adoption_notice_refused(IMAGE_ADOPTION_VIEWING).id ==
+                    UI_TEXT_IMAGE_DROP_VIEWING &&
+                image_adoption_notice_refused(IMAGE_ADOPTION_UNTITLED).id ==
+                    UI_TEXT_IMAGE_DROP_UNTITLED &&
+                image_adoption_notice_refused(IMAGE_ADOPTION_NO_NOTE).id ==
+                    UI_TEXT_IMAGE_DROP_NO_NOTE &&
+                image_adoption_notice_refused(IMAGE_ADOPTION_BUSY).id == UI_TEXT_IMAGE_DROP_BUSY,
+            "each refusal has its own line");
+    require(image_adoption_notice_refused(IMAGE_ADOPTION_STARTED).id == UI_TEXT_EMPTY &&
+                image_adoption_notice_refused(IMAGE_ADOPTION_NOTHING).id == UI_TEXT_EMPTY &&
+                image_adoption_notice_refused(IMAGE_ADOPTION_OUT_OF_MEMORY).id == UI_TEXT_EMPTY,
+            "a started drop, an empty drop and memory exhaustion have no refusal line");
+    struct image_adoption_summary running = {.dropped = 70, .beyond = 6, .pending = 64};
+    require(notice_is(image_adoption_notice_progress(&running), UI_TEXT_IMAGE_DROP_PROGRESS, 64, 1),
+            "progress starts at 1 of the handled files, not of the dropped ones");
+    running.pending = 1;
+    require(
+        notice_is(image_adoption_notice_progress(&running), UI_TEXT_IMAGE_DROP_PROGRESS, 64, 64),
+        "progress names the file being handled");
+    running.pending = 0;
+    require(
+        notice_is(image_adoption_notice_progress(&running), UI_TEXT_IMAGE_DROP_PROGRESS, 64, 64),
+        "progress never passes the total");
+}
+static void adoption_result_notices(void)
+{
+    struct image_adoption_summary all = {.dropped = 3, .taken = 3, .finished = true};
+    struct image_adoption_notice notice =
+        image_adoption_notice_finished(&all, IMAGE_ADOPTION_LANDED);
+    require(notice_is(notice, UI_TEXT_IMAGE_DROP_TAKEN, 3, 0) &&
+                notice.offset == image_adoption_limit,
+            "everything taken in");
+    require(notice_is(image_adoption_notice_finished(&all, IMAGE_ADOPTION_DISPLACED),
+                      UI_TEXT_IMAGE_DROP_NOT_WRITTEN, 3, 0),
+            "copied but not written into the text");
+    struct image_adoption_summary one = {.dropped = 5, .taken = 3, .not_image = 2};
+    require(notice_is(image_adoption_notice_finished(&one, IMAGE_ADOPTION_LANDED),
+                      UI_TEXT_IMAGE_DROP_SOME_NOT_IMAGE, 3, 2),
+            "some taken, the rest not images");
+    one = (struct image_adoption_summary){.dropped = 4, .taken = 3, .too_large = 1};
+    require(image_adoption_notice_finished(&one, IMAGE_ADOPTION_LANDED).id ==
+                UI_TEXT_IMAGE_DROP_SOME_TOO_LARGE,
+            "some taken, the rest too large");
+    one = (struct image_adoption_summary){.dropped = 4, .taken = 3, .unreadable = 1};
+    require(image_adoption_notice_finished(&one, IMAGE_ADOPTION_LANDED).id ==
+                UI_TEXT_IMAGE_DROP_SOME_UNREADABLE,
+            "some taken, the rest unreadable");
+    one = (struct image_adoption_summary){
+        .dropped = 6, .taken = 3, .not_stored = 1, .out_of_memory = 1, .pending = 1};
+    require(notice_is(image_adoption_notice_finished(&one, IMAGE_ADOPTION_LANDED),
+                      UI_TEXT_IMAGE_DROP_SOME_NOT_STORED, 3, 3),
+            "not stored, out of memory and left pending read as one reason");
+    one = (struct image_adoption_summary){.dropped = 70, .beyond = 6, .taken = 64};
+    require(notice_is(image_adoption_notice_finished(&one, IMAGE_ADOPTION_LANDED),
+                      UI_TEXT_IMAGE_DROP_SOME_BEYOND, 64, 6),
+            "only the limit kept files out");
+    one = (struct image_adoption_summary){.dropped = 5, .taken = 3, .not_image = 1, .too_large = 1};
+    require(notice_is(image_adoption_notice_finished(&one, IMAGE_ADOPTION_LANDED),
+                      UI_TEXT_IMAGE_DROP_SOME_MIXED, 3, 2),
+            "two reasons are summed up in one line");
+}
+static void adoption_unwritten_notices(void)
+{
+    struct image_adoption_summary all = {.dropped = 3, .taken = 3, .finished = true};
+    require(notice_is(image_adoption_notice_finished(&all, IMAGE_ADOPTION_UNWRITTEN),
+                      UI_TEXT_IMAGE_DROP_NOT_INSERTED, 3, 0),
+            "copied, still the same note, but the text did not take the Markdown");
+    struct image_adoption_summary none = {.dropped = 2, .not_image = 2};
+    require(image_adoption_notice_finished(&none, IMAGE_ADOPTION_LANDED).id ==
+                    UI_TEXT_IMAGE_DROP_NONE_NOT_IMAGE &&
+                image_adoption_notice_finished(&none, IMAGE_ADOPTION_UNWRITTEN).id ==
+                    UI_TEXT_IMAGE_DROP_NONE_NOT_IMAGE,
+            "with nothing taken in, how the text fared does not change the reason");
+    none = (struct image_adoption_summary){.dropped = 3, .pending = 3, .interrupted = true};
+    require(image_adoption_notice_finished(&none, IMAGE_ADOPTION_LANDED).id ==
+                UI_TEXT_IMAGE_DROP_NONE_NOT_STORED,
+            "stopped for want of memory in the same note is not the note changing");
+}
+static void adoption_empty_notices(void)
+{
+    struct image_adoption_summary none = {.dropped = 2, .not_image = 2};
+    require(notice_is(image_adoption_notice_finished(&none, IMAGE_ADOPTION_DISPLACED),
+                      UI_TEXT_IMAGE_DROP_NONE_NOT_IMAGE, 0, 2),
+            "nothing taken: not images");
+    none = (struct image_adoption_summary){.dropped = 1, .too_large = 1};
+    require(image_adoption_notice_finished(&none, IMAGE_ADOPTION_DISPLACED).id ==
+                UI_TEXT_IMAGE_DROP_NONE_TOO_LARGE,
+            "nothing taken: too large");
+    none = (struct image_adoption_summary){.dropped = 1, .unreadable = 1};
+    require(image_adoption_notice_finished(&none, IMAGE_ADOPTION_DISPLACED).id ==
+                UI_TEXT_IMAGE_DROP_NONE_UNREADABLE,
+            "nothing taken: unreadable");
+    none = (struct image_adoption_summary){.dropped = 1, .not_stored = 1};
+    require(image_adoption_notice_finished(&none, IMAGE_ADOPTION_DISPLACED).id ==
+                UI_TEXT_IMAGE_DROP_NONE_NOT_STORED,
+            "nothing taken: not stored");
+    none = (struct image_adoption_summary){.dropped = 2, .unreadable = 1, .too_large = 1};
+    require(image_adoption_notice_finished(&none, IMAGE_ADOPTION_DISPLACED).id ==
+                UI_TEXT_IMAGE_DROP_NONE_MIXED,
+            "nothing taken: two reasons");
+    none = (struct image_adoption_summary){.dropped = 66, .beyond = 2, .not_image = 64};
+    require(image_adoption_notice_finished(&none, IMAGE_ADOPTION_DISPLACED).id ==
+                UI_TEXT_IMAGE_DROP_NONE_MIXED,
+            "nothing taken and files past the limit");
+    none = (struct image_adoption_summary){.dropped = 3, .pending = 3, .interrupted = true};
+    require(notice_is(image_adoption_notice_finished(&none, IMAGE_ADOPTION_DISPLACED),
+                      UI_TEXT_IMAGE_DROP_STOPPED, 0, 3),
+            "stopped before anything was taken");
+    none = (struct image_adoption_summary){
+        .dropped = 3, .taken = 1, .pending = 2, .interrupted = true};
+    require(notice_is(image_adoption_notice_finished(&none, IMAGE_ADOPTION_DISPLACED),
+                      UI_TEXT_IMAGE_DROP_NOT_WRITTEN, 1, 2),
+            "stopped after one copy: the copy is named, the text is not written");
+}
 void run_image_tests(void)
 {
+    adoption_refusal_notices(); /* #1062: the line shown for a drop */
+    adoption_result_notices();
+    adoption_empty_notices();
+    adoption_unwritten_notices();
+    adoption_refusals(); /* #1062: the intent that takes dropped files in */
+    adoption_outcomes();
+    adoption_separators();
+    adoption_limit();
+    adoption_interrupted();
+    adoption_allocations();
+    image_links(); /* #1062: the Markdown written for a copied image */
     source_contract();
     source_rejections();
     copy_rejections();
     parser_contract();
+    reference_contract();
     destination_literals();
     destination_boundaries();
     destination_backtick_neighbors();
     image_limits();
     export_contract();
+    export_references();
     export_number_groups();
     export_identity_change();
     export_failures();

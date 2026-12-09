@@ -47,6 +47,16 @@ function Send-Ready {
     $script:ReadyAt = [DateTime]::UtcNow.AddSeconds(-10)
 }
 
+# Ready の後に、head へ新しい check suite が出来ているか（CI が起きて、ランナーの空き待ちで check-run がまだ無い）。
+# 出来ていれば Ready を送り直さない。送り直すと、ワークフローの concurrency が走り始めた run を取り消す（#1328）。
+function Test-NewSuite {
+    param([Parameter(Mandatory)][int]$Pr)
+    $head = (Invoke-Gh @('pr', 'view', "$Pr", '--json', 'headRefOid') | ConvertFrom-Json).headRefOid
+    $suites = Invoke-Gh @('api', "repos/{owner}/{repo}/commits/$head/check-suites?per_page=100", '--paginate', '--jq', '.check_suites[].id')
+    $current = @($suites -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_.Length -gt 0 })
+    return @($current | Where-Object { $script:PreviousSuites -notcontains $_ }).Count -gt 0
+}
+
 function Stop-Merge {
     param([Parameter(Mandatory)][string]$Message)
     [Console]::Error.WriteLine("merge-pr: $Message")
@@ -146,6 +156,7 @@ function Get-CheckSummary {
 function Wait-Check {
     param([Parameter(Mandatory)][int]$Pr)
     $started = [Diagnostics.Stopwatch]::StartNew()
+    $slept = 0
     $resent = $false
     while ($true) {
         $summary = Get-CheckSummary -Checks (Get-CheckState -Pr $Pr)
@@ -160,18 +171,27 @@ function Wait-Check {
             Send-Ready -Pr $Pr -Undo
             $resent = $true
             Start-Sleep -Seconds $script:PollSeconds
+            $slept += $script:PollSeconds
             continue
         }
         if ($summary.done) { return $summary }
-        $elapsed = $started.Elapsed.TotalSeconds
+        # 待った時間。実際には時計の方が長い（眠った分に gh の往復が加わる）。眠った分も数えるのは、時計の進まない
+        # 試験（tests/conformance/merge_pr_probe.ps1 は Start-Sleep を置き換える）で同じ道を通すため。
+        $elapsed = [Math]::Max($started.Elapsed.TotalSeconds, $slept)
         if ($summary.count -eq 0 -and -not $resent -and $elapsed -ge $script:ResendAfterSeconds) {
-            # ready_for_review で CI が起動しない既知の事象。1 回だけ Ready を送り直す。
-            [Console]::Error.WriteLine("merge-pr: no checks after $([int]$elapsed)s; resending ready once")
-            Send-Ready -Pr $Pr -Undo
             $resent = $true
+            if (Test-NewSuite -Pr $Pr) {
+                # CI は起きていて、ランナーの空き待ち。送り直すと走り始めた run が取り消される（#1328）。
+                [Console]::Error.WriteLine("merge-pr: no checks after $([int]$elapsed)s, but a new check suite exists; waiting")
+            } else {
+                # ready_for_review で CI が起動しない既知の事象。1 回だけ Ready を送り直す。
+                [Console]::Error.WriteLine("merge-pr: no checks after $([int]$elapsed)s; resending ready once")
+                Send-Ready -Pr $Pr -Undo
+            }
         }
         if ($elapsed -ge $script:WaitLimitSeconds) { Stop-Merge "checks did not finish within $($script:WaitLimitSeconds / 60) minutes" }
         Start-Sleep -Seconds $script:PollSeconds
+        $slept += $script:PollSeconds
     }
 }
 

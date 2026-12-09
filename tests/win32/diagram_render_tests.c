@@ -39,6 +39,45 @@ static const char parts[] =
     "E --> F((二行のラベル<br>二行目も読み取る))\n"
     "F --> G{利用者が入力した内容を確認してから保存する}\n"
     "G ==>|実行する| H[[Process data]]\nH -.-> I([完了])\n";
+/* #872 / ADR0104: a state diagram through the same parse, layout and drawing phases. */
+static const char state[] =
+    "stateDiagram-v2\n[*] --> 待機\n待機 --> 実行中 : 開始\n実行中 --> 確認\n"
+    "state 確認 <<choice>>\n確認 --> 待機 : やり直す\n確認 --> [*] : 成功\n"
+    "state \"後処理\" as After {\n[*] --> 保存\n保存 --> [*]\n}\n";
+/* #890 / ADR0107: a class diagram through the same phases, with every UML marker and (#916)
+ * multiplicities beside the ends, and (#938) generics. */
+static const char classes[] =
+    "classDiagram\nclass 動物 {\n  <<abstract>>\n  +String 名前\n  +食べる() void\n}\n"
+    "動物 <|-- 犬 : 継承\n動物 <|.. 猫\n犬 : +吠える()\n"
+    "犬 \"1\" *-- \"4\" 足\n犬 \"1\" o-- \"0..1\" 首輪\n猫 \"0..*\" --> \"1\" 飼い主\n猫 ..> 餌\n"
+    "class 箱~T~ {\n  -List~T~ 中身\n  +取り出す() T\n}\n犬 --> 箱 : 使う\n";
+/* #955 / ADR0112: a pie chart through the same phases: a title, the values shown, more slices
+ * than there are shades, and one slice too thin to see. */
+static const char pie[] =
+    "pie showData title 作業の内訳\n\"設計\" : 40\n\"実装\" : 25\n\"試験\" : 15\n"
+    "\"文書\" : 12.5\n\"レビュー\" : 6\n\"その他\" : 1.5\n\"端数\" : 0.001\n";
+/* #992 / ADR0115: a gantt through the same phases: three sections, a done, an active, a crit
+ * task and a milestone, a weekend skipped. */
+static const char gantt[] =
+    "gantt\ntitle 次の版の計画\nexcludes weekends\nsection 設計\n"
+    "要件を決める :done, a1, 2026-11-02, 4d\n画面の案 :active, a2, after a1, 5d\n"
+    "section 実装\n中核 :crit, b1, after a2, 6d\n描画 :b2, after a1, 8d\n"
+    "section 確認\n試験 :c1, after b1, 3d\n公開 :milestone, after c1, 0d\n";
+/* #1048: the notations added after the first gantt, in one chart: weekday names and a
+ * Friday weekend in what is excluded, week marks' day, marks every two days across a month's
+ * end, an inclusive end date, `until`, a task that begins on an excluded day and one of no
+ * days. */
+static const char gantt_more[] =
+    "gantt\ntitle 足した記法\nexcludes weekends\nweekend friday\nweekday sunday\n"
+    "tickInterval 2day\ninclusiveEndDates\nsection 準備\n"
+    "調査 :done, a, 2026-10-26, 2026-10-29\n設計 :active, b, after a, until d\n"
+    "section 実装\n区切り :milestone, m, after b, 0d\n実装 :crit, d, 2026-11-05, 4d\n"
+    "確認 :after d, 2d\n";
+/* #882 / ADR0105: an ER diagram through the same phases. */
+static const char er[] =
+    "erDiagram\n顧客 ||--o{ 注文 : 出す\n注文 ||--|{ 明細 : 含む\n顧客 }|..|| 住所 : 使う\n"
+    "顧客 {\n  string 名前 PK\n  int 年齢\n}\n";
+
 static void require(bool value, const char *_Nonnull label)
 {
     ++checks;
@@ -101,11 +140,14 @@ static struct image_bitmap *_Nonnull render(const struct diagram_request *_Nonnu
 }
 static void render_cases(const struct image_work *_Nonnull work, const char *_Nullable output)
 {
-    const char *sources[] = {flow, sequence, parts};
-    const char *names[] = {"flow-light",    "flow-dark",   "sequence-light",
-                           "sequence-dark", "parts-light", "parts-dark"};
+    const char *sources[] = {flow, sequence, parts, state, er, classes, pie, gantt, gantt_more};
+    const char *names[] = {"flow-light",       "flow-dark",      "sequence-light", "sequence-dark",
+                           "parts-light",      "parts-dark",     "state-light",    "state-dark",
+                           "er-light",         "er-dark",        "class-light",    "class-dark",
+                           "pie-light",        "pie-dark",       "gantt-light",    "gantt-dark",
+                           "gantt-more-light", "gantt-more-dark"};
     const enum folio_theme themes[] = {FOLIO_THEME_LIGHT, FOLIO_THEME_DARK};
-    for (size_t index = 0; index < 3; ++index)
+    for (size_t index = 0; index < sizeof sources / sizeof sources[0]; ++index)
     {
         struct note_text *source = text_for(sources[index]);
         for (size_t theme = 0; theme < 2; ++theme)
@@ -123,6 +165,188 @@ static void render_cases(const struct image_work *_Nonnull work, const char *_Nu
         }
         note_text_destroy(source);
     }
+}
+/* #961: what a pie looks like, read from the bitmap. The circle is the layout's: no title, so it
+ * sits at the outer margin with its 200 logical pixels; the samples are well inside a sector or
+ * well outside the circle, away from outlines. */
+constexpr int pie_test_circle = 200;
+static uint32_t little(const unsigned char *_Nonnull bytes, size_t width)
+{
+    uint32_t value = 0;
+    for (size_t index = width; index != 0; --index)
+        value = value << 8 | bytes[index - 1];
+    return value;
+}
+/* The colour at a logical point of the scene, whatever the bitmap's scale and row order. The
+ * scene of these pies is as tall as the circle and its two margins. */
+static struct rgb_color pixel_of(const struct image_bitmap *_Nonnull bitmap, int x, int y,
+                                 int tall);
+static struct rgb_color pixel_at(const struct image_bitmap *_Nonnull bitmap, int x, int y)
+{
+    return pixel_of(bitmap, x, y, pie_test_circle + diagram_outer_margin * 2);
+}
+/* The colour at a logical point of a scene `tall` logical pixels high. */
+static struct rgb_color pixel_of(const struct image_bitmap *_Nonnull bitmap, int x, int y, int tall)
+{
+    const unsigned char *bytes = image_bitmap_bytes(bitmap);
+    require(image_bitmap_length(bitmap) > 54 && bytes[0] == 'B' && bytes[1] == 'M',
+            "the bitmap is a BMP file");
+    int32_t width = (int32_t)little(bytes + 18, 4);
+    int32_t height = (int32_t)little(bytes + 22, 4);
+    uint32_t bits = little(bytes + 28, 2);
+    bool bottom_up = height > 0;
+    int32_t rows = bottom_up ? height : -height;
+    require(width > 0 && rows > 0 && (bits == 24 || bits == 32), "an uncompressed colour bitmap");
+    require(rows % tall == 0, "the bitmap is a whole multiple of the scene");
+    int column = x * (rows / tall);
+    int row = y * (rows / tall);
+    require(column >= 0 && column < width && row >= 0 && row < rows, "the sample is in the bitmap");
+    size_t stride = ((size_t)width * bits / 8 + 3) & ~(size_t)3;
+    size_t line = bottom_up ? (size_t)(rows - 1 - row) : (size_t)row;
+    size_t at = little(bytes + 10, 4) + line * stride + (size_t)column * (bits / 8);
+    require(at + 3 <= image_bitmap_length(bitmap), "the sample is in the file");
+    return (struct rgb_color){bytes[at + 2], bytes[at + 1], bytes[at]};
+}
+static bool near_color(struct rgb_color left, struct rgb_color right)
+{
+    return abs(left.red - right.red) <= 2 && abs(left.green - right.green) <= 2 &&
+           abs(left.blue - right.blue) <= 2;
+}
+struct pie_sample
+{
+    int x;     /* hundredths of the circle's side, from its left */
+    int y;     /* hundredths of the circle's side, from its top */
+    int shade; /* the expected step of the accent, or -1 for the background */
+};
+static void pie_pixels(const struct image_work *_Nonnull work, const char *_Nonnull text,
+                       const struct pie_sample *_Nonnull samples, size_t count)
+{
+    const enum folio_theme themes[] = {FOLIO_THEME_LIGHT, FOLIO_THEME_DARK};
+    struct note_text *source = text_for(text);
+    for (size_t theme = 0; theme < 2; ++theme)
+    {
+        struct diagram_request request = request_for(source, themes[theme]);
+        struct image_bitmap *bitmap = render(&request, work);
+        for (size_t index = 0; index < count; ++index)
+        {
+            const struct pie_sample *sample = &samples[index];
+            struct rgb_color expected =
+                sample->shade < 0 ? diagram_palette_ink(&request.palette, DIAGRAM_INK_BACKGROUND)
+                                  : diagram_palette_shade(&request.palette, DIAGRAM_INK_ACCENT,
+                                                          (unsigned char)sample->shade);
+            struct rgb_color seen =
+                pixel_at(bitmap, diagram_outer_margin + sample->x * pie_test_circle / 100,
+                         diagram_outer_margin + sample->y * pie_test_circle / 100);
+            if (!near_color(seen, expected))
+                fprintf(stderr, "pie pixel %zu of '%s' theme %zu: saw %u,%u,%u expected %u,%u,%u\n",
+                        index, text, theme, seen.red, seen.green, seen.blue, expected.red,
+                        expected.green, expected.blue);
+            require(near_color(seen, expected), "a pie's pixel has its sector's shade");
+        }
+        image_bitmap_destroy(bitmap);
+    }
+    note_text_destroy(source);
+}
+static void pie_drawing(const struct image_work *_Nonnull work)
+{
+    /* Quarter, quarter, half: clockwise from the top, in the order written. */
+    const struct pie_sample order[] = {{75, 25, 0}, {75, 75, 1}, {25, 75, 2}, {25, 25, 2},
+                                       {2, 2, -1},  {98, 2, -1}, {2, 98, -1}, {98, 98, -1}};
+    pie_pixels(work, "pie\n\"a\" : 1\n\"b\" : 1\n\"c\" : 2\n", order,
+               sizeof order / sizeof order[0]);
+    /* One slice is the whole circle. */
+    const struct pie_sample whole[] = {
+        {75, 25, 0}, {75, 75, 0}, {25, 75, 0}, {25, 25, 0}, {2, 2, -1}};
+    pie_pixels(work, "pie\n\"a\" : 5\n", whole, sizeof whole / sizeof whole[0]);
+    /* A slice too thin to draw neither floods the circle nor takes it away from the other. */
+    pie_pixels(work, "pie\n\"a\" : 100\n\"b\" : 0.001\n", whole, sizeof whole / sizeof whole[0]);
+    const struct pie_sample second[] = {
+        {75, 25, 1}, {75, 75, 1}, {25, 75, 1}, {25, 25, 1}, {2, 2, -1}};
+    pie_pixels(work, "pie\n\"a\" : 0.001\n\"b\" : 100\n", second, sizeof second / sizeof second[0]);
+    /* A hundredth of a degree between two wide slices, at several angles: where its two radials
+     * round to the same point it is not drawn, and never as the whole circle (which would paint
+     * the first slice over). */
+    const struct pie_sample around[] = {{60, 20, 0}, {30, 60, 2}, {2, 2, -1}};
+    const char *const thin[] = {"pie\n\"a\" : 4500\n\"b\" : 1\n\"c\" : 31499\n",
+                                "pie\n\"a\" : 4400\n\"b\" : 1\n\"c\" : 31599\n",
+                                "pie\n\"a\" : 4600\n\"b\" : 1\n\"c\" : 31399\n",
+                                "pie\n\"a\" : 3000\n\"b\" : 1\n\"c\" : 32999\n",
+                                "pie\n\"a\" : 6000\n\"b\" : 1\n\"c\" : 29999\n"};
+    for (size_t index = 0; index < sizeof thin / sizeof thin[0]; ++index)
+        pie_pixels(work, thin[index], around, sizeof around / sizeof around[0]);
+    /* Six slices: the last does not repeat the first's shade (a sixth each, 30 degrees in). */
+    const struct pie_sample six[] = {{62, 29, 0}, {74, 50, 1}, {62, 71, 2},
+                                     {38, 71, 3}, {26, 50, 4}, {38, 29, 2}};
+    pie_pixels(work, "pie\n\"a\" : 1\n\"b\" : 1\n\"c\" : 1\n\"d\" : 1\n\"e\" : 1\n\"f\" : 1\n", six,
+               sizeof six / sizeof six[0]);
+}
+/* #992: the colour a gantt's shape should have inside: a done task's pale fill, otherwise its
+ * fill's step of the accent. */
+static struct rgb_color gantt_fill(const struct diagram_palette *_Nonnull palette,
+                                   const struct diagram_primitive *_Nonnull shape)
+{
+    return diagram_palette_shade(palette, shape->fill, shape->shade);
+}
+static size_t gantt_shapes(const struct image_bitmap *_Nonnull bitmap,
+                           const struct diagram_scene *_Nonnull scene,
+                           const struct diagram_palette *_Nonnull palette)
+{
+    size_t checked = 0;
+    int tall = diagram_scene_size(scene).height;
+    for (size_t at = 0; at < diagram_scene_count(scene); ++at)
+    {
+        const struct diagram_primitive *shape = diagram_scene_at(scene, at);
+        if (shape->kind != DIAGRAM_PRIMITIVE_SHAPE)
+            continue;
+        struct rgb_color seen = pixel_of(bitmap, shape->bounds.x + shape->bounds.width / 2,
+                                         shape->bounds.y + shape->bounds.height / 2, tall);
+        struct rgb_color expected = gantt_fill(palette, shape);
+        if (!near_color(seen, expected))
+            fprintf(stderr, "gantt shape %zu: saw %u,%u,%u expected %u,%u,%u\n", at, seen.red,
+                    seen.green, seen.blue, expected.red, expected.green, expected.blue);
+        require(near_color(seen, expected), "a gantt bar has its section's step or a done fill");
+        if (shape->stroke == DIAGRAM_THICK)
+        {
+            /* The thick pen is centred on the edge, so the edge's own column is solid. */
+            struct rgb_color edge =
+                pixel_of(bitmap, shape->bounds.x, shape->bounds.y + shape->bounds.height / 2, tall);
+            struct rgb_color accent = diagram_palette_ink(palette, DIAGRAM_INK_ACCENT);
+            if (!near_color(edge, accent))
+                fprintf(stderr, "crit edge at %d: saw %u,%u,%u expected %u,%u,%u\n",
+                        shape->bounds.x, edge.red, edge.green, edge.blue, accent.red, accent.green,
+                        accent.blue);
+            require(near_color(edge, accent), "a crit bar has an accent edge");
+        }
+        ++checked;
+    }
+    return checked;
+}
+/* #992: the drawn gantt, read where the layout put each bar and diamond. */
+static void gantt_drawing(const struct image_work *_Nonnull work)
+{
+    const enum folio_theme themes[] = {FOLIO_THEME_LIGHT, FOLIO_THEME_DARK};
+    struct note_text *source = text_for(gantt);
+    for (size_t theme = 0; theme < 2; ++theme)
+    {
+        struct diagram_request request = request_for(source, themes[theme]);
+        struct image_bitmap *bitmap = render(&request, work);
+        struct diagram_model *_Nullable model = nullptr;
+        require(mermaid_diagram_create(request.source, &model) == DIAGRAM_ACCEPTED, "gantt model");
+        struct diagram_canvas *_Nullable canvas = nullptr;
+        require(diagram_canvas_create(&request, &canvas) == IMAGE_READY, "gantt native font");
+        struct diagram_metrics *_Nullable metrics = nullptr;
+        require(diagram_canvas_measure(canvas, model, work, &metrics) == IMAGE_READY,
+                "gantt metrics");
+        struct diagram_scene *_Nullable scene = nullptr;
+        require(diagram_layout_create(model, metrics, &scene) == DIAGRAM_ACCEPTED, "gantt scene");
+        require(gantt_shapes(bitmap, scene, &request.palette) == 6, "every task was read");
+        diagram_scene_destroy(scene);
+        diagram_metrics_destroy(metrics);
+        diagram_canvas_destroy(canvas);
+        diagram_model_destroy(model);
+        image_bitmap_destroy(bitmap);
+    }
+    note_text_destroy(source);
 }
 static void measured_roles(const struct image_work *_Nonnull work)
 {
@@ -1685,6 +1909,8 @@ int main(int argc, char *_Nonnull *_Nonnull argv)
     {
         measured_roles(&work);
         render_cases(&work, argc == 2 ? argv[1] : nullptr);
+        pie_drawing(&work);
+        gantt_drawing(&work);
         cancellation(&work);
         worker_contract(&port);
         cache_contract(&work);

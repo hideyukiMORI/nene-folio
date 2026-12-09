@@ -48,6 +48,7 @@ ClaudeCodeのdesign-critique相談はOAuth期限切れで実行できなかっ�
 5. スクロール・倍率・本文投入・本文取得・保存は既存の経路を維持する。
    面幅はnativeへ任せ、resizeやzoomのたびにRTFを再生成しない。コピー用の余分な空白やtab、table markerを挿入しない。
    丸角、影、言語ラベル、コピーボタン、syntax highlightingはこの表示調整へ追加しない。
+   （「コピーボタンを追加しない」は[ADR0098](0098-code-block-copy.md)が置き換えた。overlayを作らない方針は維持する。）
 
 ## 成立性の根拠と採らない案
 
@@ -84,3 +85,7 @@ API根拠: [EM_SETEDITSTYLE](https://learn.microsoft.com/en-us/windows/win32/con
 [ADR0070](0070-markdown-syntax-and-native-tables.md)でblock/inline/tableの内部処理を分割する。
 本ADRの寸法とコード面はblock処理へ移し、値の所有経路は一つに保つ。
 Markdownの表は実際の表構造を持たせるが、コード面には引き続きtableを使わない。
+
+## 2026-11-23 の補正（#1223 / ADR 0036 の 2026-11-23 の補正・決定本文は書き換えない）
+
+決定の表の「Consolas 10pt」のうち、書体は同梱の IBM Plex Mono になった（大きさ 10pt は変えていない）。理由と経緯は ADR 0036 の補正の 4。

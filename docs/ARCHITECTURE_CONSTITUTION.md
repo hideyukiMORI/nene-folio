@@ -86,9 +86,22 @@
 
 | 状態 | 意味 | 所有者 | 変更経路 |
 | --- | --- | --- | --- |
+| ノートを探すsession | 語、独立した星/tag条件、順位設定、結果/preview世代と選択 | application（`folio_state`） | 入口でcopyし一覧へ書き戻さない。既存matcher/corpusから派生し、確定だけを共通文書選択へ渡す（ADR0094） |
+| 本文検索の確定要求 | 宛先identity、原文snapshot、一致位置の短命な不変値 | applicationが生成するcoreの`discovery_target` | 同じ完成集合/corpusからcopyし、保存prompt後の採用本文と一致する時だけ位置を適用する（ADR0095） |
+| 保存promptを越えるノート宛先 | 検証済みカテゴリ名と台帳stemの所有copy | coreの不変`note_identity` | 拡張子を再解釈せず、applicationの同一resolveで現在台帳へ戻す。番号を保存prompt越しに再利用しない（ADR0094） |
+| 検索の順位と原文preview | 台帳順一致からの順位projection、最初の本文一致、有限範囲の原文と行位置 | coreの完成`index_filter`と不変`note_excerpt`をapplicationが所有 | 同じbuildから上位200を完成公開。名前は先頭、本文は一致周辺の80行/16KiBを導き、保存対象にしない（ADR0094/0095） |
+| 検索の装飾演出 | 開く/選択の有限frame、処理中の線、単一timerと再arm待ち | ui/win32（`folio_window`） | 時計・本文・検索状態を持ち直さず、同じ線の描画だけを変える。検索work中のtickはtimerを破棄し、既存idleの一単位後だけ再arm。抑止/失敗/終了で静止する（ADR0096） |
+| 動作の保存選択と実効値 | 設定のmotion（版7から）とOS UNKNOWN/DISABLED/ALLOWED | coreの`folio_settings`と`appearance_snapshot`をapplicationが所有 | OS観測はappearance_adapterだけ。保存ON/外観READY/OS許可/標準コントラストの時だけ有効。OS失敗は保存値を変えない（ADR0096） |
+| ノートのタグ | Markdown front matterの名前集合。解析状態と元のbyte位置を伴う | coreの不変`note_metadata`を`note_text`が所有 | 同じparser/byte patchからGUIの`replace_edit`と全体管理の完成本文を導き、共通保存へ渡す（ADR0092/0093） |
+| タグ付与の編集中session | 宛先・元本文snapshot・staged集合 | application | 面の開始/トグル/取消/適用。同一性と現本文の照合後だけ編集を返す（ADR0092） |
+| タグ全体管理 | 意図、準備済みの不変な一件変更、phase/位置/件別の適用結果 | application（`folio_state`） | 共通corpusの新しい読込から準備し、明示適用後に一件ずつ期待本文付きの共通保存へ渡す。公開済みと後処理失敗を分ける（ADR0093） |
+| タグの絞り込み条件 | 所有した名前集合とALL/ANY。catalog寿命から独立 | application（`folio_state`） | 共通queryと既存`index_filter_build`へ渡し、保存済みcorpusから完成集合を生成する（ADR0092） |
 | 文書の一覧（索引） | `data/<カテゴリ>/*.md` の存在と順序 | application（`folio_state`） | 起動時の走査と保存後の再読込だけ |
 | カテゴリの色・順序・展開状態 | `data/categories.json` | application | 右クリック・ドラッグ・トグルの意図を受けた reducer |
-| 文書の順序 | `data/<カテゴリ>/index.json` | application | ドラッグの意図を受けた reducer |
+| 文書の手動順と星 | `data/<カテゴリ>/index.json`版2 | core（`note_ledger`）をapplicationが所有 | ドラッグ・星の意図から新台帳を作り、保存成功後に採用する。派生する優先順は同じ台帳から作る（ADR0090） |
+| 文書の表示順設定 | MANUAL / FAVORITES_FIRST。設定版6からのnote_order | core（`folio_settings`）をapplicationが所有 | 共通設定保存の成功後に採用し、手動順は保持する（ADR0090） |
+| 星だけの絞り込み | ALL / FAVORITES。起動時ALLの実行中状態 | application（`folio_state`） | 同じdrawer_sourceで検索語とのAND・展開・可視行を判定する。本文は再投入しない（ADR0090） |
+| 検索の範囲 | ALL / FILTERED（`search_scope`）。起動時ALLの実行中状態で、設定へ保存しない | application（`folio_state`） | 検索語があるあいだ星とタグの条件を掛けるかを`search_widened`の1か所で決め、共通queryと同じdrawer_sourceへ渡す。切り替えは左の欄の2択から`folio_state_set_search_scope`へ渡し、語とタグの両方があるときだけ集合を取り直す（ADR0122） |
 | ノートの保存先 | 現在root・次回設定・初回/復旧/稼働phase | application（`storage_state`） | `storage_port`の検証/保存成功後に採用する。稼働中は次回設定だけ更新し、現在のpersistenceと本文を変えない（ADR0077） |
 | 配布形式と保存先のOS配置 | package identity・Known Folder・起動設定のnative path | adapters/win32（`storage_adapter`） | 起動時に一度解決し、純粋な`storage_path`をapplicationへ渡す（ADR0077） |
 | GDI+の描画寿命 | 窓が所有する起動token | ui/win32（`folio_window` / `storage_prompt`） | `icon_paint_start/stop`の同じ経路で取得/解放し、初回確認も主窓の存在へ依存しない（ADR0077） |
@@ -106,25 +119,31 @@
 | 両表示の一覧幅 | 実行中に選んだlogical幅と、capture中だけの取消先/offset | ui/win32（`folio_window`） | pointer・鍵・UIAの幅適用から同じregions/arrangeへ渡す。窓縮小では実幅だけを制限し、選択幅を保持する（ADR0076） |
 | 上部の操作説明 | 標準tooltipのHWND・矩形登録・固定UTF-16表示buffer | ui/win32（`folio_window`） | 同じボタン矩形とui_textを参照し、resize/DPI/言語/テーマ・modal境界に追従する。表示状態や文書の別所有者にはしない（ADR0048） |
 | 表示キーのIME抑止 | 主窓・入力欄・本文の変換中状態 | ui/win32（各入力窓の所有者） | WM_IME_STARTCOMPOSITION/ENDCOMPOSITIONから追跡し、表示キーの実行前に確認する。通常のIME処理は維持する（ADR0048） |
-| 閲覧リンクの位置対応 | native書式から導くhidden区間と押下/解放の状態 | ui/win32（`note_pane_links`） | 同じpaneのRTF投入後に生成、差替えで破棄、READY閲覧だけ操作可。検索/選択を表示位置へ対応する（ADR0079） |
+| 閲覧リンクの位置対応 | native書式から導くhidden区間と押下/解放の状態 | ui/win32（`note_pane_links`） | 同じpaneのRTF投入後に生成、差替えで破棄、READY閲覧だけ操作可。検索/選択を表示位置へ対応する（ADR0079）。コードブロックの「コピー」の見える区間も同じ索引へ入れて検索から除く（ADR0098） |
+| コードブロックのコピー用原文 | 現在の閲覧描画に属するブロックごとのコード文字列（最大256個・1個256KiB・Mermaid原文と合計4MiB） | core（`markdown_media`。寿命はapplicationの`folio_state`が持つ閲覧`markdown_rtf`） | 描画と同じ走査で生成し、閲覧RTFの差替えで破棄する。UIはリンク宛先のslot番号だけを受け、文字列を複製しない。`folio_state_copy_code`が現在の描画のslotだけを`clipboard_port`へ渡し、OSのクリップボードは`clipboard_adapter`だけが書く（ADR0098） |
+| コピー操作のボタンの見た目 | ポインタの乗っている札・押している札・済みを示している札の番号と、その戻しのタイマー、字のfont | ui/win32（`note_pane_code_button`。`note_pane`が所有） | 位置は持たず、描くたびに`note_pane_links`の文字位置からRichEditへ矩形を尋ねる。文書の投入で破棄し、編集・高コントラストでは働かない。子窓は作らない。下の札が鍵・読み上げ・検索・クリックを担う（ADR0098 第3版） |
 | 簡易ミニマップ | 最大256の文字sample・最大256の画像矩形・構築cursor、主窓timerとdrag offset、配置済み左余白 | ui/win32（`note_minimap`・`folio_window`） | RichEditの実矩形から入力待機時16件ずつ派生させ、本文投入/非表示で破棄する。本文・scroll位置は複製せず同じnative ownerへ文書pixelで操作を渡す（ADR0084） |
 | 入力待機中の実行順 | 次に優先する検索/ミニマップの閉じた種別 | ui/win32（`folio_window`） | 同じidle入口で両方が実行可能なら交互に一単位ずつ進める。各進捗は既存ownerに残す（ADR0084 #512） |
 | 編集中の本文 | 保存前の文字列 | ui/win32（RichEdit が所有） | 保存の意図で application へ渡す |
 | 全ノート検索の準備 | 未完了要求の最新語・読込/一致計算の位置・不完全な本文写し・構築ownerのhandle | application（`folio_state`） | 同じUIスレッドで本文を一件ずつ準備し、一致計算は有限workで継続する。完成後だけ最新語の集合を採用する。更新時は進捗を破棄し、未完成本文走査だけを先頭へ戻す。UIは実行可否と通常message待機を担当する（ADR0068/0073） |
-| 一致集合の構築進捗 | 比較phase/数値位置・番号列・scratch。完成後は不変 | core（`index_filter_build`） | 単一matcherのstepで進め、SEALED時にterm借用を解除する。完成filterが所有を引き取り、配列/内部recordを公開しない。入力/初回末尾のidleと確定集合修復の同期driverが同じengineを使う（ADR0073） |
+| 一致集合の構築進捗 | 比較phase/数値位置・番号列・scratch・名前順位bucket/projection。完成後は不変 | core（`index_filter_build`） | 単一matcherのstepで進め、SEALED時にterm借用を解除する。完成filterが所有を引き取り、配列/内部recordを公開しない。入力/初回末尾のidleと確定集合修復の同期driverが同じengineを使う（ADR0073/0094） |
 | 本文の表示倍率 | 閲覧/編集/ノートで共有する実行中だけの百分率 | ui/win32（`note_pane`） | Ctrlキー/ホイールの同じEM_SETZOOM経路で変更し、RTF投入後も再適用する。native倍率と主窓の行番号font/幅はこの値の投影（ADR0067） |
 | 本文ホイールの余韻 | 1画面以内の未消化画素・端数・残り期間とタイマ資源 | ui/win32（`note_pane`） | 同じ通常wheel境界から240msで減速し、実位置を所有するRichEditへ反映する。逆転/別操作/無効化/破棄で取消。nativeのwheel慣性とは併用しない（ADR0026の#473補正） |
+| 外の変更の読み直し待ち | ほかのアプリへ移っている、の印と、dataの変化の知らせをまとめている、の印と、読み直しを待っている、の印（boolが3つ） | ui/win32（`folio_window`） | `WM_ACTIVATEAPP`と、dataの変化の知らせをまとめるタイマー（300ミリ秒）が立て、入力待機の入口が静かなときに一度だけ読み直して下げる。一覧と本文そのものはapplicationが読み直し、UIは印と描き直しだけを持つ（ADR0119） |
+| dataフォルダの見張り | 変更の通知のハンドル（張れなければ無し） | adapters/win32（`data_watch`） | 合成ルートが起動のときに張り、入口の待ちが`data_watch_wait`で待つ。変化で戻った後は、窓がまとめ終わるまで次の知らせを頼まない（`data_watch_listen`）。ハンドルは外へ出さない。何が変わったかは持たず、窓へ「変わった」だけを渡す（ADR0119） |
+| 落とされた画像の取り込みの一連 | 宛先のノートの写し、落とされたファイルのパスの写し（64個まで）、次に扱う位置、理由ごとの数、ためたMarkdown | application（`image_adoption`を`folio_state`が所有） | 始める意図で作り、進める意図で1件ずつ`image_port.adopt`へ渡し、閉じる意図で捨てる。始めたときのノートを編集表示で開いていなければ、残りを扱わずに終える。本文へ入れるのはUIで、ここは本文を持たない（ADR0120） |
+| 依頼の面で答えた、の印 | 次に依頼を見るときは、たまった中のいちばん新しい1つだけを扱う、の印（bool） | ui/win32（`folio_window`） | 依頼の面を出すときに立て、次に依頼を取るときに下げる。依頼そのもの・残す名前・保存はapplicationが持つ（ADR0119） |
+| 画像の取り込みの進行 | 走っている、の印と、止める前に主窓が有効だったか、落とした点の本文の文字の位置、パスにできなかった数 | ui/win32（`folio_window`） | 投下のメッセージで立て、入力待ちの入口が1件ずつ進め、終わりに下げる。走っているあいだは主窓への入力を止める。何を写し何を書くかはapplication（`image_adoption`）が持ち、UIは位置と印だけを持つ（ADR0120） |
 | 無題を置き換える許可 | 無題保護／明示破棄の閉じた値 | 同期呼出し元のローカル | 退出用の名前入力面から受け、既存の選択・新規の意図へ一回だけ渡す。次文書の準備後に採用し、永続状態や継続キューを作らない（ADR0050） |
 | ドロワーのスクロール量 | 画素 | application（レイアウト値の一部） | ホイール・キーの意図。上限は core が計算 |
-| 共通ヘッダーの新規押下 | 新規ボタンのcapture中の押下状態 | ui/win32（`folio_window`） | 同じ矩形で押下と解放を照合し、capture喪失で解除する。共通NEWコマンドへ渡し、文書状態を複製しない（ADR0059） |
-| ドロワーの固定ボタン押下 | NONE / NEW_CATEGORYの閉じた値 | ui/win32（`drawer_window`） | 同じ矩形で押下と解放を照合し、capture喪失で解除する。カテゴリ追加の既存受け口へ渡す（ADR0051/0059） |
+| ドロワーの固定ボタン押下 | NONE / NEW_NOTE / FAVORITES / TAG / MORE / TAG_FILTER / MATCH_ALL / MATCH_ANY / SCOPE_ALL / SCOPE_FILTERED / CLEAR / NEW_CATEGORYの閉じた値（`drawer_header_button`。TAGは札の番号と条件の改訂も持つ） | ui/win32（`drawer_window`の`header_pressed`） | 同じ矩形で押下と解放を照合し、capture喪失で解除する。「新しいノート」の印（検索の欄の右。前は共通ヘッダーの釦で`folio_window`が持っていた・#1291）・札・開く札・2択・解除は共通の実行の道（読み上げのInvoke/Selectと同じ）で、新規は共通NEWコマンドへ渡り、文書状態を複製しない。カテゴリ追加は既存受け口へ渡す（ADR0051/0059/0091/0122） |
 | 検索語と一致集合 | 文字列と文書 ID の列 | application | 検索窓の入力 |
 | テーマの名前と配色 | 127固定配色の識別子・UI/RTF用RGB | core（`folio_theme`の`theme_palette`表） | `folio_theme_choice`がsystemを含む選択・名前解析を集約し、UIはCOLORREFへの変換だけ行う（ADR0049） |
 | テーマの選択とOS外観 | 保存する`folio_theme_choice`、最後の有効appearance_snapshot、実効theme_paletteと改訂番号 | application（`folio_state`） | 設定は書込み成功後、OS外観はRTF準備成功後だけ採用する。HCを優先して同じpaletteをUI/RTFへ渡し、選択/カテゴリ保存色は変えない。取得失敗とHC_OFFを区別する（ADR0057） |
 | 外観更新の延期・未適用 | 本文投入/終了処理中の通知と再着色の再試行要求 | ui/win32（`folio_window`） | 安全なdispatchへ一つの通知として戻し、同じpaletteでも失敗分は再試行する。新対象の投入成功後にも未適用色を揃える（ADR0057） |
 | 再着色が停止したUndo | 再開未完了とその間の編集入力停止 | ui/win32（`note_pane`） | 自分が停止したUndoのResume成功後だけ再Suspend/編集/投入を許す。本文を保持し、次対象投入を拒否した時点ではUNAVAILABLEへ渡す（ADR0057） |
 | 利用者に見える文言 | 表示する語・句・1 行 | core（`ui_text` の表 1 か所） | ID で引くだけ。置換子の組み立ても core（`ui_text_format`）で、言語は application （`folio_state_language`）が渡す。ui / app は文言を持たない（C-018 / CNF-010）。表は言語ごとの列を持ち、列の網羅は CNF-011 が守る |
-| UI の書体の face | 言語ごとのフォント名 | core（`ui_font` の表。同梱の face は `ui_font.c`、OS の退避の face は `ui_font_fallback.c`。#42 で差し替えた） | `ui_font_face(language)` で引くだけ。ui は同梱 → その言語の退避 → 日本語の退避の順に実在を確かめて UTF-16 へ広げる（`ui_face`・順は core の `ui_font_pick`・ADR 0036 の決定 4）、core の `markdown_rtf` は fonttbl へ入れる。主窓の自前描画の等幅（Consolas）は言語で変えない（ADR 0032 の決定 4） |
+| UI の書体の face | 言語ごとのフォント名 | core（`ui_font` の表。同梱の face は `ui_font.c`、OS の退避の face は `ui_font_fallback.c`。#42 で差し替えた） | `ui_font_face(language)` で引くだけ。ui は同梱 → その言語の退避 → 日本語の退避の順に実在を確かめて UTF-16 へ広げる（`ui_face`・順は core の `ui_font_pick`・ADR 0036 の決定 4）、core の `markdown_rtf` は fonttbl へ入れる。主窓の自前描画と左の欄の等幅は言語で変えない: 同梱の IBM Plex Mono、無ければ Consolas（core の `ui_font_mono_*`・ui の `ui_face_mono`。#1217 / ADR 0036 の 2026-11-23 の補正）。ノートの中のコード（RTF の `\f1`）も同梱の名前を書く（#1223。大きさは変えない） |
 | 同梱の書体の登録 | exe の隣の `fonts\` の `*.otf` / `*.ttf` を `FR_PRIVATE` で登録した組 | app の入口（`font_bundle`） | 起動と終了の 1 回ずつ。窓を作る前に `font_bundle_register`、メッセージループのあとに `font_bundle_destroy`。結果の判定は core の `font_bundle_verdict`、知らせるのは窓の最初の描画のあとの 1 回（ADR 0036 の決定 3・5） |
 
 同じ事実を 2 つの区分に独立して持たない。派生値は再計算するか、無効化を明示したキャッシュにする。
@@ -139,7 +158,7 @@
 | --- | --- | --- |
 | `src/ui/win32` | ウィンドウの HWND・描画資源・RichEdit の本文・ドラッグ中の一時状態 | Win32 はメッセージ駆動で可変が前提 |
 | `src/adapters/win32` | ファイルハンドル・読み書きバッファ | OS の入出力は可変 |
-| `src/core/index_filter_build` ownerのみ | 構築中の比較phase/数値位置・番号列・scratch。SEALED後は不変 | 同じmatcherを有限workで中断/再開するため。applicationへは限定操作のopaque handleだけを渡す（ADR0073） |
+| `src/core/index_filter_build` ownerのみ | 構築中の比較phase/数値位置・番号列・scratch・名前順位bucket/projection。SEALED後は不変 | 同じmatcherを有限workで中断/再開するため。applicationへは限定操作のopaque handleだけを渡す（ADR0073/0094） |
 
 隔離区画は、可変なコレクション・配列・ビルダを外へ返さず、検証済みの値型だけを受け取り、同じ入力に対して同じ結果を返す。
 ADR0073の`index_filter_build`に限り、applicationがcreate/step/finish/destroyのopaque handleを保持できる。

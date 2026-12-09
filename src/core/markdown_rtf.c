@@ -2,9 +2,12 @@
 
 #include "markdown_blocks.h"
 #include "markdown_media.h"
+#include "markdown_source_map.h"
 #include "note_text.h"
 #include "rtf_text.h"
 #include "text_buffer.h"
+#include "theme_palette.h"
+#include "ui_font.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -13,12 +16,24 @@ struct markdown_rtf
 {
     struct text_buffer *_Nonnull buffer;
     struct markdown_media *_Nullable media;
+    struct markdown_source_map *_Nullable map; /* #1008: the reading view's only */
 };
 
 /* フォント 0 が本文、1 がコード。色は 1 本文・2 見出し・3 薄字・4 リンク（インラインコードも）・
  * 5 コード文字・6 コード地・7 keyword・8 string・9 comment・10 number。単位は半ポイント。 */
 static const char document_header_open[] = "{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0\\fnil ";
-static const char document_header_close[] = ";}{\\f1\\fmodern Consolas;}}";
+/* コードの書体（fonttbl の 1）は、同梱の等幅の face（#1223）。実在は確かめずに名前を書く
+ * （本文の 0 と同じ）。\fmodern と \fprq1（字の送りが一定）は、その face が登録できなかった
+ * ときに、代わりが等幅の系統から選ばれるようにするための手がかり（選ばれる書体は未確認）。
+ * 大きさ（\fs20）は Consolas のときのまま: コードは折り返す文で、幅を決め打ちした所が無く、
+ * 中の日本語の大きさも変えない。 */
+static const char document_header_code[] = ";}{\\f1\\fmodern\\fprq1 ";
+static const char document_header_close[] = ";}}";
+/* #975 / ADR0114: RichEdit keeps a paragraph whose style is named "heading N" as its built-in
+ * heading style, which the pane reads back per paragraph. No text is added for it. */
+static const char document_styles[] =
+    "{\\stylesheet{\\s0 Normal;}{\\s1 heading 1;}{\\s2 heading 2;}{\\s3 heading 3;}"
+    "{\\s4 heading 4;}{\\s5 heading 5;}{\\s6 heading 6;}}";
 static const char document_body_start[] = "\\f0\\fs22\\cf1";
 static const char document_footer[] = "}";
 /* 色表の 1 色を \\redN\\greenN\\blueN; で書く。 */
@@ -45,8 +60,11 @@ static void append_color(struct text_buffer *_Nonnull out, struct rgb_color colo
     text_buffer_append_text(out, ";");
 }
 
+/* #971 / ADR0113: the colour table ends with the pane's own colour (\\cf11). A description's
+ * row draws the three borders it does not want in it, because RichEdit shows a grey line on a
+ * cell edge that has no border. */
 static void append_header(struct text_buffer *_Nonnull out, struct rtf_palette palette,
-                          const char *_Nonnull face)
+                          struct rgb_color pane, const char *_Nonnull face)
 {
     const struct rgb_color colors[] = {
         palette.text,         palette.heading,         palette.muted,        palette.link,
@@ -55,13 +73,17 @@ static void append_header(struct text_buffer *_Nonnull out, struct rtf_palette p
     /* fonttbl の face は実行時に挟む。文言ではないので ui_text には置かない（決定 5）。 */
     text_buffer_append_text(out, document_header_open);
     text_buffer_append_text(out, face);
+    text_buffer_append_text(out, document_header_code);
+    text_buffer_append_text(out, ui_font_mono_face());
     text_buffer_append_text(out, document_header_close);
     text_buffer_append_text(out, "{\\colortbl;");
     for (size_t index = 0; index < sizeof colors / sizeof colors[0]; ++index)
     {
         append_color(out, colors[index]);
     }
+    append_color(out, pane);
     text_buffer_append_text(out, "}");
+    text_buffer_append_text(out, document_styles);
     text_buffer_append_text(out, document_body_start);
 }
 
@@ -92,7 +114,8 @@ static void render_plain(struct text_buffer *_Nonnull out, const char *_Nonnull 
 }
 
 /* 頭まで書いた入れ物を作る。確保に失敗すれば nullptr。 */
-static struct markdown_rtf *_Nullable begin(struct rtf_palette palette, const char *_Nonnull face)
+static struct markdown_rtf *_Nullable begin(struct rtf_palette palette, struct rgb_color pane,
+                                            const char *_Nonnull face)
 {
     struct markdown_rtf *_Nullable rtf = calloc(1, sizeof *rtf);
     if (rtf == nullptr)
@@ -104,7 +127,7 @@ static struct markdown_rtf *_Nullable begin(struct rtf_palette palette, const ch
         free(rtf);
         return nullptr;
     }
-    append_header(rtf->buffer, palette, face);
+    append_header(rtf->buffer, palette, pane, face);
     return rtf;
 }
 
@@ -122,35 +145,42 @@ static enum markdown_rtf_outcome finish(struct markdown_rtf *_Nonnull rtf,
 }
 
 enum markdown_rtf_outcome markdown_rtf_create(const struct note_text *_Nonnull text,
-                                              struct rtf_palette palette, const char *_Nonnull face,
+                                              const struct theme_palette *_Nonnull theme,
+                                              struct markdown_rtf_locale locale,
                                               struct markdown_rtf *_Nullable *_Nonnull out)
 {
-    struct markdown_rtf *_Nullable rtf = begin(palette, face);
+    struct markdown_rtf *_Nullable rtf = begin(theme->rtf, theme->pane, locale.face);
     if (rtf == nullptr)
     {
         return MARKDOWN_RTF_OUT_OF_MEMORY;
     }
-    if (markdown_media_create(note_text_bytes(text), &rtf->media) != IMAGE_READY)
+    if (markdown_media_create(note_text_bytes(text), &rtf->media) != IMAGE_READY ||
+        markdown_source_map_create(&rtf->map) != MARKDOWN_RTF_CONVERTED)
     {
         markdown_rtf_destroy(rtf);
         return MARKDOWN_RTF_OUT_OF_MEMORY;
     }
-    enum markdown_rtf_outcome rendered =
-        markdown_blocks_render((struct markdown_render){rtf->buffer, rtf->media},
-                               note_text_bytes(text), note_text_length(text));
+    enum markdown_rtf_outcome rendered = markdown_blocks_render(
+        (struct markdown_render){rtf->buffer, rtf->media, 22, nullptr}, text,
+        (struct markdown_blocks_options){
+            .language = locale.language, .contrast = theme->contrast, .map = rtf->map});
     if (rendered != MARKDOWN_RTF_CONVERTED)
     {
         markdown_rtf_destroy(rtf);
         return rendered;
     }
     text_buffer_append_text(rtf->buffer, document_footer);
-    return finish(rtf, out);
+    enum markdown_rtf_outcome finished = finish(rtf, out);
+    if (finished == MARKDOWN_RTF_CONVERTED)
+        markdown_source_map_finish((*out)->map, markdown_rtf_text(*out), markdown_rtf_length(*out));
+    return finished;
 }
 
-enum markdown_rtf_outcome markdown_rtf_empty(struct rtf_palette palette, const char *_Nonnull face,
+enum markdown_rtf_outcome markdown_rtf_empty(const struct theme_palette *_Nonnull theme,
+                                             const char *_Nonnull face,
                                              struct markdown_rtf *_Nullable *_Nonnull out)
 {
-    struct markdown_rtf *_Nullable rtf = begin(palette, face);
+    struct markdown_rtf *_Nullable rtf = begin(theme->rtf, theme->pane, face);
     if (rtf == nullptr)
     {
         return MARKDOWN_RTF_OUT_OF_MEMORY;
@@ -160,16 +190,23 @@ enum markdown_rtf_outcome markdown_rtf_empty(struct rtf_palette palette, const c
 }
 
 enum markdown_rtf_outcome markdown_rtf_plain(const struct note_text *_Nonnull text,
-                                             struct rtf_palette palette, const char *_Nonnull face,
+                                             const struct theme_palette *_Nonnull theme,
+                                             const char *_Nonnull face,
                                              struct markdown_rtf *_Nullable *_Nonnull out)
 {
-    struct markdown_rtf *_Nullable rtf = begin(palette, face);
+    struct markdown_rtf *_Nullable rtf = begin(theme->rtf, theme->pane, face);
     if (rtf == nullptr)
     {
         return MARKDOWN_RTF_OUT_OF_MEMORY;
     }
     render_plain(rtf->buffer, note_text_bytes(text), note_text_length(text));
     return finish(rtf, out);
+}
+
+const struct markdown_source_map *_Nullable markdown_rtf_source_map(
+    const struct markdown_rtf *_Nonnull rtf)
+{
+    return rtf->map;
 }
 
 const char *_Nonnull markdown_rtf_text(const struct markdown_rtf *_Nonnull rtf)
@@ -189,6 +226,7 @@ void markdown_rtf_destroy(struct markdown_rtf *_Nullable rtf)
         return;
     }
     markdown_media_destroy(rtf->media);
+    markdown_source_map_destroy(rtf->map);
     text_buffer_destroy(rtf->buffer);
     free(rtf);
 }

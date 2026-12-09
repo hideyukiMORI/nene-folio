@@ -206,14 +206,15 @@ static enum image_outcome draw_markers(struct diagram_canvas *_Nonnull canvas,
         return IMAGE_READY;
     if (primitive->stroke != DIAGRAM_DASHED)
     {
-        diagram_native_shape_arrows(canvas->dc, primitive, scale);
+        diagram_native_shape_arrows(canvas->dc, primitive, scale,
+                                    ink(canvas, DIAGRAM_INK_BACKGROUND));
         return IMAGE_READY;
     }
     HPEN _Nullable pen = create_pen(canvas, primitive->ink, DIAGRAM_SOLID);
     if (pen == nullptr)
         return IMAGE_OUT_OF_MEMORY;
     HGDIOBJ previous = SelectObject(canvas->dc, pen);
-    diagram_native_shape_arrows(canvas->dc, primitive, scale);
+    diagram_native_shape_arrows(canvas->dc, primitive, scale, ink(canvas, DIAGRAM_INK_BACKGROUND));
     SelectObject(canvas->dc, previous);
     DeleteObject(pen);
     return IMAGE_READY;
@@ -306,7 +307,8 @@ static enum image_outcome draw_primitive(struct diagram_canvas *_Nonnull canvas,
     HGDIOBJ previous_pen = SelectObject(canvas->dc, pen);
     HGDIOBJ previous_brush = SelectObject(
         canvas->dc, GetStockObject(primitive->fill == DIAGRAM_INK_NONE ? HOLLOW_BRUSH : DC_BRUSH));
-    SetDCBrushColor(canvas->dc, ink(canvas, primitive->fill));
+    SetDCBrushColor(canvas->dc, color(diagram_palette_shade(&canvas->palette, primitive->fill,
+                                                            primitive->shade)));
     enum image_outcome result = IMAGE_READY;
     switch (primitive->kind)
     {

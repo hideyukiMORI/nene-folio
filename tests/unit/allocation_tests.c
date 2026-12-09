@@ -283,6 +283,53 @@ static bool notes_scenario(void)
     return completed;
 }
 
+static bool favorites_scenario(void)
+{
+    const char *text = "{\"version\":2,\"notes\":[\"a\",\"b\",\"c\",\"d\",\"e\"],"
+                       "\"favorites\":[\"b\",\"e\"]}";
+    struct note_ledger *ledger = nullptr;
+    enum note_ledger_outcome parsed = note_ledger_parse(text, strlen(text), &ledger);
+    if (parsed == NOTE_LEDGER_OUT_OF_MEMORY)
+    {
+        require(ledger == nullptr, "favorite parse OOM preserves empty output");
+        return false;
+    }
+    require(parsed == NOTE_LEDGER_ACCEPTED && note_ledger_favorite_count(ledger) == 2,
+            "favorite parse has typed success under injection");
+    struct note_ledger *toggled = ledger;
+    enum note_ledger_outcome outcome = note_ledger_toggled(ledger, 0, &toggled);
+    if (outcome == NOTE_LEDGER_OUT_OF_MEMORY)
+    {
+        require(toggled == ledger && !note_ledger_favorite(ledger, 0),
+                "favorite toggle OOM preserves a nonnull output and original ledger");
+        note_ledger_destroy(ledger);
+        return false;
+    }
+    require(outcome == NOTE_LEDGER_ACCEPTED && note_ledger_favorite(toggled, 0),
+            "favorite toggle succeeds after all its allocation points");
+    struct note_ledger *renamed = nullptr;
+    bool completed = note_ledger_renamed(toggled, 0, "renamed", &renamed) == NOTE_LEDGER_ACCEPTED;
+    struct note_ledger *inserted = nullptr;
+    completed = completed && note_ledger_inserted(renamed, 5, (struct note_entry){"f", true},
+                                                  &inserted) == NOTE_LEDGER_ACCEPTED;
+    const char *const names[] = {"renamed", "e", "f", "new"};
+    struct name_list *scanned = nullptr;
+    struct note_ledger *merged = nullptr;
+    completed = completed && scanned_names(names, 4, &scanned) &&
+                note_ledger_reconcile(inserted, scanned, &merged) == NOTE_LEDGER_ACCEPTED;
+    if (completed)
+        require(note_ledger_favorite_count(merged) == 3 && !note_ledger_favorite(merged, 3) &&
+                    note_ledger_ordered(merged, NOTE_ORDER_FAVORITES_FIRST, 0) == 0,
+                "favorite edits and reconciliation retain metadata under injection");
+    note_ledger_destroy(merged);
+    name_list_destroy(scanned);
+    note_ledger_destroy(inserted);
+    note_ledger_destroy(renamed);
+    note_ledger_destroy(toggled);
+    note_ledger_destroy(ledger);
+    return completed;
+}
+
 static bool markdown_scenario(void)
 {
     const char *source =
@@ -296,7 +343,8 @@ static bool markdown_scenario(void)
     require(accepted == NOTE_TEXT_ACCEPTED, "note under probe");
     struct markdown_rtf *rtf = nullptr;
     enum markdown_rtf_outcome converted = markdown_rtf_create(
-        text, rtf_palette_for(FOLIO_THEME_DARK), ui_font_face(FOLIO_LANGUAGE_JA), &rtf);
+        text, folio_theme_palette(FOLIO_THEME_DARK),
+        (struct markdown_rtf_locale){ui_font_face(FOLIO_LANGUAGE_JA), FOLIO_LANGUAGE_JA}, &rtf);
     note_text_destroy(text);
     if (converted == MARKDOWN_RTF_OUT_OF_MEMORY)
     {
@@ -363,7 +411,11 @@ static bool reorder_under_probe(struct folio_state *_Nonnull state)
 static bool transfer_under_probe(struct folio_state *_Nonnull state)
 {
     enum folio_state_outcome moved = folio_state_move_note(state, at(1, 0), at(0, 1));
-    require(moved == FOLIO_STATE_READY || moved == FOLIO_STATE_OUT_OF_MEMORY,
+    /* #1069 / ADR0117 (stage 4): both lists are read again before the move, and the source's
+     * after it. A failure in that last reading is LEDGER_STALE: the note is moved and the
+     * source index waits. */
+    require(moved == FOLIO_STATE_READY || moved == FOLIO_STATE_OUT_OF_MEMORY ||
+                moved == FOLIO_STATE_LEDGER_STALE,
             "transfer note under probe");
     return moved == FOLIO_STATE_READY;
 }
@@ -472,7 +524,10 @@ static bool new_note_under_probe(struct folio_state *_Nonnull state)
     {
         struct note_destination destination = {.category = 0, .name = name};
         created = folio_state_store_new(state, &destination, u"draft\r\n", 7);
-        require(created == FOLIO_STATE_READY || created == FOLIO_STATE_OUT_OF_MEMORY,
+        /* #1069 / ADR0117 (stage 4): the index is read again after the note is written. A
+         * failure there is LEDGER_STALE: the note is saved and its index waits. */
+        require(created == FOLIO_STATE_READY || created == FOLIO_STATE_OUT_OF_MEMORY ||
+                    created == FOLIO_STATE_LEDGER_STALE,
                 "first save under probe");
     }
     note_name_destroy(name);
@@ -701,7 +756,7 @@ static bool plain_rtf_scenario(void)
     require(accepted == NOTE_TEXT_ACCEPTED, "plain note under probe");
     struct markdown_rtf *rtf = nullptr;
     enum markdown_rtf_outcome converted = markdown_rtf_plain(
-        text, rtf_palette_for(FOLIO_THEME_DARK), ui_font_face(FOLIO_LANGUAGE_JA), &rtf);
+        text, folio_theme_palette(FOLIO_THEME_DARK), ui_font_face(FOLIO_LANGUAGE_JA), &rtf);
     note_text_destroy(text);
     if (converted == MARKDOWN_RTF_OUT_OF_MEMORY)
     {
@@ -778,6 +833,16 @@ static bool history_scenario(void)
         require(outcome == FOLIO_STATE_READY || folio_state_history_count(state) == 0,
                 "a failed open keeps no version");
         completed = outcome == FOLIO_STATE_READY && folio_state_history_count(state) == 2;
+    }
+    if (completed)
+    {
+        /* 見比べの確保も 1 回ずつ失敗させる（#1413）。失敗したら見比べを持たない。 */
+        outcome = folio_state_compare_history(state, 0);
+        require(outcome == FOLIO_STATE_READY ||
+                    folio_state_history_diff_state(state) == HISTORY_DIFF_NONE,
+                "a failed comparison keeps nothing");
+        completed = outcome == FOLIO_STATE_READY &&
+                    folio_state_history_diff_state(state) == HISTORY_DIFF_LINES;
     }
     require(outcome == FOLIO_STATE_READY || outcome == FOLIO_STATE_OUT_OF_MEMORY,
             "history allocation failure remains typed");
@@ -1137,7 +1202,11 @@ static bool trash_under_probe(struct folio_state *_Nonnull state,
     size_t matches = folio_state_index_filter_count(state);
     struct note_ref target = {.category = 0, .note = 0};
     enum folio_state_outcome removed = folio_state_trash_note(state, target, u"", 0);
-    require(removed == FOLIO_STATE_READY || removed == FOLIO_STATE_OUT_OF_MEMORY,
+    /* #1069 / ADR0117 (stage 4): after the note went to the bin, its index is read again before
+     * it is written. A failure there is LEDGER_STALE: the deletion is adopted all the same and
+     * the index waits. */
+    require(removed == FOLIO_STATE_READY || removed == FOLIO_STATE_OUT_OF_MEMORY ||
+                removed == FOLIO_STATE_LEDGER_STALE,
             "trash allocation failure remains typed");
     if (removed == FOLIO_STATE_OUT_OF_MEMORY)
     {
@@ -1152,8 +1221,8 @@ static bool trash_under_probe(struct folio_state *_Nonnull state,
     }
     require(test_adapter_trashes(adapter) == 1 && folio_state_note_count(state) == notes - 1 &&
                 folio_state_document_kind(state) == FOLIO_DOCUMENT_NONE,
-            "the prepared deletion is adopted without further allocation");
-    return true;
+            "the prepared deletion is adopted whether or not its index could be read again");
+    return removed == FOLIO_STATE_READY;
 }
 
 static bool trash_scenario(void)
@@ -1220,7 +1289,10 @@ static bool removed_filter_scenario(void)
         .ref = {.category = 0, .note = 2}, .name = "needle", .body = "", .length = 0};
     struct index_filter_build *build = nullptr;
     struct index_filter *filter = nullptr;
-    if (index_filter_build_create("needle", 6, 1, &build) != INDEX_FILTER_ACCEPTED)
+    if (index_filter_build_create(
+            &(const struct index_filter_query){
+                .term = "needle", .length = 6, .tags = nullptr, .mode = TAG_MATCH_ALL},
+            1, &build) != INDEX_FILTER_ACCEPTED)
     {
         return false;
     }
@@ -1280,12 +1352,18 @@ static bool verify_filter_factory_allocation(size_t nth)
         .ref = {.category = 3, .note = 7}, .name = "_", .body = "aaaaaa", .length = 6};
     struct index_filter_build *build = nullptr;
     struct index_filter *held = nullptr;
-    require(index_filter_build_create("aaaaaa", 6, 1, &build) == INDEX_FILTER_ACCEPTED &&
+    require(index_filter_build_create(
+                &(const struct index_filter_query){
+                    .term = "aaaaaa", .length = 6, .tags = nullptr, .mode = TAG_MATCH_ALL},
+                1, &build) == INDEX_FILTER_ACCEPTED &&
                 test_index_filter_finish(&build, &entry, 1, &held) == INDEX_FILTER_FINISH_ACCEPTED,
             "hold a nonempty filter before injected factory allocation failure");
     struct index_filter *out = held;
     allocation_probe_fail_at(nth);
-    enum index_filter_outcome outcome = index_filter_build_create("aaaaab", 6, 1, &build);
+    enum index_filter_outcome outcome = index_filter_build_create(
+        &(const struct index_filter_query){
+            .term = "aaaaab", .length = 6, .tags = nullptr, .mode = TAG_MATCH_ALL},
+        1, &build);
     enum index_filter_finish_outcome finished = INDEX_FILTER_FINISH_NOT_READY;
     if (outcome == INDEX_FILTER_ACCEPTED)
         finished = test_index_filter_finish(&build, &entry, 1, &out);
@@ -1294,7 +1372,10 @@ static bool verify_filter_factory_allocation(size_t nth)
     if (outcome == INDEX_FILTER_OUT_OF_MEMORY)
     {
         require(out == held && build == nullptr, "create OOM preserves the empty build output");
-        require(index_filter_build_create("aaaaab", 6, 1, &build) == INDEX_FILTER_ACCEPTED &&
+        require(index_filter_build_create(
+                    &(const struct index_filter_query){
+                        .term = "aaaaab", .length = 6, .tags = nullptr, .mode = TAG_MATCH_ALL},
+                    1, &build) == INDEX_FILTER_ACCEPTED &&
                     test_index_filter_finish(&build, &entry, 1, &out) ==
                         INDEX_FILTER_FINISH_ACCEPTED,
                 "constructor OOM can retry the same input");
@@ -1320,7 +1401,10 @@ static struct index_filter_build *_Nonnull sealed_filter_build(void)
         .ref = {.category = 3, .note = 7}, .name = "_", .body = "a", .length = 1};
     struct index_filter_build *build = nullptr;
     size_t work = 65536;
-    require(index_filter_build_create("a", 1, 1, &build) == INDEX_FILTER_ACCEPTED &&
+    require(index_filter_build_create(
+                &(const struct index_filter_query){
+                    .term = "a", .length = 1, .tags = nullptr, .mode = TAG_MATCH_ALL},
+                1, &build) == INDEX_FILTER_ACCEPTED &&
                 index_filter_build_step(build, &entry, &work) == INDEX_FILTER_STEP_ALL_DONE,
             "actual SEALED constructor/removed output sentinel");
     return build;
@@ -1333,13 +1417,20 @@ static void verify_build_owner_oom(void)
     {
         struct index_filter_build *out = held;
         allocation_probe_fail_at(nth);
-        enum index_filter_outcome created = index_filter_build_create("z", 1, 1, &out);
+        enum index_filter_outcome created = index_filter_build_create(
+            &(const struct index_filter_query){
+                .term = "z", .length = 1, .tags = nullptr, .mode = TAG_MATCH_ALL},
+            1, &out);
         allocation_probe_fail_at(0);
         require(created == INDEX_FILTER_OUT_OF_MEMORY && out == held &&
                     index_filter_build_count(held) == 1 &&
                     index_filter_build_ref(held, 0).note == 7,
                 "every build allocation preserves an actual SEALED output sentinel");
-        require(index_filter_build_create("z", 1, 1, &out) == INDEX_FILTER_ACCEPTED && out != held,
+        require(index_filter_build_create(
+                    &(const struct index_filter_query){
+                        .term = "z", .length = 1, .tags = nullptr, .mode = TAG_MATCH_ALL},
+                    1, &out) == INDEX_FILTER_ACCEPTED &&
+                    out != held,
                 "same constructor inputs retry after every partial allocation cleanup");
         index_filter_build_destroy(out);
         out = held;
@@ -1368,7 +1459,10 @@ static void verify_finish_released_term_oom(void)
     struct index_filter_build *build = nullptr;
     const struct index_filter_entry entry = {
         .ref = {.category = 3, .note = 7}, .name = "_", .body = "aaab", .length = 4};
-    require(index_filter_build_create(term, 4, 1, &build) == INDEX_FILTER_ACCEPTED,
+    require(index_filter_build_create(
+                &(const struct index_filter_query){
+                    .term = term, .length = 4, .tags = nullptr, .mode = TAG_MATCH_ALL},
+                1, &build) == INDEX_FILTER_ACCEPTED,
             "borrowed term");
     size_t work = 65536;
     require(index_filter_build_step(build, &entry, &work) == INDEX_FILTER_STEP_ALL_DONE,
@@ -1408,7 +1502,10 @@ static void verify_prefix_owner_oom(void)
     {
         struct index_filter_build *out = held;
         allocation_probe_fail_at(nth);
-        enum index_filter_outcome created = index_filter_build_create("aaab", 4, 1, &out);
+        enum index_filter_outcome created = index_filter_build_create(
+            &(const struct index_filter_query){
+                .term = "aaab", .length = 4, .tags = nullptr, .mode = TAG_MATCH_ALL},
+            1, &out);
         size_t calls = allocation_probe_calls(), bytes = allocation_probe_malloc_size();
         allocation_probe_fail_at(0);
         require(created == INDEX_FILTER_OUT_OF_MEMORY && out == held &&
@@ -1418,7 +1515,10 @@ static void verify_prefix_owner_oom(void)
         if (nth == 4)
             require(calls == 4 && bytes == 4 * sizeof(size_t),
                     "the fourth refused resource is the prefix allocation itself");
-        require(index_filter_build_create("aaab", 4, 1, &out) == INDEX_FILTER_ACCEPTED &&
+        require(index_filter_build_create(
+                    &(const struct index_filter_query){
+                        .term = "aaab", .length = 4, .tags = nullptr, .mode = TAG_MATCH_ALL},
+                    1, &out) == INDEX_FILTER_ACCEPTED &&
                     out != held,
                 "all general constructor failures retry the same input");
         size_t work = 9;
@@ -1435,7 +1535,10 @@ static void verify_without_prefix_allocation(void)
 {
     struct index_filter_build *held = sealed_filter_build(), *out = nullptr;
     allocation_probe_fail_at(4);
-    enum index_filter_outcome created = index_filter_build_create("aaab", 4, 0, &out);
+    enum index_filter_outcome created = index_filter_build_create(
+        &(const struct index_filter_query){
+            .term = "aaab", .length = 4, .tags = nullptr, .mode = TAG_MATCH_ALL},
+        0, &out);
     size_t calls = allocation_probe_calls();
     allocation_probe_fail_at(0);
     require(created == INDEX_FILTER_ACCEPTED && calls == 3 &&
@@ -1445,7 +1548,10 @@ static void verify_without_prefix_allocation(void)
     index_filter_build_destroy(out);
     out = nullptr;
     allocation_probe_fail_at(4);
-    created = index_filter_build_create("z", 1, 1, &out);
+    created = index_filter_build_create(
+        &(const struct index_filter_query){
+            .term = "z", .length = 1, .tags = nullptr, .mode = TAG_MATCH_ALL},
+        1, &out);
     calls = allocation_probe_calls();
     allocation_probe_fail_at(0);
     require(created == INDEX_FILTER_ACCEPTED && calls == 3,
@@ -1724,10 +1830,65 @@ static bool minimap_scenario(void)
     return result == FOLIO_STATE_READY;
 }
 
+/* #1264: the note header's copy fails the same typed way and leaves the preference shown. */
+static bool note_header_scenario(void)
+{
+    struct persistence_adapter *adapter = test_adapter_create(categories_text, notes_text);
+    struct persistence_port port = test_adapter_port(adapter);
+    struct appearance_port looks = test_appearance_port();
+    struct regex_port finder = test_regex_port();
+    struct folio_state *state = nullptr;
+    enum folio_state_outcome result =
+        folio_state_create(test_ports(&port, &looks, &finder), &state);
+    if (result == FOLIO_STATE_READY)
+    {
+        const char *pane = folio_state_pane_rtf(state);
+        result = folio_state_set_note_header(state, false);
+        require(result == FOLIO_STATE_READY || result == FOLIO_STATE_OUT_OF_MEMORY,
+                "note header allocation failure is typed");
+        require(folio_state_pane_rtf(state) == pane &&
+                    folio_state_note_header(state) == (result == FOLIO_STATE_OUT_OF_MEMORY),
+                "failed copy keeps preference and body, success commits hidden preference");
+        folio_state_destroy(state);
+    }
+    test_adapter_destroy(adapter);
+    require(result == FOLIO_STATE_READY || result == FOLIO_STATE_OUT_OF_MEMORY,
+            "startup allocation failure is typed");
+    return result == FOLIO_STATE_READY;
+}
+
+/* #1414: the caret's copy fails the same typed way and leaves the saved choice. */
+static bool caret_scenario(void)
+{
+    struct persistence_adapter *adapter = test_adapter_create(categories_text, notes_text);
+    struct persistence_port port = test_adapter_port(adapter);
+    struct appearance_port looks = test_appearance_port();
+    struct regex_port finder = test_regex_port();
+    struct folio_state *state = nullptr;
+    enum folio_state_outcome result =
+        folio_state_create(test_ports(&port, &looks, &finder), &state);
+    if (result == FOLIO_STATE_READY)
+    {
+        struct caret_effects caret = {.motion = true, .duration = 200, .sparks = true};
+        result = folio_state_set_caret(state, caret);
+        require(result == FOLIO_STATE_READY || result == FOLIO_STATE_OUT_OF_MEMORY,
+                "caret allocation failure is typed");
+        require(folio_state_caret(state).motion == (result == FOLIO_STATE_READY),
+                "failed copy keeps the plain caret, success commits the choice");
+        folio_state_destroy(state);
+    }
+    test_adapter_destroy(adapter);
+    require(result == FOLIO_STATE_READY || result == FOLIO_STATE_OUT_OF_MEMORY,
+            "startup allocation failure is typed");
+    return result == FOLIO_STATE_READY;
+}
+
 void run_minimap_allocation_tests(void)
 {
     require(probe_active(), "minimap allocation selector requires active injection");
     exhaust(minimap_scenario, "minimap scenario never completed");
+    exhaust(note_header_scenario, "note header scenario never completed");
+    exhaust(caret_scenario, "caret scenario never completed");
     exhaust(settings_scenario, "settings scenario never completed");
 }
 
@@ -1827,6 +1988,13 @@ size_t run_name_list_allocation_tests(void)
     return failures;
 }
 
+void run_favorite_allocation_tests(void)
+{
+    require(probe_active(), "favorite allocation selector requires active injection");
+    exhaust(favorites_scenario, "favorite allocation scenario never completed");
+    run_favorite_state_allocation_tests();
+}
+
 void run_allocation_tests(void)
 {
     if (!probe_active())
@@ -1835,6 +2003,7 @@ void run_allocation_tests(void)
         return;
     }
     exhaust(text_scenario, "text scenario never completed");
+    run_tag_filter_allocation_tests();
     run_nullable_allocation_tests();
     exhaust(names_scenario, "names scenario never completed");
     require(run_name_list_allocation_tests() != 0,
@@ -1842,6 +2011,7 @@ void run_allocation_tests(void)
     exhaust(categories_scenario, "categories scenario never completed");
     exhaust(category_insert_scenario, "category insert scenario never completed");
     exhaust(notes_scenario, "notes scenario never completed");
+    run_favorite_allocation_tests();
     exhaust(markdown_scenario, "markdown scenario never completed");
     exhaust(layout_scenario, "layout scenario never completed");
     exhaust(state_scenario, "state scenario never completed");

@@ -2,19 +2,25 @@
  * 出してよいのは「起動できなかった理由」と「起動は続けるが設定を読めなかった知らせ」の 1 行だけ
  * （FR-015 / ADR 0025 の決定 6）。どちらも文言は application が作る。 */
 #include "appearance_adapter.h"
+#include "clipboard_adapter.h"
+#include "data_watch.h"
+#include "folio_launch_link.h"
 #include "folio_palette.h"
 #include "folio_state.h"
 #include "folio_window.h"
 #include "font_bundle.h"
 #include "image_adapter.h"
+#include "launch.h"
 #include "persistence_adapter.h"
 #include "regex_adapter.h"
 #include "storage_adapter.h"
+#include "storage_path.h"
 #include "storage_prompt.h"
 #include "storage_state.h"
 #include "transfer_adapter.h"
 #include "ui_text.h"
 #include "utf16_text.h"
+#include "utf8_text.h"
 #include "web_link_adapter.h"
 
 #include <string.h>
@@ -67,8 +73,30 @@ static void dispatch_message(const struct folio_window *_Nonnull window, MSG *_N
     }
 }
 
+/* 空の queue での待ち。メッセージで戻れば true。data フォルダの変化で戻ったときは、窓へ知らせて
+ * から true（読み直すのは窓が静かなとき。ADR0119 の決定 1・2）。待てなくなったら false。 */
+static bool wait_for_work(struct folio_window *_Nonnull window, struct data_watch *_Nullable watch)
+{
+    /* 知らせをまとめているあいだは次の知らせを頼まない: 待ちはメッセージ（まとめのタイマー）で
+     * 戻る。知らせをすぐ出し直す場所や、書き込みが続くあいだも、空回りしない。 */
+    if (!folio_window_data_settling(window))
+        data_watch_listen(watch);
+    switch (data_watch_wait(watch))
+    {
+    case DATA_WATCH_MESSAGE:
+        return true;
+    case DATA_WATCH_CHANGED:
+        folio_window_data_changed(window);
+        return true;
+    case DATA_WATCH_STOPPED:
+        return false;
+    }
+    return false;
+}
+
 /* 全範囲queueを空にした直後だけ一件準備し、抑止中は新規messageを待つ（ADR0068）。 */
-static void run_message_loop(struct folio_window *_Nonnull window)
+static void run_message_loop(struct folio_window *_Nonnull window,
+                             struct data_watch *_Nullable watch)
 {
     MSG message;
     for (;;)
@@ -82,19 +110,40 @@ static void run_message_loop(struct folio_window *_Nonnull window)
         }
         if (folio_window_idle_work_ready(window))
             folio_window_continue_idle_work(window);
-        else if (!WaitMessage())
+        else if (!wait_for_work(window, watch))
             break;
     }
 }
 
+/* 同じ data で動いている窓があれば、リンクを渡す。渡せたら true（この起動は終わる）。 */
+static bool hand_over_link(const struct storage_port *_Nonnull port,
+                           const struct utf8_text *_Nullable link)
+{
+    if (link == nullptr)
+        return false;
+    struct storage_path *_Nullable place = nullptr;
+    if (storage_state_configured_directory(port, &place) != STORAGE_READY || place == nullptr)
+        return false;
+    bool taken = folio_launch_link_hand_over(place, utf8_text_bytes(link), utf8_text_length(link));
+    storage_path_destroy(place);
+    return taken;
+}
+
 /* 状態と窓を作って走らせる。アダプタは状態より長く生きる。 */
 static int run(const struct folio_ports *_Nonnull ports, struct storage_state *_Nonnull storage,
-               enum font_bundle_outcome fonts)
+               const struct launch *_Nonnull launch)
 {
+    /* 一覧を読む前から見張る（読んでから窓が待ちに入るまでの変化を取りこぼさない）。見張りを
+     * 張れない場所（知らせを出さないフォルダ）でも起動は続け、そのときは、ほかのアプリから
+     * 戻ったときの読み直しだけが残る（ADR0119 の決定 1）。 */
+    struct data_watch *_Nullable watch = nullptr;
+    if (data_watch_open(storage_state_directory(storage), &watch) != DATA_WATCH_OPENED)
+        watch = nullptr;
     struct folio_state *_Nullable state = nullptr;
     enum folio_state_outcome loaded = folio_state_create(ports, &state);
     if (loaded != FOLIO_STATE_READY)
     {
+        data_watch_destroy(watch);
         /* 状態を作れていないので、どの言語で見せるかを尋ねる相手がまだいない（ADR 0030 の補正 7）。
          */
         report(folio_state_failure_line(loaded, FOLIO_LANGUAGE_JA));
@@ -104,13 +153,23 @@ static int run(const struct folio_ports *_Nonnull ports, struct storage_state *_
      * main は 1 回しか走らないので「見せたか」の真偽はどこにも持たない。 */
     report_initial_notices(state);
     struct folio_window *_Nullable window = nullptr;
-    if (folio_window_create(state, storage, fonts, &window) != FOLIO_WINDOW_CREATED)
+    if (folio_window_create(state, storage, launch->fonts, &window) != FOLIO_WINDOW_CREATED)
     {
         report(ui_text_line(UI_TEXT_APP_NO_WINDOW, folio_state_language(state)));
+        data_watch_destroy(watch);
         folio_state_destroy(state);
         return 1;
     }
-    run_message_loop(window);
+    if (launch->link != nullptr)
+        folio_window_open_link(window, utf8_text_bytes(launch->link),
+                               utf8_text_length(launch->link));
+    else
+        folio_window_reopen_last(window); /* #1442 / ADR0133 */
+    /* 動いていないあいだに置かれた依頼のファイルは、見張りの知らせにならない。起動のときに
+     * 1 回、知らせがあったものとして見る（ADR0119 の決定 6）。 */
+    folio_window_data_changed(window);
+    run_message_loop(window, watch);
+    data_watch_destroy(watch);
     folio_window_destroy(window);
     folio_state_destroy(state);
     return 0;
@@ -134,7 +193,8 @@ static enum storage_prompt_outcome confirm_storage(struct storage_state *_Nonnul
 
 static int run_from_storage(struct storage_state *_Nonnull storage,
                             struct appearance_adapter *_Nonnull appearance,
-                            struct regex_adapter *_Nonnull regex, enum font_bundle_outcome fonts)
+                            struct regex_adapter *_Nonnull regex,
+                            const struct launch *_Nonnull launch)
 {
     switch (confirm_storage(storage, appearance))
     {
@@ -167,13 +227,24 @@ static int run_from_storage(struct storage_state *_Nonnull storage,
         return 1;
     }
     struct image_port pictures = image_adapter_port(images);
+    struct clipboard_adapter *_Nullable clipboard = nullptr;
+    if (clipboard_adapter_create(&clipboard) != CLIPBOARD_ADAPTER_CREATED)
+    {
+        image_adapter_destroy(images);
+        persistence_adapter_destroy(persistence);
+        report(ui_text_line(UI_TEXT_APP_OUT_OF_MEMORY, FOLIO_LANGUAGE_JA));
+        return 1;
+    }
+    struct clipboard_port copies = clipboard_adapter_port(clipboard);
     struct folio_ports ports = {.persistence = &files,
                                 .appearance = &looks,
                                 .regex = &finder,
                                 .web_link = &links,
+                                .clipboard = &copies,
                                 .transfer = &transfer,
                                 .images = &pictures};
-    int code = run(&ports, storage, fonts);
+    int code = run(&ports, storage, launch);
+    clipboard_adapter_destroy(clipboard);
     image_adapter_destroy(images);
     persistence_adapter_destroy(persistence);
     return code;
@@ -181,9 +252,12 @@ static int run_from_storage(struct storage_state *_Nonnull storage,
 
 static int run_with_storage(struct storage_adapter *_Nonnull adapter,
                             struct appearance_adapter *_Nonnull appearance,
-                            struct regex_adapter *_Nonnull regex, enum font_bundle_outcome fonts)
+                            struct regex_adapter *_Nonnull regex,
+                            const struct launch *_Nonnull launch)
 {
     struct storage_port port = storage_adapter_port(adapter);
+    if (hand_over_link(&port, launch->link))
+        return 0; /* the running window opens the link */
     struct storage_state *_Nullable storage = nullptr;
     enum storage_outcome loaded = storage_state_create(&port, &storage);
     if (loaded != STORAGE_READY)
@@ -191,7 +265,7 @@ static int run_with_storage(struct storage_adapter *_Nonnull adapter,
         report(storage_state_failure_line(loaded, FOLIO_LANGUAGE_JA));
         return 1;
     }
-    int code = run_from_storage(storage, appearance, regex, fonts);
+    int code = run_from_storage(storage, appearance, regex, launch);
     storage_state_destroy(storage);
     return code;
 }
@@ -202,7 +276,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
 {
     (void)instance;
     (void)previous;
-    (void)arguments;
     (void)show;
     struct storage_adapter *_Nullable adapter = nullptr;
     enum storage_outcome created = storage_adapter_create(&adapter);
@@ -231,7 +304,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
      * （決定 5）。 */
     struct font_bundle *_Nullable fonts = nullptr;
     enum font_bundle_outcome bundled = font_bundle_register(&fonts);
-    int code = run_with_storage(adapter, appearance, regex, bundled);
+    struct utf8_text *_Nullable link = folio_launch_link_read(arguments);
+    const struct launch launch = {.fonts = bundled, .link = link};
+    int code = run_with_storage(adapter, appearance, regex, &launch);
+    utf8_text_destroy(link);
     font_bundle_destroy(fonts);
     regex_adapter_destroy(regex);
     appearance_adapter_destroy(appearance);
