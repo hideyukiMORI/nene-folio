@@ -120,7 +120,7 @@
 #include <windows.h>
 #include <windowsx.h>
 
-constexpr size_t surface_button_count = 31;
+constexpr size_t surface_button_count = 29;
 constexpr size_t surface_pointer_count = surface_button_count + 2;
 constexpr UINT_PTR surface_tooltip_base = 256;
 /* 1 回の描画・測定で UTF-16 へ写せる単位数（ADR 0030 の決定 5）。表の 1 行（ui_text_unit_limit）・
@@ -14956,10 +14956,6 @@ static size_t tag_focus_slot(enum tag_surface_focus focus)
         return SIZE_MAX;
     case TAG_SURFACE_ADD:
         return ACCESSIBLE_SURFACE_TAG_ADD;
-    case TAG_SURFACE_APPLY:
-        return ACCESSIBLE_SURFACE_TAG_APPLY;
-    case TAG_SURFACE_CANCEL:
-        return ACCESSIBLE_SURFACE_TAG_CANCEL;
     case TAG_SURFACE_ALL:
         return ACCESSIBLE_SURFACE_TAG_ALL;
     case TAG_SURFACE_ANY:
@@ -15060,14 +15056,10 @@ static bool tag_tab(struct folio_window *_Nonnull self)
         return management_tab(self);
     if (self->command_surface == COMMAND_SURFACE_TAG_EDIT)
         return attach_tab(self);
-    const enum tag_surface_focus edit[] = {TAG_SURFACE_ROWS, TAG_SURFACE_ADD, TAG_SURFACE_APPLY,
-                                           TAG_SURFACE_CANCEL, TAG_SURFACE_CLOSE};
     /* 絞り込みの面の巡回の最後は、右下の「閉じる」（#1283）。題の右の × は、押せるが巡回に
      * 入れない（設定の面の × と同じ）。 */
-    const enum tag_surface_focus filter[] = {TAG_SURFACE_ROWS, TAG_SURFACE_ALL, TAG_SURFACE_ANY,
-                                             TAG_SURFACE_CLEAR, TAG_SURFACE_DONE};
-    const enum tag_surface_focus *_Nonnull path =
-        self->command_surface == COMMAND_SURFACE_TAG_EDIT ? edit : filter;
+    const enum tag_surface_focus path[] = {TAG_SURFACE_ROWS, TAG_SURFACE_ALL, TAG_SURFACE_ANY,
+                                           TAG_SURFACE_CLEAR, TAG_SURFACE_DONE};
     size_t current = tag_focus_ordinal(self, path);
     bool backwards = (pressed_shortcut_modifiers() & FSHIFT) != 0;
     size_t next = (current + (backwards ? 5 : 1)) % 6;
@@ -21228,10 +21220,6 @@ static bool surface_button_visible(const struct folio_window *_Nonnull self, siz
     case ACCESSIBLE_SURFACE_TAG_ADD:
         /* 打った名前が候補に無いときだけ出る行（#1469）。 */
         return self->command_surface == COMMAND_SURFACE_TAG_EDIT && self->attach_new[0] != '\0';
-    case ACCESSIBLE_SURFACE_TAG_APPLY:
-    case ACCESSIBLE_SURFACE_TAG_CANCEL:
-        /* 付け外しはすぐ本文へ入る。適用・取消は無い（ADR 0135 の決定 3）。 */
-        return false;
     case ACCESSIBLE_SURFACE_TAG_ALL:
     case ACCESSIBLE_SURFACE_TAG_ANY:
     case ACCESSIBLE_SURFACE_TAG_CLEAR:
@@ -21628,8 +21616,8 @@ static enum ui_text surface_button_label(const struct folio_window *_Nonnull sel
         return management_button_label(self, slot);
     if (slot >= ACCESSIBLE_SURFACE_TAG_ADD)
     {
-        const enum ui_text tags[] = {UI_TEXT_TAG_ATTACH_NEW, UI_TEXT_TAG_APPLY, UI_TEXT_TAG_CANCEL,
-                                     UI_TEXT_TAG_ALL,        UI_TEXT_TAG_ANY,   UI_TEXT_TAG_CLEAR};
+        const enum ui_text tags[] = {UI_TEXT_TAG_ATTACH_NEW, UI_TEXT_TAG_ALL, UI_TEXT_TAG_ANY,
+                                     UI_TEXT_TAG_CLEAR};
         return tags[slot - ACCESSIBLE_SURFACE_TAG_ADD];
     }
     if (about_link_index(slot) < about_link_count)
@@ -22001,8 +21989,6 @@ static RECT accessible_surface_button_rect(const struct folio_window *_Nonnull s
     case ACCESSIBLE_SURFACE_CLOSE:
         return command_band(self) ? search_close_rect(self) : settings_close_rect(self);
     case ACCESSIBLE_SURFACE_TAG_ADD:
-    case ACCESSIBLE_SURFACE_TAG_APPLY:
-    case ACCESSIBLE_SURFACE_TAG_CANCEL:
     case ACCESSIBLE_SURFACE_TAG_ALL:
     case ACCESSIBLE_SURFACE_TAG_ANY:
     case ACCESSIBLE_SURFACE_TAG_CLEAR:
@@ -22607,13 +22593,11 @@ static HRESULT surface_button_action(struct folio_window *_Nonnull self, size_t 
     case ACCESSIBLE_SURFACE_TAG_ADD:
     case ACCESSIBLE_SURFACE_TAG_PRIMARY:
     case ACCESSIBLE_SURFACE_TAG_SECONDARY:
-    case ACCESSIBLE_SURFACE_TAG_APPLY:
     case ACCESSIBLE_SURFACE_TAG_ALL:
     case ACCESSIBLE_SURFACE_TAG_ANY:
     case ACCESSIBLE_SURFACE_TAG_CLEAR:
         surface_tag_button_action(self, slot);
         break;
-    case ACCESSIBLE_SURFACE_TAG_CANCEL:
     case ACCESSIBLE_SURFACE_CLOSE:
     case ACCESSIBLE_SURFACE_DONE:
         close_command_surface(self);
@@ -22768,9 +22752,8 @@ static HRESULT surface_root_action(struct folio_window *_Nonnull self,
 static HRESULT tag_button_focus(struct folio_window *_Nonnull self, size_t slot)
 {
     const enum tag_surface_focus values[] = {
-        TAG_SURFACE_CLOSE,     TAG_SURFACE_ADD, TAG_SURFACE_APPLY, TAG_SURFACE_CANCEL,
-        TAG_SURFACE_ALL,       TAG_SURFACE_ANY, TAG_SURFACE_CLEAR, TAG_SURFACE_PRIMARY,
-        TAG_SURFACE_SECONDARY, TAG_SURFACE_DONE};
+        TAG_SURFACE_CLOSE, TAG_SURFACE_ADD,     TAG_SURFACE_ALL,       TAG_SURFACE_ANY,
+        TAG_SURFACE_CLEAR, TAG_SURFACE_PRIMARY, TAG_SURFACE_SECONDARY, TAG_SURFACE_DONE};
     for (size_t at = 0; at < sizeof values / sizeof values[0]; ++at)
         if (tag_focus_slot(values[at]) == slot)
         {

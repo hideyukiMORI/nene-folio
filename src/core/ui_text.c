@@ -931,8 +931,6 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
                                 "+ Attach \"{name}\" as a new tag", "＋ 将“{name}”作为新标签添加"},
     [UI_TEXT_TAG_ATTACHED] = {"付けました: {name}", "Attached: {name}", "已添加: {name}"},
     [UI_TEXT_TAG_DETACHED] = {"外しました: {name}", "Removed: {name}", "已移除: {name}"},
-    [UI_TEXT_TAG_APPLY] = {"適用", "Apply", "应用"},
-    [UI_TEXT_TAG_CANCEL] = {"取消", "Cancel", "取消"},
     /* 狭い面でも1行に収める（#1341）。英語は最小の窓でも折れない Reset（#1348）。 */
     [UI_TEXT_TAG_CLEAR] = {"条件を解除", "Reset", "清除筛选"},
     [UI_TEXT_TAG_ALL] = {"すべて含む", "All selected", "包含全部"},
