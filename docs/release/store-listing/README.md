@@ -1,6 +1,7 @@
 # Microsoft Storeの掲載原稿
 
 商品: [NeNe Folio](https://apps.microsoft.com/detail/9PCHS225SWBX)（9PCHS225SWBX）。
+**2026-12-14: 次の版（[1.7.0の案](../1.7.0.md)、main `228e7bd1`）の機能を足した下書き（[Issue #1487](https://github.com/hideyukiMORI/nene-folio/issues/1487)）。** 説明に、閲覧モードのVim風のキー・行番号・札での移動、「ブックマークと、戻る・進む」の節、その場で付け外しするタグと一覧の横に開く絞り込み、履歴の保存時刻と違いのプレビュー、キャレットを滑らかに動かす表示、前回のノートを開いて始まることを足した。機能はブックマーク・戻る/進む・閲覧のキー移動・その場のタグ・起動の5項目を足し、履歴とテーマの項目を書き換えた（17項目）。説明の字数は日本語2089・英語4339・中国語1546文字。リンク（`nenefolio://`）は書かない。貼り付け用テキストは版を出すときに作る。次の版の申請と同時にだけ使う。
 **2026-12-05: 1.6.0 の機能を足した（[Issue #1384](https://github.com/hideyukiMORI/nene-folio/issues/1384)）。** 説明に5文（閲覧から段落の原文の編集・コピー、画像のドラッグ＆ドロップ、絞り込み中の検索の範囲、ノートの上部を畳む表示、外部の変更の読み直しと上書きしないこと）、機能の画像の項目に取り込みを足し、外部の変更の項目を1つ足した（12項目）。説明の字数は日本語1675・英語3405・中国語1241文字。リンク（`nenefolio://`）と依頼のファイルは、Store 版の登録が入るまで書かない。貼り付け用テキストは `D:/NeNeFolio/releases/1.6.0/store-listing-text-20261205/`（`source-manifest.json` の正本の commit は JSON を直した `793f899`）。1.6.0 の申請と同時にだけ使う。以下の段落は 1.5.0 のときの記録。
 **現在の正本は1.5.0の機能に合わせた案（2026-11-19、[Issue #1000](https://github.com/hideyukiMORI/nene-folio/issues/1000)）で、Storeで公開されている。**
 1.5.0（2026-11-19にGitHubで公開）の更新と一緒に、hideが同日21時ごろに申請し（[Issue #1065](https://github.com/hideyukiMORI/nene-folio/issues/1065)）、同日23時台に公開を報告した（[Issue #1083](https://github.com/hideyukiMORI/nene-folio/issues/1083)）。
