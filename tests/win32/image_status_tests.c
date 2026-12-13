@@ -12914,12 +12914,19 @@ static void tags_regions(struct folio_window *_Nonnull window,
         require(list.bounds.bottom <= footer->bounds.top && footer->bounds.bottom <= floor,
                 "a visible footer fits under the tag rows, inside the surface");
     require(list.checklist && !list.selection_required, "tag list exposes independent toggles");
-    struct accessible_item apply = {.kind = ACCESSIBLE_SURFACE_BUTTON,
-                                    .slot = ACCESSIBLE_SURFACE_TAG_APPLY,
-                                    .revision = folio_window_accessible_surface_revision(window)};
-    struct accessible_view view = {0};
-    require(FAILED(folio_window_accessible_read(window, &apply, &view)) || view.offscreen,
-            "the attach surface has no Apply button");
+    /* #1479: the only button the attach surface can show is the offer to attach a new name. */
+    for (size_t slot = 0; slot <= ACCESSIBLE_SURFACE_DISCOVERY_EDIT; ++slot)
+    {
+        if (slot == ACCESSIBLE_SURFACE_TAG_ADD)
+            continue;
+        struct accessible_item button = {.kind = ACCESSIBLE_SURFACE_BUTTON,
+                                         .slot = slot,
+                                         .revision =
+                                             folio_window_accessible_surface_revision(window)};
+        struct accessible_view view = {0};
+        require(FAILED(folio_window_accessible_read(window, &button, &view)) || view.offscreen,
+                "the attach surface has no button but the offer to attach a new name");
+    }
 }
 
 /* #1347: an input error is shown right under the field (a gap of 4 under the drawn box, which
