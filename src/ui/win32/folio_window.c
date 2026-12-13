@@ -852,6 +852,8 @@ constexpr int base_theme_height = 560;
 constexpr int base_filter_popover_width = 360;
 constexpr int base_filter_popover_height = 480;
 constexpr int base_filter_popover_gap = 8;
+/* そばに開く絞り込みの面の、枠から中身までの間（#1483。題の段を持たない）。 */
+constexpr int base_filter_popover_edge = 12;
 /* 「＋ タグ」のそばに開く、付ける面（#1469）。 */
 constexpr int base_attach_popover_width = 320;
 constexpr int base_attach_popover_height = 336;
@@ -1926,6 +1928,8 @@ static RECT search_button_rect(const struct folio_window *_Nonnull self, size_t 
 
 static bool prepare_surface_metrics(struct folio_window *_Nonnull self);
 
+static bool filter_popover(const struct folio_window *_Nonnull self);
+
 static RECT surface_frame_rect(const struct folio_window *_Nonnull self,
                                enum ui_part_surface_region region)
 {
@@ -1936,6 +1940,13 @@ static RECT surface_frame_rect(const struct folio_window *_Nonnull self,
     if (self->command_surface == COMMAND_SURFACE_TAG_EDIT && region == UI_PART_SURFACE_CONTENT)
     {
         int edge = scale(base_attach_popover_edge, dpi);
+        return (RECT){bounds.left + edge, bounds.top + edge, bounds.right - edge,
+                      bounds.bottom - edge};
+    }
+    /* そばに開く絞り込みの面（#1483）も、題の段を持たない。 */
+    if (region == UI_PART_SURFACE_CONTENT && filter_popover(self))
+    {
+        int edge = scale(base_filter_popover_edge, dpi);
         return (RECT){bounds.left + edge, bounds.top + edge, bounds.right - edge,
                       bounds.bottom - edge};
     }
@@ -2267,9 +2278,17 @@ static RECT settings_close_rect(const struct folio_window *_Nonnull self)
  * 無いので、これまでどおり中央に暗幕つきで開く。 */
 static bool filter_popover(const struct folio_window *_Nonnull self)
 {
+    /* 面の種類を先に見る（中身の矩形を求めるたびに呼ばれるので、領域の計算は絞り込みの面だけ）。 */
+    if (self->command_surface != COMMAND_SURFACE_TAG_FILTER)
+        return false;
     struct folio_regions regions = regions_for(self);
-    return self->command_surface == COMMAND_SURFACE_TAG_FILTER && !IsRectEmpty(&regions.drawer) &&
-           !IsRectEmpty(&regions.pane);
+    return !IsRectEmpty(&regions.drawer) && !IsRectEmpty(&regions.pane);
+}
+
+/* 題の段・×・入力の上の札を持たない面: 付ける面（#1469）と、そばに開く絞り込みの面（#1483）。 */
+static bool bare_tag_surface(const struct folio_window *_Nonnull self)
+{
+    return self->command_surface == COMMAND_SURFACE_TAG_EDIT || filter_popover(self);
 }
 
 /* 左の欄の右の端から始め、窓に収まらなければ左へ寄せる。高さは、下の端までで足りる分だけ。 */
@@ -2364,8 +2383,10 @@ static RECT theme_input_rect(const struct folio_window *_Nonnull self)
 {
     RECT input = surface_frame_rect(self, UI_PART_SURFACE_CONTENT);
     UINT dpi = GetDpiForWindow(self->handle);
-    /* 付ける面（#1469）は、入力の上の札を持たない（入力が「＋ タグ」の場所に重なる）。 */
-    input.top += self->command_surface == COMMAND_SURFACE_TAG_EDIT ? 0 : scale(20, dpi);
+    /* 付ける面（#1469）は、入力の上の札を持たない（入力が「＋ タグ」の場所に重なる）。そばに
+     * 開く絞り込みの面（#1483）は、札を入力の中の薄い字にする。 */
+    bool bare = bare_tag_surface(self);
+    input.top += bare ? 0 : scale(20, dpi);
     input.bottom = input.top + scale(ui_part_height, dpi);
     return input;
 }
@@ -6735,20 +6756,21 @@ static void draw_tag_header(const struct folio_window *_Nonnull self, HDC device
 
 static void draw_tag_dialog(const struct folio_window *_Nonnull self, HDC device, RECT bounds)
 {
-    bool edit = self->command_surface == COMMAND_SURFACE_TAG_EDIT;
+    /* 付ける面と、そばに開く絞り込みの面（#1483）は、題の段と入力の上の札を持たない。 */
+    bool bare = bare_tag_surface(self);
     ui_part_draw_surface(device, &self->palette, bounds);
     /* 面の中の字（題・札・行・下の行・釦）は、言葉の書体（#1258）。測る側は prepare_tag_metrics。
      */
     HGDIOBJ previous = SelectObject(device, word_font(self));
     if (management_surface(self))
         draw_floating_header(self, device, UI_TEXT_TAG_MANAGE_TITLE);
-    else if (!edit)
+    else if (!bare)
         draw_tag_header(self, device);
     RECT input = theme_input_rect(self);
     RECT label = {input.left, input.top - scale(20, GetDpiForWindow(self->handle)), input.right,
                   input.top};
     SetTextColor(device, self->palette.current_text);
-    if (!edit)
+    if (!bare)
         draw_utf8(device, ui_text_line(tag_input_label(self), folio_state_language(self->state)),
                   label);
     draw_input_field(self, device, self->command_input, input);
@@ -9618,7 +9640,9 @@ static bool prepare_tag_metrics(struct folio_window *_Nonnull self)
                     self->settings_metrics.tag_error_height -
                     scale(base_command_row_height + 16, dpi);
     fixed -= tag_notice_saving(self, device, available < fixed, notice);
-    self->settings_metrics.tag_hint_visible = available >= fixed + guidance;
+    /* そばに開く絞り込みの面（#1483）は、案内の文を出さない（左の一覧が見えたまま絞られる）。 */
+    self->settings_metrics.tag_hint_visible =
+        !filter_popover(self) && available >= fixed + guidance;
     self->settings_metrics.tags_footer =
         fixed + (self->settings_metrics.tag_hint_visible ? guidance : 0);
     SelectObject(device, old);
@@ -17391,6 +17415,13 @@ static void bookmark_input_placeholder(struct folio_window *_Nonnull self, HWND 
         paint_input_placeholder(self, window, UI_TEXT_BOOKMARK_FILTER, "");
 }
 
+/* そばに開く絞り込みの面（#1483）は、入力の上の札の代わりに、空の入力へ用途を薄い字で重ねる。 */
+static void filter_input_placeholder(struct folio_window *_Nonnull self, HWND window, UINT message)
+{
+    if (message == WM_PAINT && filter_popover(self))
+        paint_input_placeholder(self, window, UI_TEXT_TAG_FILTER_INPUT, "");
+}
+
 static LRESULT CALLBACK command_input_message(HWND window, UINT message, WPARAM wparam,
                                               LPARAM lparam)
 {
@@ -17416,6 +17447,7 @@ static LRESULT CALLBACK command_input_message(HWND window, UINT message, WPARAM 
     LRESULT result = CallWindowProcW(self->command_input_original, window, message, wparam, lparam);
     discovery_input_placeholder(self, window, message);
     bookmark_input_placeholder(self, window, message);
+    filter_input_placeholder(self, window, message);
     /* 確定した文字は composition を抜けたあとに届くので、抜けてから 1 回だけ数え直す。 */
     if (message == WM_IME_ENDCOMPOSITION)
     {
@@ -21192,8 +21224,9 @@ static bool surface_button_visible(const struct folio_window *_Nonnull self, siz
         return discovery_button_visible(self, slot);
 
     case ACCESSIBLE_SURFACE_CLOSE:
-        /* 付ける面（#1469）は × を持たない（Esc と、外の押下で閉じる）。 */
-        if (self->command_surface == COMMAND_SURFACE_TAG_EDIT)
+        /* 付ける面（#1469）は × を持たない（Esc と、外の押下で閉じる）。そばに開く絞り込みの
+         * 面（#1483）は、右下の「閉じる」だけを持つ。 */
+        if (bare_tag_surface(self))
             return false;
         return framed_surface(self) || command_band(self) || preview_surface(self) ||
                self->command_surface == COMMAND_SURFACE_PALETTE;

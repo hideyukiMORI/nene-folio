@@ -13280,6 +13280,71 @@ static void tags_attach_place(struct folio_window *_Nonnull window,
  * not over it, and the window behind is not dimmed: the backdrop stays only to take the press
  * that closes the surface. With the note alone there is no column to stand beside, so it opens
  * centred over a dimmed window, as before. */
+/* #1483: how many pixels of the tag filter's empty field differ from the field's ground, as the
+ * window that holds it renders them (the placeholder is painted by the field on WM_PAINT). */
+static size_t tags_field_ink(HWND input)
+{
+    require(GetWindowTextLengthW(input) == 0, "the tag filter's field is empty");
+    HWND root = GetAncestor(input, GA_ROOT);
+    RECT client;
+    GetClientRect(root, &client);
+    RECT band;
+    GetClientRect(input, &band);
+    MapWindowPoints(input, root, (POINT *)&band, 2);
+    HDC source = GetDC(root), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    require(PrintWindow(root, dc, PW_CLIENTONLY), "render the window that holds the field");
+    COLORREF ground = GetPixel(dc, band.right - 2, (band.top + band.bottom) / 2);
+    size_t ink = line_ink(dc, band, ground);
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(root, source);
+    return ink;
+}
+
+/* #1483: the tag filter beside the column has no title row and no title close button; its
+ * field is the surface's first line. The centred one keeps both (ADR 0060's #1283). */
+static int tags_filter_bare(struct folio_window *_Nonnull window, bool beside)
+{
+    RECT surface = tags_view(window, ACCESSIBLE_SURFACE, 0).bounds;
+    RECT field = tags_view(window, ACCESSIBLE_COMMAND_INPUT, 0).bounds;
+    int dpi = (int)GetDpiForWindow(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    struct accessible_item close = {.kind = ACCESSIBLE_SURFACE_BUTTON,
+                                    .slot = ACCESSIBLE_SURFACE_CLOSE,
+                                    .revision = folio_window_accessible_surface_revision(window)};
+    struct accessible_view view = {0};
+    bool shown = SUCCEEDED(folio_window_accessible_read(window, &close, &view)) && !view.offscreen;
+    struct accessible_view done =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_DONE);
+    require(!done.offscreen, "the tag filter keeps Close at the bottom right");
+    /* The guidance and the notices sit between the row of filter buttons and the bottom row. The
+     * caller compares the height of their ink on the two surfaces. */
+    RECT all = tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_TAG_ALL).bounds;
+    RECT between = {all.left, all.bottom + 1, done.bounds.right, done.bounds.top - 1};
+    struct ink_span lines = surface_ink_lines(window, between);
+    int inked = lines.first < 0 ? 0 : lines.last - lines.first + 1;
+    size_t placeholder =
+        tags_field_ink(folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT));
+    /* A field without a placeholder still shows a little ink (its edges: 20 pixels at 125%); the
+     * placeholder is several hundred. */
+    size_t named = (size_t)MulDiv(120, dpi, 96), bare = (size_t)MulDiv(60, dpi, 96);
+    require(beside ? placeholder >= named : placeholder <= bare,
+            "only the tag filter beside the column names its use inside the empty field");
+    if (beside)
+    {
+        require(!shown, "the tag filter beside the column has no title close button");
+        require(field.top - surface.top <= MulDiv(24, dpi, 96),
+                "the field is the first line of the tag filter beside the column");
+        return inked;
+    }
+    require(shown, "the centred tag filter keeps its title close button");
+    require(field.top - surface.top >= MulDiv(40, dpi, 96),
+            "the centred tag filter keeps its title row and the field's label above the field");
+    return inked;
+}
+
 static void tags_filter_place(struct folio_window *_Nonnull window,
                               struct native_fixture *_Nonnull fixture)
 {
@@ -13300,6 +13365,7 @@ static void tags_filter_place(struct folio_window *_Nonnull window,
     require(beside.left - column.right <= 32 && beside.top - column.top <= 32,
             "the tag filter starts right at the column's edge, near its top");
     require(backdrop_opacity(window) == 1, "the window behind the tag filter is not dimmed");
+    int beside_ink = tags_filter_bare(window, true);
     pump(window);
     require((HIWORD(GetQueueStatus(QS_PAINT | QS_POSTMESSAGE)) & (QS_PAINT | QS_POSTMESSAGE)) == 0,
             "the open tag filter leaves nothing repainting or posting to itself");
@@ -13315,6 +13381,10 @@ static void tags_filter_place(struct folio_window *_Nonnull window,
     GetClientRect(root, &client);
     require(abs(centred.left + centred.right - client.right) <= 1 && backdrop_opacity(window) > 1,
             "with the note alone, the tag filter opens centred over a dimmed window");
+    int centred_ink = tags_filter_bare(window, false);
+    int dpi = (int)GetDpiForWindow(root);
+    require(centred_ink - beside_ink >= MulDiv(10, dpi, 96),
+            "only the centred tag filter adds its guidance line under the filter buttons");
     require(beside.right - beside.left < centred.right - centred.left,
             "the surface beside the column is narrower than the centred one");
     backdrop_click(window, (POINT){client.right - 6, client.bottom - 6},
@@ -13934,7 +14004,7 @@ static void tags_filter_roundtrip(struct folio_window *_Nonnull window,
             "ANY tags match either saved source");
     tags_filter_counts(window, L"選択中 2 個 ・ 該当 2 件");
     tags_filter_pinned(window, fixture);
-    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+    surface_button(window, ACCESSIBLE_SURFACE_DONE);
     tags_filter_scoped(window, fixture);
     tags_open(window, ACCESSIBLE_TAG_FILTER);
     tags_settle(window, fixture->state);
@@ -13944,7 +14014,7 @@ static void tags_filter_roundtrip(struct folio_window *_Nonnull window,
                 folio_state_note_scope(fixture->state) == NOTE_SCOPE_ALL &&
                 strlen(folio_state_index_filter_term(fixture->state)) == 0,
             "clear all conditions restores even the unsupported source");
-    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+    surface_button(window, ACCESSIBLE_SURFACE_DONE);
     tags_expect_saved(fixture, tags_saved);
 }
 
