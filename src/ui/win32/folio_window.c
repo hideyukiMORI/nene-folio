@@ -2405,7 +2405,8 @@ static RECT theme_input_rect(const struct folio_window *_Nonnull self)
     RECT input = surface_frame_rect(self, UI_PART_SURFACE_CONTENT);
     UINT dpi = GetDpiForWindow(self->handle);
     /* 付ける面（#1469）は、入力の上の札を持たない（入力が「＋ タグ」の場所に重なる）。そばに
-     * 開く絞り込みの面（#1483）は、札を入力の中の薄い字にする。 */
+     * 開く絞り込みの面（#1483）と「タグの全体管理」の選ぶ画面（#1493）は、札を入力の中の薄い字に
+     * する。 */
     bool bare = unlabelled_tag_input(self);
     input.top += bare ? 0 : scale(20, dpi);
     input.bottom = input.top + scale(ui_part_height, dpi);
@@ -6179,7 +6180,8 @@ static void draw_tag_mark(const struct folio_window *_Nonnull self, HDC device, 
 }
 
 /* 行の字（#1342）。どちらの面も左の欄と同じ「# 名前」を字だけで描く（枠の札・荷札は使わない。
- * 荷札はノートの上部の、内容の中に置く値だけ）。件数は絞り込みの面だけ、右端から 12 に右揃え。 */
+ * 荷札はノートの上部の、内容の中に置く値だけ）。件数は絞り込みの面と「タグの全体管理」の表に、
+ * `tag_count_right` の右端へ右揃え。 */
 /* 件数の列の右端。絞り込みの面は行の右端から 12、「タグの全体管理」の表（#1493）は字の左から
  * 決まった幅（行が狭ければ、行の右端から 12）。 */
 static int tag_count_right(const struct folio_window *_Nonnull self, RECT label)
@@ -6873,9 +6875,10 @@ static void draw_tag_dialog(const struct folio_window *_Nonnull self, HDC device
                   label);
     draw_input_field(self, device, self->command_input, input);
     draw_tag_field_error(self, device, input);
+    /* 見出しの帯は行より先に描く。帯の下の線が、先頭の行の焦点の枠を上書きしない。 */
+    draw_management_columns(self, device);
     if (!management_surface(self) || self->tag_management_view != TAG_MANAGEMENT_NAME)
         draw_tag_rows(self, device);
-    draw_management_columns(self, device);
     draw_management_detail(self, device, input);
     draw_tag_footer(self, device);
     SelectObject(device, previous);
