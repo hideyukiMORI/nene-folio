@@ -10,25 +10,19 @@ A frameless Markdown notebook for Windows with a category drawer. Plain C (C23),
 > Windows 10 version 2004 or later is required. Notes and settings use `data/` beside the executable
 > by default; Settings can select another location.
 
-The current source is the **1.6.0 release candidate**, adding reloading of notes changed by other
-programs (saving never overwrites an outside change), image drag and drop, ways for other programs
-to open a note, a reworked drawer and note header, and more CommonMark compliance. Search while
-filtering now looks through all notes by default, and the settings file moves to version 8, which
-1.5.0 cannot read.
-See the [1.6.0 changes and update instructions](docs/release/1.6.0.md) (Japanese) and the
-[candidate verification record](docs/quality/2026-12-04-release-1.6.0.md).
-The 1.6.0 candidate has not been tagged, published on GitHub, or submitted to the Store.
-The latest published GitHub release is [1.5.0 Beta](https://github.com/hideyukiMORI/nene-folio/releases/tag/v1.5.0)
-(November 19), adding a Headings column beside the note body, keyboard improvements in the note finder,
-moving a note to another category from the list, definition lists, multi-paragraph footnotes, and
-Mermaid pie and Gantt charts.
-See the [1.5.0 changes and update instructions](docs/release/1.5.0.md) and the
-[verification and publication record](docs/quality/2026-11-19-release-1.5.0.md).
-The source on `main` is ahead of 1.5.0: it holds changes for the next version that are not in any
-published package, so this README and [docs/MARKDOWN.md](docs/MARKDOWN.md) on `main` may describe more than 1.5.0 does;
-the files at the [`v1.5.0` tag](https://github.com/hideyukiMORI/nene-folio/tree/v1.5.0) match the release.
-The previous release is [1.4.0 Beta](https://github.com/hideyukiMORI/nene-folio/releases/tag/v1.4.0)
-([changes](docs/release/1.4.0.md), [verification record](docs/quality/2026-11-17-release-1.4.0.md)).
+The latest published GitHub release is [1.7.0 Beta](https://github.com/hideyukiMORI/nene-folio/releases/tag/v1.7.0)
+(December 15), adding line bookmarks, going back and forward through visited places, Vim-style
+movement in the Read view, history previews with save times, tagging right on the note, the tag
+filter beside the list, reopening the last note at startup, and showing a note's file or a
+category's folder in File Explorer. The settings file moves to version 9, which 1.6.0 cannot read.
+See the [1.7.0 changes and update instructions](docs/release/1.7.0.md) (Japanese) and the
+[verification and publication record](docs/quality/2026-12-15-release-1.7.0.md).
+The Microsoft Store update to 1.7.0 was submitted for certification on December 15.
+The source on `main` may be ahead of the latest release, so this README and
+[docs/MARKDOWN.md](docs/MARKDOWN.md) on `main` may describe more than it does;
+the files at the [`v1.7.0` tag](https://github.com/hideyukiMORI/nene-folio/tree/v1.7.0) match that release.
+The previous release is [1.6.0 Beta](https://github.com/hideyukiMORI/nene-folio/releases/tag/v1.6.0)
+([changes](docs/release/1.6.0.md), [verification record](docs/quality/2026-12-04-release-1.6.0.md)).
 Package creation, GitHub publication, and Microsoft Store certification are tracked separately.
 The unsigned MSIX is a Store submission artifact, not a portable installer.
 The Store listing is live; the maintainer reported a successful Store update to 1.3.1 on November 6.
@@ -49,9 +43,9 @@ v1.3.2 with the English UI, Light theme, and sample notes. [Screenshot provenanc
 
 ## What it does
 
-The [1.6.0 release notes](docs/release/1.6.0.md) describe the current changes, update steps,
-and limitations; the previous changes are in the [1.5.0 notes](docs/release/1.5.0.md) and the
-[1.4.0 notes](docs/release/1.4.0.md). Images, Mermaid diagrams, and image-aware export are covered in the
+The [1.7.0 release notes](docs/release/1.7.0.md) describe the current changes, update steps,
+and limitations; the previous changes are in the [1.6.0 notes](docs/release/1.6.0.md), the
+[1.5.0 notes](docs/release/1.5.0.md), and the [1.4.0 notes](docs/release/1.4.0.md). Images, Mermaid diagrams, and image-aware export are covered in the
 [1.3.0 notes](docs/release/1.3.0.md); earlier changes remain in the [1.2.0 Store notes](docs/release/1.2.0.md)
 and [1.1.0 notes](docs/release/1.1.0.md).
 
