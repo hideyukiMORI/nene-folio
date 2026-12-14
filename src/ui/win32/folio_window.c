@@ -776,6 +776,11 @@ constexpr int base_tag_mark_gap = 8;     /* 箱から「# 名前」まで */
 constexpr int base_tag_mark_pad = 2;     /* 箱からチェックまで */
 constexpr int base_tag_chip_gap = 8;     /* 札と件数の間 */
 constexpr int base_tag_count_trail = 12; /* 件数から行の右端まで（#1342） */
+/* 「タグの全体管理」の表（#1493・ADR 0135 の決定 4）。面の幅、行の字の左から件数の列の右まで、
+ * 列の見出しの帯の高さ。件数の列の右は、いまいる行の操作を置くために空ける。 */
+constexpr int base_manage_width = 640;
+constexpr int base_manage_count_column = 280;
+constexpr int base_manage_header_height = 28;
 /* 入力欄の直下の誤り（#1347）: 入力欄の外の警告の枠（2）の下に間 4、警告の印 16、印と字の間 8。 */
 constexpr int base_tag_error_gap = 6;
 constexpr int base_tag_error_mark = 16;
@@ -1265,6 +1270,12 @@ static bool management_running(const struct folio_window *_Nonnull self)
 static bool management_input(const struct folio_window *_Nonnull self)
 {
     return management_surface(self) && self->tag_management_view != TAG_MANAGEMENT_PLAN;
+}
+
+/* 「タグの全体管理」の選ぶ画面（#1493）。表の形で、列の見出しと件数の列を持つ。 */
+static bool management_table(const struct folio_window *_Nonnull self)
+{
+    return management_surface(self) && self->tag_management_view == TAG_MANAGEMENT_CHOOSE;
 }
 
 static bool framed_surface(const struct folio_window *_Nonnull self)
@@ -1959,7 +1970,10 @@ static RECT settings_dialog_rect(const struct folio_window *_Nonnull self)
     GetClientRect(self->handle, &client);
     UINT dpi = GetDpiForWindow(self->handle);
     int edge = scale(base_settings_padding, dpi) * 2;
-    int width = scale(discovery_surface(self) ? 960 : base_settings_width, dpi);
+    int wanted_width = discovery_surface(self) ? 960 : base_settings_width;
+    if (management_surface(self))
+        wanted_width = base_manage_width;
+    int width = scale(wanted_width, dpi);
     int wanted = self->command_surface != COMMAND_SURFACE_SETTINGS ? base_theme_height
                                                                    : base_settings_height;
     int height = scale(wanted, dpi);
@@ -2291,6 +2305,13 @@ static bool bare_tag_surface(const struct folio_window *_Nonnull self)
     return self->command_surface == COMMAND_SURFACE_TAG_EDIT || filter_popover(self);
 }
 
+/* 入力の上に札を置かない面。題の段は持つが、札を入力の中の薄い字にする「タグの全体管理」の
+ * 選ぶ画面（#1493）も含む。 */
+static bool unlabelled_tag_input(const struct folio_window *_Nonnull self)
+{
+    return bare_tag_surface(self) || management_table(self);
+}
+
 /* 左の欄の右の端から始め、窓に収まらなければ左へ寄せる。高さは、下の端までで足りる分だけ。 */
 static RECT filter_popover_rect(const struct folio_window *_Nonnull self)
 {
@@ -2385,7 +2406,7 @@ static RECT theme_input_rect(const struct folio_window *_Nonnull self)
     UINT dpi = GetDpiForWindow(self->handle);
     /* 付ける面（#1469）は、入力の上の札を持たない（入力が「＋ タグ」の場所に重なる）。そばに
      * 開く絞り込みの面（#1483）は、札を入力の中の薄い字にする。 */
-    bool bare = bare_tag_surface(self);
+    bool bare = unlabelled_tag_input(self);
     input.top += bare ? 0 : scale(20, dpi);
     input.bottom = input.top + scale(ui_part_height, dpi);
     return input;
@@ -2542,6 +2563,8 @@ static RECT tag_rows_rect(const struct folio_window *_Nonnull self)
     RECT bounds = theme_input_rect(self);
     UINT dpi = GetDpiForWindow(self->handle);
     bounds.top = tag_field_error_rect(self).bottom + scale(8, dpi);
+    if (management_table(self))
+        bounds.top += scale(base_manage_header_height, dpi);
     int bottom = tag_foot_top(self) - scale(8, dpi);
     int height = bottom > bounds.top ? bottom - bounds.top : 0;
     int row = scale(base_command_row_height, dpi);
@@ -6157,13 +6180,32 @@ static void draw_tag_mark(const struct folio_window *_Nonnull self, HDC device, 
 
 /* 行の字（#1342）。どちらの面も左の欄と同じ「# 名前」を字だけで描く（枠の札・荷札は使わない。
  * 荷札はノートの上部の、内容の中に置く値だけ）。件数は絞り込みの面だけ、右端から 12 に右揃え。 */
-static void draw_tag_row_text(const struct folio_window *_Nonnull self, HDC device, RECT label,
-                              size_t index)
+/* 件数の列の右端。絞り込みの面は行の右端から 12、「タグの全体管理」の表（#1493）は字の左から
+ * 決まった幅（行が狭ければ、行の右端から 12）。 */
+static int tag_count_right(const struct folio_window *_Nonnull self, RECT label)
 {
+    UINT dpi = GetDpiForWindow(self->handle);
+    int trail = label.right - scale(base_tag_count_trail, dpi);
+    if (!management_table(self))
+        return trail;
+    int column = label.left + scale(base_manage_count_column, dpi);
+    return column < trail ? column : trail;
+}
+
+/* 行の字の色。絞り込みの面は名前を字の色・件数を薄い字。「タグの全体管理」の表（#1493）は、
+ * 部品の字の色（選ばれた行は高コントラストで反転）を名前に使い、選ばれた行は件数も同じ色。 */
+static void draw_tag_row_text(const struct folio_window *_Nonnull self, HDC device,
+                              struct ui_part_ink ink, size_t index)
+{
+    RECT label = ink.label;
+    bool table = management_table(self);
+    COLORREF text_ink = table ? ink.text : self->palette.current_text;
+    COLORREF count_ink =
+        table && tag_row_selected(self, index) ? ink.text : self->palette.dialog_secondary;
     UINT dpi = GetDpiForWindow(self->handle);
     enum folio_language language = folio_state_language(self->state);
     RECT name = label;
-    if (self->command_surface == COMMAND_SURFACE_TAG_FILTER)
+    if (self->command_surface == COMMAND_SURFACE_TAG_FILTER || table)
     {
         char count[ui_text_unit_limit];
         struct ui_text_request counted = {.id = UI_TEXT_TAG_ROW_COUNT,
@@ -6171,10 +6213,10 @@ static void draw_tag_row_text(const struct folio_window *_Nonnull self, HDC devi
                                           .n = tag_candidates_usage(self->tag_candidates, index)};
         if (ui_text_format(&counted, count, sizeof count) != UI_TEXT_FORMAT_READY)
             count[0] = '\0';
-        int right = label.right - scale(base_tag_count_trail, dpi);
+        int right = tag_count_right(self, label);
         int left = right - measure_utf8(device, count);
         RECT number = {left > label.left ? left : label.left, label.top, right, label.bottom};
-        SetTextColor(device, self->palette.dialog_secondary);
+        SetTextColor(device, count_ink);
         draw_units(device, count, number, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
         name.right = number.left - scale(base_tag_chip_gap, dpi);
     }
@@ -6185,7 +6227,7 @@ static void draw_tag_row_text(const struct folio_window *_Nonnull self, HDC devi
         .name = note_tag_bytes(tag_candidates_tag(self->tag_candidates, index))};
     if (ui_text_format(&labeled, text, sizeof text) != UI_TEXT_FORMAT_READY)
         return;
-    SetTextColor(device, self->palette.current_text);
+    SetTextColor(device, text_ink);
     draw_utf8(device, text, name);
 }
 
@@ -6226,7 +6268,12 @@ static void draw_tag_row(const struct folio_window *_Nonnull self, HDC device, R
         draw_tag_mark(self, device, row, selected);
         ink.label.left =
             row.left + scale(base_tag_mark_inset + base_tag_mark_box + base_tag_mark_gap, dpi);
-        draw_tag_row_text(self, device, ink.label, index);
+        draw_tag_row_text(self, device, ink, index);
+        return;
+    }
+    if (management_table(self))
+    {
+        draw_tag_row_text(self, device, ink, index);
         return;
     }
     char text[draw_unit_limit];
@@ -6754,6 +6801,54 @@ static void draw_tag_header(const struct folio_window *_Nonnull self, HDC device
     draw_surface_button(self, device, ACCESSIBLE_SURFACE_CLOSE);
 }
 
+/* 「タグの全体管理」の題の後ろの個数（#1493）。全体の数で、探す語に関わらない。 */
+static void draw_management_total(const struct folio_window *_Nonnull self, HDC device)
+{
+    if (folio_state_tag_catalog_status(self->state) != TAG_CATALOG_AVAILABLE)
+        return;
+    RECT title = surface_frame_rect(self, UI_PART_SURFACE_TITLE_TEXT);
+    if (!RectVisible(device, &title))
+        return;
+    enum folio_language language = folio_state_language(self->state);
+    char total[ui_text_unit_limit];
+    struct ui_text_request request = {.id = UI_TEXT_TAG_MANAGE_TOTAL,
+                                      .language = language,
+                                      .n = tag_catalog_count(folio_state_tag_catalog(self->state))};
+    if (ui_text_format(&request, total, sizeof total) != UI_TEXT_FORMAT_READY)
+        return;
+    title.left += measure_utf8(device, ui_text_line(UI_TEXT_TAG_MANAGE_TITLE, language)) +
+                  scale(base_tag_title_gap, GetDpiForWindow(self->handle));
+    if (title.left >= title.right)
+        return;
+    SetTextColor(device, self->palette.dialog_secondary);
+    draw_units(device, total, title, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+}
+
+/* 表の列の見出し（#1493）。行のすぐ上の帯に「名前」と、件数の列に右揃えの「ノート」。
+ * 帯の下に 1 の線。 */
+static void draw_management_columns(const struct folio_window *_Nonnull self, HDC device)
+{
+    if (!management_table(self))
+        return;
+    UINT dpi = GetDpiForWindow(self->handle);
+    RECT rows = tag_rows_rect(self);
+    RECT band = {rows.left, rows.top - scale(base_manage_header_height, dpi), rows.right,
+                 rows.top - 1};
+    enum folio_language language = folio_state_language(self->state);
+    SetTextColor(device, self->palette.dialog_secondary);
+    draw_units(device, ui_text_line(UI_TEXT_TAG_MANAGE_COLUMN_NAME, language), band,
+               DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+    /* 右揃えは、描く経路と同じ字間で測った幅から左端を決める（DT_RIGHT は ASCII の行の字間を
+     * 含めずに寄せるので、英語の「Notes」の終わりが切れた）。 */
+    const char *notes_text = ui_text_line(UI_TEXT_TAG_MANAGE_COLUMN_NOTES, language);
+    RECT notes = band;
+    notes.right = tag_count_right(self, band);
+    notes.left = notes.right - measure_utf8(device, notes_text);
+    draw_units(device, notes_text, notes, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_NOCLIP);
+    fill_settings_rect(device, (RECT){rows.left, rows.top - 1, rows.right, rows.top},
+                       self->palette.dialog_border);
+}
+
 static void draw_tag_dialog(const struct folio_window *_Nonnull self, HDC device, RECT bounds)
 {
     /* 付ける面と、そばに開く絞り込みの面（#1483）は、題の段と入力の上の札を持たない。 */
@@ -6763,20 +6858,24 @@ static void draw_tag_dialog(const struct folio_window *_Nonnull self, HDC device
      */
     HGDIOBJ previous = SelectObject(device, word_font(self));
     if (management_surface(self))
+    {
         draw_floating_header(self, device, UI_TEXT_TAG_MANAGE_TITLE);
+        draw_management_total(self, device);
+    }
     else if (!bare)
         draw_tag_header(self, device);
     RECT input = theme_input_rect(self);
     RECT label = {input.left, input.top - scale(20, GetDpiForWindow(self->handle)), input.right,
                   input.top};
     SetTextColor(device, self->palette.current_text);
-    if (!bare)
+    if (!unlabelled_tag_input(self))
         draw_utf8(device, ui_text_line(tag_input_label(self), folio_state_language(self->state)),
                   label);
     draw_input_field(self, device, self->command_input, input);
     draw_tag_field_error(self, device, input);
     if (!management_surface(self) || self->tag_management_view != TAG_MANAGEMENT_NAME)
         draw_tag_rows(self, device);
+    draw_management_columns(self, device);
     draw_management_detail(self, device, input);
     draw_tag_footer(self, device);
     SelectObject(device, previous);
@@ -9638,7 +9737,8 @@ static bool prepare_tag_metrics(struct folio_window *_Nonnull self)
     }
     int available = bounds.bottom - theme_input_rect(self).bottom -
                     self->settings_metrics.tag_error_height -
-                    scale(base_command_row_height + 16, dpi);
+                    scale(base_command_row_height + 16, dpi) -
+                    (management_table(self) ? scale(base_manage_header_height, dpi) : 0);
     fixed -= tag_notice_saving(self, device, available < fixed, notice);
     /* そばに開く絞り込みの面（#1483）は、案内の文を出さない（左の一覧が見えたまま絞られる）。 */
     self->settings_metrics.tag_hint_visible =
@@ -17415,10 +17515,11 @@ static void bookmark_input_placeholder(struct folio_window *_Nonnull self, HWND 
         paint_input_placeholder(self, window, UI_TEXT_BOOKMARK_FILTER, "");
 }
 
-/* そばに開く絞り込みの面（#1483）は、入力の上の札の代わりに、空の入力へ用途を薄い字で重ねる。 */
+/* そばに開く絞り込みの面（#1483）と「タグの全体管理」の選ぶ画面（#1493）は、入力の上の札の
+ * 代わりに、空の入力へ用途を薄い字で重ねる。 */
 static void filter_input_placeholder(struct folio_window *_Nonnull self, HWND window, UINT message)
 {
-    if (message == WM_PAINT && filter_popover(self))
+    if (message == WM_PAINT && (filter_popover(self) || management_table(self)))
         paint_input_placeholder(self, window, UI_TEXT_TAG_FILTER_INPUT, "");
 }
 

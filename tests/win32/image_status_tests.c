@@ -12996,7 +12996,8 @@ static struct ink_span ink_lines(HDC dc, RECT area, COLORREF ground)
 }
 
 /* The rows of ink in a band of the surface's own window. band is a screen rectangle. */
-static struct ink_span surface_ink_lines(struct folio_window *_Nonnull window, RECT band)
+static struct ink_span surface_ink_extent(struct folio_window *_Nonnull window, RECT band,
+                                          bool across)
 {
     HWND layer = folio_window_accessible_window(window, ACCESSIBLE_SURFACE);
     MapWindowPoints(nullptr, layer, (POINT *)&band, 2);
@@ -13006,12 +13007,18 @@ static struct ink_span surface_ink_lines(struct folio_window *_Nonnull window, R
     HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
     HGDIOBJ old = SelectObject(dc, bitmap);
     require(PrintWindow(layer, dc, PW_CLIENTONLY), "render the surface's own window for a band");
-    struct ink_span down = ink_lines(dc, band, GetPixel(dc, band.right - 1, band.top));
+    COLORREF ground = GetPixel(dc, band.right - 1, band.top);
+    struct ink_span span = across ? ink_columns(dc, band, ground) : ink_lines(dc, band, ground);
     SelectObject(dc, old);
     DeleteObject(bitmap);
     DeleteDC(dc);
     ReleaseDC(layer, source);
-    return down;
+    return span;
+}
+
+static struct ink_span surface_ink_lines(struct folio_window *_Nonnull window, RECT band)
+{
+    return surface_ink_extent(window, band, false);
 }
 
 /* #1348: in the minimum window, when the labels fit on one line, the two choices are as tall as
@@ -14571,6 +14578,61 @@ static void management_open(struct folio_window *_Nonnull window,
             "the selection provider and selected row agree");
 }
 
+/* #1493 (ADR 0135, decision 4): the choose view of the tag management is a wide table. Its
+ * field names its use inside itself (no label above it), a band of column headings sits between
+ * the field and the rows, and each row is "# name" with its count in a column near the name; the
+ * rest of the row is left empty for the current row's actions. */
+static void management_table_shape(struct folio_window *_Nonnull window,
+                                   struct native_fixture *_Nonnull fixture)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    int dpi = (int)GetDpiForWindow(root);
+    RECT before;
+    GetWindowRect(root, &before);
+    require(SetWindowPos(root, nullptr, 20, 20, MulDiv(1000, dpi, 96), MulDiv(720, dpi, 96),
+                         SWP_NOZORDER | SWP_NOACTIVATE),
+            "a window wide enough for the whole management table");
+    pump(window);
+    invoke_operation(window, FOLIO_COMMAND_MANAGE_TAGS);
+    pump(window);
+    tags_settle(window, fixture->state);
+    RECT surface = tags_view(window, ACCESSIBLE_SURFACE, 0).bounds;
+    RECT field = tags_view(window, ACCESSIBLE_COMMAND_INPUT, 0).bounds;
+    require(surface.right - surface.left >= MulDiv(620, dpi, 96),
+            "the tag management opens as a wide table, wider than the settings");
+    require(tags_field_ink(folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT)) >=
+                (size_t)MulDiv(120, dpi, 96),
+            "the empty management field names its use inside itself");
+    require(field.top - surface.top <= MulDiv(68, dpi, 96),
+            "the management field sits right under the title, with no label above it");
+    RECT row = tags_view(window, ACCESSIBLE_SURFACE_CHOICE, 1).bounds;
+    RECT first = tags_view(window, ACCESSIBLE_SURFACE_CHOICE, 0).bounds;
+    require(first.top - field.bottom >= MulDiv(28 + 8, dpi, 96),
+            "the rows leave room for the column headings under the management field");
+    struct ink_span heading = surface_ink_lines(
+        window, (RECT){field.left, field.bottom + MulDiv(6, dpi, 96), field.right, first.top - 2});
+    require(heading.first >= 0 && heading.last - heading.first + 1 >= MulDiv(8, dpi, 96),
+            "the column headings sit between the management field and its rows");
+    RECT inside = {row.left, row.top + MulDiv(4, dpi, 96), row.right - MulDiv(2, dpi, 96),
+                   row.bottom - MulDiv(4, dpi, 96)};
+    RECT counted = inside;
+    counted.left = row.left + MulDiv(200, dpi, 96);
+    counted.right = row.left + MulDiv(290, dpi, 96);
+    require(surface_ink_extent(window, counted, true).first >= 0,
+            "each management row shows its count in the column near the name");
+    RECT spare = inside;
+    spare.left = row.left + MulDiv(300, dpi, 96);
+    require(surface_ink_extent(window, spare, true).first < 0,
+            "the rest of each management row is left empty for the current row's actions");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+    require(!IsWindowVisible(folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT)),
+            "the management table closes");
+    require(SetWindowPos(root, nullptr, before.left, before.top, before.right - before.left,
+                         before.bottom - before.top, SWP_NOZORDER | SWP_NOACTIVATE),
+            "restore the management window");
+    pump(window);
+}
+
 static void management_preview(struct folio_window *_Nonnull window,
                                struct native_fixture *_Nonnull fixture)
 {
@@ -15136,6 +15198,7 @@ static void run_tag_management_case(struct native_fixture *_Nonnull fixture)
             "management window on isolated desktop");
     pump(window);
     action(window, ACCESSIBLE_EDIT);
+    management_table_shape(window, fixture);
     management_checked_entry(window, fixture);
     management_preview_conflict(window, fixture);
     management_rename_current(window, fixture);
