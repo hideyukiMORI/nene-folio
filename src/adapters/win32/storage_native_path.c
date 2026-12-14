@@ -26,7 +26,7 @@ bool storage_native_path_fill(const struct storage_path *_Nonnull path, wchar_t 
     return true;
 }
 
-static bool regular_units(const wchar_t *_Nonnull units, wchar_t *_Nonnull out)
+bool storage_native_path_regular(const wchar_t *_Nonnull units, wchar_t *_Nonnull out)
 {
     size_t length = wcslen(units);
     size_t skip = 0;
@@ -53,7 +53,7 @@ enum storage_outcome storage_native_path_from_units(const wchar_t *_Nonnull unit
                                                     struct storage_path *_Nullable *_Nonnull out)
 {
     wchar_t regular[storage_native_capacity];
-    if (!regular_units(units, regular))
+    if (!storage_native_path_regular(units, regular))
         return STORAGE_INVALID_PATH;
     struct utf8_text *_Nullable text = nullptr;
     enum utf8_text_outcome converted = utf8_text_create(regular, wcslen(regular), &text);

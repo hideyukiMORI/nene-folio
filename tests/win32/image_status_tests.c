@@ -12501,6 +12501,27 @@ static void tags_attach(struct folio_window *_Nonnull window,
 }
 
 /* #1469: the attach surface has no Cancel. Escape clears a typed name first, then closes. */
+/* #1497: the attach surface and the tag filter beside the column draw no title close button and
+ * do not list one to UI Automation. An element taken earlier still names that slot; invoking or
+ * focusing it is refused and the surface stays open. */
+static void tags_hidden_close(struct folio_window *_Nonnull window)
+{
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    const enum accessible_action actions[] = {ACCESSIBLE_ACTION_INVOKE, ACCESSIBLE_ACTION_FOCUS};
+    for (size_t at = 0; at < sizeof actions / sizeof actions[0]; ++at)
+    {
+        struct accessible_request request = {
+            .item = {.kind = ACCESSIBLE_SURFACE_BUTTON,
+                     .slot = ACCESSIBLE_SURFACE_CLOSE,
+                     .revision = folio_window_accessible_surface_revision(window)},
+            .action = actions[at]};
+        require(FAILED(folio_window_accessible_action(window, &request)),
+                "UI Automation cannot press or focus a hidden title close button");
+        pump(window);
+        require(IsWindowVisible(input), "the surface with no title close button stays open");
+    }
+}
+
 static void tags_close(struct folio_window *_Nonnull window)
 {
     HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
@@ -13309,6 +13330,7 @@ static void tags_attach_place(struct folio_window *_Nonnull window,
     pump(window);
     require((HIWORD(GetQueueStatus(QS_PAINT | QS_POSTMESSAGE)) & (QS_PAINT | QS_POSTMESSAGE)) == 0,
             "the open attach surface leaves nothing repainting or posting to itself");
+    tags_hidden_close(window);
     tags_close(window);
     /* A collapsed note header shows neither the tag row nor the operations menu: the palette
      * is the way in. */
@@ -13386,6 +13408,7 @@ static int tags_filter_bare(struct folio_window *_Nonnull window, bool beside)
     if (beside)
     {
         require(!shown, "the tag filter beside the column has no title close button");
+        tags_hidden_close(window);
         require(field.top - surface.top <= MulDiv(24, dpi, 96),
                 "the field is the first line of the tag filter beside the column");
         return inked;
@@ -14736,11 +14759,12 @@ static void management_action_layout(struct folio_window *_Nonnull window,
         tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_TAG_PRIMARY);
     require(wcscmp(named.name, rename.name) != 0, "F2 opens the new name for the selected tag");
     favorite_key(window, VK_F2);
-    require(IsWindowVisible(folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT)) &&
-                wcscmp(tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_TAG_PRIMARY)
-                           .name,
-                       named.name) == 0,
-            "F2 in the new name stays in the tag management (the note is not renamed)");
+    require(
+        IsWindowVisible(folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT)) &&
+            wcscmp(
+                tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_TAG_PRIMARY).name,
+                named.name) == 0,
+        "F2 in the new name stays in the tag management (the note is not renamed)");
     surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
 }
 
@@ -14755,8 +14779,8 @@ static void management_delete_key(struct folio_window *_Nonnull window,
     pump(window);
     enum tag_management_phase before = folio_state_tag_management_phase(fixture->state);
     favorite_key(window, VK_DELETE);
-    require(folio_state_tag_management_phase(fixture->state) == before &&
-                IsWindowVisible(input) && GetFocus() == input,
+    require(folio_state_tag_management_phase(fixture->state) == before && IsWindowVisible(input) &&
+                GetFocus() == input,
             "Del in a field with text edits the text and opens nothing");
     management_set_input(window, L"blue");
     SetFocus(input);
@@ -14764,8 +14788,7 @@ static void management_delete_key(struct folio_window *_Nonnull window,
     favorite_key(window, VK_TAB);
     favorite_key(window, VK_TAB);
     favorite_key(window, VK_DELETE);
-    require(folio_state_tag_management_phase(fixture->state) == before &&
-                IsWindowVisible(input),
+    require(folio_state_tag_management_phase(fixture->state) == before && IsWindowVisible(input),
             "Del on an action button opens nothing");
     SetFocus(input);
     pump(window);
