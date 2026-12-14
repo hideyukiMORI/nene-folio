@@ -14676,6 +14676,12 @@ static void management_action_layout(struct folio_window *_Nonnull window,
     struct accessible_view named =
         tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_TAG_PRIMARY);
     require(wcscmp(named.name, rename.name) != 0, "F2 opens the new name for the selected tag");
+    favorite_key(window, VK_F2);
+    require(IsWindowVisible(folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT)) &&
+                wcscmp(tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_TAG_PRIMARY)
+                           .name,
+                       named.name) == 0,
+            "F2 in the new name stays in the tag management (the note is not renamed)");
     surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
 }
 
@@ -14694,6 +14700,16 @@ static void management_delete_key(struct folio_window *_Nonnull window,
                 IsWindowVisible(input) && GetFocus() == input,
             "Del in a field with text edits the text and opens nothing");
     management_set_input(window, L"blue");
+    SetFocus(input);
+    pump(window);
+    favorite_key(window, VK_TAB);
+    favorite_key(window, VK_TAB);
+    favorite_key(window, VK_DELETE);
+    require(folio_state_tag_management_phase(fixture->state) == before &&
+                IsWindowVisible(input),
+            "Del on an action button opens nothing");
+    SetFocus(input);
+    pump(window);
     favorite_key(window, VK_DOWN);
     favorite_key(window, VK_DELETE);
     management_wait_preview(window, fixture, "Del on the rows opens the removal preview");

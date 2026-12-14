@@ -6691,7 +6691,9 @@ static void draw_management_target(const struct folio_window *_Nonnull self, HDC
 {
     if (!management_table(self) || self->command_selection >= management_row_count(self))
         return;
-    char text[ui_text_unit_limit];
+    /* タグは最大 256 バイト。「「」を」などを足しても入る大きさ（ui_text_unit_limit では、長い名前で
+     * 何も描かなかった）。 */
+    char text[draw_unit_limit];
     struct ui_text_request request = {
         .id = UI_TEXT_TAG_MANAGE_TARGET,
         .language = folio_state_language(self->state),
@@ -15051,19 +15053,28 @@ static bool attach_navigate(struct folio_window *_Nonnull self, WPARAM key, size
     return true;
 }
 
-/* 「タグの全体管理」の選ぶ画面の F2・Del（#1493・案 2）。Del は、探す欄に字があり焦点が欄に
- * あるあいだは欄の字を消し、欄が空か焦点が一覧にあるときに「削除…」を開く（hide の判断・
- * 2026-12-14。ブックマークの一覧の Delete と同じ形）。 */
+/* 「タグの全体管理」の選ぶ画面の F2・Del（#1493・案 2）。修飾キーなしのときだけ。Del は、探す欄が
+ * 空で焦点が欄にあるとき、または焦点が一覧にあるときに「削除…」を開く。欄に字があるあいだは欄の
+ * 字を消し、ボタンの上では何もしない（hide の判断・2026-12-14）。 */
+static bool management_delete_reachable(const struct folio_window *_Nonnull self)
+{
+    HWND focus = GetFocus();
+    if (focus == self->command_input)
+        return GetWindowTextLengthW(self->command_input) == 0;
+    return focus == self->command_layer && self->tag_focus == TAG_SURFACE_ROWS;
+}
+
 static bool management_action_key(struct folio_window *_Nonnull self, WPARAM key)
 {
-    if (!management_table(self) || (key != VK_F2 && key != VK_DELETE))
+    if (!management_table(self) || (key != VK_F2 && key != VK_DELETE) ||
+        pressed_shortcut_modifiers() != FVIRTKEY)
         return false;
     if (key == VK_F2)
     {
         management_primary(self);
         return true;
     }
-    if (GetFocus() == self->command_input && GetWindowTextLengthW(self->command_input) != 0)
+    if (!management_delete_reachable(self))
         return false;
     management_secondary(self);
     return true;
@@ -21017,12 +21028,13 @@ static bool repeated_note_shortcut(const MSG *_Nonnull message)
     return false;
 }
 
-/* 開いている面が自分で使うキー。主窓の表に訳させず、面へ渡す（「タグの全体管理」の選ぶ画面の
- * F2・#1493。訳させると、面の後ろのノートの名前の変更が走った）。 */
+/* 開いている面が自分で使うキー。主窓の表に訳させず、面へ渡す（「タグの全体管理」の F2・#1493。
+ * 選ぶ画面では名前の画面を開く。名前・下見の画面では何もしない。訳させると、面の後ろのノートの
+ * 名前の変更が走った）。 */
 static bool surface_claims_key(const struct folio_window *_Nonnull window,
                                const MSG *_Nonnull message)
 {
-    return management_table(window) && message->message == WM_KEYDOWN &&
+    return management_surface(window) && message->message == WM_KEYDOWN &&
            message->wParam == VK_F2;
 }
 
