@@ -11,7 +11,7 @@
     "Attach and remove tags right on the note; filter by tags beside the list",
     "Show PNG/JPEG images from local files or HTTPS links; add images by drag and drop",
     "Import and export Markdown; bundle saved notes and their images into a ZIP",
-    "Color-coded categories; reorder and move notes by drag or right-click",
+    "Color-coded categories; reorder and move notes by drag or right-click; show a note's file or open a category's folder in File Explorer from the right-click menu",
     "Search in the open note and replace with regular expressions while editing",
     "Keep up to five earlier versions when saving; see when each was saved and preview changes before restoring",
     "Theme preview, zoom, minimap, line numbers, a right-click menu and an optional gliding caret",
