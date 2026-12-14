@@ -22,6 +22,11 @@ static void adopt_unsaved(struct folio_palette *_Nonnull out,
     struct theme_primary_hover hover = theme_contrast_primary_hover(palette);
     out->primary_hover_fill = to_color(hover.fill);
     out->primary_hover_ink = to_color(hover.ink);
+    struct theme_diff diff = theme_contrast_diff(palette);
+    out->diff_added_fill = to_color(diff.added_fill);
+    out->diff_added_mark = to_color(diff.added_mark);
+    out->diff_removed_fill = to_color(diff.removed_fill);
+    out->diff_removed_mark = to_color(diff.removed_mark);
 }
 
 struct folio_palette folio_palette_from(const struct theme_palette *_Nonnull palette)

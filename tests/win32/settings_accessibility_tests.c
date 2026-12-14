@@ -130,6 +130,9 @@ static const enum ui_text row_names[] = {UI_TEXT_SETTINGS_THEME,
                                          UI_TEXT_SETTINGS_MINIMAP,
                                          UI_TEXT_SETTINGS_FAVORITES_FIRST,
                                          UI_TEXT_SETTINGS_MOTION,
+                                         UI_TEXT_SETTINGS_CARET_MOTION,
+                                         UI_TEXT_SETTINGS_CARET_TIME,
+                                         UI_TEXT_SETTINGS_CARET_SPARKS,
                                          UI_TEXT_SETTINGS_WINDOW,
                                          UI_TEXT_STORAGE_ENTRY,
                                          UI_TEXT_ABOUT_ENTRY};
@@ -196,7 +199,7 @@ static void verify_buttons(struct folio_window *_Nonnull window,
                            const struct accessible_item *_Nonnull rows)
 {
     const size_t ordinals[] = {
-        1, 11, 12}; /* theme, storage, about (#891 added a row before the last two) */
+        1, 14, 15}; /* theme, storage, about (#891・#1414・#1434 が最後の 2 つの前に行を足した) */
     for (size_t index = 0; index < sizeof ordinals / sizeof ordinals[0]; ++index)
     {
         struct accessible_item item = rows[ordinals[index]];

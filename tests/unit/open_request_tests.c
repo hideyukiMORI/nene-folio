@@ -1,6 +1,7 @@
 /* #1071 / ADR0118: 外から来た「開く」依頼の検証。 */
 #include "allocation_probe.h"
 #include "category_name.h"
+#include "json_writer.h"
 #include "note_name.h"
 #include "open_request.h"
 #include "unit_tests.h"
@@ -296,6 +297,39 @@ static void verify_file_accepted(void)
     open_request_destroy(request);
 }
 
+/* #1442 / ADR0133: 書いたものは、依頼のファイルの読み手がそのまま読める（箇所は無い）。名前の
+ * 引用符と逆斜線は JSON の決まりで逃がされ、読むと元に戻る。規則に合わない名前は、読み手が断る。 */
+static void verify_file_written(void)
+{
+    struct json_writer *writer = nullptr;
+    require(json_writer_create(&writer) == JSON_WRITER_ACCEPTED && writer != nullptr, "writer");
+    open_request_write_json("\xE4\xBB\x95\xE4\xBA\x8B", "it's \xE8\xAD\xB0\xE4\xBA\x8B", writer);
+    require(json_writer_finish(writer) == JSON_WRITER_ACCEPTED, "the written request is whole");
+    struct open_request *request = nullptr;
+    struct open_request_lines lines = {0, 0};
+    require(open_request_create_json(json_writer_text(writer), json_writer_length(writer),
+                                     &request) == OPEN_REQUEST_ACCEPTED &&
+                request != nullptr,
+            "what was written is read by the request file's reader");
+    require(strcmp(category_name_text(open_request_category(request)),
+                   "\xE4\xBB\x95\xE4\xBA\x8B") == 0 &&
+                strcmp(note_name_stem(open_request_note(request)),
+                       "it's \xE8\xAD\xB0\xE4\xBA\x8B") == 0 &&
+                !open_request_lines(request, &lines) && open_request_text_length(request) == 0,
+            "the names come back as written, with no place");
+    open_request_destroy(request);
+    json_writer_destroy(writer);
+    require(json_writer_create(&writer) == JSON_WRITER_ACCEPTED && writer != nullptr, "writer");
+    open_request_write_json("a/b", "note", writer);
+    require(json_writer_finish(writer) == JSON_WRITER_ACCEPTED, "the written request is whole");
+    request = nullptr;
+    require(open_request_create_json(json_writer_text(writer), json_writer_length(writer),
+                                     &request) != OPEN_REQUEST_ACCEPTED &&
+                request == nullptr,
+            "a name the rules refuse is refused by the reader, not by the writer");
+    json_writer_destroy(writer);
+}
+
 static void verify_file_refused(void)
 {
     static const char *const malformed[] = {
@@ -373,6 +407,7 @@ static void verify_file_allocation(void)
 void run_open_request_tests(void)
 {
     verify_file_accepted();
+    verify_file_written();
     verify_file_refused();
     verify_file_limits();
     verify_file_allocation();

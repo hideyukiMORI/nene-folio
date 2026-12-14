@@ -350,6 +350,10 @@ static int add_polygon(struct GpPath *_Nonnull path, const float *_Nonnull point
  * 90°回したもの。 */
 static const float fold_open[] = {6.0f, 9.0f, 18.0f, 9.0f, 12.0f, 16.0f};
 static const float fold_closed[] = {9.0f, 6.0f, 16.0f, 12.0f, 9.0f, 18.0f};
+/* しおり（#1426）。模式図の 10×14 の形（上の 2 つの角・下の 2 つの角・その間の切れ込み）を 1.2
+ * 倍して、 升目の中央に置いたもの。 */
+static const float bookmark_ribbon[] = {6.0f,  3.6f,  18.0f, 3.6f, 18.0f,
+                                        20.4f, 12.0f, 15.6f, 6.0f, 20.4f};
 
 /* コピー（ADR0098）。設計の16単位の線画（前の紙の輪郭と、後ろの紙のL字）を1.5倍して、線幅2.1の
  * 面へ畳んだ。前の紙は外周と内周で、内周は Alternate で抜ける。後ろの紙のL字は重ならない。 */
@@ -474,6 +478,18 @@ static int add_star_path(struct GpPath *_Nonnull path, enum icon_paint_kind kind
     return status;
 }
 
+/* 左向き・右向きの矢印（#1447）。太さ 2 の軸と、45° の矢じり。右向きは左右を返した形。 */
+static int add_arrow_path(struct GpPath *_Nonnull path, bool left)
+{
+    static const float back[] = {4.0f,  12.0f, 11.0f, 5.0f,  12.4f, 6.4f, 7.8f,
+                                 11.0f, 20.0f, 11.0f, 20.0f, 13.0f, 7.8f, 13.0f,
+                                 12.4f, 17.6f, 11.0f, 19.0f, 4.0f,  12.0f};
+    static const float ahead[] = {20.0f, 12.0f, 13.0f, 5.0f,  11.6f, 6.4f,  16.2f,
+                                  11.0f, 4.0f,  11.0f, 4.0f,  13.0f, 16.2f, 13.0f,
+                                  11.6f, 17.6f, 13.0f, 19.0f, 20.0f, 12.0f};
+    return add_polygon(path, left ? back : ahead, sizeof back / sizeof back[0]);
+}
+
 /* 上向き・下向きの山形（#1264）。MENU の山形（太さ 2・45°）を、箱の上下の中央へ置いた形。 */
 static int add_chevron_path(struct GpPath *_Nonnull path, bool up)
 {
@@ -534,10 +550,16 @@ static int build_path(struct GpPath *_Nonnull path, enum icon_paint_kind kind)
         return add_chevron_path(path, true);
     case ICON_PAINT_CHEVRON_DOWN:
         return add_chevron_path(path, false);
+    case ICON_PAINT_ARROW_LEFT:
+        return add_arrow_path(path, true);
+    case ICON_PAINT_ARROW_RIGHT:
+        return add_arrow_path(path, false);
     case ICON_PAINT_TAG_LABEL:
         return add_tag_label_path(path);
     case ICON_PAINT_TAG_HASH:
         return add_tag_hash_path(path);
+    case ICON_PAINT_BOOKMARK:
+        return add_polygon(path, bookmark_ribbon, sizeof bookmark_ribbon / sizeof(float));
     }
     return gdiplus_ok;
 }
@@ -556,7 +578,10 @@ static int fill_mode_for(enum icon_paint_kind kind)
     case ICON_PAINT_MENU:
     case ICON_PAINT_CHEVRON_UP:
     case ICON_PAINT_CHEVRON_DOWN:
+    case ICON_PAINT_ARROW_LEFT:
+    case ICON_PAINT_ARROW_RIGHT:
     case ICON_PAINT_TAG_HASH:
+    case ICON_PAINT_BOOKMARK:
         return gdiplus_fill_winding;
     case ICON_PAINT_STAR:
     case ICON_PAINT_STAR_OUTLINE:

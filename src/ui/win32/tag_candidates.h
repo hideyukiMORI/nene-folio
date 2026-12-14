@@ -17,7 +17,8 @@ void tag_candidates_invalidate(struct tag_candidates *_Nonnull candidates);
 tag_candidates_prepare(struct tag_candidates *_Nonnull candidates,
                        const struct tag_candidates_source *_Nonnull source);
 [[nodiscard]] size_t tag_candidates_count(const struct tag_candidates *_Nonnull candidates);
-/* index < count. Copy lives until invalidate/prepare/destroy. */
+/* index < count. Copy lives until invalidate/prepare/destroy. After the pinned ones, the order is
+ * most used first; equal counts keep the catalog's name order (#1465). */
 [[nodiscard]] const struct note_tag *_Nonnull tag_candidates_tag(
     const struct tag_candidates *_Nonnull candidates, size_t index);
 /* Selected tags that do not match the query come first (#1352); this is how many. */

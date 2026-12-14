@@ -4,6 +4,7 @@
 #include "accessible_surface_button.h"
 #include "accessible_view.h"
 #include "appearance_adapter.h"
+#include "bookmark_list.h"
 #include "clipboard_adapter.h"
 #include "discovery_scale_command.h"
 #include "discovery_text.h"
@@ -22,6 +23,7 @@
 #include "icon_paint.h"
 #include "image_bitmap.h"
 #include "image_port.h"
+#include "jump_label.h"
 #include "menu_request.h"
 #include "name_list.h"
 #include "note_file_times.h"
@@ -137,6 +139,9 @@ static bool tags_reload_case;
 static bool tags_metrics_case;
 static bool favorites_visual_case;
 static bool favorites_ui_case;
+/* #1440: favorites_ui の確認のうち、窓を作る前の寸法と「新しいノート」の印だけを流す（1 つの試験が
+ * 上限の 30 秒に近づかないよう、2 つに分けた）。真のあいだ favorites_ui_case も真。 */
+static bool favorites_layout_case;
 static bool favorite_high_contrast;
 static bool code_copy_case;
 static bool footnote_jump_case;
@@ -1446,6 +1451,63 @@ static void expect_editor(struct folio_window *_Nonnull window,
 static void history_row_fonts(struct folio_window *_Nonnull window, struct accessible_item row);
 static void palette_row_word_font(struct folio_window *_Nonnull window);
 
+/* 見比べている版が index 行目の版か。見比べの行は版の本文の中を指すので、場所で確かめる。読めない版
+ * と空の版は、見比べを持たない・行を持たないことで確かめる。 */
+static bool previews_row(const struct folio_state *_Nonnull state, size_t index)
+{
+    const struct note_text *_Nullable body = folio_state_history_body(state, index);
+    if (body == nullptr)
+        return folio_state_history_diff_state(state) == HISTORY_DIFF_NONE;
+    struct history_diff_line line = {.kind = LINE_DIFF_SAME, .text = "", .length = 0, .line = 0};
+    if (!folio_state_history_full_line(state, 0, &line))
+        return folio_state_history_full_count(state) == 0;
+    const char *bytes = note_text_bytes(body);
+    return line.text >= bytes && line.text <= bytes + note_text_length(body);
+}
+
+static void history_key(struct folio_window *_Nonnull window, WPARAM key)
+{
+    PostMessageW(GetFocus(), WM_KEYDOWN, key, 0);
+    pump(window);
+}
+
+/* #1413: 面を開くと選んでいる版を見比べ、j / k と ↑↓ で選び直すたびに見比べ直す。Tab と
+ * PgUp / PgDn は表示だけを変え、版も本文も変えない。Esc で見比べを捨てる。版の数は、前の実行が
+ * 残した履歴で変わるので決め打ちしない。 */
+static void preview_history(struct folio_window *_Nonnull window,
+                            struct folio_state *_Nonnull state)
+{
+    invoke_operation(window, FOLIO_COMMAND_HISTORY);
+    pump(window);
+    size_t count = folio_state_history_count(state);
+    require(count >= 2, "at least two archived versions");
+    require(previews_row(state, 0) && folio_state_history_diff_state(state) != HISTORY_DIFF_NONE,
+            "opening the history compares the newest version with the stored body");
+    history_key(window, 'J');
+    require(previews_row(state, 1), "j previews the next version");
+    for (size_t extra = 0; extra < count; ++extra)
+        history_key(window, 'J');
+    require(previews_row(state, count - 1), "j stops at the last version");
+    history_key(window, VK_TAB);
+    history_key(window, VK_NEXT);
+    history_key(window, VK_PRIOR);
+    require(folio_state_history_count(state) == count && previews_row(state, count - 1) &&
+                folio_state_pane_mode(state) == PANE_MODE_VIEW,
+            "Tab and the page keys change only what the preview shows");
+    history_key(window, 'K');
+    require(previews_row(state, count - 2), "k previews the previous version");
+    history_key(window, VK_UP);
+    history_key(window, VK_DOWN);
+    require(previews_row(state, count - 2) || count == 2, "the arrows move the same selection");
+    for (size_t back = 0; back < count; ++back)
+        history_key(window, VK_UP);
+    require(previews_row(state, 0), "the up arrow stops at the newest version");
+    history_key(window, VK_ESCAPE);
+    require(folio_state_history_count(state) == 0 &&
+                folio_state_history_diff_state(state) == HISTORY_DIFF_NONE,
+            "closing the history drops the comparison");
+}
+
 static void adopt_history(struct folio_window *_Nonnull window, struct folio_state *_Nonnull state,
                           size_t index, const char *_Nonnull expected)
 {
@@ -1455,6 +1517,11 @@ static void adopt_history(struct folio_window *_Nonnull window, struct folio_sta
     const struct note_text *body = folio_state_history_body(state, index);
     require(body != nullptr && strcmp(note_text_bytes(body), expected) == 0,
             "row resolves to the expected archived version");
+    /* #1419: 実ファイルの履歴は、どの版も「いつ」が分かる（保存された時刻か、この時刻より前）。 */
+    struct history_row_view shown = {0};
+    require(folio_state_history_row(state, index, &shown) && shown.when != HISTORY_WHEN_UNKNOWN &&
+                strlen(shown.moment) == 16,
+            "real history files tell when each version is from");
     struct accessible_item list = {.kind = ACCESSIBLE_SURFACE_LIST,
                                    .revision = folio_window_accessible_surface_revision(window)};
     struct accessible_item row;
@@ -1525,6 +1592,237 @@ static void save_restored_history(struct folio_window *_Nonnull window,
         expect_history_file(disk, version, snapshot->files[version - 1]);
 }
 
+/* #1417 / ADR 0132: 操作の「いまの行のブックマークを付け外しする」は、印を 1 つ変えて
+ * data/bookmarks.json に書き、もう一度で元に戻す。前の実行が残した印があっても通る形にする。 */
+static void toggle_bookmark_roundtrip(struct folio_window *_Nonnull window,
+                                      struct native_fixture *_Nonnull fixture)
+{
+    size_t before = folio_state_bookmark_count(fixture->state);
+    invoke_operation(window, FOLIO_COMMAND_TOGGLE_BOOKMARK);
+    pump(window);
+    size_t after = folio_state_bookmark_count(fixture->state);
+    require(after == before + 1 || after + 1 == before, "the command toggles one bookmark");
+    struct persistence_port disk = persistence_adapter_port(fixture->files);
+    struct bookmark_list *_Nullable stored = nullptr;
+    require(disk.read_bookmarks(disk.adapter, &stored) == PERSISTENCE_LOADED && stored != nullptr &&
+                bookmark_list_count(stored) == after,
+            "the change is in data/bookmarks.json");
+    bookmark_list_destroy(stored);
+    invoke_operation(window, FOLIO_COMMAND_TOGGLE_BOOKMARK);
+    pump(window);
+    require(folio_state_bookmark_count(fixture->state) == before &&
+                folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW,
+            "the same command undoes it and leaves the note as it was");
+}
+
+/* 面の状態の行（読み上げ）が、いまの言語の id の文言か（ADR 0132 の決定 20）。 */
+static bool bookmark_status_reads(struct folio_window *_Nonnull window,
+                                  const struct folio_state *_Nonnull state, enum ui_text id,
+                                  RECT *_Nonnull bounds)
+{
+    struct accessible_item item = {.kind = ACCESSIBLE_SURFACE_STATUS,
+                                   .revision = folio_window_accessible_surface_revision(window)};
+    struct accessible_view view;
+    wchar_t expected[512];
+    require(MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                                ui_text_line(id, folio_state_language(state)), -1, expected,
+                                512) > 1,
+            "the status wording converts");
+    if (folio_window_accessible_read(window, &item, &view) != S_OK)
+        return false;
+    *bounds = view.bounds;
+    return wcscmp(view.name, expected) == 0 && !view.offscreen;
+}
+
+static void bookmark_type(struct folio_window *_Nonnull window, const char *_Nonnull text)
+{
+    for (; *text != '\0'; ++text)
+    {
+        PostMessageW(GetFocus(), WM_CHAR, (WPARAM)(unsigned char)*text, 0);
+        pump(window);
+    }
+}
+
+/* 一覧に entry と同じ場所の件があるか。 */
+static bool bookmark_listed(const struct folio_state *_Nonnull state, const char *_Nonnull category,
+                            const char *_Nonnull note, size_t line)
+{
+    for (size_t at = 0; at < folio_state_bookmark_count(state); ++at)
+    {
+        struct bookmark_entry entry = {.category = "", .note = "", .line = 0, .text = ""};
+        if (folio_state_bookmark_at(state, at, &entry) && entry.line == line &&
+            strcmp(entry.category, category) == 0 && strcmp(entry.note, note) == 0)
+            return true;
+    }
+    return false;
+}
+
+/* 決定 18: 字は絞り込みの欄へ入り、打つたびに並びが作り直る。合う件が無ければ状態の行が理由を言い、
+ * 字があるあいだの Delete は印を外さない。字を消すと全部に戻る。この試験のノートの印は、
+ * 付けたときの行の字に「Current」を含む。 */
+static void filter_bookmarks(struct folio_window *_Nonnull window,
+                             struct folio_state *_Nonnull state, size_t count)
+{
+    invoke_operation(window, FOLIO_COMMAND_BOOKMARKS);
+    pump(window);
+    size_t rows = folio_state_bookmark_row_count(state);
+    struct bookmark_view_row head = {.heading = false, .index = 0};
+    require(folio_state_bookmark_shown(state) == count && rows > count &&
+                folio_state_bookmark_row(state, 0, &head) && head.heading,
+            "the list opens with every bookmark under its note's heading row");
+    bookmark_type(window, "curr");
+    size_t matched = folio_state_bookmark_shown(state);
+    require(matched >= 1 && matched <= count && folio_state_bookmark_row_count(state) > matched,
+            "typing narrows the rows without regard to ASCII case");
+    bookmark_type(window, "zq");
+    RECT bounds = {0};
+    require(folio_state_bookmark_shown(state) == 0 && folio_state_bookmark_row_count(state) == 0 &&
+                bookmark_status_reads(window, state, UI_TEXT_BOOKMARK_NO_MATCH, &bounds),
+            "a query nothing matches leaves no row and the status says why");
+    history_key(window, VK_DELETE);
+    require(folio_state_bookmark_count(state) == count && !folio_state_bookmark_removed(state),
+            "Delete edits the field while it has text");
+    for (size_t back = 0; back < 6; ++back)
+        history_key(window, VK_BACK);
+    require(folio_state_bookmark_shown(state) == count &&
+                folio_state_bookmark_row_count(state) == rows,
+            "an emptied field lists every bookmark again");
+}
+
+/* 決定 17・19: ↑ は見出しの行へ行かない。Delete は選んでいる件を外しても面を閉じず、状態の行
+ * （押せる 1 行）を押すと元の場所へ戻る。面は filter_bookmarks が開いたまま。 */
+static void remove_and_restore_bookmark(struct folio_window *_Nonnull window,
+                                        struct folio_state *_Nonnull state, size_t count)
+{
+    struct bookmark_view_row first = {.heading = true, .index = 0};
+    struct bookmark_entry entry = {.category = "", .note = "", .line = 0, .text = ""};
+    require(folio_state_bookmark_row(state, 1, &first) && !first.heading &&
+                folio_state_bookmark_at(state, first.index, &entry),
+            "the first selectable row is under the first heading");
+    char category[256], note[256];
+    require(strlen(entry.category) < sizeof category && strlen(entry.note) < sizeof note,
+            "the names fit the test's copies");
+    memcpy(category, entry.category, strlen(entry.category) + 1);
+    memcpy(note, entry.note, strlen(entry.note) + 1);
+    size_t line = entry.line;
+    history_key(window,
+                VK_UP); /* 見出しの行へは行かない。行っていれば、次の Delete は何も外さない */
+    history_key(window, VK_DELETE);
+    RECT bounds = {0};
+    require(folio_state_bookmark_count(state) + 1 == count &&
+                !bookmark_listed(state, category, note, line) &&
+                folio_state_bookmark_removed(state) &&
+                bookmark_status_reads(window, state, UI_TEXT_BOOKMARK_UNDO, &bounds),
+            "Delete removes the first row's bookmark, keeps the list and offers the undo");
+    HWND layer = folio_window_accessible_window(window, ACCESSIBLE_SURFACE);
+    require(layer != nullptr && !IsRectEmpty(&bounds), "the undo line has a place to press");
+    MapWindowPoints(nullptr, layer, (POINT *)&bounds, 2);
+    LPARAM point = MAKELPARAM((bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2);
+    SendMessageW(layer, WM_LBUTTONDOWN, MK_LBUTTON, point);
+    SendMessageW(layer, WM_LBUTTONUP, 0, point);
+    pump(window);
+    struct bookmark_entry back = {.category = "", .note = "", .line = 0, .text = ""};
+    require(folio_state_bookmark_count(state) == count && !folio_state_bookmark_removed(state) &&
+                folio_state_bookmark_at(state, first.index, &back) && back.line == line &&
+                strcmp(back.note, note) == 0 && folio_state_bookmark_shown(state) == count,
+            "pressing the undo line puts the bookmark back where it was");
+}
+
+/* #1425 / ADR 0132: ブックマークの一覧の面。開くと選んでいる印のプレビューを持ち、Tab と
+ * PgUp / PgDn は何も変えず、Enter は指す先を開いて面を閉じ、Delete は選んでいる印を外す。
+ * 件数は、前の実行が残した印があっても通るよう、前後の差で確かめる。 */
+static void browse_bookmarks(struct folio_window *_Nonnull window,
+                             struct native_fixture *_Nonnull fixture)
+{
+    struct folio_state *state = fixture->state;
+    size_t before = folio_state_bookmark_count(state);
+    invoke_operation(window, FOLIO_COMMAND_TOGGLE_BOOKMARK);
+    pump(window);
+    if (folio_state_bookmark_count(state) < before)
+    {
+        invoke_operation(window, FOLIO_COMMAND_TOGGLE_BOOKMARK); /* 残っていた印だった。付け直す */
+        pump(window);
+    }
+    size_t count = folio_state_bookmark_count(state);
+    require(count >= 1, "a bookmark to list");
+    invoke_operation(window, FOLIO_COMMAND_BOOKMARKS);
+    pump(window);
+    history_key(window, VK_TAB);
+    history_key(window, VK_NEXT);
+    history_key(window, VK_PRIOR);
+    history_key(window, VK_DOWN);
+    history_key(window, VK_UP);
+    require(folio_state_bookmark_count(state) == count,
+            "moving in the list and the preview changes no bookmark");
+    history_key(window, VK_END); /* 面に無い鍵は何もしない */
+    history_key(window, VK_RETURN);
+    require(folio_state_bookmark_preview_count(state) == 0 &&
+                folio_state_document_kind(state) == FOLIO_DOCUMENT_NAMED &&
+                folio_state_bookmark_count(state) == count,
+            "Enter opens the place and closes the list");
+    filter_bookmarks(window, state, count);
+    remove_and_restore_bookmark(window, state, count);
+    history_key(window, VK_DELETE);
+    require(folio_state_bookmark_count(state) + 1 == count && folio_state_bookmark_removed(state),
+            "Delete removes the selected one and keeps the list open");
+    history_key(window, VK_ESCAPE);
+    require(folio_state_bookmark_preview_count(state) == 0 &&
+                folio_state_bookmark_row_count(state) == 0 &&
+                !folio_state_bookmark_removed(state) &&
+                folio_state_bookmark_count(state) + 1 == count &&
+                folio_state_pane_mode(state) == PANE_MODE_VIEW,
+            "Esc drops the rows and the removed one, and the note is as it was");
+}
+
+/* 本文の左の余白のうち、しおりの列の絵（本文の左端の 48〜22 DIP 手前。1〜2 桁の行番号には
+ * 掛からない）。主窓を実際に描かせて、その帯だけを 1 つの値にする。 */
+static uint64_t favorite_pixel_hash(HDC dc, RECT bounds);
+
+static uint64_t gutter_gap_pixels(struct folio_window *_Nonnull window)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    HWND root = GetAncestor(body, GA_ROOT);
+    RECT client;
+    GetClientRect(root, &client);
+    RECT strip;
+    GetWindowRect(body, &strip);
+    MapWindowPoints(nullptr, root, (POINT *)&strip, 2);
+    strip.right = strip.left - MulDiv(22, (int)GetDpiForWindow(root), 96);
+    strip.left -= MulDiv(48, (int)GetDpiForWindow(root), 96);
+    HDC source = GetDC(root), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    require(PrintWindow(root, dc, PW_CLIENTONLY), "render the real window for the gutter");
+    uint64_t value = favorite_pixel_hash(dc, strip);
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(root, source);
+    return value;
+}
+
+/* #1426 / ADR 0132 決定 16: 編集の行番号の欄で、ブックマークのある行に印が出て、外すと消える。
+ * 前の実行が残した印がその行にあっても通るよう、「付け外しで絵が変わり、もう一度で元に戻る」
+ * の形で確かめる（どちらが付いた側かは決め打ちしない）。 */
+static void gutter_marks_bookmark(struct folio_window *_Nonnull window,
+                                  struct native_fixture *_Nonnull fixture)
+{
+    size_t count = folio_state_bookmark_count(fixture->state);
+    uint64_t before = gutter_gap_pixels(window);
+    invoke_operation(window, FOLIO_COMMAND_TOGGLE_BOOKMARK);
+    pump(window);
+    require(folio_state_bookmark_count(fixture->state) != count, "the bookmark is toggled");
+    uint64_t toggled = gutter_gap_pixels(window);
+    invoke_operation(window, FOLIO_COMMAND_TOGGLE_BOOKMARK);
+    pump(window);
+    uint64_t again = gutter_gap_pixels(window);
+    printf("gutter-mark before=%llu toggled=%llu again=%llu\n", (unsigned long long)before,
+           (unsigned long long)toggled, (unsigned long long)again);
+    require(toggled != before, "a bookmark changes the margin left of its line");
+    require(again == before && folio_state_bookmark_count(fixture->state) == count,
+            "removing it restores the strip");
+}
+
 /* #649: 通常の履歴採用は未保存の編集で、VIEW/EDITのどちらからもUndo一回で戻せる。 */
 static void run_history_case(struct native_fixture *_Nonnull fixture)
 {
@@ -1539,10 +1837,22 @@ static void run_history_case(struct native_fixture *_Nonnull fixture)
             "real history window");
     pump(window);
     require(folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW, "start from saved view");
+    preview_history(window, fixture->state);
+    verify_history_unchanged(fixture, &snapshot);
+    toggle_bookmark_roundtrip(window, fixture);
+    verify_history_unchanged(fixture, &snapshot);
+    gutter_marks_bookmark(window, fixture); /* 決定 21: 閲覧の表示でも、左の余白にしおりが出る */
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW, "the ribbon was seen in VIEW");
+    browse_bookmarks(window, fixture);
+    verify_history_unchanged(fixture, &snapshot);
     adopt_history(window, fixture->state, 1, history_oldest);
     expect_editor(window, fixture->state, L"- Oldest 履歴 🌸", FOLIO_NOTE_CHANGED);
     verify_history_unchanged(fixture, &snapshot);
     history_undo(window);
+    expect_editor(window, fixture->state, L"# Current 日本語 😀 **saved**", FOLIO_NOTE_SAME);
+    verify_history_unchanged(fixture, &snapshot);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT, "the ribbon is seen in EDIT");
+    gutter_marks_bookmark(window, fixture);
     expect_editor(window, fixture->state, L"# Current 日本語 😀 **saved**", FOLIO_NOTE_SAME);
     verify_history_unchanged(fixture, &snapshot);
     history_from_edit(window, fixture, &snapshot);
@@ -2098,6 +2408,171 @@ static void switch_starts_at_top(struct folio_window *_Nonnull window,
             "the other note opens at its beginning");
 }
 
+/* #1409 / ADR 0126: the reading view moves its caret and its scroll by the Vim keys. The keys go
+ * to the body as characters, the way the keyboard sends them. */
+static void motion_type(struct folio_window *_Nonnull window, HWND body, const char *_Nonnull keys)
+{
+    for (size_t index = 0; keys[index] != '\0'; ++index)
+        SendMessageW(body, WM_CHAR, (WPARAM)(unsigned char)keys[index], 0);
+    pump(window);
+}
+
+static LONG motion_caret(HWND body)
+{
+    CHARRANGE selected = {0};
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&selected);
+    require(selected.cpMin == selected.cpMax, "a motion leaves a caret, not a selection");
+    return selected.cpMin;
+}
+
+static LRESULT motion_line(HWND body)
+{
+    return SendMessageW(body, EM_EXLINEFROMCHAR, 0, motion_caret(body));
+}
+
+static void view_motion_lines(struct folio_window *_Nonnull window, HWND body)
+{
+    motion_type(window, body, "l");
+    require(motion_caret(body) == 1, "l moves one character right");
+    motion_type(window, body, "h");
+    require(motion_caret(body) == 0, "h moves back");
+    motion_type(window, body, "j");
+    require(motion_line(body) == 1, "j moves one display line down");
+    motion_type(window, body, "3j");
+    require(motion_line(body) == 4, "a number repeats the motion");
+    motion_type(window, body, "k");
+    require(motion_line(body) == 3, "k moves one display line up");
+    motion_type(window, body, "$");
+    LONG start = (LONG)SendMessageW(body, EM_LINEINDEX, 3, 0);
+    require(motion_caret(body) > start && motion_line(body) == 3, "$ goes to the end of the line");
+    motion_type(window, body, "0");
+    require(motion_caret(body) == start, "0 goes to the start of the line");
+    motion_type(window, body, "w");
+    require(motion_caret(body) > start, "w goes forward by a word");
+    motion_type(window, body, "b");
+    require(motion_caret(body) == start, "b goes back by a word");
+}
+
+/* #1410 / ADR 0127: a number before G or gg is a line of the source. */
+static void view_motion_line_numbers(struct folio_window *_Nonnull window, HWND body)
+{
+    motion_type(window, body, "3G");
+    LONG third = motion_caret(body);
+    motion_type(window, body, "1G");
+    require(third > 0 && motion_caret(body) == 0, "3G goes below the first line and 1G to it");
+    motion_type(window, body, "3gg");
+    require(motion_caret(body) == third, "3gg is the same place as 3G");
+    motion_type(window, body, "9999G");
+    LONG beyond = motion_caret(body);
+    motion_type(window, body, "G");
+    require(beyond > third && motion_line(body) >= SendMessageW(body, EM_EXLINEFROMCHAR, 0, beyond),
+            "a line past the end is the last line");
+    motion_type(window, body, "gg");
+}
+
+/* #1411 / ADR 0128: s shows labels on the visible lines; a label goes to its line, then a label
+ * goes to a word of it. The count mirrors the pane: lines whose top is inside the body. */
+static size_t jump_visible_lines(HWND body)
+{
+    RECT client = {0};
+    GetClientRect(body, &client);
+    LRESULT lines = SendMessageW(body, EM_GETLINECOUNT, 0, 0);
+    size_t count = 0;
+    for (LRESULT line = SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0); line < lines; ++line)
+    {
+        POINTL point = {0};
+        SendMessageW(body, EM_POSFROMCHAR, (WPARAM)&point,
+                     SendMessageW(body, EM_LINEINDEX, (WPARAM)line, 0));
+        if (point.y >= client.bottom)
+            break;
+        count += point.y >= 0 ? 1 : 0; /* the fixture has no line lower than a label */
+    }
+    return count;
+}
+
+static void view_jump_labels(struct folio_window *_Nonnull window, HWND body)
+{
+    motion_type(window, body, "gg");
+    size_t count = jump_visible_lines(body);
+    require(count > 3, "several lines are visible");
+    char label[jump_label_longest + 1] = {0};
+    jump_label_text(count, 2, label);
+    motion_type(window, body, "s");
+    motion_type(window, body, label);
+    /* The line has words: the first word's label is the line's start. A line without a second
+     * stage has already arrived, and `a` then means nothing. */
+    motion_type(window, body, "a");
+    require(motion_caret(body) == (LONG)SendMessageW(body, EM_LINEINDEX, 2, 0),
+            "a line label, then the first word label, arrives at the start of the third line");
+    motion_type(window, body, "s");
+    motion_type(window, body, "1");
+    require(motion_line(body) == 2, "a key that is no label cancels and leaves the caret");
+    motion_type(window, body, "j");
+    require(motion_line(body) == 3, "after cancelling, the keys mean what they meant");
+    motion_type(window, body, "s");
+    SendMessageW(body, WM_KEYDOWN, VK_ESCAPE, 0);
+    pump(window);
+    motion_type(window, body, "k");
+    require(motion_line(body) == 2, "Esc stops the labels, and k is a motion again");
+    motion_type(window, body, "gg");
+}
+
+static void view_motion_keys(struct folio_window *_Nonnull window)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    wchar_t before[64] = {0};
+    GetWindowTextW(body, before, 64);
+    LRESULT modified = SendMessageW(body, EM_GETMODIFY, 0, 0);
+    SendMessageW(body, EM_SETSEL, 0, 0);
+    view_motion_lines(window, body);
+    motion_type(window, body, "G");
+    LRESULT last = SendMessageW(body, EM_GETLINECOUNT, 0, 0) - 1;
+    require(motion_line(body) == last && SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0) > 0,
+            "G goes to the end and scrolls there");
+    motion_type(window, body, "gg");
+    require(motion_caret(body) == 0 && SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0) == 0,
+            "gg goes back to the top");
+    motion_type(window, body, "d");
+    LRESULT half = motion_line(body);
+    require(half > 1 && SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0) > 0,
+            "d moves half a screen down and scrolls with the caret");
+    motion_type(window, body, "L");
+    require(motion_line(body) > half, "L goes to the lowest visible line");
+    motion_type(window, body, "H");
+    require(motion_line(body) == SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0),
+            "H goes to the first visible line");
+    motion_type(window, body, "zz");
+    require(SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0) < motion_line(body),
+            "zz scrolls the caret line away from the top edge");
+    motion_type(window, body, "gg");
+    motion_type(window, body, "d");
+    motion_type(window, body, "u");
+    require(motion_line(body) == 0 && SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0) == 0,
+            "u undoes d: the scroll and the caret come back");
+    motion_type(window, body, "5j");
+    motion_type(window, body, "zt");
+    require(motion_line(body) == 5 && SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0) == 5,
+            "zt scrolls the caret line to the top without moving the caret");
+    motion_type(window, body, "gg");
+    view_motion_line_numbers(window, body);
+    view_jump_labels(window, body);
+    /* A number typed before the keyboard leaves the body is forgotten. */
+    motion_type(window, body, "7");
+    SendMessageW(body, WM_KILLFOCUS, 0, 0);
+    SendMessageW(body, WM_SETFOCUS, 0, 0);
+    pump(window);
+    motion_type(window, body, "j");
+    require(motion_line(body) == 1, "a pending number does not survive losing the focus");
+    motion_type(window, body, "gg");
+    wchar_t after[64] = {0};
+    GetWindowTextW(body, after, 64);
+    POINT scroll = {0};
+    SendMessageW(body, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
+    require(wcscmp(before, after) == 0 && SendMessageW(body, EM_GETMODIFY, 0, 0) == modified &&
+                motion_caret(body) == 0 && scroll.y == 0,
+            "the keys type nothing into the reading view, and gg restores the start");
+}
+
 static void run_note_switch_case(struct native_fixture *_Nonnull fixture)
 {
     require(strcmp(folio_state_note_name(fixture->state, (struct note_ref){0, 0}), "one") == 0 &&
@@ -2122,6 +2597,7 @@ static void run_note_switch_case(struct native_fixture *_Nonnull fixture)
     switch_and_return(window, fixture, &snapshot);
     require(controlled.requests == 0, "plain note switching does not request image work");
     switch_starts_at_top(window, fixture);
+    view_motion_keys(window);
     tail_room_below(window, fixture);
     folio_window_destroy(window);
     for (size_t version = 0; version <= note_history_depth; ++version)
@@ -4914,6 +5390,9 @@ static void run_format_case(struct native_fixture *_Nonnull fixture)
     for (size_t at = 0; at < sizeof ordinary / sizeof ordinary[0]; ++at)
     {
         unchanged &= observe_format_key(window, fixture, ordinary[at], FCONTROL);
+        /* Ctrl+B は、前の実行が残したブックマークがあると一覧の面を開く（#1425）。開いたら閉じる */
+        if (folio_state_bookmark_row_count(fixture->state) != 0)
+            history_key(window, VK_ESCAPE);
         invoke_operation(window, FOLIO_COMMAND_DISCARD_EDITS);
         pump(window);
     }
@@ -11640,13 +12119,27 @@ static void new_note_mark_case(struct native_fixture *_Nonnull fixture)
     folio_window_destroy(window);
 }
 
-static void run_favorites_ui(struct native_fixture *_Nonnull fixture)
+/* #1440: 窓を作る前の寸法の確認と、「新しいノート」の印（それぞれ自分の窓を作って捨てる）。 */
+static void run_favorites_layout(struct native_fixture *_Nonnull fixture)
 {
     prepare_favorites(fixture);
     header_count_units(fixture);
     filter_chip_shift(fixture);
     filter_match_narrow(fixture);
     filter_mark_needs_a_term(fixture);
+    puts("favorites layout: new-note mark");
+    fflush(stdout);
+    new_note_mark_case(fixture);
+}
+
+static void run_favorites_ui(struct native_fixture *_Nonnull fixture)
+{
+    if (favorites_layout_case)
+    {
+        run_favorites_layout(fixture);
+        return;
+    }
+    prepare_favorites(fixture);
     struct folio_window *window = nullptr;
     require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
                 FOLIO_WINDOW_CREATED,
@@ -11670,9 +12163,6 @@ static void run_favorites_ui(struct native_fixture *_Nonnull fixture)
     fflush(stdout);
     favorite_scope_input(window, fixture);
     folio_window_destroy(window);
-    puts("favorites UI: new-note mark");
-    fflush(stdout);
-    new_note_mark_case(fixture);
 }
 
 static void run_favorites_case(struct native_fixture *_Nonnull fixture)
@@ -11992,13 +12482,76 @@ static void tags_toggle(struct folio_window *_Nonnull window, const wchar_t *_No
     pump(window);
 }
 
-static void tags_add(struct folio_window *_Nonnull window)
+static void tags_type(struct folio_window *_Nonnull window, const wchar_t *_Nonnull name)
 {
     HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
-    require(input != nullptr && SetWindowTextW(input, L"新規 😀"),
-            "enter an exact Unicode tag name");
+    require(input != nullptr && SetWindowTextW(input, name), "enter an exact Unicode tag name");
+    SetFocus(input);
     pump(window);
-    surface_button(window, ACCESSIBLE_SURFACE_TAG_ADD);
+}
+
+/* #1469: Enter in the field attaches at once, and the surface comes back empty for the next. */
+static void tags_attach(struct folio_window *_Nonnull window,
+                        struct native_fixture *_Nonnull fixture)
+{
+    tags_settle(window, fixture->state); /* Enter waits for the catalog */
+    tags_type(window, L"新規 😀");
+    favorite_key(window, VK_RETURN);
+    pump(window);
+}
+
+/* #1469: the attach surface has no Cancel. Escape clears a typed name first, then closes. */
+static void tags_close(struct folio_window *_Nonnull window)
+{
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    for (size_t press = 0; press < 2 && IsWindowVisible(input); ++press)
+    {
+        SetFocus(input);
+        favorite_key(window, VK_ESCAPE);
+    }
+    require(!IsWindowVisible(input), "Escape closes the attach surface");
+}
+
+static bool tags_saved_is(struct native_fixture *_Nonnull fixture, const char *_Nonnull expected)
+{
+    struct persistence_port disk = persistence_adapter_port(fixture->files);
+    struct note_text *body = nullptr;
+    bool same = disk.read_note(disk.adapter, "schedule", "one", &body) == PERSISTENCE_LOADED &&
+                note_text_length(body) == strlen(expected) &&
+                memcmp(note_text_bytes(body), expected, strlen(expected)) == 0;
+    note_text_destroy(body);
+    return same;
+}
+
+/* #1469: while the catalog is still being built, the surface cannot tell an existing tag from a
+ * new name, so Enter attaches nothing and no new-tag row is offered. */
+static void tags_attach_waits(struct folio_window *_Nonnull window,
+                              struct native_fixture *_Nonnull fixture)
+{
+    tags_open(window, ACCESSIBLE_TAG_EDIT);
+    require(folio_state_tag_catalog_status(fixture->state) == TAG_CATALOG_PREPARING,
+            "a freshly opened attach surface is still building its catalog");
+    tags_type(window, L"新規 😀");
+    struct accessible_item offer = {.kind = ACCESSIBLE_SURFACE_BUTTON,
+                                    .slot = ACCESSIBLE_SURFACE_TAG_ADD,
+                                    .revision = folio_window_accessible_surface_revision(window)};
+    struct accessible_view view = {0};
+    require(FAILED(folio_window_accessible_read(window, &offer, &view)) || view.offscreen,
+            "no new-tag row is offered before the catalog is ready");
+    favorite_key(window, VK_RETURN);
+    pump(window);
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    require(IsWindowVisible(input) && GetWindowTextLengthW(input) != 0 &&
+                note_tags_count(folio_state_edit_tags(fixture->state)) == 2 &&
+                tags_saved_is(fixture, tags_current),
+            "Enter before the catalog is ready attaches nothing and keeps the typed name");
+    tags_close(window);
+}
+
+static bool tags_attach_ready(struct folio_window *_Nonnull window)
+{
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    return IsWindowVisible(input) && GetFocus() == input && GetWindowTextLengthW(input) == 0;
 }
 
 static void tags_expect_text(struct folio_window *_Nonnull window, const wchar_t *_Nonnull expected)
@@ -12023,6 +12576,27 @@ static void tags_expect_saved(struct native_fixture *_Nonnull fixture,
     note_text_destroy(body);
 }
 
+/* An attached name typed again changes nothing: the body, and native Redo, stay as they were. */
+static void tags_edit_unchanged(struct folio_window *_Nonnull window,
+                                struct native_fixture *_Nonnull fixture, HWND body)
+{
+    struct native_body_snapshot before = {0};
+    capture_native_body(window, &before);
+    tags_open(window, ACCESSIBLE_TAG_EDIT);
+    tags_settle(window, fixture->state);
+    tags_type(window, L"red");
+    favorite_key(window, VK_RETURN);
+    pump(window);
+    require(tags_attach_ready(window), "an attached name typed again changes nothing and clears");
+    tags_close(window);
+    expect_native_body(window, &before);
+    require(SendMessageW(body, EM_REDO, 0, 0), "an unchanged attach preserves native Redo");
+    pump(window);
+    tags_expect_text(window, tags_added);
+    require(SendMessageW(body, EM_UNDO, 0, 0), "restore original source before VIEW save");
+    pump(window);
+}
+
 static void tags_edit_roundtrip(struct folio_window *_Nonnull window,
                                 struct native_fixture *_Nonnull fixture)
 {
@@ -12038,48 +12612,49 @@ static void tags_edit_roundtrip(struct folio_window *_Nonnull window,
     require(tag_catalog_count(catalog) == 3 && tag_catalog_unavailable(catalog) == 1,
             "catalog distinguishes unsupported metadata from known empty tags");
     struct accessible_item stale = tags_row(window, L"red");
-    tags_add(window);
-    tags_add(window);
-    require(note_tags_count(folio_state_edit_tags(fixture->state)) == 3,
-            "adding an existing name is idempotent");
+    tags_attach(window, fixture);
+    require(tags_attach_ready(window) && folio_state_edit_tags(fixture->state) != nullptr &&
+                note_tags_count(folio_state_edit_tags(fixture->state)) == 3,
+            "after one attach the surface is open again, empty, focused, with the new set");
     struct accessible_view view = {0};
     require(FAILED(folio_window_accessible_read(window, &stale, &view)),
             "changed candidates invalidate old UIA row generations");
-    surface_button(window, ACCESSIBLE_SURFACE_TAG_CANCEL);
-    expect_native_body(window, &before);
-    tags_expect_saved(fixture, tags_current);
-    tags_open(window, ACCESSIBLE_TAG_EDIT);
-    tags_add(window);
-    surface_button(window, ACCESSIBLE_SURFACE_TAG_APPLY);
     tags_expect_text(window, tags_added);
     require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT &&
                 SendMessageW(body, EM_GETMODIFY, 0, 0),
-            "EDIT tag application stays unsaved");
+            "EDIT tag attach goes into the unsaved body at once");
     tags_expect_saved(fixture, tags_current);
-    require(SendMessageW(body, EM_UNDO, 0, 0), "one native Undo removes the entire tag change");
+    pump(window);
+    require((HIWORD(GetQueueStatus(QS_PAINT | QS_POSTMESSAGE)) & (QS_PAINT | QS_POSTMESSAGE)) == 0,
+            "the reopened attach surface leaves nothing repainting or posting to itself");
+    tags_attach(window, fixture);
+    require(tags_attach_ready(window) &&
+                note_tags_count(folio_state_edit_tags(fixture->state)) == 3,
+            "attaching an attached name is idempotent");
+    tags_expect_text(window, tags_added);
+    tags_close(window);
+    require(folio_state_edit_tags(fixture->state) == nullptr, "closing ends the tag session");
+    tags_expect_text(window, tags_added);
+    require(SendMessageW(body, EM_UNDO, 0, 0), "one native Undo removes the one attached tag");
     pump(window);
     tags_expect_text(window, tags_original);
-    capture_native_body(window, &before);
-    tags_open(window, ACCESSIBLE_TAG_EDIT);
-    surface_button(window, ACCESSIBLE_SURFACE_TAG_APPLY);
-    expect_native_body(window, &before);
-    require(SendMessageW(body, EM_REDO, 0, 0), "unchanged tag apply preserves native Redo");
-    pump(window);
-    tags_expect_text(window, tags_added);
-    require(SendMessageW(body, EM_UNDO, 0, 0), "restore original source before VIEW save");
-    pump(window);
+    tags_edit_unchanged(window, fixture, body);
 }
 
 static void tags_view_refusal(struct folio_window *_Nonnull window,
                               struct native_fixture *_Nonnull fixture)
 {
     tags_open(window, ACCESSIBLE_TAG_EDIT);
-    tags_add(window);
+    tags_settle(window, fixture->state);
+    tags_type(window, L"新規 😀");
     HANDLE locked = lock_native_note(fixture);
     begin_history_failure(window);
-    surface_button(window, ACCESSIBLE_SURFACE_TAG_APPLY);
+    favorite_key(window, VK_RETURN);
+    pump(window);
     end_history_failure();
     require(CloseHandle(locked), "release dedicated tag save lock");
+    require(!IsWindowVisible(folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT)),
+            "a refused save does not bring the attach surface back");
     require(failure.closed == 1 && folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT,
             "VIEW tag save refusal reports once and retains the changed editor");
     tags_expect_text(window, tags_added);
@@ -12102,11 +12677,15 @@ static void tags_view_save(struct folio_window *_Nonnull window,
             "VIEW hides supported front matter while showing the body");
     tags_view_refusal(window, fixture);
     tags_open(window, ACCESSIBLE_TAG_EDIT);
-    tags_add(window);
-    surface_button(window, ACCESSIBLE_SURFACE_TAG_APPLY);
+    tags_attach(window, fixture);
     require(folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW,
-            "VIEW tag application returns after common save");
+            "VIEW tag attach returns after common save");
     tags_expect_saved(fixture, tags_saved);
+    struct accessible_view entry = header_part(window, ACCESSIBLE_TAG_EDIT);
+    require(tags_attach_ready(window) &&
+                wcscmp((const wchar_t *)entry.name, L"タグ 3 個を編集…") == 0,
+            "after a VIEW attach the surface is open again and the header carries three tags");
+    tags_close(window);
 }
 
 /* #1333: a control without visible bounds failed once and never again (body_discovery_96,
@@ -12189,30 +12768,106 @@ static void tags_surfaces_told_apart(struct folio_window *_Nonnull window,
                                                   L"絞り込んでいない"});
 }
 
+/* #1469: the row "attach as a new tag" appears for a typed name no tag has. Down past the last
+ * row reaches it, Up returns, and the first Escape clears the name and returns to the field. */
+static void tags_new_row(struct folio_window *_Nonnull window, HWND input)
+{
+    struct accessible_view offer =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_TAG_ADD);
+    require(wcsstr((const wchar_t *)offer.name, L"未確定") != nullptr,
+            "the row that attaches a new tag carries the typed name");
+    require(offer.bounds.top >= tags_view(window, ACCESSIBLE_SURFACE_LIST, 0).bounds.bottom &&
+                offer.bounds.bottom <= tags_view(window, ACCESSIBLE_SURFACE, 0).bounds.bottom,
+            "the new-tag row sits under the tag rows, inside the surface");
+    /* The note's own tags stay listed above (#1352), so Down passes them first. */
+    struct accessible_item focus = {0};
+    for (size_t press = 0; press < 8 && focus.kind != ACCESSIBLE_SURFACE_BUTTON; ++press)
+    {
+        favorite_key(window, VK_DOWN);
+        (void)folio_window_accessible_focus(window, ACCESSIBLE_WINDOW, &focus);
+    }
+    require(focus.kind == ACCESSIBLE_SURFACE_BUTTON && focus.slot == ACCESSIBLE_SURFACE_TAG_ADD,
+            "Down past the last row reaches the new-tag row");
+    favorite_key(window, VK_UP);
+    require(folio_window_accessible_focus(window, ACCESSIBLE_WINDOW, &focus) == S_OK &&
+                focus.kind == ACCESSIBLE_SURFACE_TOGGLE,
+            "Up from the new-tag row returns to the rows");
+    favorite_key(window, VK_ESCAPE);
+    require(IsWindowVisible(input) && GetWindowTextLengthW(input) == 0,
+            "the first Escape clears the typed name and keeps the surface");
+    require(GetFocus() == input, "clearing the name returns to the field");
+    struct accessible_item gone = {.kind = ACCESSIBLE_SURFACE_BUTTON,
+                                   .slot = ACCESSIBLE_SURFACE_TAG_ADD,
+                                   .revision = folio_window_accessible_surface_revision(window)};
+    struct accessible_view view = {0};
+    require(FAILED(folio_window_accessible_read(window, &gone, &view)) || view.offscreen,
+            "an empty field offers no new-tag row");
+}
+
+/* The first row whose tag the note does not carry (the fixture's other notes carry one). */
+static size_t tags_free_row(struct folio_window *_Nonnull window, wchar_t *_Nonnull name)
+{
+    for (size_t slot = 0; slot < 8; ++slot)
+    {
+        struct accessible_view row = tags_view(window, ACCESSIBLE_SURFACE_TOGGLE, slot);
+        if (!row.selected)
+        {
+            wcscpy_s(name, 64, (const wchar_t *)row.name);
+            return slot;
+        }
+    }
+    require(false, "the catalog has a tag this note does not carry");
+    return 0;
+}
+
+/* Space on a focused row attaches or detaches at once. slot is the row's place in the list. */
+static void tags_space_row(struct folio_window *_Nonnull window,
+                           struct native_fixture *_Nonnull fixture, size_t slot)
+{
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT));
+    favorite_key(window, VK_TAB);
+    for (size_t step = 0; step < slot; ++step)
+        favorite_key(window, VK_DOWN);
+    struct accessible_item focus = {0};
+    require(folio_window_accessible_focus(window, ACCESSIBLE_WINDOW, &focus) == S_OK &&
+                focus.kind == ACCESSIBLE_SURFACE_TOGGLE && focus.slot == slot,
+            "Tab and Down reach the tag row");
+    favorite_key(window, VK_SPACE);
+    pump(window);
+    tags_settle(window, fixture->state);
+    require(tags_attach_ready(window), "Space on a row applies at once and reopens the surface");
+}
+
 static void tags_keyboard(struct folio_window *_Nonnull window,
                           struct native_fixture *_Nonnull fixture)
 {
     tags_open(window, ACCESSIBLE_TAG_EDIT);
     tags_settle(window, fixture->state);
     HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
-    SetFocus(input);
+    tags_type(window, L"未確定");
     SendMessageW(input, WM_IME_STARTCOMPOSITION, 0, 0);
     favorite_key(window, VK_RETURN);
     favorite_key(window, VK_ESCAPE);
-    require(IsWindowVisible(input) && GetFocus() == input, "synthetic IME owns Enter and Escape");
+    require(IsWindowVisible(input) && GetFocus() == input && GetWindowTextLengthW(input) != 0,
+            "synthetic IME owns Enter and Escape");
+    tags_expect_saved(fixture, tags_saved);
     SendMessageW(input, WM_IME_ENDCOMPOSITION, 0, 0);
-    favorite_key(window, VK_TAB);
-    struct accessible_item focus = {0};
-    require(folio_window_accessible_focus(window, ACCESSIBLE_WINDOW, &focus) == S_OK &&
-                focus.kind == ACCESSIBLE_SURFACE_TOGGLE,
-            "Tab reaches a tag checkbox");
-    struct accessible_view before = tags_view(window, focus.kind, focus.slot);
-    favorite_key(window, VK_SPACE);
-    struct accessible_view after = tags_view(window, focus.kind, focus.slot);
-    require(after.selected != before.selected, "Space toggles only the focused tag checkbox");
+    tags_new_row(window, input);
+    wchar_t name[64] = {0};
+    size_t slot = tags_free_row(window, name);
+    tags_space_row(window, fixture, slot);
+    struct accessible_view attached =
+        tags_view(window, ACCESSIBLE_SURFACE_TOGGLE, tags_row(window, name).slot);
+    require(attached.selected && folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW &&
+                note_tags_count(folio_state_edit_tags(fixture->state)) == 4,
+            "Space attaches the focused tag and returns to VIEW");
+    require(!tags_saved_is(fixture, tags_saved), "the attach from VIEW is saved at once");
+    tags_space_row(window, fixture, tags_row(window, name).slot);
+    require(!tags_view(window, ACCESSIBLE_SURFACE_TOGGLE, tags_row(window, name).slot).selected,
+            "Space on the attached row detaches it");
     favorite_key(window, VK_ESCAPE);
     require(!IsWindowVisible(input) && folio_state_edit_tags(fixture->state) == nullptr,
-            "Escape outside IME cancels the staged session");
+            "Escape on an empty field closes the surface and ends the session");
     tags_expect_saved(fixture, tags_saved);
 }
 
@@ -12244,33 +12899,46 @@ static struct accessible_view tags_footer_before(struct folio_window *_Nonnull w
     return view;
 }
 
+/* #1469: the attach surface has no action buttons: the field, then the rows, then the guidance,
+ * all inside the surface. floor is the surface's bottom edge. */
 static void tags_regions(struct folio_window *_Nonnull window,
                          const struct accessible_view *_Nonnull footer)
 {
     struct accessible_view input = tags_view(window, ACCESSIBLE_COMMAND_INPUT, 0);
     struct accessible_view list = tags_view(window, ACCESSIBLE_SURFACE_LIST, 0);
-    struct accessible_view button =
-        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_TAG_APPLY);
-    require(input.bounds.bottom <= list.bounds.top && list.bounds.bottom <= button.bounds.top &&
+    LONG floor = tags_view(window, ACCESSIBLE_SURFACE, 0).bounds.bottom;
+    require(input.bounds.bottom <= list.bounds.top && list.bounds.bottom <= floor &&
                 list.bounds.bottom > list.bounds.top,
-            "input, a usable tag row and action buttons do not overlap");
+            "input and a usable tag row do not overlap and stay inside the surface");
     if (!footer->offscreen)
-        require(list.bounds.bottom <= footer->bounds.top &&
-                    footer->bounds.bottom <= button.bounds.top,
-                "a visible footer fits between tag rows and action buttons");
+        require(list.bounds.bottom <= footer->bounds.top && footer->bounds.bottom <= floor,
+                "a visible footer fits under the tag rows, inside the surface");
     require(list.checklist && !list.selection_required, "tag list exposes independent toggles");
+    /* #1479: the only button the attach surface can show is the offer to attach a new name. */
+    for (size_t slot = 0; slot <= ACCESSIBLE_SURFACE_DISCOVERY_EDIT; ++slot)
+    {
+        if (slot == ACCESSIBLE_SURFACE_TAG_ADD)
+            continue;
+        struct accessible_item button = {.kind = ACCESSIBLE_SURFACE_BUTTON,
+                                         .slot = slot,
+                                         .revision =
+                                             folio_window_accessible_surface_revision(window)};
+        struct accessible_view view = {0};
+        require(FAILED(folio_window_accessible_read(window, &button, &view)) || view.offscreen,
+                "the attach surface has no button but the offer to attach a new name");
+    }
 }
 
-/* #1347: an input error is shown right under the field (a gap of 4 under the drawn box, which is\n
- * * a little outside the edit control UIA reports), above a usable tag row, not in the footer with
- * the guidance. Its status element is the band the error is drawn in. */
+/* #1347: an input error is shown right under the field (a gap of 4 under the drawn box, which
+ * is\n
+ * * a little outside the edit control UIA reports), above a usable tag row, not in the footer
+ * with the guidance. Its status element is the band the error is drawn in. */
 static void tags_field_error_placed(struct folio_window *_Nonnull window,
                                     const struct accessible_view *_Nonnull error_band)
 {
     struct accessible_view input = tags_view(window, ACCESSIBLE_COMMAND_INPUT, 0);
     struct accessible_view list = tags_view(window, ACCESSIBLE_SURFACE_LIST, 0);
-    struct accessible_view button =
-        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_TAG_APPLY);
+    LONG floor = tags_view(window, ACCESSIBLE_SURFACE, 0).bounds.bottom;
     int dpi = (int)GetDpiForWindow(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
     printf("tag-field-error input=%ld error=%ld-%ld list=%ld-%ld\n", input.bounds.bottom,
            error_band->bounds.top, error_band->bounds.bottom, list.bounds.top, list.bounds.bottom);
@@ -12279,25 +12947,25 @@ static void tags_field_error_placed(struct folio_window *_Nonnull window,
                 error_band->bounds.bottom > error_band->bounds.top &&
                 error_band->bounds.bottom <= list.bounds.top,
             "an input error sits right under the field and above the tag rows");
-    require(list.bounds.bottom > list.bounds.top && list.bounds.bottom <= button.bounds.top,
-            "a usable tag row and the action buttons remain under an input error");
+    require(list.bounds.bottom > list.bounds.top && list.bounds.bottom <= floor,
+            "a usable tag row remains under an input error, inside the surface");
 }
 
 static void tags_geometry(struct folio_window *_Nonnull window, size_t index)
 {
     struct accessible_view footer = tags_footer_before(window);
     tags_regions(window, &footer);
-    surface_button(window, ACCESSIBLE_SURFACE_TAG_ADD);
+    /* A name no tag can have (U+FEFF): Enter reports it under the field. */
+    tags_type(window, L"a\xfeff");
+    favorite_key(window, VK_RETURN);
+    pump(window);
     struct accessible_view failure_text = tags_view(window, ACCESSIBLE_SURFACE_STATUS, 0);
-    require(failure_text.name[0] != 0, "empty tag input has an accessible failure reason");
+    require(failure_text.name[0] != 0, "an invalid tag name has an accessible failure reason");
     tags_field_error_placed(window, &failure_text);
     struct accessible_view list = tags_view(window, ACCESSIBLE_SURFACE_LIST, 0);
-    struct accessible_view button =
-        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_TAG_APPLY);
-    printf("tag geometry %zu: list=%ld footer=%ld failure=%ld button=%ld\n", index,
+    printf("tag geometry %zu: list=%ld footer=%ld failure=%ld\n", index,
            list.bounds.bottom - list.bounds.top, footer.bounds.bottom - footer.bounds.top,
-           failure_text.bounds.bottom - failure_text.bounds.top,
-           button.bounds.bottom - button.bounds.top);
+           failure_text.bounds.bottom - failure_text.bounds.top);
     char path[64];
     require(snprintf(path, sizeof path, "tags-error-%zu.bmp", index) > 0, "tag screenshot name");
     tags_capture(folio_window_accessible_window(window, ACCESSIBLE_WINDOW), path);
@@ -12371,7 +13039,7 @@ static void tags_filter_footer_whole(struct folio_window *_Nonnull window)
 static void tags_filter_geometry(struct folio_window *_Nonnull window,
                                  struct native_fixture *_Nonnull fixture, size_t at)
 {
-    surface_button(window, ACCESSIBLE_SURFACE_TAG_CANCEL);
+    tags_close(window);
     action(window, ACCESSIBLE_LAYOUT_DRAWER);
     HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
     require(SetWindowPos(root, nullptr, 20, 20, 320, 360, SWP_NOZORDER | SWP_NOACTIVATE),
@@ -12540,9 +13208,127 @@ static void backdrop_click(struct folio_window *_Nonnull window, POINT down, POI
     pump(window);
 }
 
+static BYTE backdrop_opacity(struct folio_window *_Nonnull window)
+{
+    BYTE alpha = 0;
+    DWORD flags = 0;
+    require(GetLayeredWindowAttributes(backdrop_window(window), nullptr, &alpha, &flags) &&
+                (flags & LWA_ALPHA) != 0,
+            "the backdrop has one opacity");
+    return alpha;
+}
+
+/* The open surface's rectangle in the main window's client area. */
+static RECT tags_surface_rect(struct folio_window *_Nonnull window)
+{
+    RECT layer = tags_view(window, ACCESSIBLE_SURFACE, 0).bounds;
+    MapWindowPoints(nullptr, folio_window_accessible_window(window, ACCESSIBLE_WINDOW),
+                    (POINT *)&layer, 2);
+    return layer;
+}
+
+/* #1469: this note's tags opens where the note header's "+ Tag" button is, with its field over
+ * the button, and the window behind is not dimmed. Where no tag row is shown (a collapsed header)
+ * there is no button to stand at, so the same surface opens centred over a dimmed window. */
+static void tags_attach_place(struct folio_window *_Nonnull window,
+                              struct native_fixture *_Nonnull fixture)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    RECT client;
+    GetClientRect(root, &client);
+    RECT strip = header_part(window, ACCESSIBLE_TAG_EDIT).bounds;
+    MapWindowPoints(nullptr, root, (POINT *)&strip, 2);
+    tags_open(window, ACCESSIBLE_TAG_EDIT);
+    tags_settle(window, fixture->state);
+    RECT beside = tags_surface_rect(window);
+    RECT field = tags_view(window, ACCESSIBLE_COMMAND_INPUT, 0).bounds;
+    MapWindowPoints(nullptr, root, (POINT *)&field, 2);
+    LONG middle = (strip.top + strip.bottom) / 2;
+    printf("tag-attach strip=%ld..%ld,%ld..%ld field=%ld..%ld,%ld..%ld surface=%ld..%ld\n",
+           strip.left, strip.right, strip.top, strip.bottom, field.left, field.right, field.top,
+           field.bottom, beside.left, beside.right);
+    /* The tag row's element ends at the button's right edge; the button is under 96 DIP wide. */
+    int dpi = (int)GetDpiForWindow(root);
+    require(field.left < strip.right && strip.right - field.left <= MulDiv(96, dpi, 96) &&
+                field.top <= middle && field.bottom >= middle,
+            "the attach field stands over the header's tag button");
+    require(beside.left >= 0 && beside.right <= client.right && beside.bottom <= client.bottom,
+            "the attach surface is inside the window");
+    require(backdrop_opacity(window) == 1, "the window behind the attach surface is not dimmed");
+    pump(window);
+    require((HIWORD(GetQueueStatus(QS_PAINT | QS_POSTMESSAGE)) & (QS_PAINT | QS_POSTMESSAGE)) == 0,
+            "the open attach surface leaves nothing repainting or posting to itself");
+    tags_close(window);
+    /* A collapsed note header shows neither the tag row nor the operations menu: the palette
+     * is the way in. */
+    header_toggle(window);
+    palette_query(window, L"タグを編集", S_OK);
+    favorite_key(window, VK_RETURN);
+    pump(window);
+    tags_settle(window, fixture->state);
+    require(folio_state_edit_tags(fixture->state) != nullptr,
+            "the palette opens this note's tags while the note header is collapsed");
+    RECT centred = tags_surface_rect(window);
+    require(abs(centred.left + centred.right - client.right) <= 1 && backdrop_opacity(window) > 1,
+            "with no tag row shown, the attach surface opens centred over a dimmed window");
+    require(centred.left != beside.left, "the centred surface is not where the button was");
+    tags_close(window);
+    header_toggle(window);
+}
+
+/* #1200: with the left column and the note both shown, the tag filter opens beside the column,
+ * not over it, and the window behind is not dimmed: the backdrop stays only to take the press
+ * that closes the surface. With the note alone there is no column to stand beside, so it opens
+ * centred over a dimmed window, as before. */
+static void tags_filter_place(struct folio_window *_Nonnull window,
+                              struct native_fixture *_Nonnull fixture)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    RECT column;
+    RECT client;
+    GetWindowRect(folio_window_accessible_window(window, ACCESSIBLE_DRAWER), &column);
+    MapWindowPoints(nullptr, root, (POINT *)&column, 2);
+    GetClientRect(root, &client);
+    POINT outside = {client.right - 6, client.bottom - 6};
+    tags_open(window, ACCESSIBLE_TAG_FILTER);
+    tags_settle(window, fixture->state);
+    RECT beside = tags_surface_rect(window);
+    require(beside.left >= column.right && beside.right <= client.right &&
+                beside.top >= column.top && beside.bottom <= client.bottom,
+            "the tag filter opens beside the left column, inside the window");
+    require(beside.left - column.right <= 32 && beside.top - column.top <= 32,
+            "the tag filter starts right at the column's edge, near its top");
+    require(backdrop_opacity(window) == 1, "the window behind the tag filter is not dimmed");
+    pump(window);
+    require((HIWORD(GetQueueStatus(QS_PAINT | QS_POSTMESSAGE)) & (QS_PAINT | QS_POSTMESSAGE)) == 0,
+            "the open tag filter leaves nothing repainting or posting to itself");
+    backdrop_click(window, outside, outside);
+    require(!IsWindowVisible(input), "a press outside still closes the tag filter");
+    native_key_input(window, '3', FCONTROL | FSHIFT);
+    require(folio_state_layout_mode(fixture->state) == FOLIO_LAYOUT_NOTE,
+            "the note alone is shown");
+    invoke_operation(window, FOLIO_COMMAND_FILTER_TAGS);
+    pump(window);
+    tags_settle(window, fixture->state);
+    RECT centred = tags_surface_rect(window);
+    GetClientRect(root, &client);
+    require(abs(centred.left + centred.right - client.right) <= 1 && backdrop_opacity(window) > 1,
+            "with the note alone, the tag filter opens centred over a dimmed window");
+    require(beside.right - beside.left < centred.right - centred.left,
+            "the surface beside the column is narrower than the centred one");
+    backdrop_click(window, (POINT){client.right - 6, client.bottom - 6},
+                   (POINT){client.right - 6, client.bottom - 6});
+    native_key_input(window, '2', FCONTROL | FSHIFT);
+    require(!IsWindowVisible(input) && folio_state_layout_mode(fixture->state) == FOLIO_LAYOUT_BOTH,
+            "the surface is closed and both parts are shown again");
+    tags_attach_place(window, fixture);
+}
+
 /* #1285: pressing outside a surface closes it when closing loses nothing (the tag filter, the
- * settings); a surface with Apply and Cancel (this note's tags) stays. Both the press and the
- * release must be on the backdrop: a release over the surface does not close it. */
+ * settings, and since #1469 this note's tags, whose every change is already in the note). Both
+ * the press and the release must be on the backdrop: a release over the surface does not close
+ * it. */
 static void tags_outside_press(struct folio_window *_Nonnull window,
                                struct native_fixture *_Nonnull fixture)
 {
@@ -12574,9 +13360,8 @@ static void tags_outside_press(struct folio_window *_Nonnull window,
     tags_open(window, ACCESSIBLE_TAG_EDIT);
     tags_settle(window, fixture->state);
     backdrop_click(window, outside, outside);
-    require(IsWindowVisible(input) && folio_state_edit_tags(fixture->state) != nullptr,
-            "pressing outside does not close this note's tags, which has Apply and Cancel");
-    surface_button(window, ACCESSIBLE_SURFACE_TAG_CANCEL);
+    require(!IsWindowVisible(input) && folio_state_edit_tags(fixture->state) == nullptr,
+            "pressing outside closes this note's tags: every change is already in the note");
 }
 
 /* #1292: one of the two search scopes, selected through UIA. */
@@ -13107,6 +13892,7 @@ static void tags_filter_roundtrip(struct folio_window *_Nonnull window,
                                   struct native_fixture *_Nonnull fixture)
 {
     tags_outside_press(window, fixture);
+    tags_filter_place(window, fixture);
     tags_filter_done(window, fixture);
     tags_open(window, ACCESSIBLE_TAG_FILTER);
     tags_settle(window, fixture->state);
@@ -13295,7 +14081,7 @@ static void note_tag_opens(struct folio_window *_Nonnull window,
     tags_settle(window, fixture->state);
     require(folio_state_edit_tags(fixture->state) != nullptr,
             "invoking an element of the tag row opens the tag editor");
-    surface_button(window, ACCESSIBLE_SURFACE_TAG_CANCEL);
+    tags_close(window);
     require(folio_state_edit_tags(fixture->state) == nullptr, "the tag editor closes again");
 }
 
@@ -13577,10 +14363,67 @@ static void note_tag_elements(struct folio_window *_Nonnull window,
     tags_settle(window, fixture->state);
     require(folio_state_edit_tags(fixture->state) != nullptr,
             "a press on a label opens the tag editor");
-    surface_button(window, ACCESSIBLE_SURFACE_TAG_CANCEL);
+    tags_close(window);
     note_tag_other_note(window, fixture, items);
     note_tag_collapsed(window);
     note_tag_fold(window, fixture);
+}
+
+/* #1473: while the attach surface is open, a press on one of the note header's labels removes
+ * that tag (press and release on the same label). A release elsewhere removes nothing and keeps
+ * the surface. Where a label was removed, the next press is not taken until the pointer moves:
+ * the next label slides under the pointer, and a double click must not remove two. EDIT mode,
+ * so one native Undo restores the source. */
+static void tags_chip_detaches(struct folio_window *_Nonnull window,
+                               struct native_fixture *_Nonnull fixture)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    struct accessible_item items[note_tag_child_limit];
+    require(note_tag_children(window, items) == 3, "two labels and the entry before detaching");
+    RECT label = note_tag_view(window, items[0]).bounds;
+    MapWindowPoints(nullptr, root, (POINT *)&label, 2);
+    POINT chip = {(label.left + label.right) / 2, (label.top + label.bottom) / 2};
+    RECT second = note_tag_view(window, items[1]).bounds;
+    MapWindowPoints(nullptr, root, (POINT *)&second, 2);
+    POINT other = {(second.left + second.right) / 2, (second.top + second.bottom) / 2};
+    RECT client;
+    GetClientRect(root, &client);
+    POINT outside = {client.right - 6, client.bottom - 6};
+    tags_open(window, ACCESSIBLE_TAG_EDIT);
+    tags_settle(window, fixture->state);
+    backdrop_click(window, chip, outside);
+    require(IsWindowVisible(input), "a press on a label released elsewhere keeps the surface");
+    tags_expect_text(window, tags_original);
+    backdrop_click(window, chip, other);
+    tags_settle(window, fixture->state);
+    require(IsWindowVisible(input), "a press released on another label keeps the surface");
+    tags_expect_text(window, tags_original);
+    backdrop_click(window, chip, chip);
+    tags_settle(window, fixture->state);
+    struct native_body_snapshot once = {0};
+    capture_native_body(window, &once);
+    require(tags_attach_ready(window) && wcsstr(once.text, L"red") == nullptr &&
+                wcsstr(once.text, L"blue") != nullptr,
+            "a press on a label removes that tag at once and reopens the surface");
+    backdrop_click(window, chip, chip);
+    tags_settle(window, fixture->state);
+    expect_native_body(window, &once);
+    require(IsWindowVisible(input),
+            "a second press at the same point removes nothing until the pointer moves");
+    SendMessageW(backdrop_window(window), WM_MOUSEMOVE, 0, MAKELPARAM(chip.x + 1, chip.y));
+    backdrop_click(window, chip, chip);
+    tags_settle(window, fixture->state);
+    struct native_body_snapshot twice = {0};
+    capture_native_body(window, &twice);
+    require(tags_attach_ready(window) && wcsstr(twice.text, L"blue") == nullptr,
+            "once the pointer has moved, the label that slid under it can be removed");
+    tags_close(window);
+    require(SendMessageW(body, EM_UNDO, 0, 0) && SendMessageW(body, EM_UNDO, 0, 0),
+            "each removal is one native Undo unit");
+    pump(window);
+    tags_expect_text(window, tags_original);
 }
 
 static void run_tags_case(struct native_fixture *_Nonnull fixture)
@@ -13618,7 +14461,9 @@ static void run_tags_case(struct native_fixture *_Nonnull fixture)
     pump(window);
     note_tag_labels(window);
     note_tag_elements(window, fixture);
+    tags_attach_waits(window, fixture);
     tags_edit_roundtrip(window, fixture);
+    tags_chip_detaches(window, fixture);
     tags_view_save(window, fixture);
     tags_surfaces_told_apart(window, fixture);
     tags_keyboard(window, fixture);
@@ -16529,6 +17374,191 @@ static void open_link_rereads(struct native_fixture *_Nonnull fixture,
     expect_link_exact(folio_window_accessible_window(window, ACCESSIBLE_BODY), L"外で足した段落。");
 }
 
+/* #1442 / ADR0133: 閉じて、状態と窓を作り直す（次の起動と同じ）。 */
+static struct folio_window *_Nonnull restart_window(struct native_fixture *_Nonnull fixture,
+                                                    struct folio_window *_Nonnull window)
+{
+    close_theme_window(window);
+    folio_window_destroy(window);
+    destroy_fixture(fixture);
+    *fixture = (struct native_fixture){0};
+    create_fixture(fixture);
+    require(folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_NONE,
+            "a fresh start holds no note until something opens one");
+    struct folio_window *next = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &next) ==
+                FOLIO_WINDOW_CREATED,
+            "the next start's window");
+    pump(next);
+    folio_window_reopen_last(next);
+    pump(next);
+    return next;
+}
+
+/* #1442 / ADR0133: 閉じたときに開いていたノートを、次の起動で開く。無くなっていれば黙って開かず、
+ * 何も開かずに閉じたら、次は何も開かない。 */
+static struct folio_window *_Nonnull reopen_last_note_cycle(struct native_fixture *_Nonnull fixture,
+                                                            struct folio_window *_Nonnull window)
+{
+    open_link_send(window, "nenefolio://open?category=schedule&note=two");
+    window = restart_window(fixture, window);
+    struct pane_title_view title = folio_state_pane_title(fixture->state);
+    require(folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_NAMED && title.any &&
+                strcmp(title.category, "schedule") == 0 && strcmp(title.note, "two") == 0 &&
+                folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW,
+            "the note open at closing is open again after the next start, in the reading view");
+    require(GetFocus() == folio_window_accessible_window(window, ACCESSIBLE_BODY),
+            "and the keyboard is in its text");
+    /* A request that opened a note first wins: the recorded note does not replace it. */
+    open_link_send(window, "nenefolio://open?category=schedule&note=one");
+    folio_window_reopen_last(window);
+    pump(window);
+    require(strcmp(folio_state_pane_title(fixture->state).note, "one") == 0,
+            "the note already open stays when the recorded one is asked for");
+    open_link_send(window, "nenefolio://open?category=schedule&note=two");
+    close_theme_window(window);
+    folio_window_destroy(window);
+    destroy_fixture(fixture);
+    *fixture = (struct native_fixture){0};
+    create_fixture(fixture); /* the fixture puts its notes back, so the note goes after this */
+    wchar_t path[storage_native_capacity];
+    native_file_path(fixture, L"\\schedule\\two.md", path);
+    require(DeleteFileW(path) != 0, "the note is removed outside before the next start reads");
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "a start after the note went away");
+    pump(window);
+    folio_window_reopen_last(window);
+    pump(window);
+    require(folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_NONE &&
+                !folio_state_pane_title(fixture->state).any,
+            "a note that is gone is not opened, and nothing else is opened in its place");
+    /* Nothing is open now, so this close removes the record; the fixture puts the note back. */
+    window = restart_window(fixture, window);
+    require(folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_NONE,
+            "closing with no note open leaves nothing to reopen, though the note exists again");
+    return window;
+}
+
+static void expect_place(struct native_fixture *_Nonnull fixture, const char *_Nonnull note,
+                         const char *_Nonnull reason)
+{
+    struct pane_title_view title = folio_state_pane_title(fixture->state);
+    require(folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_NAMED && title.any &&
+                strcmp(title.note, note) == 0,
+            reason);
+}
+
+static void invoke_part(struct folio_window *_Nonnull window, enum accessible_kind kind)
+{
+    struct accessible_request request = {.item = {.kind = kind},
+                                         .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &request) == S_OK, "the part is invoked");
+}
+
+/* #1450: 戻る・進むのボタンのツールチップ。移る先があれば、行き先のノートの名前を含む。 */
+static void expect_visit_tip(struct folio_window *_Nonnull window, enum accessible_kind kind,
+                             const wchar_t *_Nullable note)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    HWND tooltip = status_tooltip(root);
+    wchar_t text[1024] = {0};
+    TOOLINFOW tool = {.cbSize = offsetof(TOOLINFOW, lParam) + sizeof(LPARAM),
+                      .hwnd = root,
+                      .uId = kind,
+                      .lpszText = text};
+    require(tooltip != nullptr, "the main window has a native tooltip");
+    SendMessageW(tooltip, TTM_GETTEXTW, 1024, (LPARAM)&tool);
+    bool keyed = wcsstr(text, L"Alt+") != nullptr;
+    if (note == nullptr)
+        require(keyed && wcsstr(text, L"one") == nullptr && wcsstr(text, L"two") == nullptr,
+                "a button with nowhere to go keeps the command's name and key");
+    else
+        require(keyed && wcsstr(text, note) != nullptr,
+                "a button with a place to go names the note it goes to");
+}
+
+/* #1447: 上の帯のボタン。いちばん新しい所（two）に居て、1 つ前が one のときに呼ぶ。 */
+static void press_visit_buttons(struct native_fixture *_Nonnull fixture,
+                                struct folio_window *_Nonnull window)
+{
+    /* 上の帯のボタン。移る先がある向きだけ押せる。 */
+    struct accessible_view back = {0};
+    struct accessible_view ahead = {0};
+    struct accessible_item back_item = {.kind = ACCESSIBLE_GO_BACK};
+    struct accessible_item ahead_item = {.kind = ACCESSIBLE_GO_FORWARD};
+    require(SUCCEEDED(folio_window_accessible_read(window, &back_item, &back)) &&
+                SUCCEEDED(folio_window_accessible_read(window, &ahead_item, &ahead)) &&
+                back.enabled && !ahead.enabled && back.bounds.right == ahead.bounds.left &&
+                back.bounds.right > back.bounds.left,
+            "the back button can be pressed at the newest place, the forward one cannot");
+    expect_visit_tip(window, ACCESSIBLE_GO_BACK, L"one");
+    expect_visit_tip(window, ACCESSIBLE_GO_FORWARD, nullptr);
+    invoke_part(window, ACCESSIBLE_GO_BACK);
+    pump(window);
+    expect_place(fixture, "one", "the back button goes back");
+    expect_visit_tip(window, ACCESSIBLE_GO_FORWARD, L"two");
+    require(SUCCEEDED(folio_window_accessible_read(window, &ahead_item, &ahead)) && ahead.enabled,
+            "and the forward button can be pressed after it");
+    invoke_part(window, ACCESSIBLE_GO_FORWARD);
+    pump(window);
+    expect_place(fixture, "two", "the forward button goes forward");
+}
+
+/* #1447 / ADR 0134: 戻る／進む。ノートを替えた所と、リンクで跳んだ行を覚え、戻ると離れた所へ
+ * 帰り、進むと元の所へ行く。途中から別の所へ行くと、進む先は無くなる。 */
+static void go_back_and_forward(struct native_fixture *_Nonnull fixture,
+                                struct folio_window *_Nonnull window)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    open_link_send(window, "nenefolio://open?category=schedule&note=one&lines=5");
+    CHARRANGE marked = {0, 0};
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&marked);
+    open_link_send(window, "nenefolio://open?category=schedule&note=two");
+    expect_place(fixture, "two", "another note is open");
+    invoke_operation(window, FOLIO_COMMAND_GO_BACK);
+    pump(window);
+    expect_place(fixture, "one", "back returns to the note read before");
+    CHARRANGE caret = {0, 0};
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&caret);
+    LRESULT marked_line = SendMessageW(body, EM_EXLINEFROMCHAR, 0, marked.cpMin);
+    require(SendMessageW(body, EM_EXLINEFROMCHAR, 0, caret.cpMin) == marked_line && marked_line > 0,
+            "and to the line it was left at");
+    require(GetFocus() == body, "the keyboard is in the text after going back");
+    invoke_operation(window, FOLIO_COMMAND_GO_FORWARD);
+    pump(window);
+    expect_place(fixture, "two", "forward goes to the note left by going back");
+    invoke_operation(window, FOLIO_COMMAND_GO_FORWARD);
+    pump(window);
+    expect_place(fixture, "two", "forward at the newest place stays");
+    /* マウスの横のボタン（WM_APPCOMMAND）も同じ命令へ行く。 */
+    HWND root = GetAncestor(body, GA_ROOT);
+    SendMessageW(root, WM_APPCOMMAND, (WPARAM)body,
+                 MAKELPARAM(0, APPCOMMAND_BROWSER_BACKWARD | FAPPCOMMAND_MOUSE));
+    pump(window);
+    expect_place(fixture, "one", "the mouse's back button goes back");
+    SendMessageW(root, WM_APPCOMMAND, (WPARAM)body,
+                 MAKELPARAM(0, APPCOMMAND_BROWSER_FORWARD | FAPPCOMMAND_MOUSE));
+    pump(window);
+    expect_place(fixture, "two", "the mouse's forward button goes forward");
+    require(SendMessageW(root, WM_APPCOMMAND, (WPARAM)body,
+                         MAKELPARAM(0, APPCOMMAND_VOLUME_MUTE | FAPPCOMMAND_KEY)) == 0,
+            "other requests are left to the system");
+    press_visit_buttons(fixture, window);
+    /* 戻ってから別の所へ行くと、進む先は無くなる。 */
+    invoke_operation(window, FOLIO_COMMAND_GO_BACK);
+    pump(window);
+    open_link_send(window, "nenefolio://open?category=schedule&note=one&lines=1");
+    invoke_operation(window, FOLIO_COMMAND_GO_FORWARD);
+    pump(window);
+    expect_place(fixture, "one", "a new place drops what was ahead");
+    invoke_operation(window, FOLIO_COMMAND_GO_BACK);
+    pump(window);
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&caret);
+    require(SendMessageW(body, EM_EXLINEFROMCHAR, 0, caret.cpMin) == marked_line,
+            "back inside one note returns to the line left");
+}
+
 static void open_link(struct native_fixture *_Nonnull fixture)
 {
     require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
@@ -16567,6 +17597,12 @@ static void open_link(struct native_fixture *_Nonnull fixture)
     puts("open link: the open note changed outside");
     fflush(stdout);
     open_link_rereads(fixture, window);
+    puts("open link: back and forward");
+    fflush(stdout);
+    go_back_and_forward(fixture, window);
+    puts("open link: the note open at closing, at the next start");
+    fflush(stdout);
+    window = reopen_last_note_cycle(fixture, window);
     folio_window_destroy(window);
 }
 
@@ -19419,20 +20455,37 @@ static void finder_status_face(struct folio_window *_Nonnull window,
                                              "the finder's status is in the language's face"});
 }
 
-/* The default button ("一致行を開く Enter" while the bodies are searched). The same drawing
- * names the buttons of the other surfaces. The band is inside the button's frame. */
+/* The default button ("一致行を開く" and its key "Enter" while the bodies are searched). The
+ * same drawing names the buttons of the other surfaces. The bands are inside the button's
+ * frame. The name is in the language's face and the key after it is monospace (#1458): the
+ * name starts 12 DIP in, and the key 6 DIP after the name; the bands meet halfway. */
 static void finder_button_face(struct folio_window *_Nonnull window)
 {
-    int dpi = (int)GetDpiForWindow(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    int dpi = (int)GetDpiForWindow(root);
     RECT button =
         tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_DISCOVERY_OPEN).bounds;
     int inset = MulDiv(5, dpi, 96);
+    const char *name = ui_text_line(UI_TEXT_DISCOVERY_BODY_OPEN, FOLIO_LANGUAGE_JA);
+    wchar_t wide[128], face[LF_FACESIZE];
+    require(MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, -1, wide, 128) > 1,
+            "the button's name is there to measure");
+    ui_face_for(FOLIO_LANGUAGE_JA, face);
+    LONG split = button.left + MulDiv(12 + 3, dpi, 96) +
+                 header_text_width(root, wide, (struct header_font){face, 11, FW_NORMAL});
+    printf("finder-button split=%ld of %ld..%ld\n", split, button.left, button.right);
+    require(split < button.right - inset, "the key has room after the name");
+    finder_face(window, (struct finder_face){
+                            {button.left + inset, button.top + inset, split, button.bottom - inset},
+                            name,
+                            false,
+                            "a finder button's name is in the language's face"});
     finder_face(window,
-                (struct finder_face){{button.left + inset, button.top + inset, button.right - inset,
-                                      button.bottom - inset},
-                                     ui_text_line(UI_TEXT_DISCOVERY_BODY_OPEN, FOLIO_LANGUAGE_JA),
-                                     false,
-                                     "a finder button's name is in the language's face"});
+                (struct finder_face){
+                    {split, button.top + inset, button.right - inset, button.bottom - inset},
+                    ui_text_line(UI_TEXT_DISCOVERY_KEY_OPEN, FOLIO_LANGUAGE_JA),
+                    true,
+                    "a finder button's key is monospace"});
 }
 
 /* The numbers of four lines are read one by one and compared side by side: each has a slot. */
@@ -19690,6 +20743,26 @@ static RECT band_search_label(struct folio_window *_Nonnull window)
                   field.bottom};
 }
 
+/* The face a field types in (#1456): the words' face of the language where words are typed
+ * (the filter field, the finder's input), monospace elsewhere (search and replace take
+ * regular expressions). The font the field holds is alive. */
+static void input_face(HWND field, bool worded, enum folio_language language,
+                       const char *_Nonnull message)
+{
+    HFONT font = (HFONT)SendMessageW(field, WM_GETFONT, 0, 0);
+    LOGFONTW held = {0};
+    require(font != nullptr && GetObjectW(font, sizeof held, &held) == sizeof held,
+            "the field holds a font that is alive");
+    wchar_t face[LF_FACESIZE];
+    ui_face_for(language, face);
+    wchar_t mono[LF_FACESIZE];
+    (void)ui_face_mono(mono, 11);
+    printf("input-face worded=%d language=%u face=%ls\n", (int)worded, (unsigned)language,
+           held.lfFaceName);
+    require(wcscmp(face, mono) != 0, "the two faces have different names");
+    require(wcscmp(held.lfFaceName, worded ? face : mono) == 0, message);
+}
+
 /* The search band of a wide window: the label, the count of a found word and the result's
  * rectangle. Returns where the field starts (the label's width decides it). */
 static LONG band_search_faces(struct folio_window *_Nonnull window, enum folio_language language,
@@ -19699,6 +20772,8 @@ static LONG band_search_faces(struct folio_window *_Nonnull window, enum folio_l
     invoke_operation(window, FOLIO_COMMAND_FIND);
     pump(window);
     search_term(window, L"needle");
+    input_face(folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT), false, language,
+               "the search band's field types in monospace");
     wchar_t label[128];
     band_words(UI_TEXT_STATUS_SEARCH_FORWARD, language, label);
     RECT band = band_search_label(window);
@@ -19893,15 +20968,24 @@ static void field_face(HWND field, struct field_face expected)
                  "the placeholder's name is in the window's language's face");
 }
 
-/* How wide the key is in the field's own (monospace) face. */
+/* How wide the key is in the monospace face: the key stays monospace where the field's own
+ * face is the words' face (the filter field, #1456). */
 static int field_key_width(HWND field, const wchar_t *_Nonnull key)
 {
     HDC device = GetDC(field);
-    HGDIOBJ previous = SelectObject(device, (HFONT)SendMessageW(field, WM_GETFONT, 0, 0));
+    wchar_t mono[LF_FACESIZE];
+    int mono_size = ui_face_mono(mono, 11);
+    HFONT face =
+        CreateFontW(-MulDiv(mono_size, (int)GetDpiForWindow(field), 96), 0, 0, 0, FW_NORMAL, FALSE,
+                    FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                    CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, mono);
+    require(face != nullptr, "the monospace face for the field's key");
+    HGDIOBJ previous = SelectObject(device, face);
     SIZE size = {0};
     require(GetTextExtentPoint32W(device, key, (int)wcslen(key), &size) != 0,
             "measure the field's key");
     SelectObject(device, previous);
+    DeleteObject(face);
     ReleaseDC(field, device);
     return size.cx;
 }
@@ -19963,6 +21047,7 @@ static void filter_placeholder_faces(struct folio_window *_Nonnull window,
     HWND field = folio_window_accessible_window(window, ACCESSIBLE_FILTER);
     require(IsWindowVisible(field) && GetWindowTextLengthW(field) == 0,
             "the filter field is shown and empty");
+    input_face(field, true, language, "the filter field types in the language's face");
     struct accessible_view splitter = header_part(window, ACCESSIBLE_SPLITTER);
     int wide = splitter.range_maximum < 400 ? splitter.range_maximum : 400;
     field_drawer_width(window, wide);
@@ -20030,6 +21115,7 @@ static void finder_input_placeholder(struct folio_window *_Nonnull window,
     HWND field = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
     require(IsWindowVisible(field) && GetWindowTextLengthW(field) == 0,
             "the finder opens with an empty input");
+    input_face(field, true, FOLIO_LANGUAGE_JA, "the finder's input types in the language's face");
     bool body = folio_state_discovery_summary(fixture->state).mode == DISCOVERY_MODE_BODY;
     wchar_t name[128];
     band_words(body ? UI_TEXT_DISCOVERY_BODY_INPUT : UI_TEXT_DISCOVERY_INPUT, FOLIO_LANGUAGE_JA,
@@ -20044,6 +21130,25 @@ static void finder_input_placeholder(struct folio_window *_Nonnull window,
     surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
 }
 
+/* The tooltip says its words in the language's face, keys too (#1222; a native tooltip has
+ * one font). The font it holds is alive: a face made again must be given to it again. */
+static void tooltip_face(struct folio_window *_Nonnull window, enum folio_language language,
+                         const char *_Nonnull message)
+{
+    HWND tooltip = status_tooltip(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    require(tooltip != nullptr, "the main window has a native tooltip");
+    HFONT font = (HFONT)SendMessageW(tooltip, WM_GETFONT, 0, 0);
+    LOGFONTW held = {0};
+    require(font != nullptr && GetObjectW(font, sizeof held, &held) == sizeof held,
+            "the tooltip holds a font that is alive");
+    wchar_t face[LF_FACESIZE];
+    ui_face_for(language, face);
+    wchar_t mono[LF_FACESIZE];
+    (void)ui_face_mono(mono, 11);
+    printf("tooltip-face language=%u face=%ls\n", (unsigned)language, held.lfFaceName);
+    require(wcscmp(held.lfFaceName, face) == 0 && wcscmp(held.lfFaceName, mono) != 0, message);
+}
+
 /* The words' faces are made again when the language changes, and the band is measured again
  * with them: its label is then in the new language's face (the Japanese face lacks glyphs of
  * the Chinese label), and the field starts where it did (the label's column is as wide as the
@@ -20051,14 +21156,17 @@ static void finder_input_placeholder(struct folio_window *_Nonnull window,
 static void band_language_switch(struct folio_window *_Nonnull window,
                                  struct native_fixture *_Nonnull fixture, LONG field)
 {
+    tooltip_face(window, FOLIO_LANGUAGE_JA, "the tooltip is in the language's face");
     submit_ex(window, L":set language=zh-Hans");
     require(folio_state_language(fixture->state) == FOLIO_LANGUAGE_ZH_HANS,
             "the line changes the language");
+    tooltip_face(window, FOLIO_LANGUAGE_ZH_HANS, "the tooltip is given the new language's face");
     filter_placeholder_faces(window, FOLIO_LANGUAGE_ZH_HANS, FOLIO_LANGUAGE_JA);
     LONG chinese = band_search_faces(window, FOLIO_LANGUAGE_ZH_HANS, FOLIO_LANGUAGE_JA);
     submit_ex(window, L":set language=ja");
     require(folio_state_language(fixture->state) == FOLIO_LANGUAGE_JA,
             "the line changes the language back");
+    tooltip_face(window, FOLIO_LANGUAGE_JA, "the tooltip is given the face back");
     printf("band-language field ja=%ld zh=%ld\n", field, chinese);
     require(chinese == field, "the band's label column does not depend on the language");
 }
@@ -20139,7 +21247,8 @@ static void body_discovery_mode_keys(struct folio_window *_Nonnull window,
     struct accessible_view open =
         tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_DISCOVERY_OPEN);
     require(wcsstr(status.name, L"検索語を入力") != nullptr && !open.enabled &&
-                wcscmp(open.name, L"一致行を開く Enter") == 0 &&
+                wcscmp(open.name, L"一致行を開く") == 0 &&
+                wcscmp(open.accelerator, L"Enter") == 0 &&
                 wcsstr(open.help, L"編集表示") != nullptr,
             "empty-body guidance and explicit editing action have matching accessible labels");
     discovery_query(window, fixture->state, L"needle");
@@ -20364,8 +21473,9 @@ static void discovery_edit_open(struct folio_window *_Nonnull window,
         tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_DISCOVERY_OPEN);
     printf("edit open: buttons %ls | %ls\n", edit.name, open.name);
     fflush(stdout);
-    require(edit.enabled && wcscmp(edit.name, L"編集で開く Ctrl+Enter") == 0 &&
-                wcscmp(open.name, L"開く Enter") == 0 && edit.bounds.right <= open.bounds.left,
+    require(edit.enabled && wcscmp(edit.name, L"編集で開く") == 0 &&
+                wcscmp(edit.accelerator, L"Ctrl+Enter") == 0 && wcscmp(open.name, L"開く") == 0 &&
+                wcscmp(open.accelerator, L"Enter") == 0 && edit.bounds.right <= open.bounds.left,
             "both open actions show their keys side by side");
     HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
     SetFocus(input);
@@ -21385,8 +22495,17 @@ static void motion_generation_boundary(struct folio_window *_Nonnull window,
     surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
 }
 
+static struct accessible_item setting_row(struct folio_window *_Nonnull window,
+                                          enum folio_language language, enum ui_text label);
+
 static struct accessible_item motion_setting(struct folio_window *_Nonnull window,
                                              enum folio_language language)
+{
+    return setting_row(window, language, UI_TEXT_SETTINGS_MOTION);
+}
+
+static struct accessible_item setting_row(struct folio_window *_Nonnull window,
+                                          enum folio_language language, enum ui_text label)
 {
     struct accessible_item list = {.kind = ACCESSIBLE_SURFACE_LIST,
                                    .revision = folio_window_accessible_surface_revision(window)};
@@ -21395,8 +22514,8 @@ static struct accessible_item motion_setting(struct folio_window *_Nonnull windo
         folio_window_accessible_navigate(window, &list, ACCESSIBLE_NAVIGATION_FIRST, &item);
     char16_t name[ui_text_unit_limit];
     size_t written = 0;
-    require(utf16_text_fill(ui_text_line(UI_TEXT_SETTINGS_MOTION, language), name,
-                            ui_text_unit_limit, &written) == UTF16_TEXT_FILL_READY,
+    require(utf16_text_fill(ui_text_line(label, language), name, ui_text_unit_limit, &written) ==
+                UTF16_TEXT_FILL_READY,
             "motion setting label");
     for (size_t count = 0; status == S_OK && count < 20; ++count)
     {
@@ -21408,6 +22527,156 @@ static struct accessible_item motion_setting(struct folio_window *_Nonnull windo
     }
     require(false, "motion setting is discoverable");
     return item;
+}
+
+/* #1414: 設定の面の行を 1 つ選ぶ（開いて、選んで、閉じる）。 */
+static void toggle_setting(struct folio_window *_Nonnull window,
+                           struct native_fixture *_Nonnull fixture, enum ui_text label)
+{
+    struct accessible_request open = {.item = {.kind = ACCESSIBLE_SETTINGS},
+                                      .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &open) == S_OK, "open settings");
+    struct accessible_request request = {
+        .item = setting_row(window, folio_state_language(fixture->state), label),
+        .action = ACCESSIBLE_ACTION_SELECT};
+    require(folio_window_accessible_action(window, &request) == S_OK, "toggle the setting row");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+}
+
+/* キャレットの動きを載せる子窓が見えているか。まだ作られていなければ見えていない。 */
+static bool caret_layer_shown(HWND body)
+{
+    HWND layer = FindWindowExW(body, nullptr, L"NeNeFolioCaretMotion", nullptr);
+    return layer != nullptr && (GetWindowLongW(layer, GWL_STYLE) & WS_VISIBLE) != 0;
+}
+
+/* 本文に鍵を入れ直して先頭へ置き（動かさずに置かれる）、1 文字ぶん動かす。 */
+static void caret_step(struct folio_window *_Nonnull window, HWND body)
+{
+    SendMessageW(body, WM_KILLFOCUS, 0, 0);
+    SendMessageW(body, EM_SETSEL, 0, 0);
+    SendMessageW(body, WM_SETFOCUS, 0, 0);
+    pump(window);
+    require(!caret_layer_shown(body), "the first caret place is set without a glide");
+    SendMessageW(body, EM_SETSEL, 1, 1);
+}
+
+/* 設定の面を開いて「動きの時間」の行に注目を置き、鍵を 1 つ送る。面は開いたままにする。 */
+static struct accessible_item caret_time_row(struct folio_window *_Nonnull window,
+                                             struct native_fixture *_Nonnull fixture)
+{
+    struct accessible_request open = {.item = {.kind = ACCESSIBLE_SETTINGS},
+                                      .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &open) == S_OK, "open settings");
+    struct accessible_request focus = {
+        .item =
+            setting_row(window, folio_state_language(fixture->state), UI_TEXT_SETTINGS_CARET_TIME),
+        .action = ACCESSIBLE_ACTION_FOCUS};
+    require(folio_window_accessible_action(window, &focus) == S_OK, "focus the glide time row");
+    pump(window);
+    return focus.item;
+}
+
+static void caret_time_help(struct folio_window *_Nonnull window, struct accessible_item row,
+                            const wchar_t *_Nonnull expected)
+{
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &row, &view) == S_OK &&
+                wcscmp(view.help, expected) == 0,
+            "the glide time row reports its value");
+}
+
+/* #1434 / ADR 0129: 「動きの時間」の行。← → で 20 ms ずつ、Home / End で最短 / 最長、端では
+ * 動かない。Enter は何も変えない。値は読み上げの補足に出る。始めと終わりは 120 ms。 */
+static void caret_time_steps(struct folio_window *_Nonnull window,
+                             struct native_fixture *_Nonnull fixture)
+{
+    struct folio_state *state = fixture->state;
+    struct accessible_item row = caret_time_row(window, fixture);
+    caret_time_help(window, row, L"120 ms");
+    history_key(window, VK_RIGHT);
+    require(folio_state_caret(state).duration == 140, "Right lengthens the glide by one step");
+    caret_time_help(window, row, L"140 ms");
+    history_key(window, VK_RETURN);
+    require(folio_state_caret(state).duration == 140 && folio_state_caret(state).motion,
+            "Enter on the row changes nothing");
+    history_key(window, VK_HOME);
+    history_key(window, VK_LEFT);
+    require(folio_state_caret(state).duration == 40, "Home is the shortest and Left stops there");
+    history_key(window, VK_END);
+    history_key(window, VK_RIGHT);
+    require(folio_state_caret(state).duration == 300, "End is the longest and Right stops there");
+    for (int step = 0; step < 9; ++step)
+        history_key(window, VK_LEFT);
+    require(folio_state_caret(state).duration == 120, "nine steps back is the default");
+    struct persistence_port disk = persistence_adapter_port(fixture->files);
+    struct folio_settings *_Nullable stored = nullptr;
+    require(disk.read_settings(disk.adapter, &stored) == PERSISTENCE_LOADED && stored != nullptr &&
+                folio_settings_caret(stored).duration == 120,
+            "the chosen time is in data/settings.json");
+    folio_settings_destroy(stored);
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+}
+
+/* 動きが切の間、行は残るが値は変わらない。 */
+static void caret_time_off(struct folio_window *_Nonnull window,
+                           struct native_fixture *_Nonnull fixture)
+{
+    (void)caret_time_row(window, fixture);
+    history_key(window, VK_RIGHT);
+    history_key(window, VK_END);
+    require(folio_state_caret(fixture->state).duration == 120,
+            "with the motion off the glide time stays");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+}
+
+/* #1414: キャレットの動きは、設定の行で入り、OS の「アニメーション効果」が切なら止まる。
+ * こまを進めるタイマーは pump が捨てるので、始まった動きは止めるまで子窓に残る。 */
+static void caret_motion_boundary(struct folio_window *_Nonnull window,
+                                  struct native_fixture *_Nonnull fixture)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    require(GetWindowTextLengthW(body) > 1, "the caret fixture has text to move over");
+    CHARRANGE selection = {0};
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&selection);
+    /* 試験の data は実行をまたいで残る。前の実行が残した選択を、始めに既定（切）へ戻す。 */
+    require(folio_state_set_caret(fixture->state, (struct caret_effects){.duration = 120}) ==
+                FOLIO_STATE_READY,
+            "the caret fixture starts from the plain caret");
+    SendMessageW(root, WM_SETTINGCHANGE, 0, 0);
+    pump(window);
+    caret_step(window, body);
+    require(!caret_layer_shown(body), "with the setting off the caret moves plainly");
+    toggle_setting(window, fixture, UI_TEXT_SETTINGS_CARET_MOTION);
+    require(folio_state_caret(fixture->state).motion && !folio_state_caret(fixture->state).sparks,
+            "the settings row saves the caret motion alone");
+    caret_time_steps(window, fixture);
+    caret_step(window, body);
+    require(caret_layer_shown(body), "moving the caret starts a glide on the layer");
+    motion_observation = APPEARANCE_MOTION_DISABLED;
+    SendMessageW(root, WM_SETTINGCHANGE, 0, 0);
+    pump(window);
+    require(!caret_layer_shown(body) && folio_state_caret(fixture->state).motion,
+            "OS animation off stops the glide and keeps the saved choice");
+    caret_step(window, body);
+    require(!caret_layer_shown(body), "while OS animation is off the caret moves plainly");
+    motion_observation = APPEARANCE_MOTION_ALLOWED;
+    SendMessageW(root, WM_SETTINGCHANGE, 0, 0);
+    pump(window);
+    caret_step(window, body);
+    require(caret_layer_shown(body), "OS animation back on restores the glide");
+    toggle_setting(window, fixture, UI_TEXT_SETTINGS_CARET_SPARKS);
+    toggle_setting(window, fixture, UI_TEXT_SETTINGS_CARET_MOTION);
+    require(!caret_layer_shown(body) && !folio_state_caret(fixture->state).motion &&
+                folio_state_caret(fixture->state).sparks,
+            "switching the motion off stops the glide; sparks are a separate choice");
+    caret_time_off(window, fixture);
+    toggle_setting(window, fixture, UI_TEXT_SETTINGS_CARET_SPARKS);
+    /* 選択と鍵の有無を、始めの形へ戻す（この後の試験は本文が変わっていないことを見る）。 */
+    SendMessageW(body, EM_EXSETSEL, 0, (LPARAM)&selection);
+    SendMessageW(body, GetFocus() == body ? WM_SETFOCUS : WM_KILLFOCUS, 0, 0);
+    pump(window);
 }
 
 static void motion_setting_boundary(struct folio_window *_Nonnull window,
@@ -22003,6 +23272,7 @@ static void run_motion_case(struct native_fixture *_Nonnull fixture)
     motion_clip_boundary(window, fixture);
     motion_generation_boundary(window, fixture);
     motion_setting_boundary(window, fixture);
+    caret_motion_boundary(window, fixture);
     motion_pause_boundary(window, fixture);
     motion_os_boundary(window, fixture);
     discovery_body_unchanged(window, &before);
@@ -22508,7 +23778,8 @@ static void run_fixture(struct native_fixture *_Nonnull fixture, int argc,
 static void select_favorites_fixture(const char *_Nonnull selector)
 {
     favorites_visual_case = strcmp(selector, "--favorites-visual") == 0;
-    favorites_ui_case = strcmp(selector, "--favorites-ui") == 0;
+    favorites_layout_case = strcmp(selector, "--favorites-layout") == 0;
+    favorites_ui_case = strcmp(selector, "--favorites-ui") == 0 || favorites_layout_case;
     favorites_case =
         strcmp(selector, "--favorites") == 0 || favorites_visual_case || favorites_ui_case;
 }

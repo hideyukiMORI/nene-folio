@@ -5,6 +5,8 @@
 #include "accessible_request.h"
 #include "accessible_surface_button.h"
 #include "accessible_view.h"
+#include "bookmark_list.h"
+#include "bookmark_place.h"
 #include "bounded_text.h"
 #include "dropped_files.h"
 #include "file_picker.h"
@@ -21,6 +23,7 @@
 
 #include "ascii_fold.h"
 #include "breadcrumb_layout.h"
+#include "caret_glide.h"
 #include "category_name.h"
 #include "chip_flow.h"
 #include "close_phase.h"
@@ -55,6 +58,7 @@
 #include "icon_paint.h"
 #include "key_guide.h"
 #include "layout_metrics.h"
+#include "line_place.h"
 #include "markdown_media.h"
 #include "menu_request.h"
 #include "minimap_update.h"
@@ -102,6 +106,7 @@
 #include "ui_text_request.h"
 #include "utf16_text.h"
 #include "utf8_text.h"
+#include "view_motion.h"
 #include "window_restore.h"
 
 #include <commctrl.h>
@@ -115,7 +120,7 @@
 #include <windows.h>
 #include <windowsx.h>
 
-constexpr size_t surface_button_count = 31;
+constexpr size_t surface_button_count = 29;
 constexpr size_t surface_pointer_count = surface_button_count + 2;
 constexpr UINT_PTR surface_tooltip_base = 256;
 /* 1 回の描画・測定で UTF-16 へ写せる単位数（ADR 0030 の決定 5）。表の 1 行（ui_text_unit_limit）・
@@ -182,6 +187,7 @@ struct folio_window
     HFONT _Nullable mono_font;
     /* 言葉（釦の名前など）を描く、言語ごとの同梱の書体（#1222）。番号・日時・キーは mono_font。 */
     HFONT _Nullable word_font;
+    HFONT _Nullable word_strong; /* 言葉の書体の太字（一覧の見出しの行。作れなければ word_font） */
     /* 設定の言語の行は、その行の言語の書体で名前を描く（#1279）。添字は enum folio_language。 */
     HFONT _Nullable language_fonts[folio_language_count];
     struct command_help_fonts help_fonts;
@@ -288,8 +294,26 @@ struct folio_window
     struct note_tag *_Nullable management_source;
     bool management_merging;
     enum pane_mode tag_origin_mode;
+    /* 付ける面（#1469）。打った名前が候補に無いとき、その名前（新しく付ける行に出す）。 */
+    char attach_new[note_tag_max_bytes + 1];
+    bool attach_exact;      /* 打った名前と同じ候補がある */
+    bool tag_attach_reopen; /* 付け外しを本文へ入れた。次の合流点で面を開き直す */
+    /* 付ける面が開いているあいだの、ノートの頭の札の押下。押下が乗った札（無ければ SIZE_MAX）と、
+     * 外した点（ポインタが動くまで、同じ点の次の押下を受けない・ADR 0122 と同じ守り）。 */
+    size_t attach_chip;
+    bool attach_blocked;
+    POINT attach_block_point;
+    /* 開き直した後に読み上げへ知らせる文（付けました／外しました: 名前）。無ければ空。 */
+    char attach_notice[note_tag_max_bytes + 64];
     size_t command_selection;
     size_t command_first;
+    /* 履歴の面のプレビュー（#1413）。full は「この版の全文」を出しているか、first は先頭の行 */
+    bool history_full;
+    size_t history_preview_first;
+    /* #1425: ブックマークの面で、選んでいる件のプレビューを作った結果（READY なら本文がある） */
+    enum folio_state_outcome bookmark_preview;
+    /* 面を開いたとき（絞り込む前）の行の数。絞り込んでも面の高さを変えないために覚える */
+    size_t bookmark_rows;
     int theme_wheel_remainder; /* 1候補分の刻みに満たないdelta（ADR0061・#471）。 */
     bool command_keys_visible;
     /* ヘルプが箱に入りきらないときに送り出す先頭の行（PgUp / PgDn・#69）。 */
@@ -302,6 +326,7 @@ struct folio_window
     struct ui_part_metrics part_metrics;
     bool command_initializing; /* 同期の初期WM_SETTEXTを利用者のEN_CHANGEから区別する。 */
     bool removal_running;
+    bool visit_stepping; /* 「戻る／進む」で移っている間。新しい所として覚えない（#1447） */
     enum session_phase session_phase;
     HWND _Nullable session_return_focus;
     enum ui_text session_reason;
@@ -320,6 +345,7 @@ struct folio_window
     size_t queued_length;
     bool session_reason_owned;
     bool layout_changing;     /* 同期WM_SIZEを含む一つの表示切替の間だけ立つ。 */
+    POINT sized_origin;       /* 前に大きさが変わったときの、窓の左上（画面の座標）。#1378 */
     int drawer_width;         /* 実行中に選んだlogical幅。窓縮小時の制限で上書きしない。 */
     int split_origin_width;   /* pressed_part == SPLITTERの間だけ有効な取消先。 */
     int split_pointer_offset; /* drag開始時のroot座標と境界との差（device px）。 */
@@ -396,9 +422,12 @@ static const struct
     {UI_TEXT_SETTINGS_FAVORITES_FIRST, SETTINGS_ROW_FAVORITES_FIRST, 1, 4, 0,
      ACCESSIBLE_SURFACE_CLOSE},
     {UI_TEXT_SETTINGS_MOTION, SETTINGS_ROW_MOTION, 1, 5, 0, ACCESSIBLE_SURFACE_CLOSE},
-    {UI_TEXT_SETTINGS_WINDOW, SETTINGS_ROW_WINDOW, 1, 6, 0, ACCESSIBLE_SURFACE_CLOSE},
-    {UI_TEXT_STORAGE_ENTRY, SETTINGS_ROW_STORAGE, 0, 7, 0, ACCESSIBLE_SURFACE_STORAGE},
-    {UI_TEXT_ABOUT_ENTRY, SETTINGS_ROW_ABOUT, 0, 8, 0, ACCESSIBLE_SURFACE_ABOUT},
+    {UI_TEXT_SETTINGS_CARET_MOTION, SETTINGS_ROW_CARET_MOTION, 1, 6, 0, ACCESSIBLE_SURFACE_CLOSE},
+    {UI_TEXT_SETTINGS_CARET_TIME, SETTINGS_ROW_CARET_TIME, 0, 7, 0, ACCESSIBLE_SURFACE_CLOSE},
+    {UI_TEXT_SETTINGS_CARET_SPARKS, SETTINGS_ROW_CARET_SPARKS, 1, 8, 0, ACCESSIBLE_SURFACE_CLOSE},
+    {UI_TEXT_SETTINGS_WINDOW, SETTINGS_ROW_WINDOW, 1, 9, 0, ACCESSIBLE_SURFACE_CLOSE},
+    {UI_TEXT_STORAGE_ENTRY, SETTINGS_ROW_STORAGE, 0, 10, 0, ACCESSIBLE_SURFACE_STORAGE},
+    {UI_TEXT_ABOUT_ENTRY, SETTINGS_ROW_ABOUT, 0, 11, 0, ACCESSIBLE_SURFACE_ABOUT},
 };
 static const struct
 {
@@ -465,6 +494,10 @@ static const struct
                          UI_TEXT_TOOLTIP_TOGGLE_MODE, ACCESSIBLE_MAIN_PANE},
     [ACCESSIBLE_NOTE_HEADER] = {ACCESSIBLE_PANE_TOOLS, UI_TEXT_NOTE_HEADER_HIDE, true,
                                 UI_TEXT_EMPTY, ACCESSIBLE_MAIN_PANE},
+    [ACCESSIBLE_GO_BACK] = {ACCESSIBLE_HEADER, UI_TEXT_COMMAND_GO_BACK, true,
+                            UI_TEXT_COMMAND_GO_BACK, ACCESSIBLE_MAIN_HEADER},
+    [ACCESSIBLE_GO_FORWARD] = {ACCESSIBLE_HEADER, UI_TEXT_COMMAND_GO_FORWARD, true,
+                               UI_TEXT_COMMAND_GO_FORWARD, ACCESSIBLE_MAIN_HEADER},
     [ACCESSIBLE_ACTION_GROUP] = {ACCESSIBLE_PANE_TOOLS, UI_TEXT_ACCESSIBLE_NOTE_ACTIONS, false,
                                  UI_TEXT_EMPTY, ACCESSIBLE_MAIN_GROUP},
     [ACCESSIBLE_SAVE] = {ACCESSIBLE_ACTION_GROUP, UI_TEXT_COMMAND_SAVE, true, UI_TEXT_COMMAND_SAVE,
@@ -581,7 +614,8 @@ static const enum accessible_kind main_parts[] = {
     ACCESSIBLE_VIEW,           ACCESSIBLE_EDIT,           ACCESSIBLE_SAVE,
     ACCESSIBLE_FIND,           ACCESSIBLE_MENU,           ACCESSIBLE_SPLITTER,
     ACCESSIBLE_MINIMAP,        ACCESSIBLE_TAG_EDIT,       ACCESSIBLE_OUTLINE,
-    ACCESSIBLE_NOTE_HEADER,    ACCESSIBLE_GUIDE_NEW_NOTE,
+    ACCESSIBLE_NOTE_HEADER,    ACCESSIBLE_GUIDE_NEW_NOTE, ACCESSIBLE_GO_BACK,
+    ACCESSIBLE_GO_FORWARD,
 };
 
 static size_t main_part_count(void)
@@ -699,6 +733,7 @@ constexpr int base_mode_item_width = 56;
 constexpr int base_unsaved_mark = 8;
 constexpr int base_unsaved_gap = 6;
 constexpr int base_note_header_gap = 8; /* 閲覧／編集と、上部を畳む釦の間（#1264） */
+constexpr int base_visit_gap = 16;      /* 「NENE FOLIO」と、戻る・進むのボタンの間（#1447） */
 /* 空状態の案内の行間（ADR0060 の決定 13）。 */
 constexpr int base_guide_gap = 8;
 /* 案内の「新しいノート」の行を押せる矩形が、字の上下に足す幅（#1315）。行の間（8）より小さい。 */
@@ -765,6 +800,9 @@ constexpr int base_search_button_width = 64;
 /* 頭の釦の字の左の字下げと右の余白、釦と釦の間隔（96 DPI・#122）。 */
 /* 番号の右端と本文の左端のあいだ（96 DPI・ADR 0026 の決定 1）。 */
 constexpr int base_gutter_gap = 8;
+constexpr int base_settings_step_box = 24;   /* 「動きの時間」の ◀ ▶ のボタンの辺（#1434） */
+constexpr int base_settings_step_value = 72; /* ◀ と ▶ の間の、値の幅 */
+constexpr int base_settings_step_inset = 8;  /* 行の右端から ▶ まで */
 /* 数字を測れなかったときの目安（96 DPI の 等幅の書体（Consolas 11px・IBM Plex Mono
  * 10px）の実寸に近い値）。 */
 constexpr int base_digit_fallback = 7;
@@ -788,8 +826,36 @@ constexpr int base_layout_button_narrow_width = 40;
 constexpr int base_settings_mark_inset = 4;
 constexpr int base_settings_mark_box = 24;
 constexpr int base_settings_width = 480;
+/* 履歴の面のプレビュー（#1413 / ADR 0131）。面の幅、一覧の幅、プレビューを出す窓の幅の下限、
+ * プレビューを出すときの面の行の数の下限、プレビューの 1 行の高さ、行番号と記号の欄の幅。 */
+/* ブックマークのある行のしおり（#1426 / ADR 0132 の決定 16・21）。行番号の左に列を 1 つ取り、
+ * その中に置く。升目は正方形で、形の幅はその半分。 */
+constexpr int base_bookmark_column = 14; /* 仕切りの線の右から、しおりの右端まで */
+constexpr int base_bookmark_ribbon = 16;
+constexpr int base_bookmark_inset = 6; /* 余白の左端から、しおりの左端まで（仕切りの線の右） */
+constexpr int base_history_preview_width = 920;
+constexpr int base_history_list_width = 320;
+constexpr int base_bookmark_number = 36;      /* 一覧の行番号の幅 */
+constexpr int base_bookmark_number_gap = 12;  /* 行番号と字の間 */
+constexpr int base_bookmark_heading_drop = 8; /* 見出しの行の字を、下の件へ寄せる量 */
+constexpr int base_bookmark_count_gap = 12;   /* 題と件数の間 */
+constexpr int base_history_preview_minimum = 760;
+constexpr int base_history_preview_rows = 12;
+constexpr int base_history_preview_line = 20;
+constexpr int base_history_preview_gap = 12;
+constexpr int base_history_preview_number = 40;
+constexpr int base_history_preview_sign = 18;
+constexpr size_t history_preview_capacity = 512;
 constexpr int base_settings_height = 440;
 constexpr int base_theme_height = 560;
+/* 左の欄のそばに開く絞り込みの面（#1200）。幅は 3 つのボタンの行が収まる幅。 */
+constexpr int base_filter_popover_width = 360;
+constexpr int base_filter_popover_height = 480;
+constexpr int base_filter_popover_gap = 8;
+/* 「＋ タグ」のそばに開く、付ける面（#1469）。 */
+constexpr int base_attach_popover_width = 320;
+constexpr int base_attach_popover_height = 336;
+constexpr int base_attach_popover_edge = 8;
 constexpr int base_theme_row_height = 32;
 constexpr int base_theme_choice_height = 32;
 constexpr int base_settings_padding = 16;
@@ -862,6 +928,11 @@ static bool view_toggle_command(enum folio_command command)
 {
     return command == FOLIO_COMMAND_TOGGLE_MINIMAP || command == FOLIO_COMMAND_TOGGLE_OUTLINE ||
            command == FOLIO_COMMAND_TOGGLE_NOTE_HEADER;
+}
+/* The commands a held key must not repeat: a second run would undo the first. */
+static bool single_press_command(enum folio_command command)
+{
+    return view_toggle_command(command) || command == FOLIO_COMMAND_TOGGLE_BOOKMARK;
 }
 static void apply_drawer_width(struct folio_window *_Nonnull self, int width);
 static bool keyboard_accelerator(struct folio_window *_Nonnull self, WORD id);
@@ -950,6 +1021,16 @@ static bool shell_ready(const struct folio_window *_Nonnull self)
             (!self->removal_running && !pane_streaming(self) && !self->layout_changing));
 }
 
+/* 戻る・進むのボタンは、移る先があるときだけ押せる（#1447）。ほかの部品は、ここでは止めない。 */
+static bool visit_part_ready(const struct folio_window *_Nonnull self, enum accessible_kind kind)
+{
+    if (kind == ACCESSIBLE_GO_BACK)
+        return folio_state_can_visit(self->state, VISIT_BACK);
+    if (kind == ACCESSIBLE_GO_FORWARD)
+        return folio_state_can_visit(self->state, VISIT_FORWARD);
+    return true;
+}
+
 static bool part_enabled(const struct folio_window *_Nonnull self, enum accessible_kind kind)
 {
     if (kind == ACCESSIBLE_MINIMAP)
@@ -958,7 +1039,8 @@ static bool part_enabled(const struct folio_window *_Nonnull self, enum accessib
         return outline_available(self);
     if (accessible_item_shell(kind) || kind == ACCESSIBLE_WINDOW || kind == ACCESSIBLE_HEADER)
         return shell_ready(self);
-    return folio_window_accessible_ready(self) && self->command_surface == COMMAND_SURFACE_CLOSED;
+    return folio_window_accessible_ready(self) && self->command_surface == COMMAND_SURFACE_CLOSED &&
+           visit_part_ready(self, kind);
 }
 
 static void dispatch_finished(struct folio_window *_Nonnull self)
@@ -1252,7 +1334,9 @@ static size_t tag_matches_count(const struct folio_window *_Nonnull self);
 static void tag_query_changed(struct folio_window *_Nonnull self);
 static void tag_toggle_row(struct folio_window *_Nonnull self);
 static void tag_add_input(struct folio_window *_Nonnull self);
-static void tag_apply(struct folio_window *_Nonnull self);
+static bool tag_apply(struct folio_window *_Nonnull self);
+static bool attach_commit(struct folio_window *_Nonnull self, enum folio_state_outcome staged);
+static RECT attach_anchor(const struct folio_window *_Nonnull self);
 static void tag_filter_mode(struct folio_window *_Nonnull self, enum tag_match_mode mode);
 static void tag_clear_filters(struct folio_window *_Nonnull self);
 static void management_primary(struct folio_window *_Nonnull self);
@@ -1300,6 +1384,71 @@ static bool drawer_visible(const struct folio_window *_Nonnull self)
 }
 
 /* 面が持つ操作の行数。#75 の設定画面（ADR 0029 の決定 9）はここへ自分の行数を足す。 */
+/* #1425: ブックマークの面は、履歴の面と同じ並び（左に一覧・右にプレビュー）を使う。 */
+static bool bookmark_surface(const struct folio_window *_Nonnull self)
+{
+    return self->command_surface == COMMAND_SURFACE_BOOKMARKS;
+}
+
+static bool preview_surface(const struct folio_window *_Nonnull self)
+{
+    return self->command_surface == COMMAND_SURFACE_HISTORY || bookmark_surface(self);
+}
+
+/* 左の一覧の件数（履歴なら版の数、ブックマークなら印の数）。 */
+static size_t preview_list_count(const struct folio_window *_Nonnull self)
+{
+    return bookmark_surface(self) ? folio_state_bookmark_row_count(self->state)
+                                  : folio_state_history_count(self->state);
+}
+
+/* 選んでいる行の件（一覧の中の番号）。見出しの行・行が無いときは false で index に触れない。 */
+static bool bookmark_selected(const struct folio_window *_Nonnull self, size_t *_Nonnull index)
+{
+    struct bookmark_view_row row = {.heading = true, .index = 0};
+    if (!folio_state_bookmark_row(self->state, self->command_selection, &row) || row.heading)
+        return false;
+    *index = row.index;
+    return true;
+}
+
+/* slot 行目が、ノートの見出しの行か（選べない行）。 */
+static bool bookmark_heading_row(const struct folio_window *_Nonnull self, size_t slot)
+{
+    struct bookmark_view_row row = {.heading = false, .index = 0};
+    return folio_state_bookmark_row(self->state, slot, &row) && row.heading;
+}
+
+static void sync_bookmark_preview(struct folio_window *_Nonnull self);
+static void open_bookmark_row(struct folio_window *_Nonnull self);
+static bool holds_document(const struct folio_window *_Nonnull self, struct note_ref target);
+static void invalidate_part(const struct folio_window *_Nonnull self, enum accessible_kind kind);
+static void execute_go_back(struct folio_window *_Nonnull self, const char *_Nonnull argument);
+static void execute_go_forward(struct folio_window *_Nonnull self, const char *_Nonnull argument);
+static void remove_bookmark_row(struct folio_window *_Nonnull self);
+static void toggle_preview_view(struct folio_window *_Nonnull self);
+
+/* 履歴の面にプレビューを並べられる窓の幅か（#1413）。狭い窓では一覧だけを出す。 */
+static bool history_preview_fits(const struct folio_window *_Nonnull self)
+{
+    RECT client;
+    GetClientRect(self->handle, &client);
+    UINT dpi = GetDpiForWindow(self->handle);
+    return client.right - scale(ui_part_edge, dpi) * 2 >= scale(base_history_preview_minimum, dpi);
+}
+
+/* 履歴の面の高さを決める行の数。プレビューを並べるときは、読める高さを取る。 */
+static int history_surface_rows(const struct folio_window *_Nonnull self)
+{
+    /* ブックマークは、絞り込みの欄の分だけ行を足す。行の数は開いたときのもの（打つたびに動かない）
+     */
+    int count =
+        bookmark_surface(self) ? (int)self->bookmark_rows + 2 : (int)preview_list_count(self);
+    return history_preview_fits(self) && count < base_history_preview_rows
+               ? base_history_preview_rows
+               : count;
+}
+
 static int command_surface_rows(const struct folio_window *_Nonnull self)
 {
     if (self->command_surface == COMMAND_SURFACE_MENU)
@@ -1322,9 +1471,11 @@ static int command_surface_rows(const struct folio_window *_Nonnull self)
         return (int)tag_matches_count(self);
     case COMMAND_SURFACE_DISCOVERY:
         return (int)folio_state_discovery_summary(self->state).shown;
-    case COMMAND_SURFACE_MENU:
+    case COMMAND_SURFACE_BOOKMARKS:
     case COMMAND_SURFACE_HISTORY:
-        return (int)folio_state_history_count(self->state);
+        return history_surface_rows(self);
+    case COMMAND_SURFACE_MENU:
+        return (int)folio_menu_action_count(self->menu.context);
     case COMMAND_SURFACE_EX:
     case COMMAND_SURFACE_SEARCH:
     case COMMAND_SURFACE_REPLACE:
@@ -1354,6 +1505,7 @@ static int command_help_rows(const struct folio_window *_Nonnull self)
     case COMMAND_SURFACE_TAG_MANAGE:
     case COMMAND_SURFACE_DISCOVERY:
     case COMMAND_SURFACE_MENU:
+    case COMMAND_SURFACE_BOOKMARKS:
     case COMMAND_SURFACE_HISTORY:
         return 0;
     }
@@ -1375,6 +1527,13 @@ static bool command_surface_listing(enum command_surface_mode surface)
 {
     return surface == COMMAND_SURFACE_SETTINGS || surface == COMMAND_SURFACE_HISTORY ||
            surface == COMMAND_SURFACE_MENU || surface == COMMAND_SURFACE_ABOUT;
+}
+
+/* 行の一覧を自分で送る面。EDIT の無い面と、絞り込みの欄を持つブックマークの面（ADR 0132 の決定
+ * 18）。 */
+static bool surface_lists(const struct folio_window *_Nonnull self)
+{
+    return command_surface_listing(self->command_surface) || bookmark_surface(self);
 }
 
 static struct folio_window *_Nullable self_of(HWND window)
@@ -1500,11 +1659,11 @@ static void refresh_help_fonts(struct folio_window *_Nonnull self, UINT dpi)
 
 /* 言葉の書体は、言語ごとの face（同梱 → その言語の退避 → 日本語の退避。ui_face_for）。
  * DPI と言語のどちらが変わっても作り直す（#1222）。 */
-static HFONT _Nullable create_word_font(enum folio_language language, UINT dpi)
+static HFONT _Nullable create_word_font(enum folio_language language, UINT dpi, int weight)
 {
     wchar_t face[LF_FACESIZE];
     ui_face_for(language, face);
-    return CreateFontW(-scale(base_word_font, dpi), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+    return CreateFontW(-scale(base_word_font, dpi), 0, 0, 0, weight, FALSE, FALSE, FALSE,
                        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                        DEFAULT_PITCH | FF_DONTCARE, face);
 }
@@ -1515,6 +1674,11 @@ static void release_word_fonts(struct folio_window *_Nonnull self)
     {
         DeleteObject(self->word_font);
         self->word_font = nullptr;
+    }
+    if (self->word_strong != nullptr)
+    {
+        DeleteObject(self->word_strong);
+        self->word_strong = nullptr;
     }
     for (size_t index = 0; index < folio_language_count; ++index)
     {
@@ -1529,10 +1693,11 @@ static void release_word_fonts(struct folio_window *_Nonnull self)
 static void refresh_word_font(struct folio_window *_Nonnull self, UINT dpi)
 {
     release_word_fonts(self);
-    self->word_font = create_word_font(folio_state_language(self->state), dpi);
+    self->word_font = create_word_font(folio_state_language(self->state), dpi, FW_NORMAL);
+    self->word_strong = create_word_font(folio_state_language(self->state), dpi, FW_BOLD);
     for (size_t index = 0; index < folio_language_count; ++index)
     {
-        self->language_fonts[index] = create_word_font((enum folio_language)index, dpi);
+        self->language_fonts[index] = create_word_font((enum folio_language)index, dpi, FW_NORMAL);
     }
     self->part_metrics.valid = false;
     /* 検索・置換の帯は、言葉の書体で測ってある。作り直した書体が前と同じ値の handle でも
@@ -1546,12 +1711,52 @@ static HFONT _Nullable word_font(const struct folio_window *_Nonnull self)
     return self->word_font != nullptr ? self->word_font : self->mono_font;
 }
 
+static HFONT _Nullable strong_font(const struct folio_window *_Nonnull self)
+{
+    return self->word_strong != nullptr ? self->word_strong : word_font(self);
+}
+
 /* 言語の名前を描く書体（その言語の face）。作れなかったときは、いまの言葉の書体で描く。 */
 static HFONT _Nullable language_font(const struct folio_window *_Nonnull self,
                                      enum folio_language language)
 {
     HFONT _Nullable font = self->language_fonts[language];
     return font != nullptr ? font : word_font(self);
+}
+
+/* 入力欄（EDIT）に打つ字の書体を決める唯一の所（hide の判断 2026-11-25・ADR 0036）。
+ * 言葉を打つ欄（左の欄の絞り込み・「ノートを探す」の入力）は言葉の書体、それ以外
+ * （検索と置換＝正規表現、「:」の行、下見の原文など）は等幅。共有の入力欄は、開いている面で
+ * 決まる。 */
+static HFONT _Nullable input_font(const struct folio_window *_Nonnull self, HWND _Nonnull input)
+{
+    bool worded = input == self->filter_input ||
+                  (input == self->command_input && (discovery_surface(self) || tag_surface(self)));
+    return worded ? word_font(self) : self->mono_font;
+}
+
+/* 書体を作り直した後に、全部の入力欄へ付け直す。作り直した書体が前と同じ値の handle でも、
+ * 欄は行の高さを覚え直す必要があるので、比べずに送る。DPI や言語が変わった欄が、捨てた
+ * HFONT を持ったままにならないようにする（ADR 0024 の補正 5）。 */
+static void refresh_input_fonts(const struct folio_window *_Nonnull self)
+{
+    HWND _Nullable inputs[3 + replace_input_count] = {self->command_input, self->discovery_preview,
+                                                      self->filter_input};
+    for (size_t index = 0; index < replace_input_count; ++index)
+        inputs[3 + index] = self->replace_inputs[index];
+    for (size_t index = 0; index < 3 + replace_input_count; ++index)
+    {
+        if (inputs[index] != nullptr)
+            SendMessageW(inputs[index], WM_SETFONT, (WPARAM)input_font(self, inputs[index]), TRUE);
+    }
+}
+
+/* 共有の入力欄は、面を並べるたびに、その面の書体になっているかを見る。 */
+static void fit_command_input_font(const struct folio_window *_Nonnull self)
+{
+    HFONT _Nullable font = input_font(self, self->command_input);
+    if ((HFONT)SendMessageW(self->command_input, WM_GETFONT, 0, 0) != font)
+        SendMessageW(self->command_input, WM_SETFONT, (WPARAM)font, TRUE);
 }
 
 static void refresh_font(struct folio_window *_Nonnull self, UINT dpi)
@@ -1573,29 +1778,11 @@ static void refresh_font(struct folio_window *_Nonnull self, UINT dpi)
     self->mono_font = CreateFontW(-scale(mono_size, dpi), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                                   DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                   CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, mono_face);
-    if (self->command_input != nullptr)
-    {
-        SendMessageW(self->command_input, WM_SETFONT, (WPARAM)self->mono_font, TRUE);
-    }
-    if (self->discovery_preview != nullptr)
-        SendMessageW(self->discovery_preview, WM_SETFONT, (WPARAM)self->mono_font, TRUE);
-    /* 置換の 2 欄も同じ等幅で、DPI が変わったら破棄済みの HFONT を持たないように付け直す。 */
-    for (size_t index = 0; index < replace_input_count; ++index)
-    {
-        if (self->replace_inputs[index] != nullptr)
-        {
-            SendMessageW(self->replace_inputs[index], WM_SETFONT, (WPARAM)self->mono_font, TRUE);
-        }
-    }
-    /* 常設の絞り込みの欄も同じ等幅を使う。作り直した書体をここで付け直さないと、
-     * DPI が変わった欄が破棄済みの HFONT を持ったままになる（ADR 0024 の補正 5）。 */
-    if (self->filter_input != nullptr)
-    {
-        SendMessageW(self->filter_input, WM_SETFONT, (WPARAM)self->mono_font, TRUE);
-    }
     /* 帯の幅の材料はここで 1 回だけ測る。DPI の変更でもこの関数が走るので測り直る（補正 7）。 */
     refresh_gutter_font(self, dpi);
     refresh_word_font(self, dpi);
+    /* 入力欄は、等幅と言葉の書体の両方を作り直した後で付け直す。 */
+    refresh_input_fonts(self);
     refresh_part_metrics(self, dpi);
     refresh_tooltip_style(self);
 }
@@ -1634,9 +1821,9 @@ static RECT command_palette_rect(const struct folio_window *_Nonnull self)
     UINT dpi = GetDpiForWindow(self->handle);
     int margin = scale(ui_part_edge, dpi);
     int available = client.right - margin * 2;
-    int surface_width = self->command_surface == COMMAND_SURFACE_HISTORY
-                            ? base_settings_width
-                            : base_command_palette_width;
+    int surface_width = preview_surface(self) ? base_settings_width : base_command_palette_width;
+    if (preview_surface(self) && history_preview_fits(self))
+        surface_width = base_history_preview_width;
     if (self->command_surface == COMMAND_SURFACE_PALETTE)
         surface_width = 640;
     int width = scale(surface_width, dpi);
@@ -1744,7 +1931,15 @@ static RECT surface_frame_rect(const struct folio_window *_Nonnull self,
 {
     RECT bounds;
     GetClientRect(self->command_layer, &bounds);
-    return ui_part_surface_rect(bounds, GetDpiForWindow(self->handle), region);
+    UINT dpi = GetDpiForWindow(self->handle);
+    /* 付ける面（#1469）は、題の段を持たない。中身は、枠の内側いっぱい。 */
+    if (self->command_surface == COMMAND_SURFACE_TAG_EDIT && region == UI_PART_SURFACE_CONTENT)
+    {
+        int edge = scale(base_attach_popover_edge, dpi);
+        return (RECT){bounds.left + edge, bounds.top + edge, bounds.right - edge,
+                      bounds.bottom - edge};
+    }
+    return ui_part_surface_rect(bounds, dpi, region);
 }
 
 static RECT settings_dialog_rect(const struct folio_window *_Nonnull self)
@@ -1835,6 +2030,9 @@ static RECT settings_item_rect(const struct folio_window *_Nonnull self, size_t 
         settings_rows[index].kind == SETTINGS_ROW_FAVORITES_FIRST ||
         settings_rows[index].kind == SETTINGS_ROW_MOTION ||
         settings_rows[index].kind == SETTINGS_ROW_WINDOW ||
+        settings_rows[index].kind == SETTINGS_ROW_CARET_MOTION ||
+        settings_rows[index].kind == SETTINGS_ROW_CARET_TIME ||
+        settings_rows[index].kind == SETTINGS_ROW_CARET_SPARKS ||
         settings_rows[index].kind == SETTINGS_ROW_STORAGE ||
         settings_rows[index].kind == SETTINGS_ROW_ABOUT)
     {
@@ -2064,10 +2262,76 @@ static RECT settings_close_rect(const struct folio_window *_Nonnull self)
     return surface_frame_rect(self, UI_PART_SURFACE_CLOSE);
 }
 
+/* 絞り込みの面を、左の欄のすぐ右に、暗幕を掛けずに開くか（#1200・ADR 0135 の決定 2）。左の欄と
+ * ノートの両方が出ているときだけ。片方だけの表示（ノートだけ・一覧だけ）では、そばに置く場所が
+ * 無いので、これまでどおり中央に暗幕つきで開く。 */
+static bool filter_popover(const struct folio_window *_Nonnull self)
+{
+    struct folio_regions regions = regions_for(self);
+    return self->command_surface == COMMAND_SURFACE_TAG_FILTER && !IsRectEmpty(&regions.drawer) &&
+           !IsRectEmpty(&regions.pane);
+}
+
+/* 左の欄の右の端から始め、窓に収まらなければ左へ寄せる。高さは、下の端までで足りる分だけ。 */
+static RECT filter_popover_rect(const struct folio_window *_Nonnull self)
+{
+    RECT client;
+    GetClientRect(self->handle, &client);
+    struct folio_regions regions = regions_for(self);
+    UINT dpi = GetDpiForWindow(self->handle);
+    int edge = scale(base_filter_popover_gap, dpi);
+    int width = scale(base_filter_popover_width, dpi);
+    int height = scale(base_filter_popover_height, dpi);
+    int top = regions.drawer.top + edge;
+    width = width < client.right - 2 * edge ? width : client.right - 2 * edge;
+    height = height < client.bottom - top - edge ? height : client.bottom - top - edge;
+    int left = regions.pane.left + edge;
+    left = left + width > client.right - edge ? client.right - edge - width : left;
+    return (RECT){left, top, left + width, top + (height > 0 ? height : 0)};
+}
+
+/* 付ける面（#1469・ADR 0135 の決定 3）を、ノートの頭の「＋ タグ」のそばに開くか。札の列が
+ * 出ていないとき（上部を畳んでいる・ノートを出していない）は、同じ中身を中央に、暗幕つきで開く。 */
+static bool attach_popover(const struct folio_window *_Nonnull self)
+{
+    RECT anchor = attach_anchor(self);
+    return self->command_surface == COMMAND_SURFACE_TAG_EDIT && !IsRectEmpty(&anchor);
+}
+
+/* 入力の箱が「＋ タグ」に重なる位置から。窓に収まらなければ左へ寄せ、下の端までで切る。 */
+static RECT attach_surface_rect(const struct folio_window *_Nonnull self)
+{
+    RECT client;
+    GetClientRect(self->handle, &client);
+    UINT dpi = GetDpiForWindow(self->handle);
+    int edge = scale(base_attach_popover_edge, dpi);
+    int width = scale(base_attach_popover_width, dpi);
+    int height = scale(base_attach_popover_height, dpi);
+    int header = scale(base_common_header_height, dpi);
+    width = width < client.right - 2 * edge ? width : client.right - 2 * edge;
+    RECT anchor = attach_anchor(self);
+    int left = (client.right - width) / 2;
+    int top = header + edge;
+    if (!IsRectEmpty(&anchor))
+    {
+        left = anchor.left - edge;
+        top = (anchor.top + anchor.bottom - scale(ui_part_height, dpi)) / 2 - edge;
+        left = left + width > client.right - edge ? client.right - edge - width : left;
+    }
+    height = height < client.bottom - top - edge ? height : client.bottom - top - edge;
+    if (IsRectEmpty(&anchor))
+        top = header + (client.bottom - header - height) / 2;
+    return (RECT){left, top, left + width, top + (height > 0 ? height : 0)};
+}
+
 static RECT command_surface_rect(const struct folio_window *_Nonnull self)
 {
     if (self->command_surface == COMMAND_SURFACE_MENU)
         return menu_rect(self);
+    if (filter_popover(self))
+        return filter_popover_rect(self);
+    if (self->command_surface == COMMAND_SURFACE_TAG_EDIT)
+        return attach_surface_rect(self);
 
     switch (self->command_surface)
     {
@@ -2089,6 +2353,7 @@ static RECT command_surface_rect(const struct folio_window *_Nonnull self)
     case COMMAND_SURFACE_CLOSED:
     case COMMAND_SURFACE_PALETTE:
     case COMMAND_SURFACE_MENU:
+    case COMMAND_SURFACE_BOOKMARKS:
     case COMMAND_SURFACE_HISTORY:
         return command_palette_rect(self);
     }
@@ -2099,7 +2364,8 @@ static RECT theme_input_rect(const struct folio_window *_Nonnull self)
 {
     RECT input = surface_frame_rect(self, UI_PART_SURFACE_CONTENT);
     UINT dpi = GetDpiForWindow(self->handle);
-    input.top += scale(20, dpi);
+    /* 付ける面（#1469）は、入力の上の札を持たない（入力が「＋ タグ」の場所に重なる）。 */
+    input.top += self->command_surface == COMMAND_SURFACE_TAG_EDIT ? 0 : scale(20, dpi);
     input.bottom = input.top + scale(ui_part_height, dpi);
     return input;
 }
@@ -2272,6 +2538,8 @@ static size_t tag_button_first(const struct folio_window *_Nonnull self)
 
 static size_t tag_button_count(const struct folio_window *_Nonnull self)
 {
+    if (self->command_surface == COMMAND_SURFACE_TAG_EDIT)
+        return 1;
     return management_surface(self) ? 2 : 3;
 }
 
@@ -2322,6 +2590,16 @@ static RECT command_input_rect(const struct folio_window *_Nonnull self)
     {
         RECT input = surface_frame_rect(self, UI_PART_SURFACE_CONTENT);
         input.top = command_tab_rect(self, 0).bottom + scale(8, dpi);
+        input.bottom = input.top + scale(base_command_input_height, dpi);
+        return input;
+    }
+    if (bookmark_surface(self))
+    {
+        /* 絞り込みの欄は、一覧の列の頭（右のプレビューには掛からない） */
+        RECT input = surface_frame_rect(self, UI_PART_SURFACE_CONTENT);
+        int list = input.left + scale(base_history_list_width, dpi);
+        if (history_preview_fits(self) && list < input.right)
+            input.right = list;
         input.bottom = input.top + scale(base_command_input_height, dpi);
         return input;
     }
@@ -2385,6 +2663,20 @@ static RECT command_toggle_rect(const struct folio_window *_Nonnull self)
     return bounds;
 }
 
+/* 履歴とブックマークの面の、左の一覧の場所。ブックマークは、頭に絞り込みの欄の分を空ける。 */
+static RECT preview_rows_rect(const struct folio_window *_Nonnull self)
+{
+    UINT dpi = GetDpiForWindow(self->handle);
+    RECT rows = surface_frame_rect(self, UI_PART_SURFACE_CONTENT);
+    rows.bottom -= scale(base_command_status_height * 2, dpi);
+    if (bookmark_surface(self))
+        rows.top += scale(base_command_input_height + base_command_gap, dpi);
+    int list = rows.left + scale(base_history_list_width, dpi);
+    if (history_preview_fits(self) && list < rows.right)
+        rows.right = list; /* 右の残りはプレビュー（#1413） */
+    return rows;
+}
+
 static RECT command_rows_rect(const struct folio_window *_Nonnull self)
 {
     if (discovery_surface(self))
@@ -2402,12 +2694,8 @@ static RECT command_rows_rect(const struct folio_window *_Nonnull self)
     {
         return theme_rows_rect(self);
     }
-    if (self->command_surface == COMMAND_SURFACE_HISTORY)
-    {
-        RECT rows = surface_frame_rect(self, UI_PART_SURFACE_CONTENT);
-        rows.bottom -= scale(base_command_status_height * 2, GetDpiForWindow(self->handle));
-        return rows;
-    }
+    if (preview_surface(self))
+        return preview_rows_rect(self);
     RECT bounds = command_input_rect(self);
     UINT dpi = GetDpiForWindow(self->handle);
     bounds.top = command_body_rect(self).top;
@@ -2531,7 +2819,7 @@ static HRGN _Nullable settings_backdrop_region(const struct folio_window *_Nonnu
 {
     RECT client;
     GetClientRect(self->handle, &client);
-    RECT card = settings_dialog_rect(self);
+    RECT card = command_surface_rect(self);
     HRGN _Nullable region =
         CreateRectRgn(0, scale(base_common_header_height, GetDpiForWindow(self->handle)),
                       client.right, client.bottom);
@@ -2567,6 +2855,47 @@ static bool set_settings_backdrop_region(const struct folio_window *_Nonnull sel
     return true; /* 成功後のregionはOSが所有する。 */
 }
 
+/* OS の対話の幕は、面の穴を開けず、上の共通の帯より下の全部。 */
+static bool set_native_backdrop_region(const struct folio_window *_Nonnull self)
+{
+    RECT client;
+    GetClientRect(self->handle, &client);
+    HRGN region = CreateRectRgn(0, scale(base_common_header_height, GetDpiForWindow(self->handle)),
+                                client.right, client.bottom);
+    if (region == nullptr)
+        return false;
+    if (!SetWindowRgn(self->settings_backdrop, region, TRUE))
+    {
+        DeleteObject(region);
+        return false;
+    }
+    return true; /* 成功後のregionはOSが所有する。 */
+}
+
+/* 暗幕の濃さ。左の欄のそばに開く絞り込みの面は、暗くしない: 幕は外の押下を受けるためだけに
+ * 残し（押すと閉じる・下の窓へは通さない）、見えない濃さ（255 分の 1）にする。0 にすると、
+ * 押下が幕を素通りする。OS の対話の幕は、いつもの濃さ。 */
+static BYTE backdrop_alpha(const struct folio_window *_Nonnull self)
+{
+    if (self->native_modal_depth == 0 && (filter_popover(self) || attach_popover(self)))
+        return 1;
+    return self->palette.dialog_backdrop_alpha;
+}
+
+/* 濃さは、違うときだけ付け直す。並べ直すたびに同じ値を付け直す形では、OS の対話を開く道
+ * （貼り付けの確認など）で実窓の試験が止まった（#1200 の 1 段目で実測。付け直しが幕の描き直しを
+ * 呼び、並べ直しが繰り返されたと見ている）。 */
+static bool tune_backdrop_alpha(const struct folio_window *_Nonnull self)
+{
+    BYTE wanted = backdrop_alpha(self);
+    BYTE now = 0;
+    DWORD flags = 0;
+    if (GetLayeredWindowAttributes(self->settings_backdrop, nullptr, &now, &flags) &&
+        (flags & LWA_ALPHA) != 0 && now == wanted)
+        return true;
+    return SetLayeredWindowAttributes(self->settings_backdrop, 0, wanted, LWA_ALPHA) != 0;
+}
+
 static bool arrange_settings_backdrop(const struct folio_window *_Nonnull self)
 {
     if (self->settings_backdrop == nullptr)
@@ -2575,25 +2904,14 @@ static bool arrange_settings_backdrop(const struct folio_window *_Nonnull self)
     }
     bool native = self->native_modal_depth > 0;
     bool visible = native || framed_surface(self);
-    if (native)
-    {
-        RECT client;
-        GetClientRect(self->handle, &client);
-        HRGN region =
-            CreateRectRgn(0, scale(base_common_header_height, GetDpiForWindow(self->handle)),
-                          client.right, client.bottom);
-        if (region == nullptr)
-            return false;
-        if (!SetWindowRgn(self->settings_backdrop, region, TRUE))
-        {
-            DeleteObject(region);
-            return false;
-        }
-    }
+    if (native && !set_native_backdrop_region(self))
+        return false;
     if (!native && visible && !set_settings_backdrop_region(self))
     {
         return false;
     }
+    if (visible && !tune_backdrop_alpha(self))
+        return false;
     RECT client;
     GetClientRect(self->handle, &client);
     return SetWindowPos(self->settings_backdrop, HWND_TOP, 0, 0, client.right, client.bottom,
@@ -2631,11 +2949,10 @@ static void arrange_surface_selection(struct folio_window *_Nonnull self)
 {
     if (self->command_surface == COMMAND_SURFACE_MENU || command_keys(self))
         return;
-    if (!choice_surface(self) &&
-        (settings_surface(self) || command_surface_listing(self->command_surface)))
+    if (!choice_surface(self) && (settings_surface(self) || surface_lists(self)))
         self->command_first = 0;
     if (self->command_surface == COMMAND_SURFACE_PALETTE || framed_surface(self) ||
-        command_surface_listing(self->command_surface))
+        surface_lists(self))
         reveal_command_selection(self);
 }
 
@@ -2665,6 +2982,7 @@ static void arrange_command_contents(struct folio_window *_Nonnull self)
     }
     if (command_keys(self))
         self->command_help_scroll = command_help_offset(self);
+    fit_command_input_font(self);
     place_field(self->command_input, command_input_rect(self), 0);
     arrange_surface_selection(self);
     arrange_replace_inputs(self);
@@ -2900,8 +3218,11 @@ static int pane_inset(const struct folio_window *_Nonnull self, UINT dpi)
     {
         return base;
     }
-    int needed =
-        self->digit_width * (int)note_pane_line_digits(self->pane) + scale(base_gutter_gap, dpi);
+    /* 左から、しおりの列・番号・すき間（#1426）。番号を出すと、しおりの列の分だけ本文が右へ寄る。
+     */
+    int needed = scale(base_bookmark_column, dpi) +
+                 self->digit_width * (int)note_pane_line_digits(self->pane) +
+                 scale(base_gutter_gap, dpi);
     return needed > base ? needed : base;
 }
 
@@ -3324,6 +3645,7 @@ static enum folio_state_outcome render_pane(struct folio_window *_Nonnull self)
     clear_images(self);
     request_minimap(self, MINIMAP_UPDATE_CLEAR);
     note_pane_code_palette(self->pane, folio_state_palette(self->state));
+    note_pane_caret_shown(self->pane, folio_state_caret_shown(self->state));
     enum note_pane_load_outcome outcome =
         note_pane_load(self->pane, folio_state_pane_rtf(self->state),
                        folio_state_pane_rtf_length(self->state), PANE_MODE_VIEW);
@@ -3691,6 +4013,48 @@ static RECT settings_rect(const struct folio_window *_Nonnull self)
 static RECT help_rect(const struct folio_window *_Nonnull self)
 {
     return header_offset_rect(self, 4);
+}
+
+static RECT layout_slot_rect(const struct folio_window *_Nonnull self);
+
+/* 上の帯の「NENE FOLIO」の字の右端（字は等幅・字間つき。描く側と同じ測り方）。 */
+static int logo_right(const struct folio_window *_Nonnull self)
+{
+    UINT dpi = GetDpiForWindow(self->handle);
+    int left = scale(ui_part_edge, dpi);
+    HDC device = GetDC(self->handle);
+    if (device == nullptr)
+        return left;
+    HGDIOBJ previous = SelectObject(device, self->mono_font);
+    SetTextCharacterExtra(device, scale(base_tracking, dpi));
+    int width =
+        measure_utf8(device, ui_text_line(UI_TEXT_APP_LOGO, folio_state_language(self->state)));
+    SetTextCharacterExtra(device, 0);
+    SelectObject(device, previous);
+    ReleaseDC(self->handle, device);
+    return left + width;
+}
+
+/* 戻る・進むのボタン（#1447 / ADR 0134 の決定 9）。上の帯の「NENE FOLIO」の右に、部品の高さの
+ * 正方形を 2 つ並べる。表示の切り替えの場所に掛かる狭い窓では出さない（空の矩形）。 */
+static RECT visit_part_rect(const struct folio_window *_Nonnull self, int index)
+{
+    UINT dpi = GetDpiForWindow(self->handle);
+    int size = scale(ui_part_height, dpi);
+    int left = logo_right(self) + scale(base_visit_gap, dpi);
+    if (left + size * 2 + scale(base_visit_gap, dpi) > layout_slot_rect(self).left)
+        return (RECT){0};
+    return header_part_rect(self, left + size * index, size);
+}
+
+static RECT go_back_rect(const struct folio_window *_Nonnull self)
+{
+    return visit_part_rect(self, 0);
+}
+
+static RECT go_forward_rect(const struct folio_window *_Nonnull self)
+{
+    return visit_part_rect(self, 1);
 }
 
 /* 同じDPI済み残量から3択/chooserを決める。左には縁 16 と移動 24 を残す（「新しいノート」の
@@ -4821,12 +5185,98 @@ static bool tag_match_slot(size_t slot)
     return slot == ACCESSIBLE_SURFACE_TAG_ALL || slot == ACCESSIBLE_SURFACE_TAG_ANY;
 }
 
+/* 名前の右に添えるキーの名前（ADR 0036・#1458）。名前は言葉の書体、キーの名前は等幅で描き分ける
+ * ので、文言の中には書かず、ここで差し込む。無ければ UI_TEXT_EMPTY。 */
+static enum ui_text surface_button_key(const struct folio_window *_Nonnull self, size_t slot)
+{
+    if (!discovery_surface(self))
+        return UI_TEXT_EMPTY;
+    if (slot == ACCESSIBLE_SURFACE_DISCOVERY_OPEN)
+        return UI_TEXT_DISCOVERY_KEY_OPEN;
+    return slot == ACCESSIBLE_SURFACE_DISCOVERY_EDIT ? UI_TEXT_DISCOVERY_KEY_EDIT : UI_TEXT_EMPTY;
+}
+
+static enum ui_text surface_tab_key(const struct folio_window *_Nonnull self, size_t slot)
+{
+    if (!discovery_surface(self))
+        return UI_TEXT_EMPTY;
+    return slot == 0 ? UI_TEXT_DISCOVERY_KEY_NAMES : UI_TEXT_DISCOVERY_KEY_BODY;
+}
+
+/* 名前とキーの名前のあいだの空き。 */
+static int key_gap(const struct folio_window *_Nonnull self)
+{
+    return scale(6, GetDpiForWindow(self->handle));
+}
+
+static int key_width(const struct folio_window *_Nonnull self, HDC device, const char *_Nonnull key)
+{
+    HGDIOBJ words = SelectObject(device, self->mono_font);
+    int width = measure_utf8(device, key);
+    SelectObject(device, words);
+    return width;
+}
+
+/* キーの名前を、room の左から等幅で描く。device に選んである書体（名前の書体）で room の縦の
+ * 中央に 1 行を置いたときの基線に、キーの基線をそろえる（2 つの書体は行の高さが違う）。 */
+static void draw_key_after(const struct folio_window *_Nonnull self, HDC device,
+                           const char *_Nonnull key, RECT room)
+{
+    TEXTMETRICW name = {0};
+    TEXTMETRICW mono = {0};
+    bool named = GetTextMetricsW(device, &name) != 0;
+    HGDIOBJ words = SelectObject(device, self->mono_font);
+    UINT format = DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
+    if (named && GetTextMetricsW(device, &mono) != 0)
+    {
+        room.top += (room.bottom - room.top - name.tmHeight) / 2 + name.tmAscent - mono.tmAscent;
+        room.bottom = room.top + mono.tmHeight;
+    }
+    else
+    {
+        format |= DT_VCENTER;
+    }
+    draw_units(device, key, room, format);
+    SelectObject(device, words);
+}
+
+/* ボタンの名前を描いた後で、キーの名前があれば右に添える。 */
+static void surface_button_key_text(const struct folio_window *_Nonnull self, HDC device,
+                                    size_t slot, RECT label)
+{
+    enum ui_text key = surface_button_key(self, slot);
+    if (key == UI_TEXT_EMPTY)
+        return;
+    enum folio_language language = folio_state_language(self->state);
+    label.left += measure_utf8(device, ui_text_line(surface_button_label(self, slot), language)) +
+                  key_gap(self);
+    if (label.left < label.right)
+        draw_key_after(self, device, ui_text_line(key, language), label);
+}
+
+/* 付ける面の「＋「名前」を新しいタグとして付ける」の字（#1469）。その行でなければ偽。 */
+static bool attach_new_text(const struct folio_window *_Nonnull self, size_t slot,
+                            char *_Nonnull out, size_t capacity)
+{
+    if (self->command_surface != COMMAND_SURFACE_TAG_EDIT || slot != ACCESSIBLE_SURFACE_TAG_ADD)
+        return false;
+    struct ui_text_request request = {.id = UI_TEXT_TAG_ATTACH_NEW,
+                                      .language = folio_state_language(self->state),
+                                      .name = self->attach_new};
+    return ui_text_format(&request, out, capacity) == UI_TEXT_FORMAT_READY;
+}
+
 static void surface_button_text(const struct folio_window *_Nonnull self, HDC device, size_t slot,
                                 RECT label)
 {
     const char *_Nonnull text =
         ui_text_line(surface_button_label(self, slot), folio_state_language(self->state));
     char discovery[draw_unit_limit];
+    if (attach_new_text(self, slot, discovery, sizeof discovery))
+    {
+        draw_utf8(device, discovery, label);
+        return;
+    }
     if (discovery_surface(self) && slot == ACCESSIBLE_SURFACE_DISCOVERY_TAG)
     {
         discovery_text_tag(self->state, self->discovery_tag, discovery, sizeof discovery);
@@ -4852,6 +5302,7 @@ static void surface_button_text(const struct folio_window *_Nonnull self, HDC de
         return;
     }
     draw_utf8(device, text, label);
+    surface_button_key_text(self, device, slot, label);
 }
 
 /* 折り返すタグの面の釦は、右にも左と同じ余白を空ける（ADR 0060 の決定 2・#1341）。字の幅で
@@ -5191,9 +5642,31 @@ static bool surface_tab_focused(const struct folio_window *_Nonnull self, size_t
            (self->discovery_mode_focus == DISCOVERY_MODE_BODY) == (slot == 1);
 }
 
-static void draw_command_guidance(const struct folio_window *_Nonnull self, HDC device)
+/* タブの字。キーの名前があるタブ（「ノートを探す」）は、名前（言葉の書体）とキーの名前（等幅）を
+ * まとめて中央に置く。 */
+static void draw_tab_label(const struct folio_window *_Nonnull self, HDC device, size_t slot,
+                           RECT label)
 {
     enum folio_language language = folio_state_language(self->state);
+    const char *_Nonnull name = ui_text_line(surface_tab_label(self, slot), language);
+    enum ui_text key = surface_tab_key(self, slot);
+    if (key == UI_TEXT_EMPTY)
+    {
+        draw_units(device, name, label, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+        return;
+    }
+    const char *_Nonnull keys = ui_text_line(key, language);
+    int named = measure_utf8(device, name);
+    int spare = label.right - label.left - named - key_gap(self) - key_width(self, device, keys);
+    label.left += spare > 0 ? spare / 2 : 0;
+    draw_utf8(device, name, label);
+    label.left += named + key_gap(self);
+    if (label.left < label.right)
+        draw_key_after(self, device, keys, label);
+}
+
+static void draw_command_guidance(const struct folio_window *_Nonnull self, HDC device)
+{
     RECT first = command_tab_rect(self, 0);
     RECT group = first;
     group.right = command_tab_rect(self, 1).right;
@@ -5218,8 +5691,7 @@ static void draw_command_guidance(const struct folio_window *_Nonnull self, HDC 
                                                 (self->focus_cues || self->focus_cues_always)};
         struct ui_part_ink ink = ui_part_draw(device, &self->palette, &part);
         SetTextColor(device, ink.text);
-        draw_units(device, ui_text_line(surface_tab_label(self, index), language), ink.label,
-                   DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+        draw_tab_label(self, device, index, ink.label);
     }
     if (command_keys(self))
     {
@@ -5315,6 +5787,7 @@ static bool settings_row_current(const struct folio_window *_Nonnull self, size_
     case SETTINGS_ROW_HEADING:
     case SETTINGS_ROW_STORAGE:
     case SETTINGS_ROW_ABOUT:
+    case SETTINGS_ROW_CARET_TIME:
         return false;
     case SETTINGS_ROW_THEME:
         return false;
@@ -5326,6 +5799,10 @@ static bool settings_row_current(const struct folio_window *_Nonnull self, size_
         return folio_state_minimap(self->state);
     case SETTINGS_ROW_MOTION:
         return folio_state_motion(self->state);
+    case SETTINGS_ROW_CARET_MOTION:
+        return folio_state_caret(self->state).motion;
+    case SETTINGS_ROW_CARET_SPARKS:
+        return folio_state_caret(self->state).sparks;
     case SETTINGS_ROW_WINDOW:
         return storage_state_window(self->storage).restore;
     case SETTINGS_ROW_NUMBER:
@@ -5346,12 +5823,100 @@ static void draw_settings_theme(const struct folio_window *_Nonnull self, HDC de
                row, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
 }
 
+/* #1434 / ADR 0129: 「動きの時間」の行の、◀（短く）と ▶（長く）のボタンの場所。行の右端に
+ * ◀ 値 ▶ の順で並ぶ。描画と当たりの両方がここを通る。 */
+static RECT settings_time_step_rect(const struct folio_window *_Nonnull self, RECT row,
+                                    bool forward)
+{
+    UINT dpi = GetDpiForWindow(self->handle);
+    int box = scale(base_settings_step_box, dpi);
+    int right = row.right - scale(base_settings_step_inset, dpi);
+    if (!forward)
+        right -= box + scale(base_settings_step_value, dpi);
+    int top = (row.top + row.bottom - box) / 2;
+    return (RECT){right - box, top, right, top + box};
+}
+
+/* 「120 ms」の形。値は 40〜300（caret_glide）なので 4 桁を超えない。 */
+static void caret_time_text(unsigned milliseconds, char *_Nonnull out)
+{
+    char digits[12];
+    size_t count = 0;
+    do
+    {
+        digits[count++] = (char)('0' + milliseconds % 10);
+        milliseconds /= 10;
+    } while (milliseconds != 0 && count < sizeof digits);
+    size_t at = 0;
+    while (count > 0)
+        out[at++] = digits[--count];
+    memcpy(out + at, " ms", 4);
+}
+
+/* その向きへまだ動かせるか（動きが入で、端に着いていない）。 */
+static bool settings_step_enabled(const struct folio_window *_Nonnull self, bool forward)
+{
+    struct caret_effects caret = folio_state_caret(self->state);
+    if (!caret.motion)
+        return false;
+    return forward ? caret.duration < caret_glide_time_maximum
+                   : caret.duration > caret_glide_time_minimum;
+}
+
+static void draw_settings_step(const struct folio_window *_Nonnull self, HDC device, RECT box,
+                               bool forward)
+{
+    bool enabled = settings_step_enabled(self, forward);
+    HBRUSH line = CreateSolidBrush(self->palette.dialog_border);
+    FrameRect(device, &box, line);
+    DeleteObject(line);
+    COLORREF ink = enabled ? self->palette.current_text : self->palette.dialog_border;
+    int half = (box.right - box.left) / 5;
+    int x = (box.left + box.right) / 2, y = (box.top + box.bottom) / 2;
+    int back = forward ? x - half : x + half, tip = forward ? x + half : x - half;
+    const POINT points[] = {{back, y - half}, {back, y + half}, {tip, y}};
+    HBRUSH fill = CreateSolidBrush(ink);
+    HPEN pen = CreatePen(PS_SOLID, 1, ink);
+    HGDIOBJ old_brush = SelectObject(device, fill);
+    HGDIOBJ old_pen = SelectObject(device, pen);
+    Polygon(device, points, 3);
+    SelectObject(device, old_pen);
+    SelectObject(device, old_brush);
+    DeleteObject(pen);
+    DeleteObject(fill);
+}
+
+/* 行の右側の ◀ 値 ▶。動きが切のときは値を薄くし、ボタンも押せない色にする（行は残す）。 */
+static void draw_settings_time(const struct folio_window *_Nonnull self, HDC device, RECT row)
+{
+    struct caret_effects caret = folio_state_caret(self->state);
+    RECT previous = settings_time_step_rect(self, row, false);
+    RECT next = settings_time_step_rect(self, row, true);
+    draw_settings_step(self, device, previous, false);
+    draw_settings_step(self, device, next, true);
+    char text[16];
+    caret_time_text(caret.duration, text);
+    RECT value = {previous.right, row.top, next.left, row.bottom};
+    SetTextColor(device,
+                 caret.motion ? self->palette.current_text : self->palette.dialog_secondary);
+    draw_units(device, text, value, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
+}
+
+/* 薄く描く行（いまは効かない設定）。動きが切のときの「動きの時間」。 */
+static bool settings_row_dim(const struct folio_window *_Nonnull self, size_t index)
+{
+    return settings_rows[index].kind == SETTINGS_ROW_CARET_TIME &&
+           !folio_state_caret(self->state).motion;
+}
+
 static bool settings_row_toggle(size_t index)
 {
     return settings_rows[index].kind == SETTINGS_ROW_NUMBER ||
            settings_rows[index].kind == SETTINGS_ROW_MINIMAP ||
            settings_rows[index].kind == SETTINGS_ROW_MOTION ||
            settings_rows[index].kind == SETTINGS_ROW_WINDOW ||
+           settings_rows[index].kind == SETTINGS_ROW_CARET_MOTION ||
+           settings_rows[index].kind == SETTINGS_ROW_CARET_SPARKS ||
            settings_rows[index].kind == SETTINGS_ROW_FAVORITES_FIRST;
 }
 
@@ -5416,10 +5981,13 @@ static void draw_settings_row(const struct folio_window *_Nonnull self, HDC devi
         draw_settings_theme(self, device, row);
         return;
     }
+    if (settings_rows[index].kind == SETTINGS_ROW_CARET_TIME)
+        draw_settings_time(self, device, row);
     RECT label = row;
     label.left += scale(choice ? 32 : 0, dpi);
     label.right -= scale(4, dpi);
-    SetTextColor(device, self->palette.current_text);
+    SetTextColor(device, settings_row_dim(self, index) ? self->palette.dialog_secondary
+                                                       : self->palette.current_text);
     /* 言語の名前（日本語・English・简体中文）は、その行の言語の書体で描く。日本語・英語の
      * 言葉の書体には「简」が無く、いまの言語の書体では 1 つの名前の中で書体が混ざる（#1279）。 */
     bool language = settings_rows[index].kind == SETTINGS_ROW_LANGUAGE;
@@ -6053,7 +6621,7 @@ static void draw_tag_footer(const struct folio_window *_Nonnull self, HDC device
     char text[ui_text_unit_limit];
     if (tag_filter_surface(self))
         draw_tag_bottom(self, device);
-    else
+    else if (self->command_surface != COMMAND_SURFACE_TAG_EDIT)
     {
         tag_footer_summary(self, text, sizeof text);
         SetTextColor(device, self->palette.current_text);
@@ -6143,7 +6711,7 @@ static void draw_tag_target(const struct folio_window *_Nonnull self, HDC device
 }
 
 /* 2つのタグの面の題（#1316）: 印（荷札／#）・題・「— 対象」。 */
-static void draw_tag_header(const struct folio_window *_Nonnull self, HDC device, bool edit)
+static void draw_tag_header(const struct folio_window *_Nonnull self, HDC device)
 {
     UINT dpi = GetDpiForWindow(self->handle);
     RECT title = surface_frame_rect(self, UI_PART_SURFACE_TITLE_TEXT);
@@ -6152,12 +6720,11 @@ static void draw_tag_header(const struct folio_window *_Nonnull self, HDC device
         int size = scale(base_tag_title_icon, dpi);
         int top = (title.top + title.bottom - size) / 2;
         icon_paint_fill(device, (RECT){title.left, top, title.left + size, top + size},
-                        edit ? ICON_PAINT_TAG_LABEL : ICON_PAINT_TAG_HASH,
-                        self->palette.current_text);
+                        ICON_PAINT_TAG_HASH, self->palette.current_text);
         RECT text = {title.left + size + scale(base_tag_title_gap, dpi), title.top, title.right,
                      title.bottom};
-        const char *base = ui_text_line(edit ? UI_TEXT_TAG_EDIT_TITLE : UI_TEXT_TAG_FILTER_TITLE,
-                                        folio_state_language(self->state));
+        const char *base =
+            ui_text_line(UI_TEXT_TAG_FILTER_TITLE, folio_state_language(self->state));
         SetTextColor(device, self->palette.current_text);
         draw_utf8(device, base, text);
         text.left += measure_utf8(device, base);
@@ -6175,14 +6742,15 @@ static void draw_tag_dialog(const struct folio_window *_Nonnull self, HDC device
     HGDIOBJ previous = SelectObject(device, word_font(self));
     if (management_surface(self))
         draw_floating_header(self, device, UI_TEXT_TAG_MANAGE_TITLE);
-    else
-        draw_tag_header(self, device, edit);
+    else if (!edit)
+        draw_tag_header(self, device);
     RECT input = theme_input_rect(self);
     RECT label = {input.left, input.top - scale(20, GetDpiForWindow(self->handle)), input.right,
                   input.top};
     SetTextColor(device, self->palette.current_text);
-    draw_utf8(device, ui_text_line(tag_input_label(self), folio_state_language(self->state)),
-              label);
+    if (!edit)
+        draw_utf8(device, ui_text_line(tag_input_label(self), folio_state_language(self->state)),
+                  label);
     draw_input_field(self, device, self->command_input, input);
     draw_tag_field_error(self, device, input);
     if (!management_surface(self) || self->tag_management_view != TAG_MANAGEMENT_NAME)
@@ -6479,9 +7047,506 @@ static void draw_history_guidance(const struct folio_window *_Nonnull self, HDC 
     RECT line = surface_frame_rect(self, UI_PART_SURFACE_CONTENT);
     line.top = line.bottom - scale(base_command_status_height, GetDpiForWindow(self->handle));
     SetTextColor(device, self->palette.dialog_secondary);
-    (void)wrapped_text(device,
-                       ui_text_line(UI_TEXT_HISTORY_GUIDANCE, folio_state_language(self->state)),
-                       line, true);
+    enum ui_text guidance =
+        history_preview_fits(self) ? UI_TEXT_HISTORY_GUIDANCE_PREVIEW : UI_TEXT_HISTORY_GUIDANCE;
+    if (bookmark_surface(self))
+        guidance = history_preview_fits(self) ? UI_TEXT_BOOKMARK_GUIDANCE_PREVIEW
+                                              : UI_TEXT_BOOKMARK_GUIDANCE;
+    (void)wrapped_text(device, ui_text_line(guidance, folio_state_language(self->state)), line,
+                       true);
+}
+
+/* プレビューの場所。一覧の右、案内の行の上（#1413）。 */
+static RECT history_preview_rect(const struct folio_window *_Nonnull self)
+{
+    RECT rows = command_rows_rect(self);
+    RECT content = surface_frame_rect(self, UI_PART_SURFACE_CONTENT);
+    int gap = scale(base_history_preview_gap, GetDpiForWindow(self->handle));
+    return (RECT){rows.right + gap, rows.top, content.right, rows.bottom};
+}
+
+/* 「この版の全文」を出しているか。行ごとに並べられない版は、いつも全文。 */
+static bool history_preview_full(const struct folio_window *_Nonnull self)
+{
+    return self->history_full ||
+           folio_state_history_diff_state(self->state) == HISTORY_DIFF_TOO_DIFFERENT;
+}
+
+static size_t history_preview_count(const struct folio_window *_Nonnull self)
+{
+    if (bookmark_surface(self))
+        return folio_state_bookmark_preview_count(self->state);
+    return history_preview_full(self) ? folio_state_history_full_count(self->state)
+                                      : folio_state_history_digest_count(self->state);
+}
+
+/* プレビューに入る本文の行の数（頭の 1 行を除く）。 */
+static size_t history_preview_page(const struct folio_window *_Nonnull self)
+{
+    RECT area = history_preview_rect(self);
+    int line = scale(base_history_preview_line, GetDpiForWindow(self->handle));
+    int lines = (area.bottom - area.top) / line - 1;
+    return lines > 0 ? (size_t)lines : 0;
+}
+
+/* プレビューの頭の 1 行の句。 */
+static enum ui_text history_preview_title(const struct folio_window *_Nonnull self)
+{
+    switch (folio_state_history_diff_state(self->state))
+    {
+    case HISTORY_DIFF_NONE:
+        return UI_TEXT_HISTORY_PREVIEW_UNREADABLE;
+    case HISTORY_DIFF_TOO_DIFFERENT:
+        return UI_TEXT_HISTORY_PREVIEW_LARGE;
+    case HISTORY_DIFF_LINES:
+        break;
+    }
+    if (folio_state_history_diff_changes(self->state) == 0)
+        return UI_TEXT_HISTORY_PREVIEW_SAME;
+    return self->history_full ? UI_TEXT_HISTORY_PREVIEW_FULL : UI_TEXT_HISTORY_PREVIEW_DIFF;
+}
+
+static void draw_history_preview_title(const struct folio_window *_Nonnull self, HDC device,
+                                       RECT line)
+{
+    char text[history_line_capacity];
+    struct ui_text_request request = {
+        .id = history_preview_title(self),
+        .language = folio_state_language(self->state),
+        .n = folio_state_history_diff_kind_count(self->state, LINE_DIFF_ONLY_OLD),
+        .k = folio_state_history_diff_kind_count(self->state, LINE_DIFF_ONLY_NEW),
+        .name = "",
+        .from = ""};
+    if (ui_text_format(&request, text, history_line_capacity) != UI_TEXT_FORMAT_READY)
+        return;
+    SetTextColor(device, self->palette.dialog_secondary);
+    draw_utf8(device, text, line);
+}
+
+/* 行の頭の記号。「＋」はこの版にだけある行（戻すと戻る）、「−」はいまの本文にだけある行（戻すと
+ * 消える）、「⋯」は省いた並び。 */
+static const char *_Nonnull history_preview_sign(enum line_diff_kind kind)
+{
+    switch (kind)
+    {
+    case LINE_DIFF_SAME:
+        return "";
+    case LINE_DIFF_ONLY_OLD:
+        return "+";
+    case LINE_DIFF_ONLY_NEW:
+        return "\xE2\x88\x92";
+    case LINE_DIFF_GAP:
+        return "\xE2\x8B\xAF";
+    }
+    return "";
+}
+
+/* 行の地と記号の色。同じ行と省いた並びは塗らない。 */
+static bool history_preview_colors(const struct folio_window *_Nonnull self,
+                                   enum line_diff_kind kind, COLORREF *_Nonnull fill,
+                                   COLORREF *_Nonnull mark)
+{
+    *mark = self->palette.dialog_secondary;
+    switch (kind)
+    {
+    case LINE_DIFF_SAME:
+    case LINE_DIFF_GAP:
+        return false;
+    case LINE_DIFF_ONLY_OLD:
+        *fill = self->palette.diff_added_fill;
+        *mark = self->palette.diff_added_mark;
+        return true;
+    case LINE_DIFF_ONLY_NEW:
+        *fill = self->palette.diff_removed_fill;
+        *mark = self->palette.diff_removed_mark;
+        return true;
+    }
+    return false;
+}
+
+/* 行の字を、描ける長さの終端つきの UTF-8 に写す。タブは空白にし、長い行は文字の境目で切る。 */
+static void history_preview_text(const struct history_diff_line *_Nonnull line, char *_Nonnull out)
+{
+    size_t length = line->length;
+    if (length >= history_preview_capacity)
+    {
+        length = history_preview_capacity - 1;
+        while (length > 0 &&
+               ((unsigned char)line->text[length] & utf8_lead_mask) == utf8_continuation)
+            length -= 1;
+    }
+    for (size_t at = 0; at < length; ++at)
+        out[at] = line->text[at] == '\t' ? ' ' : line->text[at];
+    out[length] = '\0';
+}
+
+/* プレビューの 1 行: 行番号（その版での番号）、記号、本文。 */
+static void draw_history_preview_line(const struct folio_window *_Nonnull self, HDC device,
+                                      RECT row, const struct history_diff_line *_Nonnull line)
+{
+    UINT dpi = GetDpiForWindow(self->handle);
+    COLORREF fill = self->palette.dialog_surface;
+    COLORREF mark = self->palette.dialog_secondary;
+    if (history_preview_colors(self, line->kind, &fill, &mark))
+    {
+        HBRUSH brush = CreateSolidBrush(fill);
+        FillRect(device, &row, brush);
+        DeleteObject(brush);
+    }
+    RECT number = row;
+    number.right = row.left + scale(base_history_preview_number, dpi);
+    RECT sign = {number.right, row.top, number.right + scale(base_history_preview_sign, dpi),
+                 row.bottom};
+    RECT body = {sign.right, row.top, row.right, row.bottom};
+    char text[history_preview_capacity];
+    if (line->kind == LINE_DIFF_SAME || line->kind == LINE_DIFF_ONLY_OLD)
+    {
+        (void)snprintf(text, sizeof text, "%zu", line->line);
+        SetTextColor(device, self->palette.dialog_secondary);
+        draw_units(device, text, number, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_RIGHT);
+    }
+    SetTextColor(device, mark);
+    draw_units(device, history_preview_sign(line->kind), sign,
+               DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_CENTER);
+    history_preview_text(line, text);
+    SetTextColor(device, self->palette.current_text);
+    if (body.left < body.right && text[0] != '\0')
+        draw_utf8(device, text, body);
+}
+
+static bool history_preview_line(const struct folio_window *_Nonnull self, size_t at,
+                                 struct history_diff_line *_Nonnull out)
+{
+    return history_preview_full(self) ? folio_state_history_full_line(self->state, at, out)
+                                      : folio_state_history_digest_line(self->state, at, out);
+}
+
+/* #1425: ブックマークのプレビューの頭の 1 行（カテゴリ / ノート（行）。指す先が無い・読めないときは
+ * その知らせ）。 */
+static void draw_bookmark_preview_title(const struct folio_window *_Nonnull self, HDC device,
+                                        RECT line)
+{
+    struct bookmark_entry entry = {.category = "", .note = "", .line = 0, .text = ""};
+    size_t index = 0;
+    if (!bookmark_selected(self, &index) || !folio_state_bookmark_at(self->state, index, &entry))
+        return;
+    enum ui_text id = UI_TEXT_BOOKMARK_PREVIEW_MISSING;
+    if (self->bookmark_preview == FOLIO_STATE_READY)
+        id = UI_TEXT_BOOKMARK_PREVIEW;
+    else if (self->bookmark_preview == FOLIO_STATE_NOTE_UNREADABLE)
+        id = UI_TEXT_BOOKMARK_PREVIEW_UNREADABLE;
+    char text[history_line_capacity];
+    struct ui_text_request request = {.id = id,
+                                      .language = folio_state_language(self->state),
+                                      .n = folio_state_bookmark_preview_target(self->state),
+                                      .name = entry.note,
+                                      .from = entry.category};
+    if (ui_text_format(&request, text, history_line_capacity) != UI_TEXT_FORMAT_READY)
+        return;
+    SetTextColor(device, self->palette.dialog_secondary);
+    draw_utf8(device, text, line);
+}
+
+/* ブックマークのプレビューの 1 行: 行番号と本文。印の行は、選択の色で塗り、頭に ▶ を置く。 */
+static void draw_bookmark_preview_line(const struct folio_window *_Nonnull self, HDC device,
+                                       RECT row, const struct history_diff_line *_Nonnull line)
+{
+    UINT dpi = GetDpiForWindow(self->handle);
+    bool target = line->line == folio_state_bookmark_preview_target(self->state);
+    if (target)
+    {
+        HBRUSH brush = CreateSolidBrush(self->palette.selected_background);
+        FillRect(device, &row, brush);
+        DeleteObject(brush);
+    }
+    RECT number = row;
+    number.right = row.left + scale(base_history_preview_number, dpi);
+    RECT sign = {number.right, row.top, number.right + scale(base_history_preview_sign, dpi),
+                 row.bottom};
+    RECT body = {sign.right, row.top, row.right, row.bottom};
+    char text[history_preview_capacity];
+    (void)snprintf(text, sizeof text, "%zu", line->line);
+    SetTextColor(device, target ? self->palette.selected_text : self->palette.dialog_secondary);
+    draw_units(device, text, number, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_RIGHT);
+    if (target)
+        draw_units(device, "\xE2\x96\xB6", sign,
+                   DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_CENTER);
+    history_preview_text(line, text);
+    SetTextColor(device, target ? self->palette.selected_text : self->palette.current_text);
+    if (body.left < body.right && text[0] != '\0')
+        draw_utf8(device, text, body);
+}
+
+/* #1425 / ADR 0132: ブックマークの一覧の右のプレビュー。指す先のノートの本文で、印の行のまわり。 */
+static void draw_bookmark_preview(const struct folio_window *_Nonnull self, HDC device)
+{
+    if (!history_preview_fits(self) || folio_state_bookmark_row_count(self->state) == 0)
+        return;
+    RECT area = history_preview_rect(self);
+    UINT dpi = GetDpiForWindow(self->handle);
+    int height = scale(base_history_preview_line, dpi);
+    RECT rule = {area.left - scale(base_history_preview_gap, dpi) / 2, area.top,
+                 area.left - scale(base_history_preview_gap, dpi) / 2 + 1, area.bottom};
+    HBRUSH brush = CreateSolidBrush(self->palette.dialog_border);
+    FillRect(device, &rule, brush);
+    DeleteObject(brush);
+    RECT title = {area.left, area.top, area.right, area.top + height};
+    draw_bookmark_preview_title(self, device, title);
+    HGDIOBJ words = SelectObject(device, self->mono_font);
+    size_t page = history_preview_page(self);
+    for (size_t shown = 0; shown < page; ++shown)
+    {
+        struct history_diff_line line = {
+            .kind = LINE_DIFF_SAME, .text = "", .length = 0, .line = 0};
+        if (!folio_state_bookmark_preview_line(self->state, self->history_preview_first + shown,
+                                               &line))
+            break;
+        RECT row = {area.left, area.top + (int)(shown + 1) * height, area.right,
+                    area.top + (int)(shown + 2) * height};
+        draw_bookmark_preview_line(self, device, row, &line);
+    }
+    SelectObject(device, words);
+}
+
+/* 一覧の slot 行目の字面（読み上げ用）。見出しの行は「カテゴリ / ノート」、件の行は
+ * 「ノート名:行  その行の字（Markdown の印を落としたもの）」。 */
+static bool bookmark_row_text(const struct folio_window *_Nonnull self, size_t slot,
+                              char *_Nonnull out)
+{
+    struct bookmark_view_row shown = {.heading = false, .index = 0};
+    struct bookmark_entry entry = {.category = "", .note = "", .line = 0, .text = ""};
+    if (!folio_state_bookmark_row(self->state, slot, &shown) ||
+        !folio_state_bookmark_at(self->state, shown.index, &entry))
+        return false;
+    bool heading = false;
+    struct ui_text_request request = {
+        .id = shown.heading ? UI_TEXT_BOOKMARK_HEADING : UI_TEXT_BOOKMARK_ROW,
+        .language = folio_state_language(self->state),
+        .n = entry.line,
+        .name = entry.note,
+        .from = entry.category,
+        .to = entry.text + bookmark_place_label(entry.text, &heading)};
+    if (ui_text_format(&request, out, history_line_capacity) != UI_TEXT_FORMAT_READY)
+        out[0] = '\0';
+    return true;
+}
+
+/* 見出しの行の右端に「見つかりません」を添える。残った字の右端を返す。 */
+static int draw_bookmark_missing(const struct folio_window *_Nonnull self, HDC device, RECT label)
+{
+    const char *missing = ui_text_line(UI_TEXT_BOOKMARK_MISSING, folio_state_language(self->state));
+    RECT tail = label;
+    tail.left = label.right - measure_utf8(device, missing);
+    if (tail.left <= label.left)
+        return label.right;
+    SetTextColor(device, self->palette.header_text);
+    draw_utf8(device, missing, tail);
+    return tail.left - scale(base_command_gap, GetDpiForWindow(self->handle));
+}
+
+/* 字を 1 つ描いて、描いた幅だけ label の左を進める。 */
+static void draw_bookmark_part(HDC device, const char *_Nonnull text, RECT *_Nonnull label)
+{
+    if (label->left >= label->right)
+        return;
+    draw_utf8(device, text, *label);
+    label->left += measure_utf8(device, text);
+}
+
+/* ノートの見出しの行（ADR 0132 の決定 17）。「カテゴリ / ノート」で、ノートの名前は太字。指す先の
+ * ノートが無ければ、薄い字にして右に「見つかりません」を添える。選べない行なので塗らない。 */
+static void draw_bookmark_heading(const struct folio_window *_Nonnull self, HDC device, RECT row,
+                                  size_t index)
+{
+    struct bookmark_entry entry = {.category = "", .note = "", .line = 0, .text = ""};
+    if (!folio_state_bookmark_at(self->state, index, &entry))
+        return;
+    UINT dpi = GetDpiForWindow(self->handle);
+    RECT label = row;
+    label.left += scale(base_command_row_padding, dpi);
+    label.right -= scale(base_command_row_padding, dpi);
+    label.top += scale(base_bookmark_heading_drop, dpi);
+    struct note_ref ref = {.category = 0, .note = 0};
+    bool present = folio_state_bookmark_target(self->state, index, &ref) == FOLIO_STATE_READY;
+    if (!present)
+        label.right = draw_bookmark_missing(self, device, label);
+    SetTextColor(device, self->palette.dialog_secondary);
+    draw_bookmark_part(device, entry.category, &label);
+    draw_bookmark_part(device, " / ", &label);
+    HGDIOBJ previous = SelectObject(device, strong_font(self));
+    SetTextColor(device, present ? self->palette.current_text : self->palette.header_text);
+    draw_bookmark_part(device, entry.note, &label);
+    SelectObject(device, previous);
+}
+
+/* 件の行の字。頭の Markdown の印を落とし、見出しだった行は太字。字の無い行は、そう書く。 */
+static void draw_bookmark_label(const struct folio_window *_Nonnull self, HDC device, RECT label,
+                                const char *_Nonnull text)
+{
+    bool heading = false;
+    const char *shown = text + bookmark_place_label(text, &heading);
+    if (shown[0] == '\0')
+        shown = ui_text_line(UI_TEXT_BOOKMARK_BLANK, folio_state_language(self->state));
+    HGDIOBJ previous = SelectObject(device, heading ? strong_font(self) : word_font(self));
+    draw_utf8(device, shown, label);
+    SelectObject(device, previous);
+}
+
+/* 件の行: 右寄せの行番号と、その行の字。選んでいる行は塗る。 */
+static void draw_bookmark_item(const struct folio_window *_Nonnull self, HDC device, RECT row,
+                               size_t slot)
+{
+    struct bookmark_view_row shown = {.heading = false, .index = 0};
+    struct bookmark_entry entry = {.category = "", .note = "", .line = 0, .text = ""};
+    if (!folio_state_bookmark_row(self->state, slot, &shown) ||
+        !folio_state_bookmark_at(self->state, shown.index, &entry))
+        return;
+    bool selected = slot == self->command_selection;
+    if (selected)
+    {
+        HBRUSH brush = CreateSolidBrush(self->palette.selected_background);
+        FillRect(device, &row, brush);
+        DeleteObject(brush);
+    }
+    UINT dpi = GetDpiForWindow(self->handle);
+    RECT number = row;
+    number.left += scale(base_command_row_padding, dpi);
+    number.right = number.left + scale(base_bookmark_number, dpi);
+    RECT label = row;
+    label.left = number.right + scale(base_bookmark_number_gap, dpi);
+    label.right -= scale(base_command_row_padding, dpi);
+    char digits[24];
+    (void)snprintf(digits, sizeof digits, "%zu", entry.line);
+    SetTextColor(device, selected ? self->palette.selected_text : self->palette.dialog_secondary);
+    draw_units(device, digits, number, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_RIGHT);
+    SetTextColor(device, selected ? self->palette.selected_text : self->palette.current_text);
+    if (label.left < label.right)
+        draw_bookmark_label(self, device, label, entry.text);
+}
+
+/* 一覧の slot 行目を描く。行が無ければ false。 */
+static bool draw_bookmark_row(const struct folio_window *_Nonnull self, HDC device, RECT row,
+                              size_t slot)
+{
+    struct bookmark_view_row shown = {.heading = false, .index = 0};
+    if (!folio_state_bookmark_row(self->state, slot, &shown))
+        return false;
+    if (shown.heading)
+        draw_bookmark_heading(self, device, row, shown.index);
+    else
+        draw_bookmark_item(self, device, row, slot);
+    return true;
+}
+
+/* 「元に戻す」の 1 行の場所（一覧の下・案内の上）。 */
+static RECT bookmark_notice_rect(const struct folio_window *_Nonnull self)
+{
+    int height = scale(base_command_status_height, GetDpiForWindow(self->handle));
+    RECT line = surface_frame_rect(self, UI_PART_SURFACE_CONTENT);
+    line.bottom -= height;
+    line.top = line.bottom - height;
+    return line;
+}
+
+/* 題の横の件数（絞り込んでいれば「合った数 / 全部」）。 */
+static void draw_bookmark_count(const struct folio_window *_Nonnull self, HDC device)
+{
+    enum folio_language language = folio_state_language(self->state);
+    size_t total = folio_state_bookmark_count(self->state);
+    size_t shown = folio_state_bookmark_shown(self->state);
+    struct ui_text_request request = {.id = shown == total ? UI_TEXT_BOOKMARK_COUNT
+                                                           : UI_TEXT_BOOKMARK_COUNT_OF,
+                                      .language = language,
+                                      .k = shown,
+                                      .n = total};
+    char text[history_line_capacity];
+    if (ui_text_format(&request, text, history_line_capacity) != UI_TEXT_FORMAT_READY)
+        return;
+    RECT title = surface_frame_rect(self, UI_PART_SURFACE_TITLE_TEXT);
+    title.left += measure_utf8(device, ui_text_line(UI_TEXT_BOOKMARKS_TITLE, language)) +
+                  scale(base_bookmark_count_gap, GetDpiForWindow(self->handle));
+    if (title.left >= title.right)
+        return;
+    SetTextColor(device, self->palette.dialog_secondary);
+    draw_units(device, text, title, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+}
+
+/* 一覧に 1 行も無いとき、その理由を一覧の頭に書く（絞り込みに合わない／もう 1 件も無い）。 */
+static void draw_bookmark_vacant(const struct folio_window *_Nonnull self, HDC device)
+{
+    if (folio_state_bookmark_row_count(self->state) != 0)
+        return;
+    RECT line = command_rows_rect(self);
+    line.bottom = line.top + scale(base_command_row_height, GetDpiForWindow(self->handle));
+    line.left += scale(base_command_row_padding, GetDpiForWindow(self->handle));
+    enum ui_text said = folio_state_bookmark_count(self->state) == 0 ? UI_TEXT_BOOKMARK_NONE_LEFT
+                                                                     : UI_TEXT_BOOKMARK_NO_MATCH;
+    SetTextColor(device, self->palette.dialog_secondary);
+    draw_utf8(device, ui_text_line(said, folio_state_language(self->state)), line);
+}
+
+/* ブックマークの面だけが持つもの: 題の件数・絞り込みの欄・空の理由・「元に戻す」の 1 行。 */
+static void draw_bookmark_chrome(const struct folio_window *_Nonnull self, HDC device)
+{
+    draw_bookmark_count(self, device);
+    draw_input_field(self, device, self->command_input, command_input_rect(self));
+    draw_bookmark_vacant(self, device);
+    if (!folio_state_bookmark_removed(self->state))
+        return;
+    SetTextColor(device, self->palette.current_text);
+    draw_utf8(device, ui_text_line(UI_TEXT_BOOKMARK_UNDO, folio_state_language(self->state)),
+              bookmark_notice_rect(self));
+}
+
+/* 一覧の右のプレビュー（#1413 / ADR 0131）。頭の 1 行と、等幅の本文の行。 */
+static void draw_history_preview(const struct folio_window *_Nonnull self, HDC device)
+{
+    if (bookmark_surface(self))
+    {
+        draw_bookmark_preview(self, device);
+        return;
+    }
+    if (!history_preview_fits(self) || folio_state_history_count(self->state) == 0)
+        return;
+    RECT area = history_preview_rect(self);
+    UINT dpi = GetDpiForWindow(self->handle);
+    int height = scale(base_history_preview_line, dpi);
+    RECT rule = {area.left - scale(base_history_preview_gap, dpi) / 2, area.top,
+                 area.left - scale(base_history_preview_gap, dpi) / 2 + 1, area.bottom};
+    HBRUSH brush = CreateSolidBrush(self->palette.dialog_border);
+    FillRect(device, &rule, brush);
+    DeleteObject(brush);
+    RECT title = {area.left, area.top, area.right, area.top + height};
+    draw_history_preview_title(self, device, title);
+    HGDIOBJ words = SelectObject(device, self->mono_font);
+    size_t page = history_preview_page(self);
+    for (size_t shown = 0; shown < page; ++shown)
+    {
+        struct history_diff_line line = {
+            .kind = LINE_DIFF_SAME, .text = "", .length = 0, .line = 0};
+        if (!history_preview_line(self, self->history_preview_first + shown, &line))
+            break;
+        RECT row = {area.left, area.top + (int)(shown + 1) * height, area.right,
+                    area.top + (int)(shown + 2) * height};
+        draw_history_preview_line(self, device, row, &line);
+    }
+    SelectObject(device, words);
+}
+
+/* 版の行の句。「いつ」の分かり方（保存された時刻・この時刻より前・不明）と、読めるかで選ぶ
+ * （#1419 / ADR 0130）。 */
+static enum ui_text history_row_line(const struct history_row_view *_Nonnull view)
+{
+    switch (view->when)
+    {
+    case HISTORY_WHEN_SAVED:
+        return view->readable ? UI_TEXT_HISTORY_ROW_SAVED : UI_TEXT_HISTORY_ROW_UNREADABLE_SAVED;
+    case HISTORY_WHEN_BEFORE:
+        return view->readable ? UI_TEXT_HISTORY_ROW_BEFORE : UI_TEXT_HISTORY_ROW_UNREADABLE_BEFORE;
+    case HISTORY_WHEN_UNKNOWN:
+        break;
+    }
+    return view->readable ? UI_TEXT_HISTORY_ROW : UI_TEXT_HISTORY_ROW_UNREADABLE;
 }
 
 /* 版の行の字面（「{n}  {name}」・読めない版は「{n}  （読めません）」）。最初の行は写しの大きさで
@@ -6502,11 +7567,11 @@ static void history_row_text(const struct folio_window *_Nonnull self,
     }
     memcpy(excerpt, view->first_line, length);
     excerpt[length] = '\0';
-    struct ui_text_request request = {.id = view->readable ? UI_TEXT_HISTORY_ROW
-                                                           : UI_TEXT_HISTORY_ROW_UNREADABLE,
+    struct ui_text_request request = {.id = history_row_line(view),
                                       .language = folio_state_language(self->state),
                                       .n = view->version,
-                                      .name = excerpt};
+                                      .name = excerpt,
+                                      .from = view->moment};
     if (ui_text_format(&request, out, history_line_capacity) != UI_TEXT_FORMAT_READY)
     {
         out[0] = '\0';
@@ -6546,6 +7611,8 @@ static void draw_history_text(const struct folio_window *_Nonnull self, HDC devi
 static bool draw_history_row(const struct folio_window *_Nonnull self, HDC device, RECT row,
                              size_t index)
 {
+    if (bookmark_surface(self))
+        return draw_bookmark_row(self, device, row, index);
     struct history_row_view view = {
         .version = 0, .first_line = "", .first_line_length = 0, .readable = false};
     if (!folio_state_history_row(self->state, index, &view))
@@ -6591,6 +7658,7 @@ static void draw_history_rows(const struct folio_window *_Nonnull self, HDC devi
                    bounds.right - padding, bounds.bottom};
     draw_command_status(self, device, status);
     draw_history_guidance(self, device);
+    draw_history_preview(self, device);
 }
 
 static void draw_palette_empty(const struct folio_window *_Nonnull self, HDC device)
@@ -6665,8 +7733,11 @@ static void draw_history_surface(const struct folio_window *_Nonnull self, HDC d
 {
     ui_part_draw_surface(device, &self->palette, bounds);
     HGDIOBJ previous = SelectObject(device, word_font(self));
-    draw_floating_header(self, device, UI_TEXT_COMMAND_HISTORY);
+    draw_floating_header(
+        self, device, bookmark_surface(self) ? UI_TEXT_BOOKMARKS_TITLE : UI_TEXT_COMMAND_HISTORY);
     draw_history_rows(self, device, bounds);
+    if (bookmark_surface(self))
+        draw_bookmark_chrome(self, device);
     SelectObject(device, previous);
 }
 
@@ -6725,6 +7796,7 @@ static void draw_command_surface(const struct folio_window *_Nonnull self, HDC d
         draw_settings_dialog(self, device, bounds);
         return;
     case COMMAND_SURFACE_MENU:
+    case COMMAND_SURFACE_BOOKMARKS:
     case COMMAND_SURFACE_HISTORY:
         draw_history_surface(self, device, bounds);
         return;
@@ -6778,9 +7850,12 @@ static LRESULT hit_test(const struct folio_window *_Nonnull self, LPARAM lparam)
      * 押下と hover は非クライアントのマウスメッセージで受けて、ほかの釦と同じ処理へ渡す。 */
     if (PtInRect(&maximize, point) && part_enabled(self, ACCESSIBLE_MAXIMIZE))
         return HTMAXBUTTON;
+    RECT back = go_back_rect(self);
+    RECT ahead = go_forward_rect(self);
     bool button = PtInRect(&group, point) || PtInRect(&close, point) ||
                   PtInRect(&settings, point) || PtInRect(&help, point) ||
-                  PtInRect(&minimize, point) || PtInRect(&maximize, point);
+                  PtInRect(&minimize, point) || PtInRect(&maximize, point) ||
+                  PtInRect(&back, point) || PtInRect(&ahead, point);
     return button ? HTCLIENT : HTCAPTION;
 }
 
@@ -6949,6 +8024,14 @@ static void tag_strip_arrange(const struct folio_window *_Nonnull self,
     int right = left + add < row.right ? left + add : row.right;
     out->add = (RECT){left, row.top + (row.bottom - row.top - chip) / 2, right,
                       row.top + (row.bottom - row.top - chip) / 2 + chip};
+}
+
+/* 付ける面を開く場所（#1469）: 「＋ タグ」のボタン。札の列が出ていなければ空。 */
+static RECT attach_anchor(const struct folio_window *_Nonnull self)
+{
+    struct tag_strip_layout layout;
+    tag_strip_arrange(self, &layout);
+    return layout.add;
 }
 
 /* 押せる範囲と UIA の矩形: 行の左端から釦の右端まで（荷札を押しても、タグの編集の面が開く）。 */
@@ -7188,6 +8271,86 @@ static bool paint_intersects(RECT bounds, RECT damage)
  * y は note_pane が主窓の client 座標へ直して返す。
  * 帯に掛からない更新矩形では番号の一巡（EM_LINEINDEX / EM_POSFROMCHAR）ごと飛ばし、
  * 升目は帯でクリップして上の操作行へはみ出させない（ADR 0026 の補正 7）。 */
+/* 昇順で重なりの無い並び ordinals（count 件）へ、ordinal を入れる。入れた後の件数を返す。 */
+static size_t insert_ordinal(size_t *_Nonnull ordinals, size_t count, size_t ordinal)
+{
+    size_t at = 0;
+    while (at < count && ordinals[at] < ordinal)
+        ++at;
+    if (at < count && ordinals[at] == ordinal)
+        return count;
+    for (size_t move = count; move > at; --move)
+        ordinals[move] = ordinals[move - 1];
+    ordinals[at] = ordinal;
+    return count + 1;
+}
+
+/* 原文の line 行目が入っている、閲覧の段落（ADR 0116 の対応表。行番号での移動と同じ道）。 */
+static bool view_paragraph(const struct folio_window *_Nonnull self, size_t line, size_t total,
+                           size_t *_Nonnull ordinal)
+{
+    struct note_byte_span span = {0, 0};
+    struct markdown_source_selection paragraphs = {0, 0};
+    if (!folio_state_line_span(self->state, line, &span) ||
+        folio_state_open_paragraphs(self->state, span, total, &paragraphs) != FOLIO_STATE_READY)
+        return false;
+    *ordinal = paragraphs.first;
+    return true;
+}
+
+/* いまのノートのブックマークのうち、いま見えている行の場所。編集では原文の行がそのまま本文の行。
+ * 閲覧では、その行が入っている段落（1 つの段落に印がいくつあっても、しおりは 1 つ）。 */
+static size_t bookmark_places(const struct folio_window *_Nonnull self,
+                              struct gutter_row *_Nonnull rows)
+{
+    size_t lines[bookmark_list_limit];
+    size_t count = folio_state_bookmark_lines(self->state, lines, bookmark_list_limit);
+    if (count == 0)
+        return 0; /* 印の無いノートでは、本文へ何も問い合わせない */
+    if (folio_state_pane_mode(self->state) == PANE_MODE_EDIT)
+        return note_pane_line_places(self->pane, lines, count, rows);
+    size_t total = 0;
+    if (!note_pane_paragraph_total(self->pane, &total))
+        return 0;
+    size_t ordinals[bookmark_list_limit];
+    size_t kept = 0;
+    for (size_t at = 0; at < count; ++at)
+    {
+        size_t ordinal = 0;
+        if (view_paragraph(self, lines[at], total, &ordinal))
+            kept = insert_ordinal(ordinals, kept, ordinal);
+    }
+    return note_pane_paragraph_places(self->pane, ordinals, kept, rows);
+}
+
+/* #1426 / ADR 0132 の決定 16・21:
+ * ブックマークのある行の左の余白に、しおりを描く。編集でも閲覧でも、
+ * 行番号の欄が出ていてもいなくても、同じ場所（余白の左端）。印は保存してある行番号に出る。色は
+ * テーマの今ある色（focus の線）で、形で見分けられる（色だけに頼らない）。 */
+static void draw_bookmark_ribbons(const struct folio_window *_Nonnull self, HDC device, RECT damage)
+{
+    RECT band = gutter_rect(self);
+    if (!pane_visible(self) || self->pane == nullptr || !paint_intersects(band, damage))
+        return;
+    struct gutter_row rows[bookmark_list_limit];
+    size_t count = bookmark_places(self, rows);
+    int saved = count == 0 ? 0 : SaveDC(device);
+    if (saved == 0)
+        return;
+    IntersectClipRect(device, band.left, band.top, band.right, band.bottom);
+    UINT dpi = GetDpiForWindow(self->handle);
+    int box = scale(base_bookmark_ribbon, dpi);
+    int left = band.left + scale(base_bookmark_inset, dpi) - box / 4;
+    for (size_t at = 0; at < count; ++at)
+    {
+        /* 字の高さの中ほど（上端から baseline までの 5 分の 3）に、しおりの中央を合わせる */
+        int middle = rows[at].top + rows[at].height * 3 / 5;
+        RECT bounds = {left, middle - box / 2, left + box, middle - box / 2 + box};
+        icon_paint_fill(device, bounds, ICON_PAINT_BOOKMARK, self->palette.focus_line);
+    }
+    RestoreDC(device, saved);
+}
+
 static void draw_gutter(const struct folio_window *_Nonnull self, HDC device, RECT damage)
 {
     RECT band = gutter_rect(self);
@@ -7215,6 +8378,9 @@ static void draw_gutter(const struct folio_window *_Nonnull self, HDC device, RE
     {
         wchar_t label[24];
         int length = number_units(rows[at].number, label, 24);
+        /* ブックマークのある行は、番号も本文の色で濃く描く（しおりは draw_bookmark_ribbons） */
+        bool marked = folio_state_bookmarked(self->state, rows[at].number);
+        SetTextColor(device, marked ? self->palette.editor_text : self->palette.gutter_text);
         TextOutW(device, band.right, rows[at].baseline, label, length);
     }
     RestoreDC(device, saved);
@@ -7736,7 +8902,9 @@ static void draw_common_header(const struct folio_window *_Nonnull self, HDC dev
     const char *heading = ui_text_line(UI_TEXT_LAYOUT_GROUP, folio_state_language(self->state));
     SelectObject(device, word_font(self));
     int heading_width = measure_utf8(device, heading);
-    if (logo.right - logo.left >= heading_width + scale(128, dpi))
+    /* 128 は「NENE FOLIO」の分。その右に、戻る・進むのボタン（間 16＋28×2）が入る（#1447）。 */
+    if (logo.right - logo.left >=
+        heading_width + scale(128 + base_visit_gap * 2 + ui_part_height * 2, dpi))
     {
         RECT label = logo;
         label.left = label.right - heading_width;
@@ -7759,6 +8927,12 @@ static void draw_common_header(const struct folio_window *_Nonnull self, HDC dev
         for (size_t index = 0; index < layout_button_count(); ++index)
             draw_choice_item(self, device, layout_buttons[index].kind,
                              mode == layout_buttons[index].mode);
+    }
+    RECT back = go_back_rect(self);
+    if (!IsRectEmpty(&back))
+    {
+        draw_icon_part(self, device, ACCESSIBLE_GO_BACK, ICON_PAINT_ARROW_LEFT);
+        draw_icon_part(self, device, ACCESSIBLE_GO_FORWARD, ICON_PAINT_ARROW_RIGHT);
     }
     draw_icon_part(self, device, ACCESSIBLE_HELP, ICON_PAINT_HELP);
     draw_icon_part(self, device, ACCESSIBLE_SETTINGS, ICON_PAINT_SETTINGS);
@@ -7865,6 +9039,7 @@ static void draw_pane(const struct folio_window *_Nonnull self, HDC device, RECT
     draw_minimap(self, device, damage);
     draw_outline(self, device, damage);
     draw_gutter(self, device, damage);
+    draw_bookmark_ribbons(self, device, damage);
     draw_splitter(self, device);
 }
 
@@ -8219,8 +9394,10 @@ static const bool inline_outcomes[] = {
     [FOLIO_STATE_REPLACE_TOO_MANY] = true,
     [FOLIO_STATE_REPLACE_TOO_LARGE] = true,
     [FOLIO_STATE_REPLACE_STALE] = true,
-    [FOLIO_STATE_HISTORY_EMPTY] = true,      /* ADR 0038 の決定 13: 面を開かず欄の 1 行 */
-    [FOLIO_STATE_HISTORY_UNREADABLE] = true, /* 読めない版を選んだ。箱を出すほどではない */
+    [FOLIO_STATE_HISTORY_EMPTY] = true,        /* ADR 0038 の決定 13: 面を開かず欄の 1 行 */
+    [FOLIO_STATE_HISTORY_UNREADABLE] = true,   /* 読めない版を選んだ。箱を出すほどではない */
+    [FOLIO_STATE_BOOKMARKS_UNREADABLE] = true, /* ブックマーク（#1417）。箱を出すほどではない */
+    [FOLIO_STATE_BOOKMARKS_FULL] = true,
     /* 編集で保てない本文（#242）。面が開いていれば欄の 1 行。札からの編集は面が無いので箱 */
     [FOLIO_STATE_NOTE_UNEDITABLE] = true,
     [FOLIO_STATE_REPLACE_BAD_SPAN] = true,
@@ -8364,6 +9541,9 @@ static int tag_buttons_height(const struct folio_window *_Nonnull self, HDC devi
 {
     UINT dpi = GetDpiForWindow(self->handle);
     int count = (int)tag_button_count(self);
+    /* 付ける面の行（新しいタグとして付ける）は、折り返さない 1 行（#1469）。 */
+    if (self->command_surface == COMMAND_SURFACE_TAG_EDIT)
+        return scale(ui_part_height, dpi);
     /* 描く側（draw_surface_button_in）と同じく、左右に余白 12
      * を空けて測る（字の矩形は焦点で縮まない） （#1341。前は −16
      * で測り、描く側は右の余白なしで、字が右の枠に届いていた）。 */
@@ -8424,7 +9604,9 @@ static bool prepare_tag_metrics(struct folio_window *_Nonnull self)
     RECT count = bounds;
     if (tag_filter_surface(self))
         count.right -= surface_done_reserve(dpi);
-    int summary = text[0] == '\0' ? 0 : wrapped_text(device, text, count, false);
+    /* 付ける面は、件数の行を描かない（付いているタグは、ノートの頭の札に出ている・#1469）。 */
+    bool counted = text[0] != '\0' && self->command_surface != COMMAND_SURFACE_TAG_EDIT;
+    int summary = counted ? wrapped_text(device, text, count, false) : 0;
     int fixed = self->settings_metrics.tag_button_height + notice + summary + scale(8, dpi);
     if (tag_filter_surface(self))
     {
@@ -9422,7 +10604,13 @@ static void release_tag_surface(struct folio_window *_Nonnull self, enum command
         return;
     tag_candidates_invalidate(self->tag_candidates);
     folio_state_close_tag_edit(self->state);
-    folio_state_close_tag_catalog(self->state);
+    /* 付け外しの後の開き直し（#1469）のあいだは、目録を保つ。捨てると、開き直すたびに候補が
+     * 空になり、その間の Enter が、あるタグの代わりに打った字を新しい名前として付ける。 */
+    if (!self->tag_attach_reopen)
+    {
+        folio_state_close_tag_catalog(self->state);
+        self->attach_blocked = false; /* 外した点の守りは、開き直しのあいだだけ保つ */
+    }
     folio_state_stop_tag_management(self->state);
     folio_state_close_tag_management(self->state);
     note_tag_destroy(self->management_source);
@@ -9537,6 +10725,8 @@ static void release_history(struct folio_window *_Nonnull self)
     {
         folio_state_close_history(self->state);
     }
+    if (bookmark_surface(self))
+        folio_state_leave_bookmarks(self->state);
 }
 
 /* 面を隠す経路はここ 1 か所。面がフォーカスを持っていれば、隠す前に覚えた戻り先
@@ -9814,6 +11004,22 @@ static void about_activate(struct folio_window *_Nonnull self)
 
 /* 履歴の面（ADR 0038 の決定 12・14）。設定画面と同じく EDIT を持たず、レイヤーがフォーカスを取る。
  * 行を決めてから配置する（show_settings_surface と同じ順）。最初の行（1 = 最新）を選ぶ。 */
+/* 選んでいる版を、保存してある本文と見比べ直す。選択が変わるたびに呼ぶ（#1413）。読めない版は
+ * 見比べを持たず、プレビューがそう知らせる。 */
+static void sync_history_preview(struct folio_window *_Nonnull self)
+{
+    if (bookmark_surface(self))
+    {
+        sync_bookmark_preview(self);
+        return;
+    }
+    self->history_preview_first = 0;
+    enum folio_state_outcome outcome =
+        folio_state_compare_history(self->state, self->command_selection);
+    if (outcome == FOLIO_STATE_OUT_OF_MEMORY)
+        report_outcome(self, outcome);
+}
+
 static void show_history_surface(struct folio_window *_Nonnull self)
 {
     show_pane_layout(self);
@@ -9828,9 +11034,185 @@ static void show_history_surface(struct folio_window *_Nonnull self)
         clear_command_status(self);
     }
     self->command_selection = 0;
+    self->history_full = false;
+    sync_history_preview(self);
     rearrange_keeping_line(self);
     focus_command_input(self);
     redraw_command_layer(self);
+}
+
+/* #1425: 選んでいる印のプレビューを作り直す。印の行が、上から 3 分の 1 の辺りに来るように送る。 */
+static void sync_bookmark_preview(struct folio_window *_Nonnull self)
+{
+    size_t index = 0;
+    self->history_preview_first = 0;
+    if (!bookmark_selected(self, &index))
+    {
+        folio_state_close_bookmarks(self->state); /* 選べる行が無い。前のプレビューを残さない */
+        self->bookmark_preview = FOLIO_STATE_NO_SUCH_NOTE;
+        return;
+    }
+    self->bookmark_preview = folio_state_preview_bookmark(self->state, index);
+    if (self->bookmark_preview == FOLIO_STATE_OUT_OF_MEMORY)
+        report_outcome(self, self->bookmark_preview);
+    if (self->bookmark_preview != FOLIO_STATE_READY)
+        return;
+    size_t page = history_preview_page(self);
+    size_t count = folio_state_bookmark_preview_count(self->state);
+    size_t target = folio_state_bookmark_preview_target(self->state);
+    size_t last = count > page ? count - page : 0;
+    size_t first = target > page / 3 + 1 ? target - 1 - page / 3 : 0;
+    self->history_preview_first = first < last ? first : last;
+}
+
+/* 頭の件を選ぶ（0 行目は見出しの行なので、その次）。 */
+static void select_first_bookmark(struct folio_window *_Nonnull self)
+{
+    self->command_selection = folio_state_bookmark_row_count(self->state) > 1 ? 1 : 0;
+    self->command_first = 0;
+}
+
+static void show_bookmark_surface(struct folio_window *_Nonnull self)
+{
+    if (self->command_surface == COMMAND_SURFACE_CLOSED)
+    {
+        open_command_surface(self, COMMAND_SURFACE_BOOKMARKS);
+    }
+    else
+    {
+        if (!set_command_surface(self, COMMAND_SURFACE_BOOKMARKS))
+            return;
+        initialize_command_input(self, L"");
+    }
+    enum folio_state_outcome listed = folio_state_filter_bookmarks(self->state, "");
+    if (listed != FOLIO_STATE_READY)
+    {
+        close_command_surface(self);
+        report_outcome(self, listed);
+        return;
+    }
+    self->bookmark_rows = folio_state_bookmark_row_count(self->state);
+    select_first_bookmark(self);
+    rearrange_keeping_line(self);
+    sync_bookmark_preview(self);
+    focus_command_input(self);
+    redraw_command_layer(self);
+}
+
+/* 選択を見せる。選んでいる件がいちばん上なら、その上の見出しの行も見せる。 */
+static void reveal_bookmark_selection(struct folio_window *_Nonnull self)
+{
+    reveal_command_selection(self);
+    if (self->command_first > 0 && self->command_first == self->command_selection)
+        --self->command_first;
+}
+
+/* 一覧が変わった後の、並べ直し・プレビュー・描き直し。 */
+static void refresh_bookmark_rows(struct folio_window *_Nonnull self)
+{
+    rearrange_keeping_line(self);
+    sync_bookmark_preview(self);
+    reveal_bookmark_selection(self);
+    invalidate_surface_items(self); /* 行が入れ替わった。状態の行（決定 20）も読み直させる */
+    redraw_command_layer(self);
+}
+
+/* 絞り込みの欄の字が変わった（ADR 0132 の決定 18）。並びを作り直し、頭の件を選ぶ。 */
+static void bookmark_query_changed(struct folio_window *_Nonnull self)
+{
+    struct utf8_text *_Nullable query = nullptr;
+    enum folio_state_outcome outcome = FOLIO_STATE_OUT_OF_MEMORY;
+    if (command_query(self, &query) == UTF8_TEXT_CONVERTED && query != nullptr)
+        outcome = folio_state_filter_bookmarks(self->state, utf8_text_bytes(query));
+    utf8_text_destroy(query);
+    select_first_bookmark(self);
+    refresh_bookmark_rows(self);
+    if (outcome != FOLIO_STATE_READY)
+        report_outcome(self, outcome);
+}
+
+/* 一覧に 1 件も無いことを、1 行で言う。 */
+static void show_bookmarks_empty(struct folio_window *_Nonnull self)
+{
+    if (!hide_command_surface(self))
+        return;
+    struct ui_text_request said = {.id = UI_TEXT_BOOKMARKS_EMPTY,
+                                   .language = folio_state_language(self->state)};
+    if (ui_text_format(&said, self->result_line, sizeof self->result_line) == UI_TEXT_FORMAT_READY)
+        show_result_line(self);
+}
+
+/* #1425 / ADR 0132: ブックマークの一覧＋プレビューの面を開く。読めない形のファイルと、1 件も
+ * 無いときは、面を開かず 1 行で知らせる。 */
+static void execute_bookmarks_command(struct folio_window *_Nonnull self,
+                                      const char *_Nonnull argument)
+{
+    (void)argument;
+    enum folio_state_outcome outcome = folio_state_bookmarks_outcome(self->state);
+    if (outcome != FOLIO_STATE_READY)
+    {
+        report_outcome(self, outcome);
+        return;
+    }
+    if (folio_state_bookmark_count(self->state) == 0)
+    {
+        show_bookmarks_empty(self);
+        return;
+    }
+    show_bookmark_surface(self);
+}
+
+/* 選んでいる印を外す。面は閉じない（最後の 1 件でも、「元に戻す」を出すため。決定 19）。
+ * 選択は同じ場所に残し、行が無くなっていれば前の件、見出しの行に当たれば次の件へ。 */
+static void remove_bookmark_row(struct folio_window *_Nonnull self)
+{
+    size_t index = 0;
+    if (!bookmark_selected(self, &index))
+        return;
+    enum folio_state_outcome outcome = folio_state_remove_bookmark(self->state, index);
+    if (outcome != FOLIO_STATE_READY)
+    {
+        report_outcome(self, outcome);
+        return;
+    }
+    size_t count = folio_state_bookmark_row_count(self->state);
+    if (self->command_selection >= count)
+        self->command_selection = count > 0 ? count - 1 : 0;
+    if (bookmark_heading_row(self, self->command_selection))
+        ++self->command_selection;
+    refresh_bookmark_rows(self);
+}
+
+/* 外した印を元の場所へ戻し、その件を選ぶ（いまの絞り込みに合わなければ頭の件）。 */
+static void restore_bookmark_row(struct folio_window *_Nonnull self)
+{
+    size_t index = 0;
+    enum folio_state_outcome outcome = folio_state_restore_bookmark(self->state, &index);
+    if (outcome != FOLIO_STATE_READY)
+    {
+        report_outcome(self, outcome);
+        return;
+    }
+    size_t row = 0;
+    if (folio_state_bookmark_row_of(self->state, index, &row))
+        self->command_selection = row;
+    else
+        select_first_bookmark(self);
+    refresh_bookmark_rows(self);
+}
+
+/* 面の上のクリックのうち、ブックマークの面だけのもの。欄へフォーカスを戻し、「元に戻す」の
+ * 1 行が押されていれば戻す（戻したら true）。 */
+static bool click_bookmark_notice(struct folio_window *_Nonnull self, POINT point)
+{
+    if (!bookmark_surface(self))
+        return false;
+    focus_command_input(self);
+    RECT line = bookmark_notice_rect(self);
+    if (!folio_state_bookmark_removed(self->state) || !PtInRect(&line, point))
+        return false;
+    restore_bookmark_row(self);
+    return true;
 }
 
 /* 履歴の一覧を開く（決定 11・13）。空・無題・未選択は面を開かず、既存の失敗の出し方に任せる。 */
@@ -10211,6 +11593,17 @@ static struct window_placement closing_placement(const struct folio_window *_Non
     return closing;
 }
 
+/* #1442 / ADR0133: 次の起動で開くノート。保存してあるノートを開いていれば、その名前を書く。
+ * 無題・何も開いていないなら、記録を消す（次は何も開かずに始まる）。書けなくても終了は妨げない。 */
+static void record_last_note(struct folio_window *_Nonnull self)
+{
+    struct pane_title_view title = folio_state_pane_title(self->state);
+    if (title.any && folio_state_document_kind(self->state) == FOLIO_DOCUMENT_NAMED)
+        (void)storage_state_record_last_note(self->storage, title.category, title.note);
+    else
+        (void)storage_state_forget_last_note(self->storage);
+}
+
 static void finish_quit(struct folio_window *_Nonnull self, enum folio_state_outcome outcome)
 {
     if (outcome != FOLIO_STATE_READY)
@@ -10219,6 +11612,7 @@ static void finish_quit(struct folio_window *_Nonnull self, enum folio_state_out
         return;
     }
     clear_session_reason(self);
+    record_last_note(self);
     /* #891: the place this window had, for the next start. Failing to write it never keeps the
      * window open; the next start then uses the earlier record or the initial place. */
     struct window_placement closing = closing_placement(self);
@@ -10483,6 +11877,52 @@ static void apply_motion(struct folio_window *_Nonnull self)
     accessibility_host_schedule(self->accessibility);
 }
 
+/* #1414: キャレットの見せ方（設定と OS の「アニメーション効果」の積）を本文の窓へ渡す。 */
+static void sync_caret(struct folio_window *_Nonnull self)
+{
+    if (self->pane != nullptr)
+        note_pane_caret_shown(self->pane, folio_state_caret_shown(self->state));
+}
+
+/* 設定の面の 2 行（動き・粒）。motion が真なら動きを、偽なら粒を入れ替える。 */
+static void apply_caret(struct folio_window *_Nonnull self, bool motion)
+{
+    struct caret_effects caret = folio_state_caret(self->state);
+    if (motion)
+        caret.motion = !caret.motion;
+    else
+        caret.sparks = !caret.sparks;
+    enum folio_state_outcome outcome = folio_state_set_caret(self->state, caret);
+    if (outcome != FOLIO_STATE_READY)
+    {
+        report_outcome(self, outcome);
+        return;
+    }
+    clear_command_status(self);
+    sync_caret(self);
+    redraw_command_layer(self);
+    accessibility_host_schedule(self->accessibility);
+}
+
+/* #1434: 設定の面の「動きの時間」。動きが切の間は変えない（行は薄く残る）。 */
+static void apply_caret_time(struct folio_window *_Nonnull self, unsigned wanted)
+{
+    struct caret_effects caret = folio_state_caret(self->state);
+    if (!caret.motion || caret.duration == wanted)
+        return;
+    caret.duration = wanted;
+    enum folio_state_outcome outcome = folio_state_set_caret(self->state, caret);
+    if (outcome != FOLIO_STATE_READY)
+    {
+        report_outcome(self, outcome);
+        return;
+    }
+    clear_command_status(self);
+    sync_caret(self);
+    redraw_command_layer(self);
+    accessibility_host_schedule(self->accessibility);
+}
+
 static void apply_minimap(struct folio_window *_Nonnull self)
 {
     enum folio_state_outcome outcome =
@@ -10608,8 +12048,7 @@ static void recolor_window(struct folio_window *_Nonnull self)
     self->palette = folio_palette_from(folio_state_palette(self->state));
     if (self->settings_backdrop != nullptr)
     {
-        SetLayeredWindowAttributes(self->settings_backdrop, 0, self->palette.dialog_backdrop_alpha,
-                                   LWA_ALPHA);
+        SetLayeredWindowAttributes(self->settings_backdrop, 0, backdrop_alpha(self), LWA_ALPHA);
         InvalidateRect(self->settings_backdrop, nullptr, TRUE);
     }
     refresh_tooltip_style(self);
@@ -10740,6 +12179,8 @@ static void apply_language(struct folio_window *_Nonnull self, enum folio_langua
         return;
     }
     refresh_word_font(self, GetDpiForWindow(self->handle));
+    refresh_input_fonts(self);
+    refresh_tooltip_style(self);
     refresh_part_metrics(self, GetDpiForWindow(self->handle));
     if (settings_surface(self))
     {
@@ -11732,6 +13173,74 @@ static void execute_toggle_favorite(struct folio_window *_Nonnull self,
     favorite_at(self, target);
 }
 
+/* #1417 / ADR 0132: キャレットのある行（原文の行、1 始まり）。編集では本文の段落がそのまま原文の
+ * 行。閲覧では、キャレットのある段落が始まる原文の行。引けないとき（本文が無い・原文と対応が
+ * 取れない）は 1 行目。 */
+static size_t bookmark_line(struct folio_window *_Nonnull self)
+{
+    struct markdown_source_selection at = {0};
+    size_t total = 0;
+    size_t line = 1;
+    if (!note_pane_paragraph_selection(self->pane, &at, &total))
+        return 1;
+    if (folio_state_pane_mode(self->state) == PANE_MODE_EDIT)
+        return at.first + 1;
+    return folio_state_source_line(self->state, at.first, total, &line) == FOLIO_STATE_READY ? line
+                                                                                             : 1;
+}
+
+/* いまの行のブックマークを付け外しし、どうなったかを 1 行で言う。 */
+/* #1447 / ADR 0134: 大きな移動の前に、いま読んでいる行を、たどった所の「いま居る所」に書く。
+ * 戻ったとき、離れた行へ帰れる。 */
+static void leave_place(struct folio_window *_Nonnull self)
+{
+    folio_state_mark_visit(self->state, bookmark_line(self));
+}
+
+/* 大きな移動の後。同じノートの中の移動なら、着いた行を新しい所として覚える。ノートを替えた後
+ * なら、切り替えが覚えた所（1 行目）を、着いた行に直す。 */
+static void settle_place(struct folio_window *_Nonnull self, bool same_note)
+{
+    if (same_note && !self->visit_stepping)
+        folio_state_visit(self->state, bookmark_line(self));
+    else
+        folio_state_mark_visit(self->state, bookmark_line(self));
+    invalidate_part(self, ACCESSIBLE_GO_BACK);
+    invalidate_part(self, ACCESSIBLE_GO_FORWARD);
+}
+
+/* ノートを替えた後。別のノートを開けたら、そこを新しい所として覚える。「戻る／進む」で移った
+ * ときと、開いているノートの読み直しでは覚えない。 */
+static enum folio_state_outcome visited(struct folio_window *_Nonnull self, bool same_note,
+                                        enum folio_state_outcome outcome)
+{
+    if (outcome == FOLIO_STATE_READY && !same_note && !self->visit_stepping)
+        folio_state_visit(self->state, 1);
+    return outcome;
+}
+
+static void execute_toggle_bookmark(struct folio_window *_Nonnull self,
+                                    const char *_Nonnull argument)
+{
+    (void)argument;
+    if (!hide_command_surface(self))
+        return;
+    size_t line = bookmark_line(self);
+    bool now = false;
+    enum folio_state_outcome outcome = folio_state_toggle_bookmark(self->state, line, &now);
+    if (outcome != FOLIO_STATE_READY)
+    {
+        report_outcome(self, outcome);
+        return;
+    }
+    InvalidateRect(self->handle, nullptr, FALSE); /* 行番号の欄の印を描き直す（#1426） */
+    struct ui_text_request said = {.id = now ? UI_TEXT_BOOKMARK_ADDED : UI_TEXT_BOOKMARK_REMOVED,
+                                   .language = folio_state_language(self->state),
+                                   .n = line};
+    if (ui_text_format(&said, self->result_line, sizeof self->result_line) == UI_TEXT_FORMAT_READY)
+        show_result_line(self);
+}
+
 /* #1388: 左の欄の開閉だけを変える。開いているノートと保存はそのまま。 */
 static void fold_all(struct folio_window *_Nonnull self, bool expanded)
 {
@@ -12161,6 +13670,54 @@ static void management_secondary(struct folio_window *_Nonnull self)
         close_command_surface(self);
 }
 
+/* 打った名前と同じ候補（または、もう付いているタグ）があるか。 */
+static bool attach_listed(const struct folio_window *_Nonnull self,
+                          const struct note_tag *_Nonnull tag)
+{
+    const struct note_tags *_Nullable chosen = surface_tags(self);
+    if (chosen != nullptr && note_tags_contains(chosen, tag))
+        return true;
+    size_t count = tag_matches_count(self);
+    for (size_t index = 0; index < count; ++index)
+        if (note_tag_equal(tag_candidates_tag(self->tag_candidates, index), tag))
+            return true;
+    return false;
+}
+
+/* 付ける面（#1469）で、初めに選んでおく行。候補の列の先頭には、打った字に一致しなくても、
+ * もう付いているタグが残る（#1352）。Enter で付けるのは、その後ろの、一致した候補の先頭。
+ * 一致した候補が無ければ 0。 */
+static size_t attach_first_match(const struct folio_window *_Nonnull self)
+{
+    if (self->command_surface != COMMAND_SURFACE_TAG_EDIT || self->tag_candidates == nullptr)
+        return 0;
+    size_t kept = tag_candidates_pinned(self->tag_candidates);
+    return kept < tag_matches_count(self) ? kept : 0;
+}
+
+/* 付ける面（#1469）: 打った字がタグの名前になり、同じ候補が無ければ、「新しいタグとして
+ * 付ける」の行に出す名前を覚える。描く側と読み上げは、ここで覚えた名前だけを見る。 */
+static void refresh_attach_offer(struct folio_window *_Nonnull self)
+{
+    self->attach_new[0] = '\0';
+    self->attach_exact = false;
+    if (self->command_surface != COMMAND_SURFACE_TAG_EDIT ||
+        folio_state_tag_catalog_status(self->state) == TAG_CATALOG_PREPARING)
+        return;
+    struct utf8_text *_Nullable query = nullptr;
+    struct note_tag *_Nullable tag = nullptr;
+    if (command_query(self, &query) == UTF8_TEXT_CONVERTED && query != nullptr &&
+        note_tag_create(utf8_text_bytes(query), utf8_text_length(query), &tag) == NOTE_TAG_READY &&
+        tag != nullptr)
+    {
+        self->attach_exact = attach_listed(self, tag);
+        if (!self->attach_exact)
+            (void)bounded_text_copy(self->attach_new, sizeof self->attach_new, note_tag_bytes(tag));
+    }
+    note_tag_destroy(tag);
+    utf8_text_destroy(query);
+}
+
 static void tag_query_changed(struct folio_window *_Nonnull self)
 {
     if (self->command_composing)
@@ -12178,6 +13735,10 @@ static void tag_query_changed(struct folio_window *_Nonnull self)
     clear_command_status(self);
     if (prepare_tag_candidates(self) != S_OK)
         self->command_failure = FOLIO_STATE_OUT_OF_MEMORY;
+    refresh_attach_offer(self);
+    if (self->attach_new[0] == '\0' && self->tag_focus == TAG_SURFACE_ADD)
+        self->tag_focus = TAG_SURFACE_ROWS; /* 消えた行に焦点を残さない */
+    self->command_selection = attach_first_match(self);
     arrange_command_input(self);
     redraw_command_layer(self);
 }
@@ -12224,7 +13785,10 @@ static void open_tag_surface(struct folio_window *_Nonnull self, enum command_su
             report_outcome(self, outcome);
         return;
     }
-    folio_state_request_tag_catalog(self->state);
+    /* 開き直し（#1469）で保った目録は、そのまま使う。保存で application が捨てていれば、取り直す。
+     */
+    if (folio_state_tag_catalog_status(self->state) != TAG_CATALOG_AVAILABLE)
+        folio_state_request_tag_catalog(self->state);
     self->tag_origin_mode = folio_state_pane_mode(self->state);
     self->tag_focus = TAG_SURFACE_ROWS;
     open_command_surface(self, mode);
@@ -12417,10 +13981,12 @@ static void tag_toggle_row(struct folio_window *_Nonnull self)
         return;
     const struct note_tag *_Nonnull tag =
         tag_candidates_tag(self->tag_candidates, self->command_selection);
-    enum folio_state_outcome outcome = self->command_surface == COMMAND_SURFACE_TAG_EDIT
-                                           ? folio_state_toggle_edit_tag(self->state, tag)
-                                           : toggle_filter_tag(self, tag);
-    tag_action_finished(self, outcome);
+    if (self->command_surface == COMMAND_SURFACE_TAG_EDIT)
+    {
+        (void)attach_commit(self, folio_state_toggle_edit_tag(self->state, tag));
+        return;
+    }
+    tag_action_finished(self, toggle_filter_tag(self, tag));
 }
 
 static void tag_add_input(struct folio_window *_Nonnull self)
@@ -12431,9 +13997,33 @@ static void tag_add_input(struct folio_window *_Nonnull self)
     int count = GetWindowTextW(self->command_input, units, (int)command_input_capacity);
     enum folio_state_outcome outcome = folio_state_enter_edit_tag(
         self->state, (const char16_t *)units, count > 0 ? (size_t)count : 0);
-    if (outcome == FOLIO_STATE_READY)
-        initialize_command_input(self, L"");
-    tag_action_finished(self, outcome);
+    (void)attach_commit(self, outcome);
+}
+
+/* 入力で Enter（#1469）。打った名前と同じ候補があるか、候補が 1 つも無ければ、打った名前を
+ * 付ける。そうでなければ、いま選んでいる候補（初めは先頭）を付ける。もう付いている候補は、
+ * 外さない（外すのは、行を選んでから）。空の入力では何もしない。 */
+static void attach_enter(struct folio_window *_Nonnull self)
+{
+    if (self->command_composing || GetWindowTextLengthW(self->command_input) == 0)
+        return;
+    /* 目録を作っているあいだは、あるタグかどうかが分からない。付けない。 */
+    if (folio_state_tag_catalog_status(self->state) == TAG_CATALOG_PREPARING)
+        return;
+    size_t count = tag_matches_count(self);
+    size_t kept = count == 0 ? 0 : tag_candidates_pinned(self->tag_candidates);
+    /* 先頭に残した「もう付いているタグ」は、打った字の候補ではない。選ぶのは、その後ろの、
+     * 一致した候補の先頭（行の選択は見ない。入力へ戻った後に、見えていない行を付けない）。 */
+    if (self->attach_exact || kept >= count)
+    {
+        tag_add_input(self);
+        return;
+    }
+    const struct note_tag *_Nonnull tag = tag_candidates_tag(self->tag_candidates, kept);
+    const struct note_tags *_Nullable chosen = surface_tags(self);
+    bool attached = chosen != nullptr && note_tags_contains(chosen, tag);
+    (void)attach_commit(self, attached ? FOLIO_STATE_READY
+                                       : folio_state_toggle_edit_tag(self->state, tag));
 }
 
 static enum folio_state_outcome prepare_tag_apply(struct folio_window *_Nonnull self,
@@ -12453,7 +14043,8 @@ static enum folio_state_outcome prepare_tag_apply(struct folio_window *_Nonnull 
     return outcome;
 }
 
-static void tag_apply(struct folio_window *_Nonnull self)
+/* 付け外しを本文へ入れる。入ったら真（面は閉じている）。 */
+static bool tag_apply(struct folio_window *_Nonnull self)
 {
     struct replace_edit *_Nullable edit = nullptr;
     enum folio_state_outcome outcome = prepare_tag_apply(self, &edit);
@@ -12462,8 +14053,12 @@ static void tag_apply(struct folio_window *_Nonnull self)
     if (outcome != FOLIO_STATE_READY)
     {
         replace_edit_destroy(edit);
+        /* 入らなかった付け外しを、面の選択に残さない（行の印が本文と食い違う）。本文から
+         * 取り直す。取り直せなければ、選択を閉じる（次の操作は「古い」と断られる）。 */
+        if (prepare_tag_surface(self, COMMAND_SURFACE_TAG_EDIT) != FOLIO_STATE_READY)
+            folio_state_close_tag_edit(self->state);
         tag_action_finished(self, outcome);
-        return;
+        return false;
     }
     bool viewing = self->tag_origin_mode == PANE_MODE_VIEW;
     if (hide_command_surface(self) && edit != nullptr)
@@ -12476,6 +14071,67 @@ static void tag_apply(struct folio_window *_Nonnull self)
     if (outcome != FOLIO_STATE_READY)
         report_outcome(self, outcome);
     InvalidateRect(self->handle, nullptr, FALSE);
+    return outcome == FOLIO_STATE_READY;
+}
+
+/* 1 回の付け外し（#1469・ADR 0135 の決定 3）。面の選択へ入れた 1 件を、すぐ本文へ入れる
+ * （前書きの範囲だけの 1 つの置き換え。閲覧からは、保存して閲覧へ戻る）。入ったら、次の
+ * 合流点（保存の状態と、ノートの頭の札を確定した後）で面を開き直す。ここで開き直すと、
+ * 「＋ タグ」の場所が 1 件分古い。 */
+/* 片方にあって、もう片方に無い、初めのタグ。無ければ nullptr。 */
+static const struct note_tag *_Nullable attach_only_in(const struct note_tags *_Nullable tags,
+                                                       const struct note_tags *_Nullable other)
+{
+    size_t count = tags == nullptr ? 0 : note_tags_count(tags);
+    for (size_t index = 0; index < count; ++index)
+        if (other == nullptr || !note_tags_contains(other, note_tags_at(tags, index)))
+            return note_tags_at(tags, index);
+    return nullptr;
+}
+
+/* これから本文へ入れる 1 件（面の選択と、ノートの頭の札の写しの違い）を、開き直した後に
+ * 読み上げへ知らせる文にする。違いが無ければ空。 */
+static void attach_note_change(struct folio_window *_Nonnull self)
+{
+    self->attach_notice[0] = '\0';
+    const struct note_tags *_Nullable chosen = surface_tags(self);
+    const struct note_tag *_Nullable added = attach_only_in(chosen, self->tag_strip_tags);
+    const struct note_tag *_Nullable removed = attach_only_in(self->tag_strip_tags, chosen);
+    const struct note_tag *_Nullable changed = added != nullptr ? added : removed;
+    size_t now = chosen == nullptr ? 0 : note_tags_count(chosen);
+    size_t before = self->tag_strip_tags == nullptr ? 0 : note_tags_count(self->tag_strip_tags);
+    /* 違いがちょうど 1 件のときだけ知らせる（札の写しが古ければ、何も知らせない）。 */
+    bool single = added != nullptr ? (removed == nullptr && now == before + 1)
+                                   : (removed != nullptr && before == now + 1);
+    if (changed == nullptr || !single)
+        return;
+    struct ui_text_request request = {.id = added != nullptr ? UI_TEXT_TAG_ATTACHED
+                                                             : UI_TEXT_TAG_DETACHED,
+                                      .language = folio_state_language(self->state),
+                                      .name = note_tag_bytes(changed)};
+    if (ui_text_format(&request, self->attach_notice, sizeof self->attach_notice) !=
+        UI_TEXT_FORMAT_READY)
+        self->attach_notice[0] = '\0';
+}
+
+/* 本文へ入ったら真（面は、次の合流点で開き直る）。 */
+static bool attach_commit(struct folio_window *_Nonnull self, enum folio_state_outcome staged)
+{
+    if (staged != FOLIO_STATE_READY)
+    {
+        tag_action_finished(self, staged);
+        return false;
+    }
+    attach_note_change(self);
+    /* 印は、面を隠す前に立てる（隠すときに、目録を保つかを見る）。 */
+    self->tag_attach_reopen = true;
+    if (tag_apply(self))
+        return true;
+    self->tag_attach_reopen = false;
+    self->attach_notice[0] = '\0';
+    if (!tag_surface(self))
+        folio_state_close_tag_catalog(self->state);
+    return false;
 }
 
 static void tag_filter_mode(struct folio_window *_Nonnull self, enum tag_match_mode mode)
@@ -12563,6 +14219,10 @@ static void (*_Nonnull const command_runs[])(struct folio_window *_Nonnull self,
     [FOLIO_COMMAND_MOVE_NOTE] = execute_move_note,
     [FOLIO_COMMAND_COLLAPSE_ALL] = execute_collapse_all,
     [FOLIO_COMMAND_EXPAND_ALL] = execute_expand_all,
+    [FOLIO_COMMAND_TOGGLE_BOOKMARK] = execute_toggle_bookmark,
+    [FOLIO_COMMAND_BOOKMARKS] = execute_bookmarks_command,
+    [FOLIO_COMMAND_GO_BACK] = execute_go_back,
+    [FOLIO_COMMAND_GO_FORWARD] = execute_go_forward,
     [FOLIO_COMMAND_REVEAL_NOTE] = execute_reveal_note,
     [FOLIO_COMMAND_REVEAL_CATEGORY] = execute_reveal_category,
 };
@@ -12655,6 +14315,8 @@ static enum folio_state_outcome switch_note(struct folio_window *_Nonnull self, 
         self->state, (struct note_ref){.category = category, .note = note}, &identity);
     if (outcome != FOLIO_STATE_READY)
         return outcome;
+    bool same = holds_document(self, (struct note_ref){.category = category, .note = note});
+    leave_place(self);
     set_pane_notice(self, PANE_NOTICE_NONE);
     struct name_prompt_result departure = save_edit(self);
     outcome = departure.outcome;
@@ -12663,8 +14325,9 @@ static enum folio_state_outcome switch_note(struct folio_window *_Nonnull self, 
         outcome = folio_state_resolve_note(self->state, identity, &target);
     note_identity_destroy(identity);
     if (outcome == FOLIO_STATE_READY)
-        outcome = opened(self, folio_state_select_note(self->state, target.category, target.note,
-                                                       departure.untitled));
+        outcome = visited(self, same,
+                          opened(self, folio_state_select_note(self->state, target.category,
+                                                               target.note, departure.untitled)));
     /* show_note が入口で印を下げるので、その後に立てる（#258）。 */
     if (outcome == FOLIO_STATE_READY &&
         folio_state_select_notice(self->state) == FOLIO_STATE_NOTE_UNEDITABLE)
@@ -12912,6 +14575,14 @@ static void adopt_settings_row(struct folio_window *_Nonnull self)
     case SETTINGS_ROW_MOTION:
         apply_motion(self);
         return;
+    case SETTINGS_ROW_CARET_MOTION:
+        apply_caret(self, true);
+        return;
+    case SETTINGS_ROW_CARET_SPARKS:
+        apply_caret(self, false);
+        return;
+    case SETTINGS_ROW_CARET_TIME:
+        return; /* ← → と ◀ ▶ で変える。Enter には決めることが無い */
     case SETTINGS_ROW_WINDOW:
         apply_window_restore(self);
         return;
@@ -12919,6 +14590,22 @@ static void adopt_settings_row(struct folio_window *_Nonnull self)
         apply_number(self, !folio_state_number(self->state));
         return;
     }
+}
+
+/* 「動きの時間」の行のクリック。◀ ▶ の上なら 1 刻み変え、ほかの所は行を選ぶだけ。 */
+static void click_settings_time(struct folio_window *_Nonnull self, size_t index, RECT item,
+                                POINT point)
+{
+    if (settings_rows[index].kind != SETTINGS_ROW_CARET_TIME)
+        return;
+    RECT previous = settings_time_step_rect(self, item, false);
+    RECT next = settings_time_step_rect(self, item, true);
+    unsigned now = folio_state_caret(self->state).duration;
+    if (PtInRect(&previous, point))
+        apply_caret_time(self, caret_glide_time_stepped(now, false));
+    if (PtInRect(&next, point))
+        apply_caret_time(self, caret_glide_time_stepped(now, true));
+    redraw_command_layer(self);
 }
 
 /* 描画と同じ矩形だけを採用する。header/footerは値の選択に参加しない。 */
@@ -12941,6 +14628,7 @@ static void click_settings_surface(struct folio_window *_Nonnull self, POINT poi
         if (settings_row_choice(index) && PtInRect(&item, point))
         {
             self->command_selection = index;
+            click_settings_time(self, index, item, point);
             adopt_settings_row(self);
             return;
         }
@@ -13033,6 +14721,15 @@ static void adopt_history_row(struct folio_window *_Nonnull self)
     focus_pane(self);
 }
 
+/* 選んでいる行の採用: 履歴なら版を戻し、ブックマークなら指す先を開く。 */
+static void activate_preview_row(struct folio_window *_Nonnull self)
+{
+    if (bookmark_surface(self))
+        open_bookmark_row(self);
+    else
+        adopt_history_row(self);
+}
+
 /* クリックはパレットと同じ行の当たり。行を押すとその場で採用する。 */
 static void click_history_surface(struct folio_window *_Nonnull self, POINT point)
 {
@@ -13042,6 +14739,8 @@ static void click_history_surface(struct folio_window *_Nonnull self, POINT poin
         close_command_surface(self);
         return;
     }
+    if (click_bookmark_notice(self, point))
+        return;
     RECT rows = command_rows_rect(self);
     if (!PtInRect(&rows, point))
     {
@@ -13049,12 +14748,19 @@ static void click_history_surface(struct folio_window *_Nonnull self, POINT poin
     }
     int height = scale(base_command_row_height, GetDpiForWindow(self->handle));
     size_t index = self->command_first + (size_t)((point.y - rows.top) / height);
-    if (index >= folio_state_history_count(self->state))
+    if (index >= preview_list_count(self) || bookmark_heading_row(self, index))
     {
+        return; /* 行の外と、ノートの見出しの行は選べない */
+    }
+    /* 選んでいない行は、まず選んでプレビューを出す。選んでいる行をもう一度押すと戻す（#1413）。 */
+    if (index != self->command_selection)
+    {
+        self->command_selection = index;
+        sync_history_preview(self);
+        redraw_command_layer(self);
         return;
     }
-    self->command_selection = index;
-    adopt_history_row(self);
+    activate_preview_row(self);
 }
 
 static void preview_theme_selection(struct folio_window *_Nonnull self)
@@ -13235,11 +14941,54 @@ static size_t tag_next_row(const struct folio_window *_Nonnull self, WPARAM key,
     return at;
 }
 
+/* 付ける面（#1469）の「新しいタグとして付ける」の行は、候補の下にある。いちばん下の候補から
+ * （候補が無ければ入力から）↓ で入り、↑ で戻る。 */
+static void attach_focus(struct folio_window *_Nonnull self, enum tag_surface_focus focus,
+                         HWND _Nullable target)
+{
+    self->tag_focus = focus;
+    SetFocus(target);
+    redraw_command_layer(self);
+    accessibility_host_schedule(self->accessibility);
+}
+
+/* いちばん下の候補にいるか（候補が無ければ、入力にいても真）。 */
+static bool attach_last_row(const struct folio_window *_Nonnull self, size_t count)
+{
+    return count == 0 ||
+           (GetFocus() == self->command_layer && self->command_selection + 1 >= count);
+}
+
+static bool attach_new_focused(const struct folio_window *_Nonnull self)
+{
+    return self->command_surface == COMMAND_SURFACE_TAG_EDIT && self->attach_new[0] != 0 &&
+           GetFocus() == self->command_layer && self->tag_focus == TAG_SURFACE_ADD;
+}
+
+static bool attach_navigate(struct folio_window *_Nonnull self, WPARAM key, size_t count)
+{
+    if (attach_new_focused(self))
+    {
+        if (key == VK_UP)
+            attach_focus(self, TAG_SURFACE_ROWS,
+                         count != 0 ? self->command_layer : self->command_input);
+        return true;
+    }
+    if (self->command_surface != COMMAND_SURFACE_TAG_EDIT || self->attach_new[0] == '\0')
+        return false;
+    if (key != VK_DOWN || !attach_last_row(self, count))
+        return false;
+    attach_focus(self, TAG_SURFACE_ADD, self->command_layer);
+    return true;
+}
+
 static bool tag_navigate(struct folio_window *_Nonnull self, WPARAM key)
 {
     if (key != VK_UP && key != VK_DOWN && key != VK_PRIOR && key != VK_NEXT)
         return false;
     size_t count = tag_matches_count(self);
+    if (attach_navigate(self, key, count))
+        return true;
     if (count == 0)
         return true;
     size_t at = tag_next_row(self, key, count);
@@ -13259,10 +15008,6 @@ static size_t tag_focus_slot(enum tag_surface_focus focus)
         return SIZE_MAX;
     case TAG_SURFACE_ADD:
         return ACCESSIBLE_SURFACE_TAG_ADD;
-    case TAG_SURFACE_APPLY:
-        return ACCESSIBLE_SURFACE_TAG_APPLY;
-    case TAG_SURFACE_CANCEL:
-        return ACCESSIBLE_SURFACE_TAG_CANCEL;
     case TAG_SURFACE_ALL:
         return ACCESSIBLE_SURFACE_TAG_ALL;
     case TAG_SURFACE_ANY:
@@ -13338,18 +15083,35 @@ static bool management_tab(struct folio_window *_Nonnull self)
     return true;
 }
 
+/* 付ける面（#1469）の巡回: 入力 → 候補 → 新しいタグとして付ける行。無いものは飛ばす。 */
+static bool attach_tab(struct folio_window *_Nonnull self)
+{
+    const bool present[] = {true, tag_matches_count(self) != 0, self->attach_new[0] != '\0'};
+    size_t current = 0;
+    if (GetFocus() == self->command_layer)
+        current = self->tag_focus == TAG_SURFACE_ADD ? 2 : 1;
+    size_t step = (pressed_shortcut_modifiers() & FSHIFT) != 0 ? 2 : 1;
+    do
+        current = (current + step) % 3;
+    while (!present[current]);
+    if (current != 0)
+        self->tag_focus = current == 1 ? TAG_SURFACE_ROWS : TAG_SURFACE_ADD;
+    SetFocus(current == 0 ? self->command_input : self->command_layer);
+    redraw_command_layer(self);
+    accessibility_host_schedule(self->accessibility);
+    return true;
+}
+
 static bool tag_tab(struct folio_window *_Nonnull self)
 {
     if (management_surface(self))
         return management_tab(self);
-    const enum tag_surface_focus edit[] = {TAG_SURFACE_ROWS, TAG_SURFACE_ADD, TAG_SURFACE_APPLY,
-                                           TAG_SURFACE_CANCEL, TAG_SURFACE_CLOSE};
+    if (self->command_surface == COMMAND_SURFACE_TAG_EDIT)
+        return attach_tab(self);
     /* 絞り込みの面の巡回の最後は、右下の「閉じる」（#1283）。題の右の × は、押せるが巡回に
      * 入れない（設定の面の × と同じ）。 */
-    const enum tag_surface_focus filter[] = {TAG_SURFACE_ROWS, TAG_SURFACE_ALL, TAG_SURFACE_ANY,
-                                             TAG_SURFACE_CLEAR, TAG_SURFACE_DONE};
-    const enum tag_surface_focus *_Nonnull path =
-        self->command_surface == COMMAND_SURFACE_TAG_EDIT ? edit : filter;
+    const enum tag_surface_focus path[] = {TAG_SURFACE_ROWS, TAG_SURFACE_ALL, TAG_SURFACE_ANY,
+                                           TAG_SURFACE_CLEAR, TAG_SURFACE_DONE};
     size_t current = tag_focus_ordinal(self, path);
     bool backwards = (pressed_shortcut_modifiers() & FSHIFT) != 0;
     size_t next = (current + (backwards ? 5 : 1)) % 6;
@@ -13388,6 +15150,18 @@ static bool management_return(struct folio_window *_Nonnull self)
     return true;
 }
 
+/* 付ける面（#1469）の Esc: 字が入っていれば、まず字を消す（面は閉じない）。 */
+static bool attach_escape(struct folio_window *_Nonnull self)
+{
+    if (self->command_surface != COMMAND_SURFACE_TAG_EDIT ||
+        GetWindowTextLengthW(self->command_input) == 0)
+        return false;
+    initialize_command_input(self, L"");
+    tag_query_changed(self);
+    focus_command_input(self);
+    return true;
+}
+
 static bool tag_return(struct folio_window *_Nonnull self)
 {
     if (management_surface(self))
@@ -13395,7 +15169,7 @@ static bool tag_return(struct folio_window *_Nonnull self)
     if (GetFocus() == self->command_input)
     {
         if (self->command_surface == COMMAND_SURFACE_TAG_EDIT)
-            tag_add_input(self);
+            attach_enter(self);
         else
             (void)tag_navigate(self, VK_DOWN);
         return true;
@@ -13434,7 +15208,7 @@ static void click_command_surface(struct folio_window *_Nonnull self, POINT poin
         click_settings_surface(self, point);
         return;
     }
-    if (self->command_surface == COMMAND_SURFACE_HISTORY)
+    if (preview_surface(self))
     {
         click_history_surface(self, point);
         return;
@@ -13902,6 +15676,107 @@ static void release_key(struct folio_window *_Nonnull self, WPARAM key)
     }
 }
 
+/* #1410 / ADR 0127: 原文の line 行目（1 から。line_place_last
+ * は最後の行）へキャレットを置く。編集では
+ * 本文の段落がそのまま原文の行。閲覧では、原文の行から閲覧の段落を対応表（ADR 0116）で引く。
+ * 引けなければ動かさず、音で知らせる。 */
+static void jump_to_line(struct folio_window *_Nonnull self, size_t line)
+{
+    if (self->pane == nullptr)
+        return;
+    size_t ordinal = line - 1;
+    bool found = true;
+    if (folio_state_pane_mode(self->state) == PANE_MODE_VIEW)
+    {
+        struct note_byte_span span = {0, 0};
+        size_t total = 0;
+        struct markdown_source_selection paragraphs = {0, 0};
+        found =
+            folio_state_line_span(self->state, line, &span) &&
+            note_pane_paragraph_total(self->pane, &total) &&
+            folio_state_open_paragraphs(self->state, span, total, &paragraphs) == FOLIO_STATE_READY;
+        ordinal = paragraphs.first;
+    }
+    if (!found || !note_pane_caret_paragraph(self->pane, ordinal))
+        MessageBeep(MB_ICONWARNING);
+}
+
+/* #1447: 利用者が行を指して跳ぶ道（行番号・G・ブックマーク）。離れる行と着いた行を、たどった
+ * 所に覚える。same_note は、ノートを替えずに跳ぶか。 */
+static void go_to_line(struct folio_window *_Nonnull self, bool same_note, size_t line)
+{
+    if (same_note)
+        leave_place(self);
+    jump_to_line(self, line);
+    settle_place(self, same_note);
+}
+
+/* #1447 / ADR 0134: 戻る／進む。移る先のノートを、いつもの切り替え（保存してから移る）で開き、
+ * 離れたときの行へキャレットを置く。開けなければ、たどった所は動かさない。 */
+static void step_visit(struct folio_window *_Nonnull self, enum visit_direction direction,
+                       enum ui_text nowhere)
+{
+    if (!hide_command_surface(self))
+        return;
+    leave_place(self);
+    struct note_ref ref = {.category = 0, .note = 0};
+    size_t line = 1;
+    if (!folio_state_visit_target(self->state, direction, &ref, &line))
+    {
+        struct ui_text_request said = {.id = nowhere,
+                                       .language = folio_state_language(self->state)};
+        if (ui_text_format(&said, self->result_line, sizeof self->result_line) ==
+            UI_TEXT_FORMAT_READY)
+            show_result_line(self);
+        return;
+    }
+    self->visit_stepping = true;
+    enum folio_state_outcome outcome =
+        holds_document(self, ref) ? FOLIO_STATE_READY : switch_note(self, ref.category, ref.note);
+    if (outcome == FOLIO_STATE_READY)
+    {
+        folio_state_visit_step(self->state, direction);
+        redraw_drawer(self);
+        focus_pane(self);
+        jump_to_line(self, line);
+    }
+    else if (outcome != FOLIO_STATE_CANCELLED)
+    {
+        report_outcome(self, outcome);
+    }
+    self->visit_stepping = false;
+    InvalidateRect(self->handle, nullptr, FALSE);
+}
+
+static void execute_go_back(struct folio_window *_Nonnull self, const char *_Nonnull argument)
+{
+    (void)argument;
+    step_visit(self, VISIT_BACK, UI_TEXT_GO_NOWHERE_BACK);
+}
+
+static void execute_go_forward(struct folio_window *_Nonnull self, const char *_Nonnull argument)
+{
+    (void)argument;
+    step_visit(self, VISIT_FORWARD, UI_TEXT_GO_NOWHERE_FORWARD);
+}
+
+/* マウスの横のボタンと、キーボードの「戻る／進む」の鍵（WM_APPCOMMAND）。ほかの依頼は OS へ返す。
+ */
+static LRESULT on_app_command(struct folio_window *_Nonnull self, WPARAM wparam, LPARAM lparam)
+{
+    switch (GET_APPCOMMAND_LPARAM(lparam))
+    {
+    case APPCOMMAND_BROWSER_BACKWARD:
+        execute_command(self, FOLIO_COMMAND_GO_BACK, "");
+        return TRUE;
+    case APPCOMMAND_BROWSER_FORWARD:
+        execute_command(self, FOLIO_COMMAND_GO_FORWARD, "");
+        return TRUE;
+    default: /* OS の依頼の種類は閉じた選択肢ではない */
+        return DefWindowProcW(self->handle, WM_APPCOMMAND, wparam, lparam);
+    }
+}
+
 /* 本文の Esc。編集中なら保存してから、フォーカスを索引へ返す（ADR 0013 の決定 3）。
  * 保存できなければ 1 行が出て、区画も本文もそのまま。 */
 static void leave_pane(struct folio_window *_Nonnull self)
@@ -13943,7 +15818,27 @@ static bool view_character(struct folio_window *_Nonnull self, WPARAM character)
 {
     if (folio_state_pane_mode(self->state) != PANE_MODE_VIEW)
     {
+        view_motion_reset(note_pane_view_keys(self->pane));
         return false;
+    }
+    /* #1409 / ADR 0126: 移動の鍵が先。数だけ打って移動でない鍵が来たら、数は捨てて下へ渡す。 */
+    unsigned count = 1;
+    enum view_motion_kind motion =
+        view_motion_feed(note_pane_view_keys(self->pane), (unsigned)character, &count);
+    if (motion != VIEW_MOTION_NONE)
+    {
+        if (motion == VIEW_MOTION_LINE_NUMBER)
+            go_to_line(self, true, count);
+        else if (motion != VIEW_MOTION_CONSUMED)
+            note_pane_view_motion(self->pane, motion, count);
+        return true;
+    }
+    if (character == 's')
+    {
+        /* #1411 / ADR 0128: 見えている行へ札で跳ぶ。 */
+        if (!note_pane_jump_start(self->pane))
+            MessageBeep(MB_ICONWARNING);
+        return true;
     }
     if (character == ':')
     {
@@ -13960,6 +15855,17 @@ static bool view_character(struct folio_window *_Nonnull self, WPARAM character)
 
 static LRESULT pane_character(struct folio_window *_Nonnull self, WPARAM character)
 {
+    /* #1411 / ADR 0128: 札が出ているあいだの字は、札の字。ほかの鍵の意味を持たない。 */
+    if (note_pane_jumping(self->pane))
+    {
+        note_pane_jump_letter(self->pane, (unsigned)character);
+        return 1;
+    }
+    /* Ctrl+N・Ctrl+S・Ctrl+P は移動の鍵の入口を通らないので、打ちかけの並びをここで忘れる。 */
+    if (character == shortcut_character_for(FOLIO_COMMAND_NEW) ||
+        character == shortcut_character_for(FOLIO_COMMAND_SAVE) ||
+        character == shortcut_character_for(FOLIO_COMMAND_HELP))
+        view_motion_reset(note_pane_view_keys(self->pane));
     if (character == shortcut_character_for(FOLIO_COMMAND_NEW))
     {
         execute_command(self, FOLIO_COMMAND_NEW, "");
@@ -14076,17 +15982,37 @@ static LRESULT web_link_notice(struct folio_window *_Nonnull self, const ENLINK 
     return notice->msg == WM_LBUTTONUP ? 1 : 0;
 }
 
+/* 札が出ているあいだのキー。札をやめるキーならやめる。Esc はそれで済んだので true。 */
+static bool jump_key_stops(struct folio_window *_Nonnull self, WPARAM key)
+{
+    if (self->pane == nullptr || !note_pane_jumping(self->pane))
+        return false;
+    bool letter = key == VK_SHIFT || MapVirtualKeyW((UINT)key, MAPVK_VK_TO_CHAR) != 0;
+    if (!letter || key == VK_ESCAPE)
+        note_pane_jump_stop(self->pane);
+    return key == VK_ESCAPE;
+}
+
 static LRESULT pane_key(struct folio_window *_Nonnull self, WPARAM key)
 {
+    /* #1411 / ADR 0128: 札が出ているあいだ。Esc はやめるだけ（本文を離れない）。文字にならない
+     * キーはやめてから、そのキーの今までの動きへ。 */
+    if (jump_key_stops(self, key))
+        return 1;
     if (shortcut_keydown(self, key))
     {
         return 1;
     }
     if (key == VK_ESCAPE)
     {
+        view_motion_reset(note_pane_view_keys(self->pane));
         leave_pane(self);
         return 1;
     }
+    /* 文字にならないキー（矢印・PgUp など）が挟まれば、打ちかけの数や 1 打目は忘れる。 */
+    if (key != VK_SHIFT && key != VK_CONTROL && key != VK_MENU &&
+        MapVirtualKeyW((UINT)key, MAPVK_VK_TO_CHAR) == 0)
+        view_motion_reset(note_pane_view_keys(self->pane));
     return 0;
 }
 
@@ -14094,7 +16020,8 @@ static LRESULT pane_key(struct folio_window *_Nonnull self, WPARAM key)
 static bool part_labeled(const struct folio_window *_Nonnull self, enum accessible_kind kind)
 {
     if (kind == ACCESSIBLE_SETTINGS || accessible_item_shell(kind) || kind == ACCESSIBLE_HELP ||
-        kind == ACCESSIBLE_LAYOUT_CHOOSER || kind == ACCESSIBLE_NOTE_HEADER)
+        kind == ACCESSIBLE_LAYOUT_CHOOSER || kind == ACCESSIBLE_NOTE_HEADER ||
+        kind == ACCESSIBLE_GO_BACK || kind == ACCESSIBLE_GO_FORWARD)
     {
         return false;
     }
@@ -14162,9 +16089,32 @@ static void labeled_part_tooltip(const struct folio_window *_Nonnull self,
         out[0] = '\0';
 }
 
+/* 戻る・進むのボタン（#1450）: 移る先があれば、行き先のノートの名前と行、キーを出す。戻るか
+ * 進むかのボタンでない・移る先が無い・組めないときは false（いつもの名前とキーへ）。 */
+static bool visit_tooltip(const struct folio_window *_Nonnull self, enum accessible_kind kind,
+                          char *_Nonnull out)
+{
+    if (kind != ACCESSIBLE_GO_BACK && kind != ACCESSIBLE_GO_FORWARD)
+        return false;
+    bool back = kind == ACCESSIBLE_GO_BACK;
+    struct visit_place place = {.category = "", .note = "", .line = 0};
+    if (!folio_state_visit_peek(self->state, back ? VISIT_BACK : VISIT_FORWARD, &place))
+        return false;
+    enum folio_language language = folio_state_language(self->state);
+    struct ui_text_request request = {.id = back ? UI_TEXT_TOOLTIP_GO_BACK
+                                                 : UI_TEXT_TOOLTIP_GO_FORWARD,
+                                      .language = language,
+                                      .n = place.line,
+                                      .name = place.note,
+                                      .from = part_shortcut(kind, language)};
+    return ui_text_format(&request, out, draw_unit_limit) == UI_TEXT_FORMAT_READY;
+}
+
 static void part_tooltip(const struct folio_window *_Nonnull self, enum accessible_kind kind,
                          char *_Nonnull out)
 {
+    if (visit_tooltip(self, kind, out))
+        return;
     enum accessible_kind parent = accessible_controls[kind].parent;
     if (parent == ACCESSIBLE_MODE_GROUP || parent == ACCESSIBLE_ACTION_GROUP)
     {
@@ -14709,6 +16659,21 @@ static bool execute_selection_input(struct folio_window *_Nonnull self)
     return false;
 }
 
+/* Ex の 1 行が、コマンドの名前を引かずに済むもの: 空（閉じるだけ）と、行番号（`:12`・`:$`。面を
+ * 閉じて鍵を返してから、その行へ。#1410 / ADR 0127）。扱ったら true。 */
+static bool ex_without_command(struct folio_window *_Nonnull self, const char *_Nonnull bytes,
+                               size_t length)
+{
+    size_t line = 0;
+    bool empty = length == 0 || (length == 1 && bytes[0] == ':');
+    if (!empty && !line_place_parse(bytes, length, &line))
+        return false;
+    close_command_surface(self);
+    if (!empty)
+        go_to_line(self, true, line);
+    return true;
+}
+
 static void execute_command_input(struct folio_window *_Nonnull self)
 {
     if (execute_selection_input(self))
@@ -14741,14 +16706,14 @@ static void execute_command_input(struct folio_window *_Nonnull self)
     case COMMAND_SURFACE_TAG_MANAGE:
     case COMMAND_SURFACE_DISCOVERY:
     case COMMAND_SURFACE_MENU:
+    case COMMAND_SURFACE_BOOKMARKS:
     case COMMAND_SURFACE_HISTORY:
         utf8_text_destroy(query);
         return;
     case COMMAND_SURFACE_EX:
-        if (length == 0 || (length == 1 && bytes[0] == ':'))
+        if (ex_without_command(self, bytes, length))
         {
             utf8_text_destroy(query);
-            close_command_surface(self);
             return;
         }
         found = folio_command_parse(bytes, length, &command, &argument);
@@ -14837,6 +16802,11 @@ static bool command_tab(struct folio_window *_Nonnull self)
     }
     if (about_surface(self))
         return about_navigate(self, VK_TAB);
+    if (preview_surface(self))
+    {
+        toggle_preview_view(self);
+        return true;
+    }
     if (command_surface_listing(self->command_surface))
     {
         return true; /* 欄が 1 つも無いので行き先が無い。鍵は飲む（パレットと同じく効く） */
@@ -14894,9 +16864,9 @@ static bool command_return(struct folio_window *_Nonnull self)
         about_activate(self);
         return true;
     }
-    if (self->command_surface == COMMAND_SURFACE_HISTORY)
+    if (preview_surface(self))
     {
-        adopt_history_row(self);
+        activate_preview_row(self);
         return true;
     }
     execute_command_input(self);
@@ -14940,6 +16910,9 @@ static size_t settings_vertical_choice(const struct folio_window *_Nonnull self,
             settings_rows[index].kind == SETTINGS_ROW_FAVORITES_FIRST ||
             settings_rows[index].kind == SETTINGS_ROW_MOTION ||
             settings_rows[index].kind == SETTINGS_ROW_WINDOW ||
+            settings_rows[index].kind == SETTINGS_ROW_CARET_MOTION ||
+            settings_rows[index].kind == SETTINGS_ROW_CARET_TIME ||
+            settings_rows[index].kind == SETTINGS_ROW_CARET_SPARKS ||
             settings_rows[index].kind == SETTINGS_ROW_THEME ||
             settings_rows[index].kind == SETTINGS_ROW_STORAGE ||
             settings_rows[index].kind == SETTINGS_ROW_ABOUT)
@@ -14950,8 +16923,33 @@ static size_t settings_vertical_choice(const struct folio_window *_Nonnull self,
     return from;
 }
 
+/* 「動きの時間」の行の上の鍵。← → で 1 刻み、Home / End で最短 / 最長。ほかの鍵は面の移動へ。 */
+static bool settings_time_key(struct folio_window *_Nonnull self, WPARAM key)
+{
+    if (settings_rows[self->command_selection].kind != SETTINGS_ROW_CARET_TIME)
+        return false;
+    unsigned now = folio_state_caret(self->state).duration;
+    switch (key)
+    {
+    case VK_LEFT:
+    case VK_RIGHT:
+        apply_caret_time(self, caret_glide_time_stepped(now, key == VK_RIGHT));
+        return true;
+    case VK_HOME:
+        apply_caret_time(self, caret_glide_time_minimum);
+        return true;
+    case VK_END:
+        apply_caret_time(self, caret_glide_time_maximum);
+        return true;
+    default:
+        return false; /* Win32の仮想キーは開いた集合。 */
+    }
+}
+
 static bool settings_navigate(struct folio_window *_Nonnull self, WPARAM key)
 {
+    if (settings_time_key(self, key))
+        return true;
     size_t from = self->command_selection;
     size_t next = from;
     switch (key)
@@ -14979,24 +16977,127 @@ static bool settings_navigate(struct folio_window *_Nonnull self, WPARAM key)
 }
 
 /* 履歴の面の ↑↓。巡回はせず、端では動かない（設定画面と同じ）。 */
+/* プレビューを 1 ページ送る（PgUp / PgDn）。端では動かない。 */
+static bool history_preview_scroll(struct folio_window *_Nonnull self, bool down)
+{
+    size_t page = history_preview_page(self);
+    size_t count = history_preview_count(self);
+    size_t last = count > page ? count - page : 0;
+    size_t first = self->history_preview_first;
+    if (down)
+        first = first + page < last ? first + page : last;
+    else
+        first = first > page ? first - page : 0;
+    self->history_preview_first = first;
+    redraw_command_layer(self);
+    return true;
+}
+
+/* 選択を 1 行動かす。端では動かない。動いたらプレビューも見比べ直す。 */
+static void history_step(struct folio_window *_Nonnull self, bool down)
+{
+    size_t before = self->command_selection;
+    size_t count = preview_list_count(self);
+    if (!down && before > 0)
+        self->command_selection = before - 1;
+    if (down && before + 1 < count)
+        self->command_selection = before + 1;
+    if (self->command_selection != before)
+        sync_history_preview(self);
+    reveal_command_selection(self);
+    redraw_command_layer(self);
+}
+
 static bool history_navigate(struct folio_window *_Nonnull self, WPARAM key)
 {
-    if (key != VK_UP && key != VK_DOWN)
+    if (key == VK_PRIOR || key == VK_NEXT)
+        return history_preview_scroll(self, key == VK_NEXT);
+    bool up = key == VK_UP || key == 'K';
+    bool down = key == VK_DOWN || key == 'J';
+    if (!up && !down)
     {
         return false;
     }
-    size_t count = folio_state_history_count(self->state);
-    if (key == VK_UP && self->command_selection > 0)
-    {
-        self->command_selection -= 1;
-    }
-    if (key == VK_DOWN && self->command_selection + 1 < count)
-    {
-        self->command_selection += 1;
-    }
-    reveal_command_selection(self);
-    redraw_command_layer(self);
+    history_step(self, down);
     return true;
+}
+
+/* Tab: 履歴は、違いだけ ⇄ この版の全文（#1413）。ブックマークのプレビューは 1 通りで、何もしない。
+ */
+static void toggle_preview_view(struct folio_window *_Nonnull self)
+{
+    if (bookmark_surface(self))
+        return;
+    self->history_full = !self->history_full;
+    self->history_preview_first = 0;
+    redraw_command_layer(self);
+}
+
+/* 選択を、見出しの行を飛ばして 1 件動かす。端では動かない。 */
+static void bookmark_step(struct folio_window *_Nonnull self, bool down)
+{
+    size_t count = folio_state_bookmark_row_count(self->state);
+    size_t at = self->command_selection;
+    while (down ? at + 1 < count : at > 0)
+    {
+        at = down ? at + 1 : at - 1;
+        if (bookmark_heading_row(self, at))
+            continue;
+        self->command_selection = at;
+        sync_bookmark_preview(self);
+        break;
+    }
+    reveal_bookmark_selection(self);
+    redraw_command_layer(self);
+}
+
+/* Delete は、絞り込みの欄が空のときに選んでいる印を外す（字があるあいだは欄の字を消す）。
+ * Shift+Delete は、いつでも外す。 */
+static bool bookmark_delete_key(struct folio_window *_Nonnull self)
+{
+    if (GetWindowTextLengthW(self->command_input) != 0 && GetKeyState(VK_SHIFT) >= 0)
+        return false;
+    remove_bookmark_row(self);
+    return true;
+}
+
+/* Ctrl+Z は、外した印があるあいだ、それを戻す（無ければ欄の取り消し）。 */
+static bool bookmark_undo_key(struct folio_window *_Nonnull self)
+{
+    if (GetKeyState(VK_CONTROL) >= 0 || !folio_state_bookmark_removed(self->state))
+        return false;
+    restore_bookmark_row(self);
+    return true;
+}
+
+/* ブックマークの面の鍵（ADR 0132 の決定 18・19）。字は絞り込みの欄へ入るので、j / k / x
+ * は使わない。 */
+static bool bookmark_navigate(struct folio_window *_Nonnull self, WPARAM key)
+{
+    switch (key)
+    {
+    case VK_PRIOR:
+    case VK_NEXT:
+        return history_preview_scroll(self, key == VK_NEXT);
+    case VK_UP:
+    case VK_DOWN:
+        bookmark_step(self, key == VK_DOWN);
+        return true;
+    case VK_DELETE:
+        return bookmark_delete_key(self);
+    case 'Z':
+        return bookmark_undo_key(self);
+    default:
+        return false; /* Win32の仮想キーは開いた集合。 */
+    }
+}
+
+/* 履歴とブックマークの面の移動の鍵。 */
+static bool preview_navigate(struct folio_window *_Nonnull self, WPARAM key)
+{
+    if (bookmark_surface(self))
+        return bookmark_navigate(self, key);
+    return history_navigate(self, key);
 }
 
 /* パレットの移動の鍵。↑↓ は操作の選択、PgUp / PgDn はヘルプのページ（#69）。 */
@@ -15038,9 +17139,9 @@ static bool command_navigate(struct folio_window *_Nonnull self, WPARAM key)
     }
     if (about_surface(self))
         return about_navigate(self, key);
-    if (self->command_surface == COMMAND_SURFACE_HISTORY)
+    if (preview_surface(self))
     {
-        return history_navigate(self, key);
+        return preview_navigate(self, key);
     }
     return navigate_palette_keys(self, key);
 }
@@ -15088,7 +17189,8 @@ static bool command_key_down(struct folio_window *_Nonnull self, WPARAM key)
             return_to_settings(self);
             return true;
         }
-        close_command_surface(self);
+        if (!attach_escape(self))
+            close_command_surface(self);
         return true;
     }
     if (command_activation_key(self, key))
@@ -15200,15 +17302,15 @@ static bool wheel_candidate_navigation(struct folio_window *_Nonnull self, WPARA
         return discovery_navigate(self, key);
     if (tag_surface(self))
         return tag_navigate(self, key);
-    if (self->command_surface == COMMAND_SURFACE_HISTORY)
-        return history_navigate(self, key);
+    if (preview_surface(self))
+        return preview_navigate(self, key);
     return false;
 }
 
 static bool command_wheel(struct folio_window *_Nonnull self, WPARAM wparam)
 {
     bool listed = self->command_surface == COMMAND_SURFACE_PALETTE || framed_surface(self) ||
-                  command_surface_listing(self->command_surface);
+                  surface_lists(self);
     if (!listed || self->command_composing)
     {
         return false;
@@ -15271,6 +17373,11 @@ static bool command_input_handled(struct folio_window *_Nonnull self, UINT messa
 /* 未確定入力を抜けたあとに、開いている面ごとに 1 回だけ取り直す。 */
 static void command_composition_settled(struct folio_window *_Nonnull self)
 {
+    if (bookmark_surface(self))
+    {
+        bookmark_query_changed(self);
+        return;
+    }
     if (discovery_surface(self))
         discovery_query_changed(self);
     if (tag_surface(self))
@@ -15329,6 +17436,13 @@ static void discovery_input_placeholder(struct folio_window *_Nonnull self, HWND
     paint_input_placeholder(self, window, label, "");
 }
 
+static void bookmark_input_placeholder(struct folio_window *_Nonnull self, HWND window,
+                                       UINT message)
+{
+    if (message == WM_PAINT && bookmark_surface(self))
+        paint_input_placeholder(self, window, UI_TEXT_BOOKMARK_FILTER, "");
+}
+
 static LRESULT CALLBACK command_input_message(HWND window, UINT message, WPARAM wparam,
                                               LPARAM lparam)
 {
@@ -15353,6 +17467,7 @@ static LRESULT CALLBACK command_input_message(HWND window, UINT message, WPARAM 
     command_focus_changed(self, message);
     LRESULT result = CallWindowProcW(self->command_input_original, window, message, wparam, lparam);
     discovery_input_placeholder(self, window, message);
+    bookmark_input_placeholder(self, window, message);
     /* 確定した文字は composition を抜けたあとに届くので、抜けてから 1 回だけ数え直す。 */
     if (message == WM_IME_ENDCOMPOSITION)
     {
@@ -15462,6 +17577,9 @@ static bool filter_input_handled(struct folio_window *_Nonnull self, UINT messag
  * clear button, so the key may use its margin; the right padding mirrors the left one.
  * キーの名前は等幅（呼ぶ側が選んである）。名前の幅と空き（名前の行の高さの半分）は、名前を
  * 描いた言葉の書体で測ってある（#1305）。 */
+static RECT placeholder_label_rect(HDC _Nonnull device, HWND window, HFONT _Nullable word,
+                                   RECT bounds);
+
 static void paint_placeholder_hint(HDC _Nonnull device, HWND window, RECT label,
                                    const char *_Nonnull hint)
 {
@@ -15480,7 +17598,11 @@ static void paint_placeholder_hint(HDC _Nonnull device, HWND window, RECT label,
     if ((label.right - label.left) + gap + (measured.right - measured.left) >
         bounds.right - bounds.left)
         return;
-    DrawTextW(device, key, keys, &bounds, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
+    /* キーの名前も、基線を打つ字にそろえる（欄の書体が言葉の書体でも等幅でも同じ行に乗る）。
+     * キーの書体（等幅）は、呼ぶ側が device に選んである。 */
+    RECT line =
+        placeholder_label_rect(device, window, (HFONT)GetCurrentObject(device, OBJ_FONT), bounds);
+    DrawTextW(device, key, keys, &line, DT_SINGLELINE | DT_RIGHT | DT_NOPREFIX);
 }
 
 /* 案内の名前を描く矩形。欄（単一行 EDIT）の高さは打つ字の書体の 1 行で、言葉の書体の 1 行は
@@ -15816,9 +17938,9 @@ static void focus_filter_input(struct folio_window *_Nonnull self)
 
 static bool command_query_deferred(const struct folio_window *_Nonnull self)
 {
-    return self->command_initializing ||
-           ((choice_surface(self) || tag_surface(self) || discovery_surface(self)) &&
-            self->command_composing);
+    return self->command_initializing || ((choice_surface(self) || tag_surface(self) ||
+                                           discovery_surface(self) || bookmark_surface(self)) &&
+                                          self->command_composing);
 }
 
 static LRESULT command_query_changed(struct folio_window *_Nonnull self)
@@ -15883,6 +18005,11 @@ static LRESULT on_command(struct folio_window *_Nonnull self, WPARAM wparam, LPA
         tag_query_changed(self);
         return 0;
     }
+    if (bookmark_surface(self))
+    {
+        bookmark_query_changed(self);
+        return 0;
+    }
     return command_query_changed(self);
 }
 
@@ -15911,7 +18038,8 @@ static bool create_filter_input(struct folio_window *_Nonnull self, HWND window)
         return false;
     }
     SendMessageW(self->filter_input, EM_LIMITTEXT, filter_input_capacity - 1, 0);
-    SendMessageW(self->filter_input, WM_SETFONT, (WPARAM)self->mono_font, TRUE);
+    SendMessageW(self->filter_input, WM_SETFONT, (WPARAM)input_font(self, self->filter_input),
+                 TRUE);
     SetWindowPos(self->filter_input, HWND_TOP, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     return true;
@@ -15990,11 +18118,14 @@ static void activate_tooltip(const struct folio_window *_Nonnull self)
     SendMessageW(self->tooltip, TTM_ACTIVATE, active, 0);
 }
 
+/* ツールチップの字は、名前もキーも言葉の書体（hide の判断 2026-11-25。標準のツールチップは
+ * 書体を 1 つしか持てない）。言葉の書体を作り直す所（DPI・言語）は、どれもこの後で
+ * ここを呼んで付け直す。捨てた書体をツールチップに持たせたままにしない。 */
 static void refresh_tooltip_style(const struct folio_window *_Nonnull self)
 {
     if (self->tooltip != nullptr)
     {
-        SendMessageW(self->tooltip, WM_SETFONT, (WPARAM)self->mono_font, FALSE);
+        SendMessageW(self->tooltip, WM_SETFONT, (WPARAM)word_font(self), FALSE);
         SendMessageW(self->tooltip, TTM_SETTIPBKCOLOR, self->palette.dialog_surface, 0);
         SendMessageW(self->tooltip, TTM_SETTIPTEXTCOLOR, self->palette.current_text, 0);
         SendMessageW(self->tooltip, TTM_SETMAXTIPWIDTH, 0,
@@ -16795,9 +18926,9 @@ static void paint_settings_backdrop(const struct folio_window *_Nonnull self, HW
 }
 
 /* 面の外（暗幕）を押して閉じてよい面: 閉じても何も失わない、すぐ効く面だけ（タグで絞り込み・
- * 設定・このアプリについて）。適用／取消のある面（このノートのタグ）、進行のある面（タグの全体
- * 管理）、選ぶと確定する面（テーマ・移動先）、探す面は、閉じない。OS の対話（DialogBox）の暗幕と、
- * 変換中も、閉じない。 */
+ * 設定・このアプリについて。#1469 から、このノートのタグも: 付け外しは、もう本文に入っている）。
+ * 進行のある面（タグの全体管理）、選ぶと確定する面（テーマ・移動先）、探す面は、閉じない。OS
+ * の対話（DialogBox）の暗幕と、 変換中も、閉じない。 */
 static bool backdrop_dismisses(const struct folio_window *_Nonnull self)
 {
     /* 面の「閉じる」の釦と同じ守り（主窓が有効・読み込みや配置の途中でない・変換中でない…）。 */
@@ -16805,6 +18936,7 @@ static bool backdrop_dismisses(const struct folio_window *_Nonnull self)
         self->command_composing)
         return false;
     return self->command_surface == COMMAND_SURFACE_TAG_FILTER ||
+           self->command_surface == COMMAND_SURFACE_TAG_EDIT ||
            self->command_surface == COMMAND_SURFACE_SETTINGS || about_surface(self);
 }
 
@@ -16821,13 +18953,60 @@ static bool backdrop_point(const struct folio_window *_Nonnull self, POINT point
     return PtInRect(&client, point) && !PtInRect(&layer, point);
 }
 
+/* 付ける面が開いているあいだ、幕の上の点が、ノートの頭のどの札に当たるか（幕の座標は、主窓の
+ * client 座標）。札でなければ SIZE_MAX。「+N」と「＋ タグ」は札に数えない。 */
+static size_t attach_chip_at(const struct folio_window *_Nonnull self, POINT point)
+{
+    if (!attach_popover(self))
+        return SIZE_MAX;
+    struct tag_strip_layout layout;
+    tag_strip_arrange(self, &layout);
+    for (size_t slot = 0; slot < layout.shown; ++slot)
+        if (PtInRect(&layout.labels[slot], point))
+            return slot;
+    return SIZE_MAX;
+}
+
+/* 外した点では、ポインタが動くまで次の押下を受けない: 外すと隣の札が同じ場所へ来るので、
+ * ダブルクリックで 2 つ外れる（ADR 0122 の「続けて押したとき」と同じ守り）。 */
+static bool attach_press_blocked(struct folio_window *_Nonnull self, POINT point)
+{
+    if (self->attach_blocked && attach_popover(self) && point.x == self->attach_block_point.x &&
+        point.y == self->attach_block_point.y)
+        return true;
+    self->attach_blocked = false;
+    return false;
+}
+
+/* 札を押して外す（#1473）。札の名前で、面の選択から外す（頭の札の写しと、面の選択は、別の
+ * 写し）。面の選択に無い名前は、何もしない。 */
+static void attach_detach_chip(struct folio_window *_Nonnull self, size_t slot, POINT point)
+{
+    const struct note_tags *_Nullable chosen = surface_tags(self);
+    if (chosen == nullptr || self->tag_strip_tags == nullptr ||
+        slot >= note_tags_count(self->tag_strip_tags))
+        return;
+    const struct note_tag *_Nonnull tag = note_tags_at(self->tag_strip_tags, slot);
+    if (!note_tags_contains(chosen, tag))
+        return;
+    if (!attach_commit(self, folio_state_toggle_edit_tag(self->state, tag)))
+        return;
+    self->attach_blocked = true;
+    self->attach_block_point = point;
+}
+
 /* 押下（左・右・中の釦とホイール）: これまでどおり入力欄へ focus を戻す。左釦で、閉じてよい
  * 面なら、離しを待つ。 */
-static void backdrop_button_down(struct folio_window *_Nonnull self, HWND window, UINT message)
+static void backdrop_button_down(struct folio_window *_Nonnull self, HWND window, UINT message,
+                                 LPARAM lparam)
 {
     focus_command_input(self);
     if (message != WM_LBUTTONDOWN || !backdrop_dismisses(self))
         return;
+    POINT point = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+    if (attach_press_blocked(self, point))
+        return; /* 押下を消費する */
+    self->attach_chip = attach_chip_at(self, point);
     self->backdrop_pressed = true;
     SetCapture(window);
 }
@@ -16838,9 +19017,21 @@ static void backdrop_button_down(struct folio_window *_Nonnull self, HWND window
 static void backdrop_released(struct folio_window *_Nonnull self, LPARAM lparam, bool blocked)
 {
     bool pressed = self->backdrop_pressed;
+    size_t chip = self->attach_chip;
+    self->attach_chip = SIZE_MAX;
     cancel_backdrop_press(self);
     POINT point = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-    if (pressed && !blocked && backdrop_dismisses(self) && backdrop_point(self, point))
+    if (!pressed || blocked || !backdrop_dismisses(self))
+        return;
+    /* 札の上で押して、同じ札の上で離したら、その札を外す。札の上で押して、よそで離したら、
+     * 何もしない（面も閉じない）。 */
+    if (chip != SIZE_MAX)
+    {
+        if (attach_chip_at(self, point) == chip)
+            attach_detach_chip(self, chip, point);
+        return;
+    }
+    if (backdrop_point(self, point))
         close_command_surface(self);
 }
 
@@ -16885,11 +19076,15 @@ static LRESULT CALLBACK settings_backdrop_procedure(HWND window, UINT message, W
         return 1;
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
+    case WM_MOUSEMOVE:
+        /* ポインタが動いたら、外した点の守りを外す。 */
+        (void)attach_press_blocked(self, (POINT){GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});
+        return DefWindowProcW(window, message, wparam, lparam);
     case WM_LBUTTONDOWN:
     case WM_RBUTTONDOWN:
     case WM_MBUTTONDOWN:
     case WM_MOUSEWHEEL:
-        backdrop_button_down(self, window, message);
+        backdrop_button_down(self, window, message, lparam);
         return 0;
     default:
         return DefWindowProcW(window, message, wparam, lparam);
@@ -17182,6 +19377,26 @@ static LRESULT on_window_command(struct folio_window *_Nonnull self, WPARAM wpar
     return 0;
 }
 
+/* #1378: 左や上の辺で大きさを変えると、窓の左上が動く。そのとき DWM が「窓の位置は新しく、中の
+ * 絵は 1 歩前」のフレームを出すことがあり、右寄せの部品が 1 歩ぶん揺れて見える。描き終えた後に
+ * 合成を 1 回待つと、次の 1 歩がこの絵の出た後になり、揺れるフレームが 10 分の 1 ほどに減る
+ * （測定は品質記録の 2026-12-07-left-resize-jitter）。左上が動かない大きさ変更（右・下の辺）は
+ * 揺れないので待たない。待てなくても（合成が止まっている等）害は無いので、結果は見ない。 */
+static void wait_moved_origin(struct folio_window *_Nonnull self)
+{
+    RECT frame = {0};
+    if (!GetWindowRect(self->handle, &frame))
+    {
+        return;
+    }
+    bool moved = frame.left != self->sized_origin.x || frame.top != self->sized_origin.y;
+    self->sized_origin = (POINT){.x = frame.left, .y = frame.top};
+    if (moved)
+    {
+        (void)DwmFlush();
+    }
+}
+
 /* 通常のresizeは本文矩形の変化を保持する。表示切替中の同期WM_SIZEは外側の退避に含める。 */
 static void resize(struct folio_window *_Nonnull self)
 {
@@ -17197,6 +19412,7 @@ static void resize(struct folio_window *_Nonnull self)
     /* #1364: 大きさを変えている間は、DWM が次の絵を出す前に描き終える。待つと、まだ描いていない
      * 所（左へ広げたときの右側など）が透けて見える。 */
     RedrawWindow(self->handle, nullptr, nullptr, RDW_UPDATENOW | RDW_ALLCHILDREN);
+    wait_moved_origin(self);
 }
 
 /* OS通知とモーダルの再取得要求はここへ合流する。enumのテーマ名で色変更を判定しない。 */
@@ -17212,6 +19428,7 @@ static void system_colors_changed(struct folio_window *_Nonnull self)
     self->appearance_pending = false;
     uint64_t before = folio_state_palette_revision(self->state);
     enum folio_state_outcome outcome = folio_state_refresh_theme(self->state);
+    sync_caret(self);
     if (outcome == FOLIO_STATE_READY &&
         (folio_state_palette_revision(self->state) != before || self->appearance_recolor_pending))
     {
@@ -17498,6 +19715,37 @@ static enum folio_state_outcome open_link_note(struct folio_window *_Nonnull sel
     return outcome;
 }
 
+/* #1425 / ADR 0132: 選んでいる印の指す先を開き、その行へ行く。ノートを開くのはリンクと同じ道
+ * （保存してから切り替える）。行は、開いた本文の上で、覚えた字に合ういちばん近い行（決定 7）。
+ * 指す先が無い印は、面の中の 1 行で断る。 */
+static void open_bookmark_row(struct folio_window *_Nonnull self)
+{
+    size_t index = 0;
+    if (!bookmark_selected(self, &index))
+        return;
+    struct note_ref ref = {.category = 0, .note = 0};
+    enum folio_state_outcome located = folio_state_bookmark_target(self->state, index, &ref);
+    if (located != FOLIO_STATE_READY)
+    {
+        report_outcome(self, located);
+        return;
+    }
+    if (!hide_command_surface(self))
+        return;
+    bool same = holds_document(self, ref);
+    leave_place(self);
+    enum folio_state_outcome outcome = open_link_note(self, ref);
+    if (outcome != FOLIO_STATE_READY)
+    {
+        if (outcome != FOLIO_STATE_CANCELLED)
+            report_outcome(self, outcome);
+        return;
+    }
+    redraw_drawer(self);
+    focus_pane(self);
+    go_to_line(self, same, folio_state_bookmark_line(self->state, index));
+}
+
 /* The request is held by name; the places are looked up here and used at once (the lists are
  * read again by the lookup, so the drawer is drawn again whatever comes back). */
 static void open_link_request(struct folio_window *_Nonnull self,
@@ -17513,6 +19761,8 @@ static void open_link_request(struct folio_window *_Nonnull self,
                                                                    : UI_TEXT_OPEN_LINK_NO_CATEGORY);
         return;
     }
+    bool same = holds_document(self, ref); /* #1447: the place left and the place reached */
+    leave_place(self);
     enum folio_state_outcome outcome =
         located == FOLIO_STATE_READY ? open_link_note(self, ref) : located;
     if (outcome != FOLIO_STATE_READY)
@@ -17526,6 +19776,7 @@ static void open_link_request(struct folio_window *_Nonnull self,
     redraw_drawer(self);
     focus_pane(self); /* the pane is laid out and shown before the place is brought into view */
     open_link_place(self, request);
+    settle_place(self, same);
 }
 
 /* A dialog of this window keeps the activation; otherwise the window comes forward. */
@@ -17769,6 +20020,29 @@ static void open_link_now(struct folio_window *_Nonnull self, const char *_Nonnu
     open_request_destroy(request);
 }
 
+/* #1442 / ADR0133: 前に閉じたときのノートを、いつもの切り替えの道で開く。まだ何も開いていない
+ * ときだけ（リンクや依頼が先に開いていたら、そちらが勝つ）。無くなったノートは、黙って開かない。 */
+static void reopen_last_note(struct folio_window *_Nonnull self)
+{
+    struct open_request *_Nullable request = nullptr;
+    storage_state_read_last_note(self->storage, &request);
+    if (request == nullptr)
+        return;
+    struct note_ref ref = {0, 0};
+    if (folio_state_document_kind(self->state) == FOLIO_DOCUMENT_NONE && !open_link_blocked(self) &&
+        folio_state_locate_open_request(self->state, request, &ref) == FOLIO_STATE_READY &&
+        switch_note(self, ref.category, ref.note) == FOLIO_STATE_READY)
+        focus_pane(self);
+    open_request_destroy(request);
+    redraw_drawer(self);
+    InvalidateRect(self->handle, nullptr, FALSE);
+}
+
+void folio_window_reopen_last(struct folio_window *_Nonnull self)
+{
+    (void)PostMessageW(self->handle, folio_message_reopen_last, 0, 0);
+}
+
 static void open_queued_link(struct folio_window *_Nonnull self)
 {
     char *_Nullable link = self->queued_link;
@@ -17832,6 +20106,9 @@ static LRESULT on_child_request(struct folio_window *_Nonnull self, UINT message
         return on_copy_data(self, lparam);
     case folio_message_open_link:
         open_queued_link(self);
+        return 0;
+    case folio_message_reopen_last:
+        reopen_last_note(self);
         return 0;
     case folio_message_files_dropped:
         files_dropped(self, (HDROP)lparam, (size_t)wparam);
@@ -18171,6 +20448,8 @@ static LRESULT on_shell_message(struct folio_window *_Nonnull self, UINT message
         return DefWindowProcW(self->handle, message, wparam, lparam);
     case WM_SYSCOMMAND:
         return shell_system_action(self, wparam, lparam);
+    case WM_APPCOMMAND:
+        return on_app_command(self, wparam, lparam);
     case WM_ACTIVATEAPP:
         application_activation(self, wparam);
         return DefWindowProcW(self->handle, message, wparam, lparam);
@@ -18345,6 +20624,10 @@ static WORD shortcut_virtual_key(enum folio_shortcut_key key)
         return 'O';
     case FOLIO_SHORTCUT_KEY_H:
         return 'H';
+    case FOLIO_SHORTCUT_KEY_LEFT:
+        return VK_LEFT;
+    case FOLIO_SHORTCUT_KEY_RIGHT:
+        return VK_RIGHT;
     case FOLIO_SHORTCUT_KEY_LEFT_BRACKET:
         return VK_OEM_4;
     case FOLIO_SHORTCUT_KEY_RIGHT_BRACKET:
@@ -18379,6 +20662,8 @@ static WORD shortcut_virtual_key(enum folio_shortcut_key key)
         return VK_APPS;
     case FOLIO_SHORTCUT_KEY_ENTER:
         return VK_RETURN;
+    case FOLIO_SHORTCUT_KEY_B:
+        return 'B';
     }
     return 0;
 }
@@ -18625,7 +20910,7 @@ static bool repeated_note_shortcut(const MSG *_Nonnull message)
         if ((action == FOLIO_SHORTCUT_ACTION_TOGGLE_MODE ||
              action == FOLIO_SHORTCUT_ACTION_OPERATIONS ||
              action == FOLIO_SHORTCUT_ACTION_CONTEXT_MENU ||
-             view_toggle_command(folio_shortcut_command(binding))) &&
+             single_press_command(folio_shortcut_command(binding))) &&
             message->wParam == shortcut_virtual_key(folio_shortcut_key(binding)) &&
             modifiers == shortcut_virtual_modifiers(folio_shortcut_modifiers(binding)))
             return true;
@@ -18839,8 +21124,9 @@ static enum ui_text surface_title(const struct folio_window *_Nonnull self)
         return self->command_surface == COMMAND_SURFACE_TAG_MANAGE ? UI_TEXT_TAG_MANAGE_TITLE
                                                                    : UI_TEXT_TAG_FILTER_TITLE;
     case COMMAND_SURFACE_MENU:
+    case COMMAND_SURFACE_BOOKMARKS:
     case COMMAND_SURFACE_HISTORY:
-        return UI_TEXT_COMMAND_HISTORY;
+        return bookmark_surface(self) ? UI_TEXT_BOOKMARKS_TITLE : UI_TEXT_COMMAND_HISTORY;
     }
     return UI_TEXT_EMPTY;
 }
@@ -18861,8 +21147,9 @@ static HRESULT surface_row_count(const struct folio_window *_Nonnull self, size_
     case COMMAND_SURFACE_SETTINGS:
         *out = settings_row_count();
         return S_OK;
+    case COMMAND_SURFACE_BOOKMARKS:
     case COMMAND_SURFACE_HISTORY:
-        *out = folio_state_history_count(self->state);
+        *out = preview_list_count(self);
         return S_OK;
     case COMMAND_SURFACE_ABOUT:
         *out = about_text_count;
@@ -18901,7 +21188,7 @@ static HRESULT surface_row_count(const struct folio_window *_Nonnull self, size_
 static bool surface_has_list(const struct folio_window *_Nonnull self)
 {
     return (self->command_surface == COMMAND_SURFACE_PALETTE && !command_keys(self)) ||
-           framed_surface(self) || self->command_surface == COMMAND_SURFACE_HISTORY ||
+           framed_surface(self) || preview_surface(self) ||
            self->command_surface == COMMAND_SURFACE_MENU;
 }
 
@@ -18921,6 +21208,7 @@ static enum accessible_kind surface_row_kind(const struct folio_window *_Nonnull
     switch (settings_rows[at].kind)
     {
     case SETTINGS_ROW_HEADING:
+    case SETTINGS_ROW_CARET_TIME: /* 名前は行の題、値は補足（surface_time_help） */
         return ACCESSIBLE_SURFACE_TEXT;
     case SETTINGS_ROW_THEME:
     case SETTINGS_ROW_STORAGE:
@@ -18931,6 +21219,8 @@ static enum accessible_kind surface_row_kind(const struct folio_window *_Nonnull
     case SETTINGS_ROW_FAVORITES_FIRST:
     case SETTINGS_ROW_MINIMAP:
     case SETTINGS_ROW_MOTION:
+    case SETTINGS_ROW_CARET_MOTION:
+    case SETTINGS_ROW_CARET_SPARKS:
     case SETTINGS_ROW_WINDOW:
     case SETTINGS_ROW_NUMBER:
         return ACCESSIBLE_SURFACE_TOGGLE;
@@ -18954,8 +21244,10 @@ static bool surface_button_visible(const struct folio_window *_Nonnull self, siz
         return discovery_button_visible(self, slot);
 
     case ACCESSIBLE_SURFACE_CLOSE:
-        return framed_surface(self) || command_band(self) ||
-               self->command_surface == COMMAND_SURFACE_HISTORY ||
+        /* 付ける面（#1469）は × を持たない（Esc と、外の押下で閉じる）。 */
+        if (self->command_surface == COMMAND_SURFACE_TAG_EDIT)
+            return false;
+        return framed_surface(self) || command_band(self) || preview_surface(self) ||
                self->command_surface == COMMAND_SURFACE_PALETTE;
     case ACCESSIBLE_SURFACE_BACK:
         return self->command_surface == COMMAND_SURFACE_THEMES || about_surface(self);
@@ -18978,9 +21270,8 @@ static bool surface_button_visible(const struct folio_window *_Nonnull self, siz
     case ACCESSIBLE_SURFACE_REPLACE_ALL:
         return self->command_surface == COMMAND_SURFACE_REPLACE;
     case ACCESSIBLE_SURFACE_TAG_ADD:
-    case ACCESSIBLE_SURFACE_TAG_APPLY:
-    case ACCESSIBLE_SURFACE_TAG_CANCEL:
-        return self->command_surface == COMMAND_SURFACE_TAG_EDIT;
+        /* 打った名前が候補に無いときだけ出る行（#1469）。 */
+        return self->command_surface == COMMAND_SURFACE_TAG_EDIT && self->attach_new[0] != '\0';
     case ACCESSIBLE_SURFACE_TAG_ALL:
     case ACCESSIBLE_SURFACE_TAG_ANY:
     case ACCESSIBLE_SURFACE_TAG_CLEAR:
@@ -19266,6 +21557,14 @@ static HRESULT surface_navigate(const struct folio_window *_Nonnull self,
 static HRESULT surface_history_name(const struct folio_window *_Nonnull self, size_t slot,
                                     char16_t *_Nonnull out)
 {
+    if (bookmark_surface(self))
+    {
+        char text[history_line_capacity];
+        if (!bookmark_row_text(self, slot, text))
+            return accessibility_node_unavailable;
+        (void)wide_units(text, out);
+        return S_OK;
+    }
     struct history_row_view row = {
         .version = 0, .first_line = "", .first_line_length = 0, .readable = false};
     if (!folio_state_history_row(self->state, slot, &row))
@@ -19323,7 +21622,7 @@ static HRESULT surface_choice_name(const struct folio_window *_Nonnull self, siz
         return S_OK;
     }
 
-    if (self->command_surface == COMMAND_SURFACE_HISTORY)
+    if (preview_surface(self))
         return surface_history_name(self, slot, out->name);
     HRESULT result = S_OK;
     if (self->command_surface == COMMAND_SURFACE_THEMES)
@@ -19369,8 +21668,8 @@ static enum ui_text surface_button_label(const struct folio_window *_Nonnull sel
         return management_button_label(self, slot);
     if (slot >= ACCESSIBLE_SURFACE_TAG_ADD)
     {
-        const enum ui_text tags[] = {UI_TEXT_TAG_ADD, UI_TEXT_TAG_APPLY, UI_TEXT_TAG_CANCEL,
-                                     UI_TEXT_TAG_ALL, UI_TEXT_TAG_ANY,   UI_TEXT_TAG_CLEAR};
+        const enum ui_text tags[] = {UI_TEXT_TAG_ATTACH_NEW, UI_TEXT_TAG_ALL, UI_TEXT_TAG_ANY,
+                                     UI_TEXT_TAG_CLEAR};
         return tags[slot - ACCESSIBLE_SURFACE_TAG_ADD];
     }
     if (about_link_index(slot) < about_link_count)
@@ -19380,8 +21679,29 @@ static enum ui_text surface_button_label(const struct folio_window *_Nonnull sel
     return standard_surface_button_label(self, slot);
 }
 
+/* ブックマークの面の状態の行（読み上げ。ADR 0132 の決定 20）。外した直後は「元に戻す」の 1 行、
+ * 1 行も無いときはその理由。画面に描く字と同じ文言を使う。言うことが無ければ false。 */
+static bool bookmark_status_text(const struct folio_window *_Nonnull self, char *_Nonnull out)
+{
+    if (!bookmark_surface(self))
+        return false;
+    enum ui_text said = UI_TEXT_BOOKMARK_UNDO;
+    if (!folio_state_bookmark_removed(self->state))
+    {
+        if (folio_state_bookmark_row_count(self->state) != 0)
+            return false;
+        said = folio_state_bookmark_count(self->state) == 0 ? UI_TEXT_BOOKMARK_NONE_LEFT
+                                                            : UI_TEXT_BOOKMARK_NO_MATCH;
+    }
+    (void)bounded_text_copy(out, replace_status_capacity,
+                            ui_text_line(said, folio_state_language(self->state)));
+    return true;
+}
+
 static void surface_empty_status(const struct folio_window *_Nonnull self, char *_Nonnull out)
 {
+    if (bookmark_status_text(self, out))
+        return;
     /* #941: the picker names the note it moves; it is moved without being opened. */
     if (move_surface(self))
     {
@@ -19531,6 +21851,13 @@ static bool surface_tag_name(const struct folio_window *_Nonnull self, struct ac
         (void)wide_units(text, out->name);
         return true;
     }
+    char created[draw_unit_limit];
+    if (item.kind == ACCESSIBLE_SURFACE_BUTTON &&
+        attach_new_text(self, item.slot, created, sizeof created))
+    {
+        (void)wide_units(created, out->name);
+        return true;
+    }
     if (tag_surface(self) &&
         (item.kind == ACCESSIBLE_SURFACE_TOGGLE ||
          (management_surface(self) &&
@@ -19612,6 +21939,40 @@ static void surface_button_help(const struct folio_window *_Nonnull self,
         (void)wide_units(ui_text_line(hint, folio_state_language(self->state)), out->help);
 }
 
+/* #1434: 設定の面の「動きの時間」の行か。見出しと同じ「文字」の種類だが、注目を受けて鍵で変わる。
+ */
+static bool settings_time_item(const struct folio_window *_Nonnull self,
+                               struct accessible_item item)
+{
+    return self->command_surface == COMMAND_SURFACE_SETTINGS &&
+           item.kind == ACCESSIBLE_SURFACE_TEXT && item.slot < settings_row_count() &&
+           settings_rows[item.slot].kind == SETTINGS_ROW_CARET_TIME;
+}
+
+/* 「動きの時間」の行は、いまの値（120 ms の形）を補足に出す。 */
+static void surface_time_help(const struct folio_window *_Nonnull self, struct accessible_item item,
+                              struct accessible_view *_Nonnull out)
+{
+    if (!settings_time_item(self, item))
+        return;
+    char text[16];
+    caret_time_text(folio_state_caret(self->state).duration, text);
+    (void)wide_units(text, out->help);
+}
+
+/* 名前の右に添えたキーは、読み上げには名前でなく AcceleratorKey で伝える（#1458）。 */
+static void surface_key_view(const struct folio_window *_Nonnull self, struct accessible_item item,
+                             struct accessible_view *_Nonnull out)
+{
+    enum ui_text key = UI_TEXT_EMPTY;
+    if (item.kind == ACCESSIBLE_SURFACE_BUTTON)
+        key = surface_button_key(self, item.slot);
+    if (item.kind == ACCESSIBLE_SURFACE_TAB)
+        key = surface_tab_key(self, item.slot);
+    if (key != UI_TEXT_EMPTY)
+        (void)wide_units(ui_text_line(key, folio_state_language(self->state)), out->accelerator);
+}
+
 static HRESULT surface_name(const struct folio_window *_Nonnull self, struct accessible_item item,
                             struct accessible_view *_Nonnull out)
 {
@@ -19635,6 +21996,8 @@ static HRESULT surface_name(const struct folio_window *_Nonnull self, struct acc
     enum folio_language language = folio_state_language(self->state);
     (void)wide_units(ui_text_line(surface_control_label(self, item), language), out->name);
     surface_button_help(self, item, out);
+    surface_key_view(self, item, out);
+    surface_time_help(self, item, out);
     if (self->command_surface == COMMAND_SURFACE_SETTINGS &&
         item.kind == ACCESSIBLE_SURFACE_TOGGLE &&
         settings_rows[item.slot].kind == SETTINGS_ROW_MOTION)
@@ -19678,8 +22041,6 @@ static RECT accessible_surface_button_rect(const struct folio_window *_Nonnull s
     case ACCESSIBLE_SURFACE_CLOSE:
         return command_band(self) ? search_close_rect(self) : settings_close_rect(self);
     case ACCESSIBLE_SURFACE_TAG_ADD:
-    case ACCESSIBLE_SURFACE_TAG_APPLY:
-    case ACCESSIBLE_SURFACE_TAG_CANCEL:
     case ACCESSIBLE_SURFACE_TAG_ALL:
     case ACCESSIBLE_SURFACE_TAG_ANY:
     case ACCESSIBLE_SURFACE_TAG_CLEAR:
@@ -19792,6 +22153,8 @@ static RECT surface_status_rect(const struct folio_window *_Nonnull self)
         return settings_status_rect(self);
     if (about_surface(self))
         return about_notice_rect(self);
+    if (bookmark_surface(self) && folio_state_bookmark_removed(self->state))
+        return bookmark_notice_rect(self); /* 押すと戻る 1 行そのもの */
     RECT bounds = {0};
     GetClientRect(self->command_layer, &bounds);
     int height = scale(base_command_status_height, GetDpiForWindow(self->handle));
@@ -20026,7 +22389,8 @@ static void surface_control_view(const struct folio_window *_Nonnull self,
         about_control_view(self, item, out);
         return;
     }
-    out->focusable = surface_row_focusable(item.kind) || settings_button_item(item);
+    out->focusable = surface_row_focusable(item.kind) || settings_button_item(item) ||
+                     settings_time_item(self, item);
     out->focused = out->focusable && GetFocus() == self->command_layer &&
                    self->command_selection == surface_selection_ordinal(item);
 }
@@ -20225,8 +22589,6 @@ static void surface_tag_button_action(struct folio_window *_Nonnull self, size_t
         management_primary(self);
     if (slot == ACCESSIBLE_SURFACE_TAG_SECONDARY)
         management_secondary(self);
-    if (slot == ACCESSIBLE_SURFACE_TAG_APPLY)
-        tag_apply(self);
     if (slot == ACCESSIBLE_SURFACE_TAG_ALL)
         tag_filter_mode(self, TAG_MATCH_ALL);
     if (slot == ACCESSIBLE_SURFACE_TAG_ANY)
@@ -20283,13 +22645,11 @@ static HRESULT surface_button_action(struct folio_window *_Nonnull self, size_t 
     case ACCESSIBLE_SURFACE_TAG_ADD:
     case ACCESSIBLE_SURFACE_TAG_PRIMARY:
     case ACCESSIBLE_SURFACE_TAG_SECONDARY:
-    case ACCESSIBLE_SURFACE_TAG_APPLY:
     case ACCESSIBLE_SURFACE_TAG_ALL:
     case ACCESSIBLE_SURFACE_TAG_ANY:
     case ACCESSIBLE_SURFACE_TAG_CLEAR:
         surface_tag_button_action(self, slot);
         break;
-    case ACCESSIBLE_SURFACE_TAG_CANCEL:
     case ACCESSIBLE_SURFACE_CLOSE:
     case ACCESSIBLE_SURFACE_DONE:
         close_command_surface(self);
@@ -20444,9 +22804,8 @@ static HRESULT surface_root_action(struct folio_window *_Nonnull self,
 static HRESULT tag_button_focus(struct folio_window *_Nonnull self, size_t slot)
 {
     const enum tag_surface_focus values[] = {
-        TAG_SURFACE_CLOSE,     TAG_SURFACE_ADD, TAG_SURFACE_APPLY, TAG_SURFACE_CANCEL,
-        TAG_SURFACE_ALL,       TAG_SURFACE_ANY, TAG_SURFACE_CLEAR, TAG_SURFACE_PRIMARY,
-        TAG_SURFACE_SECONDARY, TAG_SURFACE_DONE};
+        TAG_SURFACE_CLOSE, TAG_SURFACE_ADD,     TAG_SURFACE_ALL,       TAG_SURFACE_ANY,
+        TAG_SURFACE_CLEAR, TAG_SURFACE_PRIMARY, TAG_SURFACE_SECONDARY, TAG_SURFACE_DONE};
     for (size_t at = 0; at < sizeof values / sizeof values[0]; ++at)
         if (tag_focus_slot(values[at]) == slot)
         {
@@ -20502,7 +22861,8 @@ static HRESULT surface_list_action(struct folio_window *_Nonnull self,
         surface_reveal(self, item);
         return S_OK;
     }
-    bool row = surface_row_focusable(item.kind) || settings_button_item(item);
+    bool row = surface_row_focusable(item.kind) || settings_button_item(item) ||
+               settings_time_item(self, item);
     if (!row)
         return accessibility_node_invalid;
     return surface_row_action(self, request);
@@ -20740,7 +23100,9 @@ static RECT accessible_header_rect(const struct folio_window *_Nonnull self,
                     {ACCESSIBLE_MAXIMIZE, maximize_rect},
                     {ACCESSIBLE_SETTINGS, settings_rect},
                     {ACCESSIBLE_CLOSE, close_rect},
-                    {ACCESSIBLE_HELP, help_rect}};
+                    {ACCESSIBLE_HELP, help_rect},
+                    {ACCESSIBLE_GO_BACK, go_back_rect},
+                    {ACCESSIBLE_GO_FORWARD, go_forward_rect}};
     for (size_t at = 0; at < sizeof controls / sizeof controls[0]; ++at)
     {
         if (controls[at].kind == kind)
@@ -21968,6 +24330,8 @@ static bool accessible_command(enum accessible_kind kind, enum folio_command *_N
                     {ACCESSIBLE_VIEW, FOLIO_COMMAND_VIEW},
                     {ACCESSIBLE_EDIT, FOLIO_COMMAND_EDIT},
                     {ACCESSIBLE_NOTE_HEADER, FOLIO_COMMAND_TOGGLE_NOTE_HEADER},
+                    {ACCESSIBLE_GO_BACK, FOLIO_COMMAND_GO_BACK},
+                    {ACCESSIBLE_GO_FORWARD, FOLIO_COMMAND_GO_FORWARD},
                     {ACCESSIBLE_NEW_NOTE, FOLIO_COMMAND_NEW},
                     {ACCESSIBLE_GUIDE_NEW_NOTE, FOLIO_COMMAND_NEW},
                     {ACCESSIBLE_NEW_CATEGORY, FOLIO_COMMAND_NEW_CATEGORY},
@@ -22718,15 +25082,51 @@ static void present_pending_surface(HWND window)
 }
 
 /* 保存状態を確定し、描画してからUIA差分と保存の知らせを出す。 */
+/* 付け外しを本文へ入れた後の、付ける面の開き直し（#1469）。保存の状態とノートの頭の札を
+ * 確定した後に 1 回だけ。別の面や OS の対話が出ている・本文を流し込んでいる回は、開き直さず
+ * に印を下ろす（後から急に面が出ない）。 */
+static void resume_tag_attach(struct folio_window *_Nonnull self)
+{
+    if (!self->tag_attach_reopen)
+        return;
+    self->tag_attach_reopen = false;
+    if (self->command_surface != COMMAND_SURFACE_CLOSED || self->native_modal_depth > 0 ||
+        pane_streaming(self) || !folio_window_accessible_ready(self))
+    {
+        if (!tag_surface(self))
+            folio_state_close_tag_catalog(self->state);
+        self->attach_notice[0] = '\0';
+        return;
+    }
+    open_tag_surface(self, COMMAND_SURFACE_TAG_EDIT);
+    if (!tag_surface(self))
+        self->attach_notice[0] = '\0';
+}
+
+/* 付けた・外したことの知らせ（#1473）。出したら真。保存の知らせと同じ道（後の知らせが前の
+ * 知らせを置き換える）なので、この回は「保存しました」の代わりに、これだけを出す。 */
+static bool announce_attach(struct folio_window *_Nonnull self)
+{
+    if (self->attach_notice[0] == '\0' || self->tag_attach_reopen)
+        return false;
+    char16_t text[draw_unit_limit];
+    (void)wide_units(self->attach_notice, text);
+    self->attach_notice[0] = '\0';
+    accessibility_host_notify(self->accessibility,
+                              (struct accessible_item){.kind = ACCESSIBLE_WINDOW}, text);
+    return true;
+}
+
 static void refresh_after_input(struct folio_window *_Nonnull self)
 {
     bool saved = settle_save_state(self);
+    resume_tag_attach(self);
     present_pending_surface(self->handle);
     present_pending_surface(self->drawer == nullptr ? nullptr : drawer_window_handle(self->drawer));
     present_pending_surface(self->settings_backdrop);
     present_pending_surface(self->command_layer);
     accessibility_host_refresh(self->accessibility);
-    if (saved)
+    if (!announce_attach(self) && saved)
     {
         announce_saved(self);
     }

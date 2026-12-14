@@ -63,6 +63,13 @@ enum folio_command : unsigned char
     /* #1388: 左の欄のカテゴリを、すべて畳む・すべて開く。開いているノートは変えない。 */
     FOLIO_COMMAND_COLLAPSE_ALL,
     FOLIO_COMMAND_EXPAND_ALL,
+    /* #1417: いまの行のブックマークを付け外しする（ADR 0132）。 */
+    FOLIO_COMMAND_TOGGLE_BOOKMARK,
+    /* #1425: ブックマークの一覧＋プレビューの面を開く（ADR 0132）。 */
+    FOLIO_COMMAND_BOOKMARKS,
+    /* #1447: 前に見ていた所へ戻る・戻った所から進む（ADR 0134）。 */
+    FOLIO_COMMAND_GO_BACK,
+    FOLIO_COMMAND_GO_FORWARD,
     /* #1381 / ADR0125: ノートの .md を選んだ状態でエクスプローラーを開く。 */
     FOLIO_COMMAND_REVEAL_NOTE,
     /* #1381 / ADR0125: カテゴリのフォルダーをエクスプローラーで開く。 */

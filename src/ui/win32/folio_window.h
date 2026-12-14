@@ -39,6 +39,10 @@ void folio_window_continue_idle_work(struct folio_window *_Nonnull self);
  * メッセージの待ちの先頭（folio_message_open_link）。結果は右の窓の 1 行と描き直しで伝える。
  * 面を開いている・ほかの操作の途中なら、開かずに 1 行で知らせる。預かれるのは 1 つで、開く前に
  * 次が来たら新しいほうに替わる。 */
+/* #1442 / ADR0133: 起動のときに 1 回。前に窓を閉じたときに開いていたノートを、メッセージの待ちの
+ * 先頭で開く。記録が無い・ノートが無くなっている・もう何かを開いているなら、何もしない（知らせも
+ * 出さない）。 */
+void folio_window_reopen_last(struct folio_window *_Nonnull self);
 void folio_window_open_link(struct folio_window *_Nonnull self, const char *_Nonnull bytes,
                             size_t length);
 /* #1070 / ADR0119 の決定 2: data フォルダの下で何かが変わった（アプリ自身の保存でも来る）。

@@ -5,8 +5,6 @@ enum tag_surface_focus : unsigned char
 {
     TAG_SURFACE_ROWS,
     TAG_SURFACE_ADD,
-    TAG_SURFACE_APPLY,
-    TAG_SURFACE_CANCEL,
     TAG_SURFACE_ALL,
     TAG_SURFACE_ANY,
     TAG_SURFACE_CLEAR,

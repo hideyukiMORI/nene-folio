@@ -1,11 +1,13 @@
 #include "allocation_probe.h"
 #include "appearance_port.h"
+#include "bookmark_list.h"
 #include "category_ledger.h"
 #include "category_name.h"
 #include "discovery_target.h"
 #include "drawer_layout.h"
 #include "folio_settings.h"
 #include "folio_state.h"
+#include "json_writer.h"
 #include "markdown_rtf.h"
 #include "name_list.h"
 #include "note_excerpt.h"
@@ -162,6 +164,12 @@ struct persistence_adapter
     size_t ledger_fail_at; /* この番号（1 始まり）の索引の書き戻しだけ失敗させる。0 なら使わない */
     /* data/settings.json（ADR 0025）。既定は「ファイルが無い」 */
     enum persistence_outcome settings_outcome;
+    /* data/bookmarks.json の偽物（#1417）。text が nullptr なら ABSENT。書かれた字面は written
+     * に残す */
+    const char *_Nullable bookmarks_text;
+    enum persistence_outcome bookmarks_write_outcome;
+    size_t bookmarks_writes;
+    char bookmarks_written[2048];
     const char *_Nonnull settings_text;
     size_t settings_reads;
     enum persistence_outcome settings_write_outcome;
@@ -169,6 +177,7 @@ struct persistence_adapter
     bool written_minimap;
     bool written_motion;
     bool written_note_header;
+    struct caret_effects written_caret;
     bool written_number;                   /* 最後に書かれた設定の number */
     enum folio_theme_choice written_theme; /* 最後に書かれた設定の theme */
     enum folio_language written_language;  /* 最後に書かれた設定の language */
@@ -179,7 +188,9 @@ struct persistence_adapter
      * history_outcomes が LOADED 以外の版は本文を見ずにその結果を返す */
     const char *_Nullable history[8];
     enum persistence_outcome history_outcomes[8];
-    size_t history_reads;                   /* read_history が呼ばれた回数 */
+    size_t history_reads; /* read_history が呼ばれた回数 */
+    /* 版の番号で引く、履歴のファイルの時刻（#1419）。nullptr の版は時刻を読めない */
+    const char *_Nullable history_moments[8];
     const char *_Nullable history_category; /* 最後に版を求められたカテゴリ名 */
     const char *_Nullable history_note;     /* 最後に版を求められたノート名 */
 };
@@ -336,7 +347,8 @@ static struct stored_folder *_Nonnull folder_of(struct persistence_adapter *_Non
     slot->seed = names;
     slot->seed_count = adapter->scanned_note_count;
     for (size_t at = 0;
-         names != nullptr && (alt ? names[at] != nullptr : at < adapter->scanned_note_count); ++at)
+         names != nullptr && (alt || at < adapter->scanned_note_count) && names[at] != nullptr;
+         ++at)
         folder_put(slot, names[at]);
     return slot;
 }
@@ -977,7 +989,9 @@ static struct appearance_port looks_for(struct appearance_adapter *_Nonnull adap
 static struct regex_port finder;
 
 static const char *const scanned_categories[] = {"A", "B", "C"};
-static const char *const scanned_notes[] = {"two", "one", "three"};
+/* #1444: the fake's lists of names end with nullptr as well as carrying a count, so reading a
+ * list never depends on the count alone (the analyzer could not tell the two always agree). */
+static const char *const scanned_notes[] = {"two", "one", "three", nullptr};
 
 /* 偽のポートも実際に core の folio_settings を通す（確保点を踏ませるため）。 */
 static enum persistence_outcome fake_read_settings(struct persistence_adapter *_Nonnull adapter,
@@ -1001,6 +1015,41 @@ static enum persistence_outcome fake_read_settings(struct persistence_adapter *_
     return PERSISTENCE_MALFORMED;
 }
 
+/* 偽のポートも core の bookmark_list を通す（確保点を踏ませるため）。 */
+static enum persistence_outcome fake_read_bookmarks(struct persistence_adapter *_Nonnull adapter,
+                                                    struct bookmark_list *_Nullable *_Nonnull out)
+{
+    if (adapter->bookmarks_text == nullptr)
+        return PERSISTENCE_ABSENT;
+    enum bookmark_list_outcome parsed =
+        bookmark_list_parse(adapter->bookmarks_text, strlen(adapter->bookmarks_text), out);
+    if (parsed == BOOKMARK_LIST_ACCEPTED)
+        return PERSISTENCE_LOADED;
+    return parsed == BOOKMARK_LIST_OUT_OF_MEMORY ? PERSISTENCE_OUT_OF_MEMORY
+                                                 : PERSISTENCE_MALFORMED;
+}
+
+static enum persistence_outcome fake_write_bookmarks(struct persistence_adapter *_Nonnull adapter,
+                                                     const struct bookmark_list *_Nonnull bookmarks)
+{
+    adapter->bookmarks_writes += 1;
+    if (adapter->bookmarks_write_outcome != PERSISTENCE_STORED)
+        return adapter->bookmarks_write_outcome;
+    struct json_writer *_Nullable writer = nullptr;
+    if (json_writer_create(&writer) != JSON_WRITER_ACCEPTED)
+        return PERSISTENCE_OUT_OF_MEMORY;
+    bookmark_list_write(bookmarks, writer);
+    enum json_writer_outcome finished = json_writer_finish(writer);
+    /* 字面は、入るぶんだけ残す（入らない長さなら空にする）。 */
+    adapter->bookmarks_written[0] = '\0';
+    if (finished == JSON_WRITER_ACCEPTED &&
+        json_writer_length(writer) < sizeof adapter->bookmarks_written)
+        memcpy(adapter->bookmarks_written, json_writer_text(writer),
+               json_writer_length(writer) + 1);
+    json_writer_destroy(writer);
+    return finished == JSON_WRITER_ACCEPTED ? PERSISTENCE_STORED : PERSISTENCE_OUT_OF_MEMORY;
+}
+
 static enum persistence_outcome fake_write_settings(struct persistence_adapter *_Nonnull adapter,
                                                     const struct folio_settings *_Nonnull settings)
 {
@@ -1012,6 +1061,7 @@ static enum persistence_outcome fake_write_settings(struct persistence_adapter *
     adapter->written_minimap = folio_settings_minimap(settings);
     adapter->written_motion = folio_settings_motion(settings);
     adapter->written_note_header = folio_settings_note_header(settings);
+    adapter->written_caret = folio_settings_caret(settings);
     adapter->written_number = folio_settings_number(settings);
     adapter->written_theme = folio_settings_theme(settings);
     adapter->written_language = folio_settings_language(settings);
@@ -1023,6 +1073,10 @@ static enum persistence_outcome fake_write_settings(struct persistence_adapter *
 static void healthy_settings(struct persistence_adapter *_Nonnull adapter)
 {
     adapter->settings_outcome = PERSISTENCE_ABSENT;
+    adapter->bookmarks_text = nullptr;
+    adapter->bookmarks_write_outcome = PERSISTENCE_STORED;
+    adapter->bookmarks_writes = 0;
+    adapter->bookmarks_written[0] = '\0';
     adapter->settings_text = "{\"version\": 1, \"number\": true}";
     adapter->settings_reads = 0;
     adapter->settings_write_outcome = PERSISTENCE_STORED;
@@ -1110,6 +1164,20 @@ fake_read_note_times(struct persistence_adapter *_Nonnull adapter, const char *_
                : PERSISTENCE_OUT_OF_MEMORY;
 }
 
+/* #1419: 履歴の版のファイルの時刻。history_moments に置いた版だけ読める。 */
+static enum persistence_outcome
+fake_read_history_times(struct persistence_adapter *_Nonnull adapter,
+                        const struct history_version *_Nonnull which,
+                        struct note_file_times *_Nullable *_Nonnull out)
+{
+    const char *_Nullable moment = adapter->history_moments[which->version];
+    if (moment == nullptr)
+        return PERSISTENCE_UNREADABLE;
+    return note_file_times_create(moment, moment, out) == NOTE_FILE_TIMES_ACCEPTED
+               ? PERSISTENCE_LOADED
+               : PERSISTENCE_OUT_OF_MEMORY;
+}
+
 /* The request files waiting in the fake folder, oldest first. With request_endless, a file
  * that is no request is always there. */
 static enum reveal_outcome fake_reveal(struct persistence_adapter *_Nonnull adapter,
@@ -1151,6 +1219,7 @@ static struct persistence_port port_for(struct persistence_adapter *_Nonnull ada
         .read_note_times = fake_read_note_times,
         .store_note = fake_store_note,
         .read_history = fake_read_history,
+        .read_history_times = fake_read_history_times,
         .create_note = fake_create_note,
         .create_category = fake_create_category,
         .remove_category = fake_remove_category,
@@ -1162,6 +1231,8 @@ static struct persistence_port port_for(struct persistence_adapter *_Nonnull ada
         .write_note_ledger = fake_write_note_ledger,
         .read_settings = fake_read_settings,
         .write_settings = fake_write_settings,
+        .read_bookmarks = fake_read_bookmarks,
+        .write_bookmarks = fake_write_bookmarks,
         .reveal = fake_reveal,
         .take_open_request = fake_take_open_request,
     };
@@ -2475,8 +2546,8 @@ static void verify_rename_refresh(void)
  * written, and the one operation is applied to what was read. The fake keeps what the product
  * wrote; a test edits the folder (`scanned_notes`) or the index (`store_index`) between intents
  * to stand for an editor, a script or an LLM working while the app is open. */
-static const char *const with_four[] = {"two", "one", "three", "four"};
-static const char *const without_two[] = {"one", "three"};
+static const char *const with_four[] = {"two", "one", "three", "four", nullptr};
+static const char *const without_two[] = {"one", "three", nullptr};
 
 /* Whether the intent just made read the list again and took it; asking takes the notice. */
 static bool ledger_noticed(struct folio_state *_Nonnull state)
@@ -4145,6 +4216,9 @@ static const char *_Nonnull const expected_failure_lines[] = {
     [FOLIO_STATE_FONT_BUNDLE_UNAVAILABLE] = "同梱の書体を読めなかったので、OS の書体で表示します。",
     [FOLIO_STATE_HISTORY_EMPTY] = "履歴はありません。",
     [FOLIO_STATE_HISTORY_UNREADABLE] = "その版は読めません。",
+    [FOLIO_STATE_BOOKMARKS_UNREADABLE] =
+        "ブックマークのファイルを読めません。直すまで、ブックマークは変えられません。",
+    [FOLIO_STATE_BOOKMARKS_FULL] = "ブックマークは 256 件までです。",
     [FOLIO_STATE_CATEGORY_NAME_INVALID] =
         "使えないカテゴリ名です。先頭のピリオド・予約名・末尾の空白やピリオド・区切りを避け、"
         "255バイト以内で指定してください。",
@@ -4242,6 +4316,27 @@ void test_adapter_history(struct persistence_adapter *_Nonnull adapter, size_t v
                           const char *_Nullable body)
 {
     adapter->history[version] = body;
+    /* 確保の失敗を数える試験が、時刻の確保も通るようにする（#1419）。 */
+    adapter->history_moments[version] = body == nullptr ? nullptr : "2026-01-02 03:04";
+}
+
+void test_adapter_bookmarks(struct persistence_adapter *_Nonnull adapter,
+                            const char *_Nullable text, bool writable)
+{
+    adapter->bookmarks_text = text;
+    adapter->bookmarks_write_outcome = writable ? PERSISTENCE_STORED : PERSISTENCE_UNWRITABLE;
+}
+
+const char *_Nonnull test_adapter_bookmarks_written(
+    const struct persistence_adapter *_Nonnull adapter)
+{
+    return adapter->bookmarks_written;
+}
+
+void test_adapter_history_unreadable(struct persistence_adapter *_Nonnull adapter, size_t version)
+{
+    adapter->history[version] = "";
+    adapter->history_outcomes[version] = PERSISTENCE_UNREADABLE;
 }
 
 struct persistence_port test_adapter_port(struct persistence_adapter *_Nonnull adapter)
@@ -6298,8 +6393,46 @@ static void verify_note_header_restart(void)
     folio_state_destroy(state);
 }
 
+/* #1414: the caret's three choices are one saved preference; the OS can only switch them off. */
+static void verify_set_caret(void)
+{
+    struct persistence_adapter files = healthy_adapter();
+    struct appearance_adapter looks = {.theme = FOLIO_THEME_DARK,
+                                       .snapshot.motion = APPEARANCE_MOTION_ALLOWED};
+    struct folio_state *state = appearance_state(&files, &looks);
+    struct caret_effects caret = folio_state_caret(state);
+    require(!caret.motion && caret.duration == 120 && !caret.sparks,
+            "the caret is plain by default");
+    require(folio_state_set_caret(state, caret) == FOLIO_STATE_READY && files.settings_writes == 0,
+            "an unchanged caret is not written");
+    const char *pane = folio_state_pane_rtf(state);
+    caret = (struct caret_effects){.motion = true, .duration = 5000, .sparks = true};
+    require(folio_state_set_caret(state, caret) == FOLIO_STATE_READY &&
+                files.settings_writes == 1 && files.written_caret.motion &&
+                files.written_caret.duration == 300 && files.written_caret.sparks &&
+                folio_state_caret(state).duration == 300 && folio_state_pane_rtf(state) == pane,
+            "a caret change commits once, clamps the time and keeps the body");
+    require(folio_state_set_caret(state, caret) == FOLIO_STATE_READY && files.settings_writes == 1,
+            "a change that clamps to the saved value is not written again");
+    require(folio_state_caret_shown(state).motion && folio_state_caret_shown(state).sparks,
+            "with OS animation allowed the saved caret is what is shown");
+    looks.snapshot.motion = APPEARANCE_MOTION_DISABLED;
+    require(folio_state_refresh_theme(state) == FOLIO_STATE_READY &&
+                !folio_state_caret_shown(state).motion && !folio_state_caret_shown(state).sparks &&
+                folio_state_caret_shown(state).duration == 300 && folio_state_caret(state).motion &&
+                folio_state_caret(state).sparks && files.settings_writes == 1,
+            "OS animation off stills the caret without changing the saved choice");
+    files.settings_write_outcome = PERSISTENCE_UNWRITABLE;
+    caret.sparks = false;
+    require(folio_state_set_caret(state, caret) == FOLIO_STATE_SETTINGS_STORE_FAILED &&
+                folio_state_caret(state).sparks,
+            "failed storage keeps the saved caret");
+    folio_state_destroy(state);
+}
+
 static void run_note_header_state_tests(void)
 {
+    verify_set_caret();
     verify_set_note_header();
     verify_note_header_restart();
     verify_note_header_write_failure(PERSISTENCE_UNWRITABLE, FOLIO_STATE_SETTINGS_STORE_FAILED);
@@ -6487,6 +6620,56 @@ static void expect_history_row(const struct folio_state *_Nonnull state, size_t 
                 memcmp(row.first_line, first_line, row.first_line_length) == 0,
             "the row shows the first non-empty line");
     require(folio_state_history_body(state, index) != nullptr, "a readable row has a body");
+}
+
+static void expect_history_moment(const struct folio_state *_Nonnull state, size_t index,
+                                  enum history_when when, const char *_Nonnull moment)
+{
+    struct history_row_view row = {};
+    require(folio_state_history_row(state, index, &row) && row.when == when &&
+                strcmp(row.moment, moment) == 0,
+            "the row tells when its version is from");
+}
+
+/* #1419: 履歴のファイルの時刻は「置き換えられた時刻」。保存された時刻は 1 つ古い版の時刻で、
+ * 1 つ古い版が無い・読めないときは「自分の時刻より前」、自分の時刻も無ければ不明。 */
+static void verify_history_moments(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    const char *const moments[] = {
+        nullptr, "2026-12-07 15:00", "2026-12-07 12:00", "2026-12-06 09:30",
+        nullptr, "2026-12-01 08:00"};
+    for (size_t version = 1; version <= 5; ++version)
+    {
+        adapter.history[version] = "body";
+        adapter.history_moments[version] = moments[version];
+    }
+    adapter.history_outcomes[2] = PERSISTENCE_UNREADABLE;
+    struct folio_state *state = history_state(&adapter);
+    require(folio_state_open_history(state) == FOLIO_STATE_READY &&
+                folio_state_history_count(state) == 5,
+            "five versions with their file times");
+    expect_history_moment(state, 0, HISTORY_WHEN_SAVED, "2026-12-07 12:00");
+    expect_history_moment(state, 1, HISTORY_WHEN_SAVED, "2026-12-06 09:30");
+    struct history_row_view unreadable = {};
+    require(folio_state_history_row(state, 1, &unreadable) && !unreadable.readable,
+            "an unreadable version still tells when it is from");
+    expect_history_moment(state, 2, HISTORY_WHEN_BEFORE, "2026-12-06 09:30");
+    expect_history_moment(state, 3, HISTORY_WHEN_SAVED, "2026-12-01 08:00");
+    expect_history_moment(state, 4, HISTORY_WHEN_BEFORE, "2026-12-01 08:00");
+    folio_state_close_history(state);
+    /* 版 2 が無い（歯抜け）と、版 1 の保存の時刻は版 3 からは引けない。 */
+    adapter.history[2] = nullptr;
+    adapter.history_outcomes[2] = PERSISTENCE_LOADED;
+    adapter.history_moments[5] = nullptr;
+    require(folio_state_open_history(state) == FOLIO_STATE_READY &&
+                folio_state_history_count(state) == 4,
+            "a gap leaves four versions");
+    expect_history_moment(state, 0, HISTORY_WHEN_BEFORE, "2026-12-07 15:00");
+    expect_history_moment(state, 1, HISTORY_WHEN_BEFORE, "2026-12-06 09:30");
+    expect_history_moment(state, 2, HISTORY_WHEN_UNKNOWN, "");
+    expect_history_moment(state, 3, HISTORY_WHEN_UNKNOWN, "");
+    folio_state_destroy(state);
 }
 
 /* 5 版すべて・問い合わせ・閲覧中の restore・close（ADR 0038 の検証 1）。 */
@@ -7588,6 +7771,12 @@ void run_save_state_tests(void)
     (void)run_save_preparation_allocation_tests();
 }
 
+static void verify_history_lists(void)
+{
+    verify_history_all();
+    verify_history_moments();
+}
+
 void run_state_tests(void)
 {
     run_layout_mode_state_tests();
@@ -7643,7 +7832,7 @@ void run_state_tests(void)
     verify_save_as_refusals();
     verify_save_as_view_stale();
     verify_save_as_edit_unsynced();
-    verify_history_all();
+    verify_history_lists();
     verify_history_gaps();
     run_editor_eligibility_state_tests();
     verify_later_units();

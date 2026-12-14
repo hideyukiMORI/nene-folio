@@ -4,6 +4,7 @@
 #ifndef NENEFOLIO_NOTE_PANE_H
 #define NENEFOLIO_NOTE_PANE_H
 
+#include "caret_effects.h"
 #include "folio_text_edit.h"
 #include "gutter_row.h"
 #include "image_bitmap.h"
@@ -20,6 +21,8 @@
 #include "note_pane_text_outcome.h"
 #include "note_search_span.h"
 #include "pane_mode.h"
+#include "view_motion_keys.h"
+#include "view_motion_kind.h"
 
 #include <stddef.h>
 #include <uchar.h>
@@ -54,6 +57,8 @@ note_pane_link_click(struct note_pane *_Nonnull pane, const ENLINK *_Nonnull not
 /* コードブロックのコピー操作へ重ねるボタンの配色（既存の役割だけ。高コントラストでは飾らない）と、
  * コピーに成功した札を短い間だけ済みの表示にする知らせ（ADR0098 第3版）。text は終端付き。 */
 struct theme_palette;
+/* #1414: キャレットの動きと粒の、実際に見せる形を渡す（設定と OS の設定の積）。 */
+void note_pane_caret_shown(struct note_pane *_Nonnull pane, struct caret_effects effects);
 void note_pane_code_palette(struct note_pane *_Nonnull pane,
                             const struct theme_palette *_Nonnull theme);
 void note_pane_code_copied(struct note_pane *_Nonnull pane, size_t slot,
@@ -74,6 +79,25 @@ constexpr int note_pane_control_id = 3;
 /* 外から来る文字（貼り付け・OLE の投下）を、いま本文へ入れてよいか。window は本文の欄の窓
  * （OLE のコールバックは欄の窓しか持たない）。欄の窓でなければ偽。貼り付けと同じ 1 つの判定。 */
 [[nodiscard]] bool note_pane_text_open(HWND _Nonnull window);
+/* #1409 / ADR 0126: 閲覧の本文のキャレットと送り位置を、Vim 風の移動 1 つぶん動かす。閲覧（読み取り
+ * 専用）で、準備ができていて、変換の途中でないときだけ。それ以外は何もしない。 */
+/* 閲覧の、打ちかけの移動の鍵。本文の窓が持ち、鍵が離れる・押される・中身が入れ替わるときに自分で
+ * 忘れる。 */
+/* #1410 / ADR 0127: キャレットを ordinal 番目（0 から）の段落の頭へ置いて、見える所へ送る。段落が
+ * 足りなければ最後の段落。準備ができていない・本文を読めないときは false。 */
+[[nodiscard]] bool note_pane_caret_paragraph(struct note_pane *_Nonnull pane, size_t ordinal);
+/* #1411 / ADR 0128: 札で跳ぶ。start は見えている行の頭に札を出す（閲覧で、準備ができていて、変換の
+ * 途中でないときだけ。出せなければ false）。letter は札の字を 1 つ受ける:
+ * 行が決まれば語の札へ進み、
+ * 行き先が決まればキャレットを置いて終わる。札に無い字ならやめる。本文・Undo は変えない。 */
+[[nodiscard]] bool note_pane_jump_start(struct note_pane *_Nonnull pane);
+[[nodiscard]] bool note_pane_jumping(const struct note_pane *_Nonnull pane);
+void note_pane_jump_letter(struct note_pane *_Nonnull pane, unsigned character);
+void note_pane_jump_stop(struct note_pane *_Nonnull pane);
+[[nodiscard]] struct view_motion_keys *_Nonnull note_pane_view_keys(
+    struct note_pane *_Nonnull pane);
+void note_pane_view_motion(struct note_pane *_Nonnull pane, enum view_motion_kind kind,
+                           unsigned count);
 /* 本文のzoomは両モード、Ctrl+hjklは編集だけで翻訳する。処理済みなら再翻訳しない。 */
 [[nodiscard]] bool note_pane_translate(const struct note_pane *_Nonnull pane,
                                        const MSG *_Nonnull message, enum pane_mode mode);
@@ -166,6 +190,17 @@ void note_pane_invalidate_lines(struct note_pane *_Nonnull pane);
 [[nodiscard]] bool note_pane_visible_rows(struct note_pane *_Nonnull pane,
                                           struct gutter_row *_Nonnull rows, size_t capacity,
                                           size_t *_Nonnull count);
+/* #1426 / ADR 0132 の決定 16・21: 本文の左に印を描くための、行の場所。numbers は論理行の番号
+ * （1 始まり。編集の本文の行）、ordinals は段落の番号（0 始まり・昇順。閲覧の本文は表の升目も
+ * 1 段落）。いま見えているものだけを rows へ詰めて並べ、その数を返す（count 件まで）。top と
+ * baseline は主窓の client 座標、height は上端から baseline まで、number は 0。本文・選択・送りは
+ * 変えない。本文を読めなければ 0。 */
+[[nodiscard]] size_t note_pane_line_places(struct note_pane *_Nonnull pane,
+                                           const size_t *_Nonnull numbers, size_t count,
+                                           struct gutter_row *_Nonnull rows);
+[[nodiscard]] size_t note_pane_paragraph_places(struct note_pane *_Nonnull pane,
+                                                const size_t *_Nonnull ordinals, size_t count,
+                                                struct gutter_row *_Nonnull rows);
 /* 番号の桁数（帯の幅を決める・決定 6）。古ければ表ごと作り直す（平文を取り出すのは
  * 本文が変わったあとの 1 回だけで、配置のたびではない）。取り出せなければ最小の桁数。 */
 [[nodiscard]] size_t note_pane_line_digits(struct note_pane *_Nonnull pane);

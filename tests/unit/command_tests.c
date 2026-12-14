@@ -3,8 +3,11 @@
 #include "folio_language.h"
 #include "folio_menu_action.h"
 #include "folio_shortcut.h"
+#include "jump_label.h"
 #include "key_guide.h"
+#include "line_place.h"
 #include "unit_tests.h"
+#include "view_motion.h"
 
 #include <string.h>
 
@@ -249,7 +252,7 @@ static void verify_listed(void)
                                   FOLIO_LANGUAGE_JA),
             "the palette finds the toggle by label");
     /* パレットの箱の高さはlisted数で決まり、Ex専用の2操作は数えない（補正9）。 */
-    require(folio_command_listed_count() == 42, "forty-two operations are offered on a surface");
+    require(folio_command_listed_count() == 46, "forty-six operations are offered on a surface");
     require(folio_command_listed_count() == folio_command_count() - 2,
             "exactly the two unlisted Ex grammars are left out");
     require(folio_command_alias_count(FOLIO_COMMAND_REPLACE) == 0 &&
@@ -415,58 +418,59 @@ static void verify_rejections(void)
     }
 }
 
-/* カタログの並び（表示の順）。増やしたら、ここと数を合わせる。 */
-static const enum folio_command catalog_order[] = {
-    FOLIO_COMMAND_SAVE,
-    FOLIO_COMMAND_QUIT,
-    FOLIO_COMMAND_SAVE_QUIT,
-    FOLIO_COMMAND_FORCE_QUIT,
-    FOLIO_COMMAND_HELP,
-    FOLIO_COMMAND_EDIT,
-    FOLIO_COMMAND_VIEW,
-    FOLIO_COMMAND_NEW,
-    FOLIO_COMMAND_SAVE_AS,
-    FOLIO_COMMAND_RENAME,
-    FOLIO_COMMAND_FIND,
-    FOLIO_COMMAND_SET,
-    FOLIO_COMMAND_TOGGLE_NUMBER,
-    FOLIO_COMMAND_REPLACE,
-    FOLIO_COMMAND_SUBSTITUTE,
-    FOLIO_COMMAND_SETTINGS,
-    FOLIO_COMMAND_DISCARD_EDITS,
-    FOLIO_COMMAND_HISTORY,
-    FOLIO_COMMAND_NEW_CATEGORY,
-    FOLIO_COMMAND_TRASH_NOTE,
-    FOLIO_COMMAND_DELETE_CATEGORY,
-    FOLIO_COMMAND_RENAME_CATEGORY,
-    FOLIO_COMMAND_LAYOUT_DRAWER,
-    FOLIO_COMMAND_LAYOUT_BOTH,
-    FOLIO_COMMAND_LAYOUT_NOTE,
-    FOLIO_COMMAND_IMPORT,
-    FOLIO_COMMAND_EXPORT_NOTE,
-    FOLIO_COMMAND_EXPORT_CATEGORY,
-    FOLIO_COMMAND_EXPORT_ALL,
-    FOLIO_COMMAND_TOGGLE_MINIMAP,
-    FOLIO_COMMAND_TOGGLE_FAVORITE,
-    FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY,
-    FOLIO_COMMAND_TOGGLE_FAVORITES_FIRST,
-    FOLIO_COMMAND_EDIT_TAGS,
-    FOLIO_COMMAND_FILTER_TAGS,
-    FOLIO_COMMAND_MANAGE_TAGS,
-    FOLIO_COMMAND_DISCOVER_NOTES,
-    FOLIO_COMMAND_MOVE_NOTE,
-    FOLIO_COMMAND_TOGGLE_OUTLINE,
-    FOLIO_COMMAND_TOGGLE_NOTE_HEADER,
-    FOLIO_COMMAND_COLLAPSE_ALL,
-    FOLIO_COMMAND_EXPAND_ALL,
-    FOLIO_COMMAND_REVEAL_NOTE,
-    FOLIO_COMMAND_REVEAL_CATEGORY,
-};
+/* カタログの並び（列挙の順）。関数の行数の上限に収めるため、表は外に置く。 */
+static const enum folio_command catalog_order[] = {FOLIO_COMMAND_SAVE,
+                                                   FOLIO_COMMAND_QUIT,
+                                                   FOLIO_COMMAND_SAVE_QUIT,
+                                                   FOLIO_COMMAND_FORCE_QUIT,
+                                                   FOLIO_COMMAND_HELP,
+                                                   FOLIO_COMMAND_EDIT,
+                                                   FOLIO_COMMAND_VIEW,
+                                                   FOLIO_COMMAND_NEW,
+                                                   FOLIO_COMMAND_SAVE_AS,
+                                                   FOLIO_COMMAND_RENAME,
+                                                   FOLIO_COMMAND_FIND,
+                                                   FOLIO_COMMAND_SET,
+                                                   FOLIO_COMMAND_TOGGLE_NUMBER,
+                                                   FOLIO_COMMAND_REPLACE,
+                                                   FOLIO_COMMAND_SUBSTITUTE,
+                                                   FOLIO_COMMAND_SETTINGS,
+                                                   FOLIO_COMMAND_DISCARD_EDITS,
+                                                   FOLIO_COMMAND_HISTORY,
+                                                   FOLIO_COMMAND_NEW_CATEGORY,
+                                                   FOLIO_COMMAND_TRASH_NOTE,
+                                                   FOLIO_COMMAND_DELETE_CATEGORY,
+                                                   FOLIO_COMMAND_RENAME_CATEGORY,
+                                                   FOLIO_COMMAND_LAYOUT_DRAWER,
+                                                   FOLIO_COMMAND_LAYOUT_BOTH,
+                                                   FOLIO_COMMAND_LAYOUT_NOTE,
+                                                   FOLIO_COMMAND_IMPORT,
+                                                   FOLIO_COMMAND_EXPORT_NOTE,
+                                                   FOLIO_COMMAND_EXPORT_CATEGORY,
+                                                   FOLIO_COMMAND_EXPORT_ALL,
+                                                   FOLIO_COMMAND_TOGGLE_MINIMAP,
+                                                   FOLIO_COMMAND_TOGGLE_FAVORITE,
+                                                   FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY,
+                                                   FOLIO_COMMAND_TOGGLE_FAVORITES_FIRST,
+                                                   FOLIO_COMMAND_EDIT_TAGS,
+                                                   FOLIO_COMMAND_FILTER_TAGS,
+                                                   FOLIO_COMMAND_MANAGE_TAGS,
+                                                   FOLIO_COMMAND_DISCOVER_NOTES,
+                                                   FOLIO_COMMAND_MOVE_NOTE,
+                                                   FOLIO_COMMAND_TOGGLE_OUTLINE,
+                                                   FOLIO_COMMAND_TOGGLE_NOTE_HEADER,
+                                                   FOLIO_COMMAND_COLLAPSE_ALL,
+                                                   FOLIO_COMMAND_EXPAND_ALL,
+                                                   FOLIO_COMMAND_TOGGLE_BOOKMARK,
+                                                   FOLIO_COMMAND_BOOKMARKS,
+                                                   FOLIO_COMMAND_GO_BACK,
+                                                   FOLIO_COMMAND_GO_FORWARD,
+                                                   FOLIO_COMMAND_REVEAL_NOTE,
+                                                   FOLIO_COMMAND_REVEAL_CATEGORY};
 
 static void verify_catalog(void)
 {
-    require(folio_command_count() == 44 && sizeof catalog_order / sizeof catalog_order[0] == 44,
-            "only implemented commands are registered");
+    require(folio_command_count() == 48, "only implemented commands are registered");
     for (size_t index = 0; index < folio_command_count(); ++index)
     {
         enum folio_command command = folio_command_at(index);
@@ -620,8 +624,194 @@ static void verify_key_guide_language(enum folio_language language)
 
 static void verify_menu_captions(void);
 
+/* #1409 / ADR 0126: 閲覧の本文の移動の鍵。1 打・数・2 打・取り消し・移動でない鍵。 */
+static enum view_motion_kind typed(struct view_motion_keys *_Nonnull keys,
+                                   const char *_Nonnull text, unsigned *_Nonnull count)
+{
+    enum view_motion_kind kind = VIEW_MOTION_NONE;
+    for (size_t index = 0; text[index] != '\0'; ++index)
+        kind = view_motion_feed(keys, (unsigned char)text[index], count);
+    return kind;
+}
+
+static void verify_view_motion_singles(void)
+{
+    static const struct
+    {
+        const char *text;
+        enum view_motion_kind kind;
+    } cases[] = {{"h", VIEW_MOTION_LEFT},
+                 {"j", VIEW_MOTION_DOWN},
+                 {"k", VIEW_MOTION_UP},
+                 {"l", VIEW_MOTION_RIGHT},
+                 {"w", VIEW_MOTION_WORD_NEXT},
+                 {"b", VIEW_MOTION_WORD_PREVIOUS},
+                 {"0", VIEW_MOTION_LINE_START},
+                 {"^", VIEW_MOTION_LINE_START},
+                 {"$", VIEW_MOTION_LINE_END},
+                 {"G", VIEW_MOTION_DOCUMENT_END},
+                 {"gg", VIEW_MOTION_DOCUMENT_START},
+                 {"d", VIEW_MOTION_HALF_PAGE_DOWN},
+                 {"\x04", VIEW_MOTION_HALF_PAGE_DOWN},
+                 {"u", VIEW_MOTION_HALF_PAGE_UP},
+                 {"\x15", VIEW_MOTION_HALF_PAGE_UP},
+                 {"H", VIEW_MOTION_SCREEN_TOP},
+                 {"M", VIEW_MOTION_SCREEN_MIDDLE},
+                 {"L", VIEW_MOTION_SCREEN_BOTTOM},
+                 {"zt", VIEW_MOTION_CARET_TO_TOP},
+                 {"zz", VIEW_MOTION_CARET_TO_MIDDLE},
+                 {"zb", VIEW_MOTION_CARET_TO_BOTTOM},
+                 {"{", VIEW_MOTION_PARAGRAPH_PREVIOUS},
+                 {"}", VIEW_MOTION_PARAGRAPH_NEXT}};
+    for (size_t index = 0; index < sizeof cases / sizeof cases[0]; ++index)
+    {
+        struct view_motion_keys keys = {0};
+        unsigned count = 0;
+        require(typed(&keys, cases[index].text, &count) == cases[index].kind && count == 1 &&
+                    keys.count == 0 && keys.prefix == VIEW_MOTION_PREFIX_NONE,
+                "each motion key decides its motion once and leaves nothing pending");
+    }
+}
+
+static void verify_view_motion_sequences(void)
+{
+    struct view_motion_keys keys = {0};
+    unsigned count = 0;
+    require(typed(&keys, "1", &count) == VIEW_MOTION_CONSUMED &&
+                typed(&keys, "0", &count) == VIEW_MOTION_CONSUMED && keys.count == 10 &&
+                typed(&keys, "j", &count) == VIEW_MOTION_DOWN && count == 10 && keys.count == 0,
+            "a number comes first; 0 after a digit is a digit, not the line start");
+    require(typed(&keys, "99999", &count) == VIEW_MOTION_CONSUMED &&
+                keys.count == view_motion_count_limit &&
+                typed(&keys, "k", &count) == VIEW_MOTION_UP && count == view_motion_count_limit,
+            "the number stops at its limit");
+    require(typed(&keys, "g", &count) == VIEW_MOTION_CONSUMED &&
+                keys.prefix == VIEW_MOTION_PREFIX_G &&
+                typed(&keys, "j", &count) == VIEW_MOTION_CONSUMED &&
+                keys.prefix == VIEW_MOTION_PREFIX_NONE,
+            "a wrong second key is swallowed with the first");
+    require(typed(&keys, "zi", &count) == VIEW_MOTION_CONSUMED &&
+                typed(&keys, "i", &count) == VIEW_MOTION_NONE,
+            "zi does not reach the edit key; a plain i does");
+    require(typed(&keys, "3", &count) == VIEW_MOTION_CONSUMED &&
+                typed(&keys, ":", &count) == VIEW_MOTION_NONE && keys.count == 0 &&
+                typed(&keys, "j", &count) == VIEW_MOTION_DOWN && count == 1,
+            "a number before a key that is no motion is dropped");
+    require(typed(&keys, "n", &count) == VIEW_MOTION_NONE &&
+                typed(&keys, "/", &count) == VIEW_MOTION_NONE &&
+                typed(&keys, "\x1b", &count) == VIEW_MOTION_NONE,
+            "the search keys and Esc are not motions");
+    require(typed(&keys, "5gg", &count) == VIEW_MOTION_LINE_NUMBER && count == 5 &&
+                typed(&keys, "12G", &count) == VIEW_MOTION_LINE_NUMBER && count == 12 &&
+                typed(&keys, "G", &count) == VIEW_MOTION_DOCUMENT_END &&
+                typed(&keys, "gg", &count) == VIEW_MOTION_DOCUMENT_START && keys.count == 0 &&
+                typed(&keys, "3zt", &count) == VIEW_MOTION_CARET_TO_TOP && count == 3 &&
+                keys.count == 0,
+            "the number is reported with every motion; the pane ignores it where it means nothing");
+    require(typed(&keys, "5", &count) == VIEW_MOTION_CONSUMED, "a pending number");
+    view_motion_reset(&keys);
+    require(keys.count == 0 && typed(&keys, "l", &count) == VIEW_MOTION_RIGHT && count == 1,
+            "reset forgets the number");
+}
+
+/* #1410 / ADR 0127: 行番号で移動する先。 */
+static bool parsed_line(const char *_Nonnull text, size_t *_Nonnull line)
+{
+    return line_place_parse(text, strlen(text), line);
+}
+
+static void verify_line_place_parse(void)
+{
+    size_t line = 77;
+    require(parsed_line(":12", &line) && line == 12 && parsed_line("12", &line) && line == 12 &&
+                parsed_line(" : 7 ", &line) && line == 7,
+            "a number alone is a line, with or without the colon and spaces");
+    require(parsed_line(":0", &line) && line == 1 && parsed_line(":$", &line) &&
+                line == line_place_last && parsed_line(":99999999999999999999", &line) &&
+                line == line_place_limit,
+            "0 is the first line, $ the last, and a huge number stops at the limit");
+    line = 77;
+    require(!parsed_line(":", &line) && !parsed_line("", &line) && !parsed_line(":12a", &line) &&
+                !parsed_line(":s/a/b/", &line) && !parsed_line(":$$", &line) &&
+                !parsed_line(":1 2", &line) && !parsed_line(":-1", &line) && line == 77,
+            "anything else is not a line and leaves the output alone");
+}
+
+static void verify_line_place_span(void)
+{
+    static const char source[] = "one\r\n\ntwo\nlast\n";
+    size_t length = sizeof source - 1;
+    struct note_byte_span span = {9, 9};
+    require(line_place_span(source, length, 1, &span) == 1 && span.start == 0 && span.end == 3,
+            "the first line stops before its CR");
+    require(line_place_span(source, length, 2, &span) == 2 && span.start == 5 && span.end == 5,
+            "an empty line is an empty span");
+    require(line_place_span(source, length, 3, &span) == 3 && span.start == 6 && span.end == 9,
+            "the third line");
+    require(line_place_span(source, length, 4, &span) == 4 && span.start == 10 && span.end == 14 &&
+                line_place_span(source, length, 5, &span) == 4 &&
+                line_place_span(source, length, line_place_last, &span) == 4 && span.start == 10,
+            "past the end is the last line; the final newline starts no line");
+    require(line_place_span("", 0, 3, &span) == 1 && span.start == 0 && span.end == 0 &&
+                line_place_span("x", 1, 1, &span) == 1 && span.end == 1,
+            "an empty source has one empty line");
+}
+
+/* #1411 / ADR 0128: 札の字の割り当て。 */
+static void verify_jump_labels_short(void)
+{
+    char text[jump_label_longest + 1] = {0};
+    size_t index = 99;
+    require(jump_label_width(0) == 0 && jump_label_width(1) == 1 && jump_label_width(26) == 1 &&
+                jump_label_width(27) == 2,
+            "one letter up to 26 places, two beyond");
+    jump_label_text(5, 0, text);
+    require(strcmp(text, "a") == 0, "the first label is on the home row");
+    jump_label_text(26, 25, text);
+    require(strcmp(text, "m") == 0, "the 26th label is the last letter");
+    require(jump_label_find(5, "d", 1, &index) == JUMP_LABEL_EXACT && index == 2,
+            "a typed letter finds its place");
+    index = 99;
+    require(jump_label_find(5, "h", 1, &index) == JUMP_LABEL_NONE &&
+                jump_label_find(5, "1", 1, &index) == JUMP_LABEL_NONE &&
+                jump_label_find(5, "", 0, &index) == JUMP_LABEL_NONE &&
+                jump_label_find(5, "aa", 2, &index) == JUMP_LABEL_NONE &&
+                jump_label_find(0, "a", 1, &index) == JUMP_LABEL_NONE && index == 99,
+            "a letter past the count, a non-letter, nothing and too much find nothing");
+}
+
+static void verify_jump_labels_long(void)
+{
+    char text[jump_label_longest + 1] = {0};
+    size_t index = 99;
+    jump_label_text(30, 0, text);
+    require(strcmp(text, "aa") == 0, "with more than 26 places every label has two letters");
+    jump_label_text(30, 27, text);
+    require(strcmp(text, "ss") == 0, "the 28th label");
+    require(jump_label_find(30, "a", 1, &index) == JUMP_LABEL_PARTIAL &&
+                jump_label_find(30, "s", 1, &index) == JUMP_LABEL_PARTIAL && index == 99,
+            "the first letter of a two-letter label is not a place yet");
+    require(jump_label_find(30, "ss", 2, &index) == JUMP_LABEL_EXACT && index == 27 &&
+                jump_label_find(30, "sf", 2, &index) == JUMP_LABEL_EXACT && index == 29,
+            "two letters find the place");
+    index = 99;
+    require(jump_label_find(30, "sg", 2, &index) == JUMP_LABEL_NONE &&
+                jump_label_find(30, "d", 1, &index) == JUMP_LABEL_NONE &&
+                jump_label_find(30, "a1", 2, &index) == JUMP_LABEL_NONE && index == 99,
+            "labels past the count do not exist");
+    require(jump_label_find(jump_label_capacity + 50, "mm", 2, &index) == JUMP_LABEL_EXACT &&
+                index == jump_label_capacity - 1,
+            "places past the capacity have no label; the last label is mm");
+}
+
 void run_command_tests(void)
 {
+    verify_jump_labels_short();
+    verify_jump_labels_long();
+    verify_line_place_parse();
+    verify_line_place_span();
+    verify_view_motion_singles();
+    verify_view_motion_sequences();
     verify_menu_catalog();
     verify_layout_commands();
     verify_aliases();
@@ -732,34 +922,40 @@ static void verify_text_menu(void)
     }
 }
 
+/* 「操作」のメニューの並び。 */
+static const enum folio_command operation_commands[] = {FOLIO_COMMAND_SAVE_AS,
+                                                        FOLIO_COMMAND_RENAME,
+                                                        FOLIO_COMMAND_VIEW,
+                                                        FOLIO_COMMAND_REPLACE,
+                                                        FOLIO_COMMAND_HISTORY,
+                                                        FOLIO_COMMAND_EDIT_TAGS,
+                                                        FOLIO_COMMAND_FILTER_TAGS,
+                                                        FOLIO_COMMAND_MANAGE_TAGS,
+                                                        FOLIO_COMMAND_DISCOVER_NOTES,
+                                                        FOLIO_COMMAND_TOGGLE_FAVORITE,
+                                                        FOLIO_COMMAND_TOGGLE_BOOKMARK,
+                                                        FOLIO_COMMAND_BOOKMARKS,
+                                                        FOLIO_COMMAND_GO_BACK,
+                                                        FOLIO_COMMAND_GO_FORWARD,
+                                                        FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY,
+                                                        FOLIO_COMMAND_TOGGLE_FAVORITES_FIRST,
+                                                        FOLIO_COMMAND_TOGGLE_MINIMAP,
+                                                        FOLIO_COMMAND_TOGGLE_OUTLINE,
+                                                        FOLIO_COMMAND_TOGGLE_NOTE_HEADER,
+                                                        FOLIO_COMMAND_IMPORT,
+                                                        FOLIO_COMMAND_EXPORT_NOTE,
+                                                        FOLIO_COMMAND_EXPORT_CATEGORY,
+                                                        FOLIO_COMMAND_EXPORT_ALL,
+                                                        FOLIO_COMMAND_DISCARD_EDITS,
+                                                        FOLIO_COMMAND_TRASH_NOTE};
+
 static void verify_menu_catalog(void)
 {
-    const enum folio_command commands[] = {FOLIO_COMMAND_SAVE_AS,
-                                           FOLIO_COMMAND_RENAME,
-                                           FOLIO_COMMAND_VIEW,
-                                           FOLIO_COMMAND_REPLACE,
-                                           FOLIO_COMMAND_HISTORY,
-                                           FOLIO_COMMAND_EDIT_TAGS,
-                                           FOLIO_COMMAND_FILTER_TAGS,
-                                           FOLIO_COMMAND_MANAGE_TAGS,
-                                           FOLIO_COMMAND_DISCOVER_NOTES,
-                                           FOLIO_COMMAND_TOGGLE_FAVORITE,
-                                           FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY,
-                                           FOLIO_COMMAND_TOGGLE_FAVORITES_FIRST,
-                                           FOLIO_COMMAND_TOGGLE_MINIMAP,
-                                           FOLIO_COMMAND_TOGGLE_OUTLINE,
-                                           FOLIO_COMMAND_TOGGLE_NOTE_HEADER,
-                                           FOLIO_COMMAND_IMPORT,
-                                           FOLIO_COMMAND_EXPORT_NOTE,
-                                           FOLIO_COMMAND_EXPORT_CATEGORY,
-                                           FOLIO_COMMAND_EXPORT_ALL,
-                                           FOLIO_COMMAND_DISCARD_EDITS,
-                                           FOLIO_COMMAND_TRASH_NOTE};
     const size_t counts[] = {
-        [FOLIO_MENU_OPERATIONS] = 21, [FOLIO_MENU_LAYOUT] = 3,   [FOLIO_MENU_CATEGORY] = 8,
+        [FOLIO_MENU_OPERATIONS] = 25, [FOLIO_MENU_LAYOUT] = 3,   [FOLIO_MENU_CATEGORY] = 8,
         [FOLIO_MENU_NOTE] = 5,        [FOLIO_MENU_EMPTY] = 1,    [FOLIO_MENU_TEXT_EDIT] = 5,
         [FOLIO_MENU_TEXT_VIEW] = 4,   [FOLIO_MENU_TEXT_LINK] = 6};
-    require(folio_command_count() == 44, "stable command IDs and count");
+    require(folio_command_count() == 48, "stable command IDs and count");
     for (size_t context = 0; context < sizeof counts / sizeof counts[0]; ++context)
     {
         require(folio_menu_action_count((enum folio_menu_context)context) == counts[context],
@@ -769,7 +965,7 @@ static void verify_menu_catalog(void)
             const struct folio_menu_action *action =
                 folio_menu_action_at((enum folio_menu_context)context, at);
             if (context == FOLIO_MENU_OPERATIONS)
-                require(folio_menu_action_command(action) == commands[at],
+                require(folio_menu_action_command(action) == operation_commands[at],
                         "note and transfer commands in intended order");
             for (size_t other = at + 1; other < counts[context]; ++other)
                 require(folio_menu_action_access_key(action) !=

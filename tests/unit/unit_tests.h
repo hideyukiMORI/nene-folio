@@ -127,6 +127,12 @@ void run_theme_tests(void);
 void run_theme_state_tests(void);
 void run_system_contrast_tests(void);
 void run_line_index_tests(void);
+void run_caret_tests(void);
+void run_line_diff_tests(void);
+void run_history_compare_tests(void);
+void run_bookmark_tests(void);
+void run_bookmark_state_tests(void);
+void run_visit_trail_tests(void);
 void run_replace_tests(void);
 void run_replace_template_tests(void);
 void run_replace_state_tests(void);
@@ -151,6 +157,13 @@ void test_adapter_second_notes(struct persistence_adapter *_Nonnull adapter,
  * 長く生きること。 */
 void test_adapter_history(struct persistence_adapter *_Nonnull adapter, size_t version,
                           const char *_Nullable body);
+/* data/bookmarks.json の偽物の中身（nullptr なら無い）と、書けるかどうか。書かれた字面も読める。 */
+void test_adapter_bookmarks(struct persistence_adapter *_Nonnull adapter,
+                            const char *_Nullable text, bool writable);
+[[nodiscard]] const char *_Nonnull test_adapter_bookmarks_written(
+    const struct persistence_adapter *_Nonnull adapter);
+/* version の版を「読めない」にする（一覧には残り、中身は無い）。 */
+void test_adapter_history_unreadable(struct persistence_adapter *_Nonnull adapter, size_t version);
 /* create_category が呼ばれた回数（ADR 0039 の決定 10。確保の失敗が port に届かない証拠）。 */
 [[nodiscard]] size_t
 test_adapter_category_creates(const struct persistence_adapter *_Nonnull adapter);

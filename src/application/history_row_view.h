@@ -3,6 +3,8 @@
 #ifndef NENEFOLIO_HISTORY_ROW_VIEW_H
 #define NENEFOLIO_HISTORY_ROW_VIEW_H
 
+#include "history_when.h"
+
 #include <stddef.h>
 
 struct history_row_view
@@ -12,6 +14,9 @@ struct history_row_view
     const char *_Nonnull first_line;
     size_t first_line_length;
     bool readable; /* 偽なら本文を持たず、戻せない */
+    /* いつの版か（#1419）。moment は「YYYY-MM-DD HH:mm」（終端付き）。UNKNOWN では空文字列 */
+    enum history_when when;
+    const char *_Nonnull moment;
 };
 
 #endif

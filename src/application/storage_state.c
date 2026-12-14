@@ -269,6 +269,24 @@ enum storage_outcome storage_state_record_window(struct storage_state *_Nonnull 
     return store_window(state, next);
 }
 
+void storage_state_read_last_note(const struct storage_state *_Nonnull state,
+                                  struct open_request *_Nullable *_Nonnull out)
+{
+    state->port.read_last_note(state->port.adapter, out);
+}
+
+enum storage_outcome storage_state_record_last_note(struct storage_state *_Nonnull state,
+                                                    const char *_Nonnull category,
+                                                    const char *_Nonnull note)
+{
+    return state->port.store_last_note(state->port.adapter, category, note);
+}
+
+enum storage_outcome storage_state_forget_last_note(struct storage_state *_Nonnull state)
+{
+    return state->port.clear_last_note(state->port.adapter);
+}
+
 void storage_state_destroy(struct storage_state *_Nullable state)
 {
     if (state != nullptr)

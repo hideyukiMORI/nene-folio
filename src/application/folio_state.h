@@ -37,6 +37,8 @@ folio_state_tag_management_phase(const struct folio_state *_Nonnull state);
 [[nodiscard]] const struct note_tag *_Nullable folio_state_tag_management_target(
     const struct folio_state *_Nonnull state);
 
+#include "bookmark_entry.h"
+#include "bookmark_view_row.h"
 #include "category_rename_target.h"
 #include "discovery_summary.h"
 #include "discovery_target_check.h"
@@ -55,6 +57,8 @@ folio_state_tag_management_phase(const struct folio_state *_Nonnull state);
 #include "folio_theme.h"
 #include "folio_theme_choice.h"
 #include "folio_untitled_policy.h"
+#include "history_diff_line.h"
+#include "history_diff_state.h"
 #include "history_row_view.h"
 #include "image_adoption_start.h"
 #include "image_adoption_step.h"
@@ -75,6 +79,8 @@ folio_state_tag_management_phase(const struct folio_state *_Nonnull state);
 #include "open_place_kind.h"
 #include "pane_mode.h"
 #include "search_scope.h"
+#include "visit_direction.h"
+#include "visit_place.h"
 
 #include "pane_title_view.h"
 #include "product_link.h"
@@ -234,6 +240,12 @@ folio_state_export_notes(struct folio_state *_Nonnull state,
 [[nodiscard]] enum folio_state_outcome folio_state_source_caret(struct folio_state *_Nonnull state,
                                                                 size_t ordinal, size_t view_total,
                                                                 size_t *_Nonnull native);
+/* #1417: the line of the stored source (1-based) the reading view's paragraph `ordinal` begins
+ * on. SOURCE_UNMAPPED when the view and the map disagree or the place has no source. Changes
+ * nothing. */
+[[nodiscard]] enum folio_state_outcome folio_state_source_line(struct folio_state *_Nonnull state,
+                                                               size_t ordinal, size_t view_total,
+                                                               size_t *_Nonnull line);
 /* The Markdown of the blocks a reading-view selection touches, to the clipboard port once.
  * Document, selection and Undo do not change. */
 [[nodiscard]] enum folio_state_outcome
@@ -321,6 +333,13 @@ folio_state_select_notice(const struct folio_state *_Nonnull state);
 [[nodiscard]] enum folio_state_outcome folio_state_set_minimap(struct folio_state *_Nonnull state,
                                                                bool minimap);
 /* ノートの上部を表示するか（#1264）。アプリ全体で1つ。minimapと同じく書込成功後だけ採用する。 */
+/* キャレットの見せ方（#1414 / ADR 0129）。caret は保存した選択そのもの。caret_shown は、OS の
+ * 「アニメーション効果」が切られているとき動きも粒も false にした、実際に見せる形。 */
+[[nodiscard]] struct caret_effects folio_state_caret(const struct folio_state *_Nonnull state);
+[[nodiscard]] struct caret_effects
+folio_state_caret_shown(const struct folio_state *_Nonnull state);
+[[nodiscard]] enum folio_state_outcome folio_state_set_caret(struct folio_state *_Nonnull state,
+                                                             struct caret_effects caret);
 [[nodiscard]] bool folio_state_note_header(const struct folio_state *_Nonnull state);
 [[nodiscard]] enum folio_state_outcome
 folio_state_set_note_header(struct folio_state *_Nonnull state, bool note_header);
@@ -558,6 +577,10 @@ folio_state_locate_open_request(struct folio_state *_Nonnull state,
 folio_state_open_place(const struct folio_state *_Nonnull state,
                        const struct open_request *_Nonnull request,
                        struct note_byte_span *_Nonnull out);
+/* #1410 / ADR 0127: 開いているノートの原文の line 行目（1 から。越えていれば最後の行）の範囲。
+ * 開いているノートが無ければ false。 */
+[[nodiscard]] bool folio_state_line_span(const struct folio_state *_Nonnull state, size_t line,
+                                         struct note_byte_span *_Nonnull out);
 /* 原文の範囲が、いまの閲覧表示のどの段落か（first から last の手前まで。ADR0116 の対応表を逆に
  * 引く）。view_total は閲覧欄がいま持っている段落の記号の数で、対応表と合わなければ引かない。
  * 引けなければ SOURCE_UNMAPPED で out は変えない。 */
@@ -818,12 +841,135 @@ folio_state_pane_edit_rtf(struct folio_state *_Nonnull state);
 /* 開いている一覧の行数。開いていなければ 0。 */
 [[nodiscard]] size_t folio_state_history_count(const struct folio_state *_Nonnull state);
 /* 一覧の index 行の表示値（決定 8）。範囲の外なら false で out は触らない。
- * 見出しは本文の最初の空でない論理行（note_text_first_line）で、時刻は持たない。 */
+ * 見出しは本文の最初の空でない論理行（note_text_first_line）。「いつ」は、履歴のファイルの時刻
+ * から引く（保存された時刻が分かればそれ、分からなければ「この時刻より前」・#1419）。 */
 [[nodiscard]] bool folio_state_history_row(const struct folio_state *_Nonnull state, size_t index,
                                            struct history_row_view *_Nonnull out);
 /* 一覧の index 行の本文。読めない版と範囲の外は nullptr。次の意図まで有効。 */
 [[nodiscard]] const struct note_text *_Nullable folio_state_history_body(
     const struct folio_state *_Nonnull state, size_t index);
+/* ブックマーク（#1417 / ADR 0132）。いまのノート（名前のある、保存したノート）の line 行目（原文の
+ * 行、1 始まり）の印を付け外しする。付いていれば外し、無ければ足す。覚える行の字は、保存してある
+ * 本文の line 行目。先に書いてから採用し、書けなければ何も変えない。now は、済んだ後に印が付いて
+ * いるか。何も選んでいなければ NOTHING_SELECTED、無題は NAME_REQUIRED、ファイルが読めない形なら
+ * BOOKMARKS_UNREADABLE、上限なら BOOKMARKS_FULL。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_toggle_bookmark(struct folio_state *_Nonnull state, size_t line, bool *_Nonnull now);
+/* 一覧を変えられるか。data/bookmarks.json が読めない形なら BOOKMARKS_UNREADABLE、ほかは READY。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_bookmarks_outcome(const struct folio_state *_Nonnull state);
+/* いまのノートの line 行目に印があるか。 */
+[[nodiscard]] bool folio_state_bookmarked(const struct folio_state *_Nonnull state, size_t line);
+/* いまのノートの印の行番号を、一覧の順のまま lines へ capacity 件まで書き、書いた数を返す（#1426。
+ * 本文の左のしおりを描くため）。名前のあるノートを開いていなければ 0。 */
+[[nodiscard]] size_t folio_state_bookmark_lines(const struct folio_state *_Nonnull state,
+                                                size_t *_Nonnull lines, size_t capacity);
+/* 一覧の件数と、その index 番目（文字列は次の意図まで有効）。範囲の外は false で out に触れない。
+ */
+[[nodiscard]] size_t folio_state_bookmark_count(const struct folio_state *_Nonnull state);
+[[nodiscard]] bool folio_state_bookmark_at(const struct folio_state *_Nonnull state, size_t index,
+                                           struct bookmark_entry *_Nonnull out);
+/* #1447 / ADR 0134: 「戻る／進む」のための、たどった所。動いている間だけ覚える。
+ * visit は、開いているノート（名前のあるもの）の line 行目へ来たことを覚える。いま居る所と同じなら
+ * 何も変えない。名前の無いノート・何も開いていないときは何もしない。 */
+void folio_state_visit(struct folio_state *_Nonnull state, size_t line);
+/* 離れる前に、いま居る所の行を line（読んでいた行）に直す。いま居る所が開いているノートでなければ
+ * 何もしない。 */
+void folio_state_mark_visit(struct folio_state *_Nonnull state, size_t line);
+/* direction の側の隣の所の、いまの一覧での場所と行。無くなったノートの件は捨てて、その先を見る。
+ * 移る先が無ければ false で out と line は変えない。いま居る所は動かさない。 */
+[[nodiscard]] bool folio_state_visit_target(struct folio_state *_Nonnull state,
+                                            enum visit_direction direction,
+                                            struct note_ref *_Nonnull out, size_t *_Nonnull line);
+/* direction の側に、移る先の件があるか（ボタンを押せる形にするか）。何も変えない。 */
+[[nodiscard]] bool folio_state_can_visit(const struct folio_state *_Nonnull state,
+                                         enum visit_direction direction);
+/* direction の側の隣の件（ツールチップに行き先を出す・#1450）。名前は、state を次に変えるまで
+ * 有効。無ければ false で out に触れない。何も変えない（無くなったノートの件も、そのまま返す）。 */
+[[nodiscard]] bool folio_state_visit_peek(const struct folio_state *_Nonnull state,
+                                          enum visit_direction direction,
+                                          struct visit_place *_Nonnull out);
+/* いま居る所を direction の側へ 1 つ移す（visit_target の先を開けた後に呼ぶ）。 */
+void folio_state_visit_step(struct folio_state *_Nonnull state, enum visit_direction direction);
+/* #1425: 一覧の index 番目が指すノートの、いまの一覧での場所。カテゴリが無ければ NO_SUCH_CATEGORY、
+ * ノートが無い・index が範囲の外なら NO_SUCH_NOTE で、out は変えない。何も読まない・変えない。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_bookmark_target(const struct folio_state *_Nonnull state, size_t index,
+                            struct note_ref *_Nonnull out);
+/* 一覧の index 番目が指すノートの保存してある本文を読んで、プレビューとして持つ（前のプレビューは
+ * 捨てる）。行は、覚えた字に合ういちばん近い行へ突き合わせる（決定 7）。指す先が無ければ
+ * NO_SUCH_CATEGORY / NO_SUCH_NOTE、読めなければ NOTE_UNREADABLE
+ * で、プレビューは持たない。開いている ノートと表示は変えない。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_preview_bookmark(struct folio_state *_Nonnull state, size_t index);
+/* プレビューの行の数（持っていなければ 0）と、突き合わせた行（1 始まり。持っていなければ 0）。 */
+[[nodiscard]] size_t folio_state_bookmark_preview_count(const struct folio_state *_Nonnull state);
+[[nodiscard]] size_t folio_state_bookmark_preview_target(const struct folio_state *_Nonnull state);
+/* プレビューの at 番目（0 始まり）の行。kind はいつも SAME で、line は行番号。範囲の外は false。
+ * 字はプレビューを持っている間だけ有効。 */
+[[nodiscard]] bool folio_state_bookmark_preview_line(const struct folio_state *_Nonnull state,
+                                                     size_t at,
+                                                     struct history_diff_line *_Nonnull out);
+/* プレビューを捨てる。 */
+void folio_state_close_bookmarks(struct folio_state *_Nonnull state);
+/* 一覧の面の並び（ノートごと・絞り込み。ADR 0132 の決定 17・18）を、query
+ * で作り直す。面を開くときは 空の query で呼ぶ。長すぎる query
+ * は、文字の途中で切らずに先頭だけを使う。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_filter_bookmarks(struct folio_state *_Nonnull state, const char *_Nonnull query);
+/* 並びの行の数（見出しの行を含む）と、絞り込みに合った件の数。並びが無ければ 0。 */
+[[nodiscard]] size_t folio_state_bookmark_row_count(const struct folio_state *_Nonnull state);
+[[nodiscard]] size_t folio_state_bookmark_shown(const struct folio_state *_Nonnull state);
+/* 並びの row 行目。範囲の外・並びが無いときは false で out に触れない。 */
+[[nodiscard]] bool folio_state_bookmark_row(const struct folio_state *_Nonnull state, size_t row,
+                                            struct bookmark_view_row *_Nonnull out);
+/* 一覧の index 番目の件が出ている行。出ていなければ false。 */
+[[nodiscard]] bool folio_state_bookmark_row_of(const struct folio_state *_Nonnull state,
+                                               size_t index, size_t *_Nonnull row);
+/* 面を閉じる。プレビュー・並び・絞り込み・「元に戻す」の控えを捨てる。 */
+void folio_state_leave_bookmarks(struct folio_state *_Nonnull state);
+/* 外した件を戻せるか（面を開いてから外した、いちばん新しい 1 件だけ）。 */
+[[nodiscard]] bool folio_state_bookmark_removed(const struct folio_state *_Nonnull state);
+/* 外した件を、元の場所へ戻す。先に書いてから採用する。控えが無ければ NO_SUCH_NOTE。戻したら、
+ * その件の一覧の中の番号を index に書く。並びは作り直す。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_restore_bookmark(struct folio_state *_Nonnull state, size_t *_Nonnull index);
+/* 一覧の index 番目が、いま開いているノートの保存してある本文のどの行か（決定 7 の突き合わせ）。
+ * 指す先を開いた直後に使う。index が範囲の外・本文が無いなら 1。 */
+[[nodiscard]] size_t folio_state_bookmark_line(const struct folio_state *_Nonnull state,
+                                               size_t index);
+/* 一覧の index 番目を外す。先に書いてから採用する。範囲の外は
+ * NO_SUCH_NOTE、ファイルが読めない形なら BOOKMARKS_UNREADABLE。外したらプレビューは捨て、並びが
+ * あれば作り直し、外した件を「元に戻す」の控えに取る。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_remove_bookmark(struct folio_state *_Nonnull state, size_t index);
+/* index 行の版と、保存してある本文（最後に読んだ・書いた本文）を行ごとに見比べる（#1413 /
+ * ADR 0131）。前の見比べは先に捨てる。読めない行と範囲の外は HISTORY_UNREADABLE、確保の失敗は
+ * OUT_OF_MEMORY で、どちらも見比べを持たない。違いが大きすぎるときも READY で、状態が
+ * TOO_DIFFERENT になる（行は持たない）。ファイルは読まず、何も書かない。 */
+[[nodiscard]] enum folio_state_outcome
+folio_state_compare_history(struct folio_state *_Nonnull state, size_t index);
+[[nodiscard]] enum history_diff_state
+folio_state_history_diff_state(const struct folio_state *_Nonnull state);
+/* 見比べの行の数（同じ行も含む）と、違う行の数。見比べが無ければ 0。 */
+[[nodiscard]] size_t folio_state_history_diff_count(const struct folio_state *_Nonnull state);
+[[nodiscard]] size_t folio_state_history_diff_changes(const struct folio_state *_Nonnull state);
+/* 見比べの中の kind の行の数。見比べが無ければ 0。 */
+[[nodiscard]] size_t folio_state_history_diff_kind_count(const struct folio_state *_Nonnull state,
+                                                         enum line_diff_kind kind);
+/* 要約（違う行と、その前後の行。省いた並びは GAP 1 行）の行の数と、その at 行目。 */
+[[nodiscard]] size_t folio_state_history_digest_count(const struct folio_state *_Nonnull state);
+[[nodiscard]] bool folio_state_history_digest_line(const struct folio_state *_Nonnull state,
+                                                   size_t at,
+                                                   struct history_diff_line *_Nonnull out);
+/* 見比べた版の全文の行の数と、その at 行目。この版にだけある行は ONLY_OLD、ほかは SAME。違いが
+ * 大きすぎる（TOO_DIFFERENT）ときは、どの行も SAME。見比べが無ければ 0 行。 */
+[[nodiscard]] size_t folio_state_history_full_count(const struct folio_state *_Nonnull state);
+[[nodiscard]] bool folio_state_history_full_line(const struct folio_state *_Nonnull state,
+                                                 size_t at, struct history_diff_line *_Nonnull out);
+/* 見比べの at 行目。範囲の外・見比べが無ければ false で out に触れない。 */
+[[nodiscard]] bool folio_state_history_diff_line(const struct folio_state *_Nonnull state,
+                                                 size_t at, struct history_diff_line *_Nonnull out);
 /* index 行の版へ戻す意図（決定 1 / 9）。読めない行と範囲の外は HISTORY_UNREADABLE で何も変えない。
  * 閲覧中なら folio_state_begin_edit と同じ遷移で編集モードへ入り、READY を返す。
  * 本文は folio_state_history_body で取り、UI が note_pane_replace で流し込む（未保存の変更）。

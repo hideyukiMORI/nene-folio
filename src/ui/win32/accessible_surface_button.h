@@ -22,8 +22,6 @@ enum accessible_surface_button : unsigned char
     /* すぐ効く面（タグで絞り込み・設定）の右下の「閉じる」（#1283）。題の右の × はそのまま。 */
     ACCESSIBLE_SURFACE_DONE,
     ACCESSIBLE_SURFACE_TAG_ADD,
-    ACCESSIBLE_SURFACE_TAG_APPLY,
-    ACCESSIBLE_SURFACE_TAG_CANCEL,
     ACCESSIBLE_SURFACE_TAG_ALL,
     ACCESSIBLE_SURFACE_TAG_ANY,
     ACCESSIBLE_SURFACE_TAG_CLEAR,

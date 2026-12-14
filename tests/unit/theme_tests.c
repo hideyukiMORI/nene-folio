@@ -340,6 +340,46 @@ static void verify_line_ratio_table(void)
     }
 }
 
+/* 見比べの行の色は、どのテーマでも本文の字が読め、記号が地から見分けられる（#1413）。 */
+static void verify_diff_colors(void)
+{
+    size_t tinted = 0;
+    for (size_t index = 0; index < folio_theme_count(); ++index)
+    {
+        const struct theme_palette *_Nonnull palette = folio_theme_palette(folio_theme_at(index));
+        struct theme_diff diff = theme_contrast_diff(palette);
+        require(theme_contrast_ratio(palette->current_text, diff.added_fill) >= 4.5 &&
+                    theme_contrast_ratio(palette->current_text, diff.removed_fill) >= 4.5,
+                "body text stays readable on both diff fills in every theme");
+        require(theme_contrast_ratio(diff.added_mark, diff.added_fill) >= 3.0 &&
+                    theme_contrast_ratio(diff.removed_mark, diff.removed_fill) >= 3.0,
+                "both diff marks stand out from their fills in every theme");
+        /* 字と面の比に余裕（5:1 以上）のあるテーマでは、2 つの地が面からも互いからも見分けられる。
+         * 余裕の無いテーマ（solarized-dark は 4.51:1）は塗らず、記号で見分ける。 */
+        bool roomy = theme_contrast_ratio(palette->current_text, palette->dialog_surface) >= 5.0;
+        tinted += rgb_color_equal(diff.added_fill, palette->dialog_surface) ? 0U : 1U;
+        require(!roomy || (!rgb_color_equal(diff.added_fill, diff.removed_fill) &&
+                           !rgb_color_equal(diff.added_fill, palette->dialog_surface) &&
+                           !rgb_color_equal(diff.removed_fill, palette->dialog_surface)),
+                "a theme with room for a tint gets two distinct tinted fills");
+    }
+    require(tinted + 1 >= folio_theme_count(), "at most one built-in theme goes untinted");
+    struct theme_palette system = *folio_theme_palette(folio_theme_at(0));
+    system.contrast = FOLIO_CONTRAST_HIGH;
+    struct theme_diff plain = theme_contrast_diff(&system);
+    require(rgb_color_equal(plain.added_fill, system.dialog_surface) &&
+                rgb_color_equal(plain.removed_fill, system.dialog_surface) &&
+                rgb_color_equal(plain.added_mark, system.current_text) &&
+                rgb_color_equal(plain.removed_mark, system.current_text),
+            "high contrast keeps the system surface and ink");
+    /* 字と面の差が小さく、どの濃さでも 4.5:1 を保てない面では塗らない。 */
+    struct theme_palette faint = *folio_theme_palette(folio_theme_at(0));
+    faint.dialog_surface = (struct rgb_color){120, 120, 120};
+    faint.current_text = (struct rgb_color){150, 150, 150};
+    require(rgb_color_equal(theme_contrast_diff(&faint).added_fill, faint.dialog_surface),
+            "a surface that cannot keep readable text stays untinted");
+}
+
 /* hoverは文字の可読性と外形を保ち、塗りのある主操作を下辺の棒だけに変えない（#496）。 */
 static void verify_primary_hover(void)
 {
@@ -482,6 +522,7 @@ void run_theme_tests(void)
     verify_unsaved_signal();
     verify_primary_hover();
     verify_primary_hover_system_pair();
+    verify_diff_colors();
     verify_line_fallback();
     verify_filter_and_ex();
 }
