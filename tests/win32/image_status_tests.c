@@ -13016,6 +13016,50 @@ static struct ink_span surface_ink_extent(struct folio_window *_Nonnull window, 
     return span;
 }
 
+/* 面の窓が自分で描いた 1 点の色（画面の座標）。 */
+static COLORREF surface_pixel(struct folio_window *_Nonnull window, POINT point)
+{
+    HWND layer = folio_window_accessible_window(window, ACCESSIBLE_SURFACE);
+    MapWindowPoints(nullptr, layer, &point, 1);
+    RECT client;
+    GetClientRect(layer, &client);
+    HDC source = GetDC(layer), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    require(PrintWindow(layer, dc, PW_CLIENTONLY), "render the surface's own window for a point");
+    COLORREF pixel = GetPixel(dc, point.x, point.y);
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(layer, source);
+    return pixel;
+}
+
+/* 面の窓が自分で描いた矩形（画面の座標）の中に、赤の勝った画素がいくつあるか。 */
+static size_t surface_red_pixels(struct folio_window *_Nonnull window, RECT band)
+{
+    HWND layer = folio_window_accessible_window(window, ACCESSIBLE_SURFACE);
+    MapWindowPoints(nullptr, layer, (POINT *)&band, 2);
+    RECT client;
+    GetClientRect(layer, &client);
+    HDC source = GetDC(layer), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    require(PrintWindow(layer, dc, PW_CLIENTONLY), "render the surface's own window for a box");
+    size_t count = 0;
+    for (int y = band.top; y < band.bottom; ++y)
+        for (int x = band.left; x < band.right; ++x)
+        {
+            COLORREF pixel = GetPixel(dc, x, y);
+            count += GetRValue(pixel) > GetGValue(pixel) + 60 ? 1U : 0U;
+        }
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(layer, source);
+    return count;
+}
+
 static struct ink_span surface_ink_lines(struct folio_window *_Nonnull window, RECT band)
 {
     return surface_ink_extent(window, band, false);
@@ -14672,6 +14716,21 @@ static void management_action_layout(struct folio_window *_Nonnull window,
                    rename.bounds.left - MulDiv(4, dpi, 96), rename.bounds.bottom - 2};
     require(surface_ink_extent(window, target, true).first >= 0,
             "the action row names the selected tag on its left");
+    COLORREF neutral = surface_pixel(
+        window, (POINT){(rename.bounds.left + rename.bounds.right) / 2, rename.bounds.top});
+    COLORREF danger = surface_pixel(
+        window, (POINT){(remove.bounds.left + remove.bounds.right) / 2, remove.bounds.top});
+    require(neutral != danger && GetRValue(danger) > GetGValue(danger) + 60,
+            "Delete is framed in the red of dangerous actions, Rename in the neutral frame");
+    /* 名前の頭だけで数える（右に添えたキーの名前は、どのボタンでもキーの色）。 */
+    RECT inner = remove.bounds;
+    InflateRect(&inner, -MulDiv(8, dpi, 96), -MulDiv(7, dpi, 96));
+    inner.right = inner.left + MulDiv(30, dpi, 96);
+    RECT plain = rename.bounds;
+    InflateRect(&plain, -MulDiv(8, dpi, 96), -MulDiv(7, dpi, 96));
+    plain.right = plain.left + MulDiv(30, dpi, 96);
+    require(surface_red_pixels(window, inner) >= 20 && surface_red_pixels(window, plain) == 0,
+            "Delete's name is written in the red of dangerous actions, Rename's is not");
     favorite_key(window, VK_F2);
     struct accessible_view named =
         tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_TAG_PRIMARY);

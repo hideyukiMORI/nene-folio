@@ -5393,7 +5393,8 @@ static void draw_surface_button_in(const struct folio_window *_Nonnull self, HDC
                     (management_surface(self) && !management_button_enabled(self, slot)) ||
                     (discovery_surface(self) && !discovery_button_enabled(self, slot)),
         .focused = tag_button_focused(self, slot),
-        .selected = tag_mode_selected(self, slot)};
+        .selected = tag_mode_selected(self, slot),
+        .danger = management_table(self) && slot == ACCESSIBLE_SURFACE_TAG_SECONDARY};
     struct ui_part_ink ink = ui_part_draw(device, &self->palette, &part);
     if (!close)
     {
