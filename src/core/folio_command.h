@@ -70,6 +70,10 @@ enum folio_command : unsigned char
     /* #1447: 前に見ていた所へ戻る・戻った所から進む（ADR 0134）。 */
     FOLIO_COMMAND_GO_BACK,
     FOLIO_COMMAND_GO_FORWARD,
+    /* #1381 / ADR0125: ノートの .md を選んだ状態でエクスプローラーを開く。 */
+    FOLIO_COMMAND_REVEAL_NOTE,
+    /* #1381 / ADR0125: カテゴリのフォルダーをエクスプローラーで開く。 */
+    FOLIO_COMMAND_REVEAL_CATEGORY,
 
 };
 
