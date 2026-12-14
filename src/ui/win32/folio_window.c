@@ -776,11 +776,6 @@ constexpr int base_tag_mark_gap = 8;     /* 箱から「# 名前」まで */
 constexpr int base_tag_mark_pad = 2;     /* 箱からチェックまで */
 constexpr int base_tag_chip_gap = 8;     /* 札と件数の間 */
 constexpr int base_tag_count_trail = 12; /* 件数から行の右端まで（#1342） */
-/* 「タグの全体管理」の表（#1493・ADR 0135 の決定 4）。面の幅、行の字の左から件数の列の右まで、
- * 列の見出しの帯の高さ。件数の列の右は、いまいる行の操作を置くために空ける。 */
-constexpr int base_manage_width = 640;
-constexpr int base_manage_count_column = 280;
-constexpr int base_manage_header_height = 28;
 /* 入力欄の直下の誤り（#1347）: 入力欄の外の警告の枠（2）の下に間 4、警告の印 16、印と字の間 8。 */
 constexpr int base_tag_error_gap = 6;
 constexpr int base_tag_error_mark = 16;
@@ -1272,7 +1267,7 @@ static bool management_input(const struct folio_window *_Nonnull self)
     return management_surface(self) && self->tag_management_view != TAG_MANAGEMENT_PLAN;
 }
 
-/* 「タグの全体管理」の選ぶ画面（#1493）。表の形で、列の見出しと件数の列を持つ。 */
+/* 「タグの全体管理」の選ぶ画面（#1493）。行は「# 名前」と、右端に右揃えの件数。 */
 static bool management_table(const struct folio_window *_Nonnull self)
 {
     return management_surface(self) && self->tag_management_view == TAG_MANAGEMENT_CHOOSE;
@@ -1970,10 +1965,7 @@ static RECT settings_dialog_rect(const struct folio_window *_Nonnull self)
     GetClientRect(self->handle, &client);
     UINT dpi = GetDpiForWindow(self->handle);
     int edge = scale(base_settings_padding, dpi) * 2;
-    int wanted_width = discovery_surface(self) ? 960 : base_settings_width;
-    if (management_surface(self))
-        wanted_width = base_manage_width;
-    int width = scale(wanted_width, dpi);
+    int width = scale(discovery_surface(self) ? 960 : base_settings_width, dpi);
     int wanted = self->command_surface != COMMAND_SURFACE_SETTINGS ? base_theme_height
                                                                    : base_settings_height;
     int height = scale(wanted, dpi);
@@ -2564,8 +2556,6 @@ static RECT tag_rows_rect(const struct folio_window *_Nonnull self)
     RECT bounds = theme_input_rect(self);
     UINT dpi = GetDpiForWindow(self->handle);
     bounds.top = tag_field_error_rect(self).bottom + scale(8, dpi);
-    if (management_table(self))
-        bounds.top += scale(base_manage_header_height, dpi);
     int bottom = tag_foot_top(self) - scale(8, dpi);
     int height = bottom > bounds.top ? bottom - bounds.top : 0;
     int row = scale(base_command_row_height, dpi);
@@ -6180,22 +6170,10 @@ static void draw_tag_mark(const struct folio_window *_Nonnull self, HDC device, 
 }
 
 /* 行の字（#1342）。どちらの面も左の欄と同じ「# 名前」を字だけで描く（枠の札・荷札は使わない。
- * 荷札はノートの上部の、内容の中に置く値だけ）。件数は絞り込みの面と「タグの全体管理」の表に、
- * `tag_count_right` の右端へ右揃え。 */
-/* 件数の列の右端。絞り込みの面は行の右端から 12、「タグの全体管理」の表（#1493）は字の左から
- * 決まった幅（行が狭ければ、行の右端から 12）。 */
-static int tag_count_right(const struct folio_window *_Nonnull self, RECT label)
-{
-    UINT dpi = GetDpiForWindow(self->handle);
-    int trail = label.right - scale(base_tag_count_trail, dpi);
-    if (!management_table(self))
-        return trail;
-    int column = label.left + scale(base_manage_count_column, dpi);
-    return column < trail ? column : trail;
-}
-
-/* 行の字の色。絞り込みの面は名前を字の色・件数を薄い字。「タグの全体管理」の表（#1493）は、
- * 部品の字の色（選ばれた行は高コントラストで反転）を名前に使い、選ばれた行は件数も同じ色。 */
+ * 荷札はノートの上部の、内容の中に置く値だけ）。件数は絞り込みの面と「タグの全体管理」の選ぶ画面
+ * （#1493）に、右端から 12 に右揃え。字の色は、絞り込みの面は名前を字の色・件数を薄い字。
+ * 「タグの全体管理」は部品の字の色（選ばれた行は高コントラストで反転）を名前に使い、選ばれた行は
+ * 件数も同じ色。 */
 static void draw_tag_row_text(const struct folio_window *_Nonnull self, HDC device,
                               struct ui_part_ink ink, size_t index)
 {
@@ -6215,7 +6193,7 @@ static void draw_tag_row_text(const struct folio_window *_Nonnull self, HDC devi
                                           .n = tag_candidates_usage(self->tag_candidates, index)};
         if (ui_text_format(&counted, count, sizeof count) != UI_TEXT_FORMAT_READY)
             count[0] = '\0';
-        int right = tag_count_right(self, label);
+        int right = label.right - scale(base_tag_count_trail, dpi);
         int left = right - measure_utf8(device, count);
         RECT number = {left > label.left ? left : label.left, label.top, right, label.bottom};
         SetTextColor(device, count_ink);
@@ -6826,31 +6804,6 @@ static void draw_management_total(const struct folio_window *_Nonnull self, HDC 
     draw_units(device, total, title, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
 }
 
-/* 表の列の見出し（#1493）。行のすぐ上の帯に「名前」と、件数の列に右揃えの「ノート」。
- * 帯の下に 1 の線。 */
-static void draw_management_columns(const struct folio_window *_Nonnull self, HDC device)
-{
-    if (!management_table(self))
-        return;
-    UINT dpi = GetDpiForWindow(self->handle);
-    RECT rows = tag_rows_rect(self);
-    RECT band = {rows.left, rows.top - scale(base_manage_header_height, dpi), rows.right,
-                 rows.top - 1};
-    enum folio_language language = folio_state_language(self->state);
-    SetTextColor(device, self->palette.dialog_secondary);
-    draw_units(device, ui_text_line(UI_TEXT_TAG_MANAGE_COLUMN_NAME, language), band,
-               DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
-    /* 右揃えは、描く経路と同じ字間で測った幅から左端を決める（DT_RIGHT は ASCII の行の字間を
-     * 含めずに寄せるので、英語の「Notes」の終わりが切れた）。 */
-    const char *notes_text = ui_text_line(UI_TEXT_TAG_MANAGE_COLUMN_NOTES, language);
-    RECT notes = band;
-    notes.right = tag_count_right(self, band);
-    notes.left = notes.right - measure_utf8(device, notes_text);
-    draw_units(device, notes_text, notes, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_NOCLIP);
-    fill_settings_rect(device, (RECT){rows.left, rows.top - 1, rows.right, rows.top},
-                       self->palette.dialog_border);
-}
-
 static void draw_tag_dialog(const struct folio_window *_Nonnull self, HDC device, RECT bounds)
 {
     /* 付ける面と、そばに開く絞り込みの面（#1483）は、題の段と入力の上の札を持たない。 */
@@ -6875,8 +6828,6 @@ static void draw_tag_dialog(const struct folio_window *_Nonnull self, HDC device
                   label);
     draw_input_field(self, device, self->command_input, input);
     draw_tag_field_error(self, device, input);
-    /* 見出しの帯は行より先に描く。帯の下の線が、先頭の行の焦点の枠を上書きしない。 */
-    draw_management_columns(self, device);
     if (!management_surface(self) || self->tag_management_view != TAG_MANAGEMENT_NAME)
         draw_tag_rows(self, device);
     draw_management_detail(self, device, input);
@@ -9740,8 +9691,7 @@ static bool prepare_tag_metrics(struct folio_window *_Nonnull self)
     }
     int available = bounds.bottom - theme_input_rect(self).bottom -
                     self->settings_metrics.tag_error_height -
-                    scale(base_command_row_height + 16, dpi) -
-                    (management_table(self) ? scale(base_manage_header_height, dpi) : 0);
+                    scale(base_command_row_height + 16, dpi);
     fixed -= tag_notice_saving(self, device, available < fixed, notice);
     /* そばに開く絞り込みの面（#1483）は、案内の文を出さない（左の一覧が見えたまま絞られる）。 */
     self->settings_metrics.tag_hint_visible =

@@ -14578,10 +14578,10 @@ static void management_open(struct folio_window *_Nonnull window,
             "the selection provider and selected row agree");
 }
 
-/* #1493 (ADR 0135, decision 4): the choose view of the tag management is a wide table. Its
- * field names its use inside itself (no label above it), a band of column headings sits between
- * the field and the rows, and each row is "# name" with its count in a column near the name; the
- * rest of the row is left empty for the current row's actions. */
+/* #1493 (ADR 0135, decision 4; hide chose layout 2 on 2026-12-14): the choose view of the tag
+ * management keeps the settings width. Its field names its use inside itself (no label above it),
+ * the rows follow the field with no column headings, and each row is "# name" with its count
+ * right-aligned at the row's right end, as in the filter popover. */
 static void management_table_shape(struct folio_window *_Nonnull window,
                                    struct native_fixture *_Nonnull fixture)
 {
@@ -14591,15 +14591,15 @@ static void management_table_shape(struct folio_window *_Nonnull window,
     GetWindowRect(root, &before);
     require(SetWindowPos(root, nullptr, 20, 20, MulDiv(1000, dpi, 96), MulDiv(720, dpi, 96),
                          SWP_NOZORDER | SWP_NOACTIVATE),
-            "a window wide enough for the whole management table");
+            "a window wider than the management surface");
     pump(window);
     invoke_operation(window, FOLIO_COMMAND_MANAGE_TAGS);
     pump(window);
     tags_settle(window, fixture->state);
     RECT surface = tags_view(window, ACCESSIBLE_SURFACE, 0).bounds;
     RECT field = tags_view(window, ACCESSIBLE_COMMAND_INPUT, 0).bounds;
-    require(surface.right - surface.left >= MulDiv(620, dpi, 96),
-            "the tag management opens as a wide table, wider than the settings");
+    require(surface.right - surface.left <= MulDiv(500, dpi, 96),
+            "the tag management keeps the settings width");
     require(tags_field_ink(folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT)) >=
                 (size_t)MulDiv(120, dpi, 96),
             "the empty management field names its use inside itself");
@@ -14607,23 +14607,19 @@ static void management_table_shape(struct folio_window *_Nonnull window,
             "the management field sits right under the title, with no label above it");
     RECT row = tags_view(window, ACCESSIBLE_SURFACE_CHOICE, 1).bounds;
     RECT first = tags_view(window, ACCESSIBLE_SURFACE_CHOICE, 0).bounds;
-    require(first.top - field.bottom >= MulDiv(28 + 8, dpi, 96),
-            "the rows leave room for the column headings under the management field");
-    struct ink_span heading = surface_ink_lines(
-        window, (RECT){field.left, field.bottom + MulDiv(6, dpi, 96), field.right, first.top - 2});
-    require(heading.first >= 0 && heading.last - heading.first + 1 >= MulDiv(8, dpi, 96),
-            "the column headings sit between the management field and its rows");
+    require(first.top - field.bottom <= MulDiv(20, dpi, 96),
+            "the rows follow the management field with no column headings between");
     RECT inside = {row.left, row.top + MulDiv(4, dpi, 96), row.right - MulDiv(2, dpi, 96),
                    row.bottom - MulDiv(4, dpi, 96)};
     RECT counted = inside;
-    counted.left = row.left + MulDiv(200, dpi, 96);
-    counted.right = row.left + MulDiv(290, dpi, 96);
+    counted.left = row.right - MulDiv(40, dpi, 96);
     require(surface_ink_extent(window, counted, true).first >= 0,
-            "each management row shows its count in the column near the name");
-    RECT spare = inside;
-    spare.left = row.left + MulDiv(300, dpi, 96);
-    require(surface_ink_extent(window, spare, true).first < 0,
-            "the rest of each management row is left empty for the current row's actions");
+            "each management row shows its count at the row's right end");
+    RECT middle = inside;
+    middle.left = row.left + MulDiv(200, dpi, 96);
+    middle.right = row.right - MulDiv(60, dpi, 96);
+    require(surface_ink_extent(window, middle, true).first < 0,
+            "the count is not drawn in a column near the name");
     surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
     require(!IsWindowVisible(folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT)),
             "the management table closes");
