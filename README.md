@@ -10,24 +10,19 @@ A frameless Markdown notebook for Windows with a category drawer. Plain C (C23),
 > Windows 10 version 2004 or later is required. Notes and settings use `data/` beside the executable
 > by default; Settings can select another location.
 
-The current source is the **1.7.0 release candidate**, adding line bookmarks, going back and forward
-through visited places, Vim-style movement in the Read view, history previews with save times,
-tagging right on the note, the tag filter beside the list, reopening the last note at startup, and
-showing a note's file or a category's folder in File Explorer. The settings file moves to version 9,
-which 1.6.0 cannot read.
+The latest published GitHub release is [1.7.0 Beta](https://github.com/hideyukiMORI/nene-folio/releases/tag/v1.7.0)
+(December 15), adding line bookmarks, going back and forward through visited places, Vim-style
+movement in the Read view, history previews with save times, tagging right on the note, the tag
+filter beside the list, reopening the last note at startup, and showing a note's file or a
+category's folder in File Explorer. The settings file moves to version 9, which 1.6.0 cannot read.
 See the [1.7.0 changes and update instructions](docs/release/1.7.0.md) (Japanese) and the
-[candidate verification record](docs/quality/2026-12-15-release-1.7.0.md).
-The 1.7.0 candidate has not been tagged, published on GitHub, or submitted to the Store.
-The latest published GitHub release is [1.6.0 Beta](https://github.com/hideyukiMORI/nene-folio/releases/tag/v1.6.0)
-(December 5), adding reloading of notes changed by other programs, image drag and drop, ways for
-other programs to open a note, and a reworked drawer and note header.
-See the [1.6.0 changes and update instructions](docs/release/1.6.0.md) and the
-[verification and publication record](docs/quality/2026-12-04-release-1.6.0.md).
+[verification and publication record](docs/quality/2026-12-15-release-1.7.0.md).
+The Microsoft Store update to 1.7.0 was submitted for certification on December 15.
 The source on `main` may be ahead of the latest release, so this README and
 [docs/MARKDOWN.md](docs/MARKDOWN.md) on `main` may describe more than it does;
-the files at the [`v1.6.0` tag](https://github.com/hideyukiMORI/nene-folio/tree/v1.6.0) match that release.
-The previous release is [1.5.0 Beta](https://github.com/hideyukiMORI/nene-folio/releases/tag/v1.5.0)
-([changes](docs/release/1.5.0.md), [verification record](docs/quality/2026-11-19-release-1.5.0.md)).
+the files at the [`v1.7.0` tag](https://github.com/hideyukiMORI/nene-folio/tree/v1.7.0) match that release.
+The previous release is [1.6.0 Beta](https://github.com/hideyukiMORI/nene-folio/releases/tag/v1.6.0)
+([changes](docs/release/1.6.0.md), [verification record](docs/quality/2026-12-04-release-1.6.0.md)).
 Package creation, GitHub publication, and Microsoft Store certification are tracked separately.
 The unsigned MSIX is a Store submission artifact, not a portable installer.
 The Store listing is live; the maintainer reported a successful Store update to 1.3.1 on November 6.
