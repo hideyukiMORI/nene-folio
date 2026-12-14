@@ -14629,6 +14629,109 @@ static void management_table_shape(struct folio_window *_Nonnull window,
     pump(window);
 }
 
+static void management_wait_preview(struct folio_window *_Nonnull window,
+                                    struct native_fixture *_Nonnull fixture,
+                                    const char *_Nonnull opened)
+{
+    for (size_t step = 0;
+         step < 100 && folio_state_tag_management_phase(fixture->state) == TAG_MANAGEMENT_PREPARING;
+         ++step)
+    {
+        require(folio_window_idle_work_ready(window), "management preparation is scheduled");
+        folio_window_continue_idle_work(window);
+        pump(window);
+    }
+    require(folio_state_tag_management_phase(fixture->state) == TAG_MANAGEMENT_PREVIEW, opened);
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_SECONDARY);
+    require(folio_state_tag_management_phase(fixture->state) != TAG_MANAGEMENT_PREVIEW,
+            "go back from the removal preview to the list");
+}
+
+/* #1493 (ADR 0135, decision 4, layout 2): the choose view puts the actions for the selected tag in
+ * a row above the footer, after the tag's name, with F2 and Del beside their names and read as
+ * AcceleratorKey, and a Close at the bottom right. */
+static void management_action_layout(struct folio_window *_Nonnull window,
+                                     struct native_fixture *_Nonnull fixture)
+{
+    management_open(window, fixture, L"blue");
+    RECT surface = tags_view(window, ACCESSIBLE_SURFACE, 0).bounds;
+    struct accessible_view rename =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_TAG_PRIMARY);
+    struct accessible_view remove =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_TAG_SECONDARY);
+    RECT done = tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_DONE).bounds;
+    require(wcscmp(rename.accelerator, L"F2") == 0 && wcscmp(remove.accelerator, L"Del") == 0,
+            "the management actions read their keys as AcceleratorKey");
+    require(rename.bounds.left - surface.left >= (surface.right - surface.left) / 4 &&
+                rename.bounds.top == remove.bounds.top && rename.bounds.right <= remove.bounds.left,
+            "the actions share one row that leaves room for the selected tag's name");
+    require(remove.bounds.bottom <= done.top && done.right >= remove.bounds.right - 2,
+            "Close sits at the bottom right, below the action row");
+    int dpi = (int)GetDpiForWindow(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    RECT target = {surface.left + MulDiv(20, dpi, 96), rename.bounds.top + 2,
+                   rename.bounds.left - MulDiv(4, dpi, 96), rename.bounds.bottom - 2};
+    require(surface_ink_extent(window, target, true).first >= 0,
+            "the action row names the selected tag on its left");
+    favorite_key(window, VK_F2);
+    struct accessible_view named =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_TAG_PRIMARY);
+    require(wcscmp(named.name, rename.name) != 0, "F2 opens the new name for the selected tag");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+}
+
+/* Del deletes the field's text while the field has text and the focus (hide chose this on
+ * 2026-12-14); with an empty field, or from the rows, it opens the removal preview. */
+static void management_delete_key(struct folio_window *_Nonnull window,
+                                  struct native_fixture *_Nonnull fixture)
+{
+    management_open(window, fixture, L"blue");
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    SetFocus(input);
+    pump(window);
+    enum tag_management_phase before = folio_state_tag_management_phase(fixture->state);
+    favorite_key(window, VK_DELETE);
+    require(folio_state_tag_management_phase(fixture->state) == before &&
+                IsWindowVisible(input) && GetFocus() == input,
+            "Del in a field with text edits the text and opens nothing");
+    management_set_input(window, L"blue");
+    favorite_key(window, VK_DOWN);
+    favorite_key(window, VK_DELETE);
+    management_wait_preview(window, fixture, "Del on the rows opens the removal preview");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+    management_open(window, fixture, L"");
+    SetFocus(input);
+    pump(window);
+    favorite_key(window, VK_DELETE);
+    management_wait_preview(window, fixture, "Del in the empty field opens the removal preview");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+}
+
+/* The Tab cycle of the choose view ends at Close, and Enter on it closes the surface. */
+static void management_close_last(struct folio_window *_Nonnull window,
+                                  struct native_fixture *_Nonnull fixture)
+{
+    management_open(window, fixture, L"blue");
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    SetFocus(input);
+    pump(window);
+    for (int step = 0; step < 4; ++step)
+        favorite_key(window, VK_TAB);
+    struct accessible_item focus = {0};
+    require(folio_window_accessible_focus(window, ACCESSIBLE_WINDOW, &focus) == S_OK &&
+                focus.kind == ACCESSIBLE_SURFACE_BUTTON && focus.slot == ACCESSIBLE_SURFACE_DONE,
+            "the Tab cycle of the choose view ends at Close");
+    favorite_key(window, VK_RETURN);
+    require(!IsWindowVisible(input), "Tab reaches Close last, and Enter on it closes the surface");
+}
+
+static void management_action_row(struct folio_window *_Nonnull window,
+                                  struct native_fixture *_Nonnull fixture)
+{
+    management_action_layout(window, fixture);
+    management_delete_key(window, fixture);
+    management_close_last(window, fixture);
+}
+
 static void management_preview(struct folio_window *_Nonnull window,
                                struct native_fixture *_Nonnull fixture)
 {
@@ -15195,6 +15298,7 @@ static void run_tag_management_case(struct native_fixture *_Nonnull fixture)
     pump(window);
     action(window, ACCESSIBLE_EDIT);
     management_table_shape(window, fixture);
+    management_action_row(window, fixture);
     management_checked_entry(window, fixture);
     management_preview_conflict(window, fixture);
     management_rename_current(window, fixture);
