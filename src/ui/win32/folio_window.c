@@ -1267,6 +1267,12 @@ static bool management_input(const struct folio_window *_Nonnull self)
     return management_surface(self) && self->tag_management_view != TAG_MANAGEMENT_PLAN;
 }
 
+/* 「タグの全体管理」の選ぶ画面（#1493）。行は「# 名前」と、右端に右揃えの件数。 */
+static bool management_table(const struct folio_window *_Nonnull self)
+{
+    return management_surface(self) && self->tag_management_view == TAG_MANAGEMENT_CHOOSE;
+}
+
 static bool framed_surface(const struct folio_window *_Nonnull self)
 {
     return settings_surface(self) || tag_surface(self) || discovery_surface(self);
@@ -2291,6 +2297,13 @@ static bool bare_tag_surface(const struct folio_window *_Nonnull self)
     return self->command_surface == COMMAND_SURFACE_TAG_EDIT || filter_popover(self);
 }
 
+/* 入力の上に札を置かない面。題の段は持つが、札を入力の中の薄い字にする「タグの全体管理」の
+ * 選ぶ画面（#1493）も含む。 */
+static bool unlabelled_tag_input(const struct folio_window *_Nonnull self)
+{
+    return bare_tag_surface(self) || management_table(self);
+}
+
 /* 左の欄の右の端から始め、窓に収まらなければ左へ寄せる。高さは、下の端までで足りる分だけ。 */
 static RECT filter_popover_rect(const struct folio_window *_Nonnull self)
 {
@@ -2384,8 +2397,9 @@ static RECT theme_input_rect(const struct folio_window *_Nonnull self)
     RECT input = surface_frame_rect(self, UI_PART_SURFACE_CONTENT);
     UINT dpi = GetDpiForWindow(self->handle);
     /* 付ける面（#1469）は、入力の上の札を持たない（入力が「＋ タグ」の場所に重なる）。そばに
-     * 開く絞り込みの面（#1483）は、札を入力の中の薄い字にする。 */
-    bool bare = bare_tag_surface(self);
+     * 開く絞り込みの面（#1483）と「タグの全体管理」の選ぶ画面（#1493）は、札を入力の中の薄い字に
+     * する。 */
+    bool bare = unlabelled_tag_input(self);
     input.top += bare ? 0 : scale(20, dpi);
     input.bottom = input.top + scale(ui_part_height, dpi);
     return input;
@@ -2434,6 +2448,22 @@ static bool tag_filter_surface(const struct folio_window *_Nonnull self)
     return self->command_surface == COMMAND_SURFACE_TAG_FILTER;
 }
 
+/* 下の段を、絞り込みの面の並び（操作の行／案内と知らせ／いちばん下の行と右の「閉じる」）にする
+ * 面。「タグの全体管理」の選ぶ画面（#1493・案 2）も同じ。 */
+static bool tag_split_footer(const struct folio_window *_Nonnull self)
+{
+    return tag_filter_surface(self) || management_table(self);
+}
+
+/* 操作の行のうち、ボタンを置く所。「タグの全体管理」の選ぶ画面（#1493・案 2）は、左の 3 分の 1
+ * に選んだタグの名前（「「仕事」を」）を置き、右の 3 分の 2 にボタン。 */
+static RECT tag_action_buttons(const struct folio_window *_Nonnull self, RECT row)
+{
+    if (management_table(self))
+        row.left += (row.right - row.left) / 3;
+    return row;
+}
+
 /* 行の下から面の下までの、固定の部分の上端。 */
 static int tag_foot_top(const struct folio_window *_Nonnull self)
 {
@@ -2467,7 +2497,7 @@ static RECT surface_done_rect(const struct folio_window *_Nonnull self)
 static RECT tag_buttons_rect(const struct folio_window *_Nonnull self)
 {
     RECT bounds = surface_frame_rect(self, UI_PART_SURFACE_CONTENT);
-    if (tag_filter_surface(self))
+    if (tag_split_footer(self))
     {
         bounds.top = tag_foot_top(self);
         bounds.bottom = bounds.top + self->settings_metrics.tag_button_height;
@@ -2482,7 +2512,7 @@ static RECT tag_footer_rect(const struct folio_window *_Nonnull self)
 {
     RECT bounds = surface_frame_rect(self, UI_PART_SURFACE_CONTENT);
     int gap = scale(8, GetDpiForWindow(self->handle));
-    if (tag_filter_surface(self))
+    if (tag_split_footer(self))
     {
         bounds.top = tag_buttons_rect(self).bottom + gap;
         bounds.bottom = tag_bottom_rect(self).top - gap;
@@ -2520,7 +2550,7 @@ static RECT tag_status_rect(const struct folio_window *_Nonnull self)
     if (tag_field_error(self))
         return tag_field_error_rect(self);
     RECT bounds = tag_footer_rect(self);
-    if (tag_filter_surface(self))
+    if (tag_split_footer(self))
     {
         bounds.bottom = tag_bottom_rect(self).bottom;
         bounds.right -= surface_done_reserve(GetDpiForWindow(self->handle));
@@ -2566,7 +2596,7 @@ static size_t tag_button_count(const struct folio_window *_Nonnull self)
 
 static RECT tag_button_rect(const struct folio_window *_Nonnull self, size_t slot)
 {
-    RECT bounds = tag_buttons_rect(self);
+    RECT bounds = tag_action_buttons(self, tag_buttons_rect(self));
     size_t first = tag_button_first(self);
     int count = (int)tag_button_count(self);
     int gap = scale(6, GetDpiForWindow(self->handle));
@@ -5210,6 +5240,11 @@ static bool tag_match_slot(size_t slot)
  * ので、文言の中には書かず、ここで差し込む。無ければ UI_TEXT_EMPTY。 */
 static enum ui_text surface_button_key(const struct folio_window *_Nonnull self, size_t slot)
 {
+    /* 「タグの全体管理」の選ぶ画面の操作（#1493・案 2）。 */
+    if (management_table(self) && slot == ACCESSIBLE_SURFACE_TAG_PRIMARY)
+        return UI_TEXT_KEY_RENAME;
+    if (management_table(self) && slot == ACCESSIBLE_SURFACE_TAG_SECONDARY)
+        return UI_TEXT_TAG_MANAGE_KEY_DELETE;
     if (!discovery_surface(self))
         return UI_TEXT_EMPTY;
     if (slot == ACCESSIBLE_SURFACE_DISCOVERY_OPEN)
@@ -5312,7 +5347,8 @@ static void surface_button_text(const struct folio_window *_Nonnull self, HDC de
         SelectObject(device, words);
         return;
     }
-    if (tag_surface(self) && slot >= ACCESSIBLE_SURFACE_TAG_ADD)
+    if (tag_surface(self) && slot >= ACCESSIBLE_SURFACE_TAG_ADD &&
+        surface_button_key(self, slot) == UI_TEXT_EMPTY)
     {
         int height = wrapped_text(device, text, label, false);
         label.top += (label.bottom - label.top - height) / 2;
@@ -5357,7 +5393,8 @@ static void draw_surface_button_in(const struct folio_window *_Nonnull self, HDC
                     (management_surface(self) && !management_button_enabled(self, slot)) ||
                     (discovery_surface(self) && !discovery_button_enabled(self, slot)),
         .focused = tag_button_focused(self, slot),
-        .selected = tag_mode_selected(self, slot)};
+        .selected = tag_mode_selected(self, slot),
+        .danger = management_table(self) && slot == ACCESSIBLE_SURFACE_TAG_SECONDARY};
     struct ui_part_ink ink = ui_part_draw(device, &self->palette, &part);
     if (!close)
     {
@@ -6156,14 +6193,22 @@ static void draw_tag_mark(const struct folio_window *_Nonnull self, HDC device, 
 }
 
 /* 行の字（#1342）。どちらの面も左の欄と同じ「# 名前」を字だけで描く（枠の札・荷札は使わない。
- * 荷札はノートの上部の、内容の中に置く値だけ）。件数は絞り込みの面だけ、右端から 12 に右揃え。 */
-static void draw_tag_row_text(const struct folio_window *_Nonnull self, HDC device, RECT label,
-                              size_t index)
+ * 荷札はノートの上部の、内容の中に置く値だけ）。件数は絞り込みの面と「タグの全体管理」の選ぶ画面
+ * （#1493）に、右端から 12 に右揃え。字の色は、絞り込みの面は名前を字の色・件数を薄い字。
+ * 「タグの全体管理」は部品の字の色（選ばれた行は高コントラストで反転）を名前に使い、選ばれた行は
+ * 件数も同じ色。 */
+static void draw_tag_row_text(const struct folio_window *_Nonnull self, HDC device,
+                              struct ui_part_ink ink, size_t index)
 {
+    RECT label = ink.label;
+    bool table = management_table(self);
+    COLORREF text_ink = table ? ink.text : self->palette.current_text;
+    COLORREF count_ink =
+        table && tag_row_selected(self, index) ? ink.text : self->palette.dialog_secondary;
     UINT dpi = GetDpiForWindow(self->handle);
     enum folio_language language = folio_state_language(self->state);
     RECT name = label;
-    if (self->command_surface == COMMAND_SURFACE_TAG_FILTER)
+    if (self->command_surface == COMMAND_SURFACE_TAG_FILTER || table)
     {
         char count[ui_text_unit_limit];
         struct ui_text_request counted = {.id = UI_TEXT_TAG_ROW_COUNT,
@@ -6174,7 +6219,7 @@ static void draw_tag_row_text(const struct folio_window *_Nonnull self, HDC devi
         int right = label.right - scale(base_tag_count_trail, dpi);
         int left = right - measure_utf8(device, count);
         RECT number = {left > label.left ? left : label.left, label.top, right, label.bottom};
-        SetTextColor(device, self->palette.dialog_secondary);
+        SetTextColor(device, count_ink);
         draw_units(device, count, number, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
         name.right = number.left - scale(base_tag_chip_gap, dpi);
     }
@@ -6185,7 +6230,7 @@ static void draw_tag_row_text(const struct folio_window *_Nonnull self, HDC devi
         .name = note_tag_bytes(tag_candidates_tag(self->tag_candidates, index))};
     if (ui_text_format(&labeled, text, sizeof text) != UI_TEXT_FORMAT_READY)
         return;
-    SetTextColor(device, self->palette.current_text);
+    SetTextColor(device, text_ink);
     draw_utf8(device, text, name);
 }
 
@@ -6226,7 +6271,12 @@ static void draw_tag_row(const struct folio_window *_Nonnull self, HDC device, R
         draw_tag_mark(self, device, row, selected);
         ink.label.left =
             row.left + scale(base_tag_mark_inset + base_tag_mark_box + base_tag_mark_gap, dpi);
-        draw_tag_row_text(self, device, ink.label, index);
+        draw_tag_row_text(self, device, ink, index);
+        return;
+    }
+    if (management_table(self))
+    {
+        draw_tag_row_text(self, device, ink, index);
         return;
     }
     char text[draw_unit_limit];
@@ -6421,8 +6471,9 @@ static bool management_button_enabled(const struct folio_window *_Nonnull self, 
 {
     if (self->command_composing)
         return false;
-    if (slot == ACCESSIBLE_SURFACE_CLOSE || (slot == ACCESSIBLE_SURFACE_TAG_SECONDARY &&
-                                             self->tag_management_view != TAG_MANAGEMENT_CHOOSE))
+    if (slot == ACCESSIBLE_SURFACE_CLOSE || slot == ACCESSIBLE_SURFACE_DONE ||
+        (slot == ACCESSIBLE_SURFACE_TAG_SECONDARY &&
+         self->tag_management_view != TAG_MANAGEMENT_CHOOSE))
         return true;
     switch (self->tag_management_view)
     {
@@ -6635,12 +6686,33 @@ static void draw_tag_bottom(const struct folio_window *_Nonnull self, HDC device
     draw_surface_button(self, device, ACCESSIBLE_SURFACE_DONE);
 }
 
+/* 「タグの全体管理」の選ぶ画面の操作の行の左（#1493・案 2）: 選んだタグの名前（「「仕事」を」）。
+ * 行が選ばれていなければ描かない（ボタンも押せない）。 */
+static void draw_management_target(const struct folio_window *_Nonnull self, HDC device)
+{
+    if (!management_table(self) || self->command_selection >= management_row_count(self))
+        return;
+    /* タグは最大 256 バイト。「「」を」などを足しても入る大きさ（ui_text_unit_limit
+     * では、長い名前で 何も描かなかった）。 */
+    char text[draw_unit_limit];
+    struct ui_text_request request = {
+        .id = UI_TEXT_TAG_MANAGE_TARGET,
+        .language = folio_state_language(self->state),
+        .name = note_tag_bytes(tag_candidates_tag(self->tag_candidates, self->command_selection))};
+    if (ui_text_format(&request, text, sizeof text) != UI_TEXT_FORMAT_READY)
+        return;
+    RECT row = tag_buttons_rect(self);
+    row.right = tag_action_buttons(self, row).left - scale(8, GetDpiForWindow(self->handle));
+    SetTextColor(device, self->palette.current_text);
+    draw_units(device, text, row, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+}
+
 static void draw_tag_footer(const struct folio_window *_Nonnull self, HDC device)
 {
     RECT line = tag_footer_rect(self);
     enum folio_language language = folio_state_language(self->state);
     char text[ui_text_unit_limit];
-    if (tag_filter_surface(self))
+    if (tag_split_footer(self))
         draw_tag_bottom(self, device);
     else if (self->command_surface != COMMAND_SURFACE_TAG_EDIT)
     {
@@ -6659,6 +6731,7 @@ static void draw_tag_footer(const struct folio_window *_Nonnull self, HDC device
     for (size_t slot = first; slot < first + count; ++slot)
         if (surface_button_visible(self, slot))
             draw_surface_button(self, device, slot);
+    draw_management_target(self, device);
 }
 
 static enum ui_text tag_input_label(const struct folio_window *_Nonnull self)
@@ -6754,6 +6827,29 @@ static void draw_tag_header(const struct folio_window *_Nonnull self, HDC device
     draw_surface_button(self, device, ACCESSIBLE_SURFACE_CLOSE);
 }
 
+/* 「タグの全体管理」の題の後ろの個数（#1493）。全体の数で、探す語に関わらない。 */
+static void draw_management_total(const struct folio_window *_Nonnull self, HDC device)
+{
+    if (folio_state_tag_catalog_status(self->state) != TAG_CATALOG_AVAILABLE)
+        return;
+    RECT title = surface_frame_rect(self, UI_PART_SURFACE_TITLE_TEXT);
+    if (!RectVisible(device, &title))
+        return;
+    enum folio_language language = folio_state_language(self->state);
+    char total[ui_text_unit_limit];
+    struct ui_text_request request = {.id = UI_TEXT_TAG_MANAGE_TOTAL,
+                                      .language = language,
+                                      .n = tag_catalog_count(folio_state_tag_catalog(self->state))};
+    if (ui_text_format(&request, total, sizeof total) != UI_TEXT_FORMAT_READY)
+        return;
+    title.left += measure_utf8(device, ui_text_line(UI_TEXT_TAG_MANAGE_TITLE, language)) +
+                  scale(base_tag_title_gap, GetDpiForWindow(self->handle));
+    if (title.left >= title.right)
+        return;
+    SetTextColor(device, self->palette.dialog_secondary);
+    draw_units(device, total, title, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+}
+
 static void draw_tag_dialog(const struct folio_window *_Nonnull self, HDC device, RECT bounds)
 {
     /* 付ける面と、そばに開く絞り込みの面（#1483）は、題の段と入力の上の札を持たない。 */
@@ -6763,14 +6859,17 @@ static void draw_tag_dialog(const struct folio_window *_Nonnull self, HDC device
      */
     HGDIOBJ previous = SelectObject(device, word_font(self));
     if (management_surface(self))
+    {
         draw_floating_header(self, device, UI_TEXT_TAG_MANAGE_TITLE);
+        draw_management_total(self, device);
+    }
     else if (!bare)
         draw_tag_header(self, device);
     RECT input = theme_input_rect(self);
     RECT label = {input.left, input.top - scale(20, GetDpiForWindow(self->handle)), input.right,
                   input.top};
     SetTextColor(device, self->palette.current_text);
-    if (!bare)
+    if (!unlabelled_tag_input(self))
         draw_utf8(device, ui_text_line(tag_input_label(self), folio_state_language(self->state)),
                   label);
     draw_input_field(self, device, self->command_input, input);
@@ -9566,6 +9665,7 @@ static int tag_buttons_height(const struct folio_window *_Nonnull self, HDC devi
     /* 付ける面の行（新しいタグとして付ける）は、折り返さない 1 行（#1469）。 */
     if (self->command_surface == COMMAND_SURFACE_TAG_EDIT)
         return scale(ui_part_height, dpi);
+    bounds = tag_action_buttons(self, bounds);
     /* 描く側（draw_surface_button_in）と同じく、左右に余白 12
      * を空けて測る（字の矩形は焦点で縮まない） （#1341。前は −16
      * で測り、描く側は右の余白なしで、字が右の枠に届いていた）。 */
@@ -9624,13 +9724,13 @@ static bool prepare_tag_metrics(struct folio_window *_Nonnull self)
         wrapped_text(device, ui_text_line(hint, folio_state_language(self->state)), bounds, false);
     tag_footer_summary(self, text, sizeof text);
     RECT count = bounds;
-    if (tag_filter_surface(self))
+    if (tag_split_footer(self))
         count.right -= surface_done_reserve(dpi);
     /* 付ける面は、件数の行を描かない（付いているタグは、ノートの頭の札に出ている・#1469）。 */
     bool counted = text[0] != '\0' && self->command_surface != COMMAND_SURFACE_TAG_EDIT;
     int summary = counted ? wrapped_text(device, text, count, false) : 0;
     int fixed = self->settings_metrics.tag_button_height + notice + summary + scale(8, dpi);
-    if (tag_filter_surface(self))
+    if (tag_split_footer(self))
     {
         /* いちばん下の行は、釦の高さより低くしない。釦の行の下と、いちばん下の行の上に、
          * 間を 8 ずつ取る。 */
@@ -15006,8 +15106,37 @@ static bool attach_navigate(struct folio_window *_Nonnull self, WPARAM key, size
     return true;
 }
 
+/* 「タグの全体管理」の選ぶ画面の F2・Del（#1493・案 2）。修飾キーなしのときだけ。Del は、探す欄が
+ * 空で焦点が欄にあるとき、または焦点が一覧にあるときに「削除…」を開く。欄に字があるあいだは欄の
+ * 字を消し、ボタンの上では何もしない（hide の判断・2026-12-14）。 */
+static bool management_delete_reachable(const struct folio_window *_Nonnull self)
+{
+    HWND focus = GetFocus();
+    if (focus == self->command_input)
+        return GetWindowTextLengthW(self->command_input) == 0;
+    return focus == self->command_layer && self->tag_focus == TAG_SURFACE_ROWS;
+}
+
+static bool management_action_key(struct folio_window *_Nonnull self, WPARAM key)
+{
+    if (!management_table(self) || (key != VK_F2 && key != VK_DELETE) ||
+        pressed_shortcut_modifiers() != FVIRTKEY)
+        return false;
+    if (key == VK_F2)
+    {
+        management_primary(self);
+        return true;
+    }
+    if (!management_delete_reachable(self))
+        return false;
+    management_secondary(self);
+    return true;
+}
+
 static bool tag_navigate(struct folio_window *_Nonnull self, WPARAM key)
 {
+    if (management_action_key(self, key))
+        return true;
     if (key != VK_UP && key != VK_DOWN && key != VK_PRIOR && key != VK_NEXT)
         return false;
     size_t count = tag_matches_count(self);
@@ -15083,8 +15212,9 @@ static size_t management_focus_ordinal(const struct folio_window *_Nonnull self,
 
 static bool management_tab(struct folio_window *_Nonnull self)
 {
-    const enum tag_surface_focus path[] = {TAG_SURFACE_ROWS, TAG_SURFACE_PRIMARY,
-                                           TAG_SURFACE_SECONDARY, TAG_SURFACE_CLOSE};
+    const enum tag_surface_focus path[] = {
+        TAG_SURFACE_ROWS, TAG_SURFACE_PRIMARY, TAG_SURFACE_SECONDARY,
+        management_table(self) ? TAG_SURFACE_DONE : TAG_SURFACE_CLOSE};
     size_t current = management_focus_ordinal(self, path);
     size_t direction = (pressed_shortcut_modifiers() & FSHIFT) != 0 ? 4 : 1;
     for (size_t step = 0; step < 5; ++step)
@@ -17467,10 +17597,11 @@ static void bookmark_input_placeholder(struct folio_window *_Nonnull self, HWND 
         paint_input_placeholder(self, window, UI_TEXT_BOOKMARK_FILTER, "");
 }
 
-/* そばに開く絞り込みの面（#1483）は、入力の上の札の代わりに、空の入力へ用途を薄い字で重ねる。 */
+/* そばに開く絞り込みの面（#1483）と「タグの全体管理」の選ぶ画面（#1493）は、入力の上の札の
+ * 代わりに、空の入力へ用途を薄い字で重ねる。 */
 static void filter_input_placeholder(struct folio_window *_Nonnull self, HWND window, UINT message)
 {
-    if (message == WM_PAINT && filter_popover(self))
+    if (message == WM_PAINT && (filter_popover(self) || management_table(self)))
         paint_input_placeholder(self, window, UI_TEXT_TAG_FILTER_INPUT, "");
 }
 
@@ -20950,10 +21081,19 @@ static bool repeated_note_shortcut(const MSG *_Nonnull message)
     return false;
 }
 
+/* 開いている面が自分で使うキー。主窓の表に訳させず、面へ渡す（「タグの全体管理」の F2・#1493。
+ * 選ぶ画面では名前の画面を開く。名前・下見の画面では何もしない。訳させると、面の後ろのノートの
+ * 名前の変更が走った）。 */
+static bool surface_claims_key(const struct folio_window *_Nonnull window,
+                               const MSG *_Nonnull message)
+{
+    return management_surface(window) && message->message == WM_KEYDOWN && message->wParam == VK_F2;
+}
+
 static bool translate_command_shortcut(const struct folio_window *_Nonnull window,
                                        const MSG *_Nonnull message)
 {
-    if (command_target(window, message->hwnd))
+    if (command_target(window, message->hwnd) && !surface_claims_key(window, message))
     {
         if (repeated_note_shortcut(message))
             return true;
@@ -21285,7 +21425,7 @@ static bool surface_button_visible(const struct folio_window *_Nonnull self, siz
     case ACCESSIBLE_SURFACE_BACK:
         return self->command_surface == COMMAND_SURFACE_THEMES || about_surface(self);
     case ACCESSIBLE_SURFACE_DONE:
-        return tag_filter_surface(self) || self->command_surface == COMMAND_SURFACE_SETTINGS;
+        return tag_split_footer(self) || self->command_surface == COMMAND_SURFACE_SETTINGS;
     case ACCESSIBLE_SURFACE_ABOUT_REPOSITORY:
     case ACCESSIBLE_SURFACE_ABOUT_RELEASES:
     case ACCESSIBLE_SURFACE_ABOUT_STORE:

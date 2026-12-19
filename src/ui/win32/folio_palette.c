@@ -27,6 +27,7 @@ static void adopt_unsaved(struct folio_palette *_Nonnull out,
     out->diff_added_mark = to_color(diff.added_mark);
     out->diff_removed_fill = to_color(diff.removed_fill);
     out->diff_removed_mark = to_color(diff.removed_mark);
+    out->danger_ink = to_color(theme_contrast_danger(palette));
 }
 
 struct folio_palette folio_palette_from(const struct theme_palette *_Nonnull palette)

@@ -13017,7 +13017,8 @@ static struct ink_span ink_lines(HDC dc, RECT area, COLORREF ground)
 }
 
 /* The rows of ink in a band of the surface's own window. band is a screen rectangle. */
-static struct ink_span surface_ink_lines(struct folio_window *_Nonnull window, RECT band)
+static struct ink_span surface_ink_extent(struct folio_window *_Nonnull window, RECT band,
+                                          bool across)
 {
     HWND layer = folio_window_accessible_window(window, ACCESSIBLE_SURFACE);
     MapWindowPoints(nullptr, layer, (POINT *)&band, 2);
@@ -13027,12 +13028,62 @@ static struct ink_span surface_ink_lines(struct folio_window *_Nonnull window, R
     HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
     HGDIOBJ old = SelectObject(dc, bitmap);
     require(PrintWindow(layer, dc, PW_CLIENTONLY), "render the surface's own window for a band");
-    struct ink_span down = ink_lines(dc, band, GetPixel(dc, band.right - 1, band.top));
+    COLORREF ground = GetPixel(dc, band.right - 1, band.top);
+    struct ink_span span = across ? ink_columns(dc, band, ground) : ink_lines(dc, band, ground);
     SelectObject(dc, old);
     DeleteObject(bitmap);
     DeleteDC(dc);
     ReleaseDC(layer, source);
-    return down;
+    return span;
+}
+
+/* 面の窓が自分で描いた 1 点の色（画面の座標）。 */
+static COLORREF surface_pixel(struct folio_window *_Nonnull window, POINT point)
+{
+    HWND layer = folio_window_accessible_window(window, ACCESSIBLE_SURFACE);
+    MapWindowPoints(nullptr, layer, &point, 1);
+    RECT client;
+    GetClientRect(layer, &client);
+    HDC source = GetDC(layer), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    require(PrintWindow(layer, dc, PW_CLIENTONLY), "render the surface's own window for a point");
+    COLORREF pixel = GetPixel(dc, point.x, point.y);
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(layer, source);
+    return pixel;
+}
+
+/* 面の窓が自分で描いた矩形（画面の座標）の中に、赤の勝った画素がいくつあるか。 */
+static size_t surface_red_pixels(struct folio_window *_Nonnull window, RECT band)
+{
+    HWND layer = folio_window_accessible_window(window, ACCESSIBLE_SURFACE);
+    MapWindowPoints(nullptr, layer, (POINT *)&band, 2);
+    RECT client;
+    GetClientRect(layer, &client);
+    HDC source = GetDC(layer), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    require(PrintWindow(layer, dc, PW_CLIENTONLY), "render the surface's own window for a box");
+    size_t count = 0;
+    for (int y = band.top; y < band.bottom; ++y)
+        for (int x = band.left; x < band.right; ++x)
+        {
+            COLORREF pixel = GetPixel(dc, x, y);
+            count += GetRValue(pixel) > GetGValue(pixel) + 60 ? 1U : 0U;
+        }
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(layer, source);
+    return count;
+}
+
+static struct ink_span surface_ink_lines(struct folio_window *_Nonnull window, RECT band)
+{
+    return surface_ink_extent(window, band, false);
 }
 
 /* #1348: in the minimum window, when the labels fit on one line, the two choices are as tall as
@@ -14594,6 +14645,191 @@ static void management_open(struct folio_window *_Nonnull window,
             "the selection provider and selected row agree");
 }
 
+/* #1493 (ADR 0135, decision 4; hide chose layout 2 on 2026-12-14): the choose view of the tag
+ * management keeps the settings width. Its field names its use inside itself (no label above it),
+ * the rows follow the field with no column headings, and each row is "# name" with its count
+ * right-aligned at the row's right end, as in the filter popover. */
+static void management_table_shape(struct folio_window *_Nonnull window,
+                                   struct native_fixture *_Nonnull fixture)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    int dpi = (int)GetDpiForWindow(root);
+    RECT before;
+    GetWindowRect(root, &before);
+    require(SetWindowPos(root, nullptr, 20, 20, MulDiv(1000, dpi, 96), MulDiv(720, dpi, 96),
+                         SWP_NOZORDER | SWP_NOACTIVATE),
+            "a window wider than the management surface");
+    pump(window);
+    invoke_operation(window, FOLIO_COMMAND_MANAGE_TAGS);
+    pump(window);
+    tags_settle(window, fixture->state);
+    RECT surface = tags_view(window, ACCESSIBLE_SURFACE, 0).bounds;
+    RECT field = tags_view(window, ACCESSIBLE_COMMAND_INPUT, 0).bounds;
+    require(surface.right - surface.left <= MulDiv(500, dpi, 96),
+            "the tag management keeps the settings width");
+    require(tags_field_ink(folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT)) >=
+                (size_t)MulDiv(120, dpi, 96),
+            "the empty management field names its use inside itself");
+    require(field.top - surface.top <= MulDiv(68, dpi, 96),
+            "the management field sits right under the title, with no label above it");
+    RECT row = tags_view(window, ACCESSIBLE_SURFACE_CHOICE, 1).bounds;
+    RECT first = tags_view(window, ACCESSIBLE_SURFACE_CHOICE, 0).bounds;
+    require(first.top - field.bottom <= MulDiv(20, dpi, 96),
+            "the rows follow the management field with no column headings between");
+    RECT inside = {row.left, row.top + MulDiv(4, dpi, 96), row.right - MulDiv(2, dpi, 96),
+                   row.bottom - MulDiv(4, dpi, 96)};
+    RECT counted = inside;
+    counted.left = row.right - MulDiv(40, dpi, 96);
+    require(surface_ink_extent(window, counted, true).first >= 0,
+            "each management row shows its count at the row's right end");
+    RECT middle = inside;
+    middle.left = row.left + MulDiv(200, dpi, 96);
+    middle.right = row.right - MulDiv(60, dpi, 96);
+    require(surface_ink_extent(window, middle, true).first < 0,
+            "the count is not drawn in a column near the name");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+    require(!IsWindowVisible(folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT)),
+            "the management table closes");
+    require(SetWindowPos(root, nullptr, before.left, before.top, before.right - before.left,
+                         before.bottom - before.top, SWP_NOZORDER | SWP_NOACTIVATE),
+            "restore the management window");
+    pump(window);
+}
+
+static void management_wait_preview(struct folio_window *_Nonnull window,
+                                    struct native_fixture *_Nonnull fixture,
+                                    const char *_Nonnull opened)
+{
+    for (size_t step = 0;
+         step < 100 && folio_state_tag_management_phase(fixture->state) == TAG_MANAGEMENT_PREPARING;
+         ++step)
+    {
+        require(folio_window_idle_work_ready(window), "management preparation is scheduled");
+        folio_window_continue_idle_work(window);
+        pump(window);
+    }
+    require(folio_state_tag_management_phase(fixture->state) == TAG_MANAGEMENT_PREVIEW, opened);
+    surface_button(window, ACCESSIBLE_SURFACE_TAG_SECONDARY);
+    require(folio_state_tag_management_phase(fixture->state) != TAG_MANAGEMENT_PREVIEW,
+            "go back from the removal preview to the list");
+}
+
+/* #1493 (ADR 0135, decision 4, layout 2): the choose view puts the actions for the selected tag in
+ * a row above the footer, after the tag's name, with F2 and Del beside their names and read as
+ * AcceleratorKey, and a Close at the bottom right. */
+static void management_action_layout(struct folio_window *_Nonnull window,
+                                     struct native_fixture *_Nonnull fixture)
+{
+    management_open(window, fixture, L"blue");
+    RECT surface = tags_view(window, ACCESSIBLE_SURFACE, 0).bounds;
+    struct accessible_view rename =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_TAG_PRIMARY);
+    struct accessible_view remove =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_TAG_SECONDARY);
+    RECT done = tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_DONE).bounds;
+    require(wcscmp(rename.accelerator, L"F2") == 0 && wcscmp(remove.accelerator, L"Del") == 0,
+            "the management actions read their keys as AcceleratorKey");
+    require(rename.bounds.left - surface.left >= (surface.right - surface.left) / 4 &&
+                rename.bounds.top == remove.bounds.top && rename.bounds.right <= remove.bounds.left,
+            "the actions share one row that leaves room for the selected tag's name");
+    require(remove.bounds.bottom <= done.top && done.right >= remove.bounds.right - 2,
+            "Close sits at the bottom right, below the action row");
+    int dpi = (int)GetDpiForWindow(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    RECT target = {surface.left + MulDiv(20, dpi, 96), rename.bounds.top + 2,
+                   rename.bounds.left - MulDiv(4, dpi, 96), rename.bounds.bottom - 2};
+    require(surface_ink_extent(window, target, true).first >= 0,
+            "the action row names the selected tag on its left");
+    COLORREF neutral = surface_pixel(
+        window, (POINT){(rename.bounds.left + rename.bounds.right) / 2, rename.bounds.top});
+    COLORREF danger = surface_pixel(
+        window, (POINT){(remove.bounds.left + remove.bounds.right) / 2, remove.bounds.top});
+    require(neutral != danger && GetRValue(danger) > GetGValue(danger) + 60,
+            "Delete is framed in the red of dangerous actions, Rename in the neutral frame");
+    /* 名前の頭だけで数える（右に添えたキーの名前は、どのボタンでもキーの色）。 */
+    RECT inner = remove.bounds;
+    InflateRect(&inner, -MulDiv(8, dpi, 96), -MulDiv(7, dpi, 96));
+    inner.right = inner.left + MulDiv(30, dpi, 96);
+    RECT plain = rename.bounds;
+    InflateRect(&plain, -MulDiv(8, dpi, 96), -MulDiv(7, dpi, 96));
+    plain.right = plain.left + MulDiv(30, dpi, 96);
+    require(surface_red_pixels(window, inner) >= 20 && surface_red_pixels(window, plain) == 0,
+            "Delete's name is written in the red of dangerous actions, Rename's is not");
+    favorite_key(window, VK_F2);
+    struct accessible_view named =
+        tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_TAG_PRIMARY);
+    require(wcscmp(named.name, rename.name) != 0, "F2 opens the new name for the selected tag");
+    favorite_key(window, VK_F2);
+    require(
+        IsWindowVisible(folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT)) &&
+            wcscmp(
+                tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_TAG_PRIMARY).name,
+                named.name) == 0,
+        "F2 in the new name stays in the tag management (the note is not renamed)");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+}
+
+/* Del deletes the field's text while the field has text and the focus (hide chose this on
+ * 2026-12-14); with an empty field, or from the rows, it opens the removal preview. */
+static void management_delete_key(struct folio_window *_Nonnull window,
+                                  struct native_fixture *_Nonnull fixture)
+{
+    management_open(window, fixture, L"blue");
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    SetFocus(input);
+    pump(window);
+    enum tag_management_phase before = folio_state_tag_management_phase(fixture->state);
+    favorite_key(window, VK_DELETE);
+    require(folio_state_tag_management_phase(fixture->state) == before && IsWindowVisible(input) &&
+                GetFocus() == input,
+            "Del in a field with text edits the text and opens nothing");
+    management_set_input(window, L"blue");
+    SetFocus(input);
+    pump(window);
+    favorite_key(window, VK_TAB);
+    favorite_key(window, VK_TAB);
+    favorite_key(window, VK_DELETE);
+    require(folio_state_tag_management_phase(fixture->state) == before && IsWindowVisible(input),
+            "Del on an action button opens nothing");
+    SetFocus(input);
+    pump(window);
+    favorite_key(window, VK_DOWN);
+    favorite_key(window, VK_DELETE);
+    management_wait_preview(window, fixture, "Del on the rows opens the removal preview");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+    management_open(window, fixture, L"");
+    SetFocus(input);
+    pump(window);
+    favorite_key(window, VK_DELETE);
+    management_wait_preview(window, fixture, "Del in the empty field opens the removal preview");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+}
+
+/* The Tab cycle of the choose view ends at Close, and Enter on it closes the surface. */
+static void management_close_last(struct folio_window *_Nonnull window,
+                                  struct native_fixture *_Nonnull fixture)
+{
+    management_open(window, fixture, L"blue");
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    SetFocus(input);
+    pump(window);
+    for (int step = 0; step < 4; ++step)
+        favorite_key(window, VK_TAB);
+    struct accessible_item focus = {0};
+    require(folio_window_accessible_focus(window, ACCESSIBLE_WINDOW, &focus) == S_OK &&
+                focus.kind == ACCESSIBLE_SURFACE_BUTTON && focus.slot == ACCESSIBLE_SURFACE_DONE,
+            "the Tab cycle of the choose view ends at Close");
+    favorite_key(window, VK_RETURN);
+    require(!IsWindowVisible(input), "Tab reaches Close last, and Enter on it closes the surface");
+}
+
+static void management_action_row(struct folio_window *_Nonnull window,
+                                  struct native_fixture *_Nonnull fixture)
+{
+    management_action_layout(window, fixture);
+    management_delete_key(window, fixture);
+    management_close_last(window, fixture);
+}
+
 static void management_preview(struct folio_window *_Nonnull window,
                                struct native_fixture *_Nonnull fixture)
 {
@@ -15159,6 +15395,8 @@ static void run_tag_management_case(struct native_fixture *_Nonnull fixture)
             "management window on isolated desktop");
     pump(window);
     action(window, ACCESSIBLE_EDIT);
+    management_table_shape(window, fixture);
+    management_action_row(window, fixture);
     management_checked_entry(window, fixture);
     management_preview_conflict(window, fixture);
     management_rename_current(window, fixture);

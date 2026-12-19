@@ -54,6 +54,7 @@ struct folio_palette
     COLORREF diff_added_mark;
     COLORREF diff_removed_fill;
     COLORREF diff_removed_mark;
+    COLORREF danger_ink; /* 危ない操作の字と枠（#1493）。core の theme_contrast_danger から導く */
 };
 
 [[nodiscard]] struct folio_palette folio_palette_from(const struct theme_palette *_Nonnull palette);

@@ -22,6 +22,15 @@ static void frame(HDC device, RECT bounds, int width, COLORREF color)
     fill(device, (RECT){bounds.right - width, bounds.top, bounds.right, bounds.bottom}, color);
 }
 
+/* 単独の A 中立コマンドの枠。高コントラストは OS の字の色、危ない操作は danger_ink（#1493）。 */
+static COLORREF command_frame(const struct folio_palette *_Nonnull palette,
+                              const struct ui_part_paint *_Nonnull part)
+{
+    if (palette->contrast == FOLIO_CONTRAST_HIGH)
+        return palette->category_text;
+    return part->danger && !part->disabled ? palette->danger_ink : palette->dialog_border;
+}
+
 /* 押下の塗りか、選択群の選択中の塗りか。どちらも selected_background＋selected_text。 */
 static bool part_lit(const struct ui_part_paint *_Nonnull part)
 {
@@ -67,6 +76,8 @@ static COLORREF part_ink(const struct folio_palette *_Nonnull palette,
     {
         return palette->selected_text;
     }
+    if (part->danger && part->style == UI_PART_STYLE_COMMAND)
+        return palette->danger_ink;
     return chip_lit(part) ? palette->current_text : resting_ink(palette, part->style);
 }
 
@@ -179,11 +190,7 @@ static void draw_surface(HDC device, const struct folio_palette *_Nonnull palett
             palette->border);
     }
     if (part->style == UI_PART_STYLE_COMMAND && !part->grouped)
-    {
-        frame(device, part->bounds, 1,
-              palette->contrast == FOLIO_CONTRAST_HIGH ? palette->category_text
-                                                       : palette->dialog_border);
-    }
+        frame(device, part->bounds, 1, command_frame(palette, part));
 }
 
 /* Bはdraw_primaryの面色。他様式は内側1pxの枠。押下中・選択中・無効では描かない。 */
