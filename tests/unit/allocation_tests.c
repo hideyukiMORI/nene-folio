@@ -1857,6 +1857,33 @@ static bool note_header_scenario(void)
     return result == FOLIO_STATE_READY;
 }
 
+/* #1512: the headings column's copy fails the same typed way and leaves the column closed. */
+static bool outline_scenario(void)
+{
+    struct persistence_adapter *adapter = test_adapter_create(categories_text, notes_text);
+    struct persistence_port port = test_adapter_port(adapter);
+    struct appearance_port looks = test_appearance_port();
+    struct regex_port finder = test_regex_port();
+    struct folio_state *state = nullptr;
+    enum folio_state_outcome result =
+        folio_state_create(test_ports(&port, &looks, &finder), &state);
+    if (result == FOLIO_STATE_READY)
+    {
+        const char *pane = folio_state_pane_rtf(state);
+        result = folio_state_set_outline(state, true);
+        require(result == FOLIO_STATE_READY || result == FOLIO_STATE_OUT_OF_MEMORY,
+                "outline allocation failure is typed");
+        require(folio_state_pane_rtf(state) == pane &&
+                    folio_state_outline(state) == (result == FOLIO_STATE_READY),
+                "failed copy keeps the column closed and the body, success opens it");
+        folio_state_destroy(state);
+    }
+    test_adapter_destroy(adapter);
+    require(result == FOLIO_STATE_READY || result == FOLIO_STATE_OUT_OF_MEMORY,
+            "startup allocation failure is typed");
+    return result == FOLIO_STATE_READY;
+}
+
 /* #1414: the caret's copy fails the same typed way and leaves the saved choice. */
 static bool caret_scenario(void)
 {
@@ -1889,6 +1916,7 @@ void run_minimap_allocation_tests(void)
     exhaust(minimap_scenario, "minimap scenario never completed");
     exhaust(note_header_scenario, "note header scenario never completed");
     exhaust(caret_scenario, "caret scenario never completed");
+    exhaust(outline_scenario, "outline scenario never completed");
     exhaust(settings_scenario, "settings scenario never completed");
 }
 
