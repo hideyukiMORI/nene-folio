@@ -52,6 +52,9 @@ enum accessible_kind : unsigned char
     ACCESSIBLE_SEARCH_SCOPE_GROUP,
     ACCESSIBLE_SEARCH_SCOPE_ALL,      /* すべてのノート */
     ACCESSIBLE_SEARCH_SCOPE_FILTERED, /* 絞り込みの中 */
+    /* #1518: the agenda's row at the top of the drawer (a button that opens the agenda). Its name
+     * has the count of tasks in progress once they are collected. */
+    ACCESSIBLE_AGENDA,
     ACCESSIBLE_INDEX_COUNT, /* 見出しの行（「カテゴリ」と数）。名前は「カテゴリ k ・ ノート n」 */
     ACCESSIBLE_NEW_CATEGORY,
     ACCESSIBLE_TREE,

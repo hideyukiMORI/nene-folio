@@ -41,6 +41,9 @@ static const struct folio_shortcut bindings[] = {
     /* #1425: the list of bookmarks, with a preview of the place each one points at. */
     {FOLIO_SHORTCUT_ACTION_COMMAND, FOLIO_COMMAND_BOOKMARKS, FOLIO_SHORTCUT_KEY_B,
      FOLIO_SHORTCUT_MOD_CONTROL, FOLIO_SHORTCUT_HACCEL, UI_TEXT_KEY_BOOKMARKS},
+    /* #1518: the agenda. Ctrl+T was free in Folio and in RichEdit, and T is for tasks. */
+    {FOLIO_SHORTCUT_ACTION_COMMAND, FOLIO_COMMAND_AGENDA, FOLIO_SHORTCUT_KEY_T,
+     FOLIO_SHORTCUT_MOD_CONTROL, FOLIO_SHORTCUT_HACCEL, UI_TEXT_KEY_AGENDA},
     /* #1447: back to the place read before, and forward again. */
     {FOLIO_SHORTCUT_ACTION_COMMAND, FOLIO_COMMAND_GO_BACK, FOLIO_SHORTCUT_KEY_LEFT,
      FOLIO_SHORTCUT_MOD_ALT, FOLIO_SHORTCUT_HACCEL, UI_TEXT_KEY_GO_BACK},

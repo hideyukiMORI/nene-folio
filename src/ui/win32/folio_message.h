@@ -79,4 +79,7 @@ constexpr UINT folio_message_task_pressed = WM_APP + 29;
 /* #1517: 編集表示の Ctrl+Enter。主窓がキャレットの行のタスクを切り替えたら非 0（キーを使った）。
  * タスクの一覧でないノートでは 0 を返し、RichEdit の既定のまま（同期で送る）。 */
 constexpr UINT folio_message_task_key = WM_APP + 30;
+/* #1518: the drawer asks whether the agenda is open in the right area (its row then has the
+ * selected face). Non-zero when it is. */
+constexpr UINT folio_message_agenda_open = WM_APP + 31;
 #endif

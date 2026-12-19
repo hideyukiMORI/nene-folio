@@ -150,6 +150,7 @@ dataフォルダの変更の通知は`data_watch`が持ち、合成ルートの�
 `clipboard_adapter`だけがOSのクリップボードを書く。UTF-16・CRLFへ変換し、所有者の表示しない窓と確保した領域の所有を閉じる（ADR0098）。
 `transfer_adapter`は外部Markdownの読込と検証済み本文/ZIPの新規公開だけを扱い、`file_bytes`の原子的な公開へ合流する（ADR0082）。
 `clock_adapter`は`clock_port`の実装で、今日のローカルの日付（`GetLocalTime`）だけを返す。タスクの`@done(…)`の日付はここから来て、core と application は時計を読まない（ARC-007・ADR0137）。試験は決まった日付を返す偽物を結ぶ。
+core の`task_agenda`は、タスクの一覧のノートの本文から予定の面の行（群・日付・ノート・行・文の頭）を導く純粋な部品で、暦の計算と並べ替えを持つ。`task_agenda_when`は日付を 3 言語の字にする。application の`folio_state`が、検索の corpus の読みの終わりに`task_agenda`を作り直して持ち、ui/win32 の`folio_window`（面）と`drawer_window`（「予定」の行と件数）は読むだけ（ADR0137 の決定 7）。
 `image_adapter`だけが画像workerと有界cacheを所有する。通常ファイルのreadは`image_file`、HTTPSは`image_download`、
 PNG/JPEGのWIC復号/縮小は`image_decode`へ閉じる。WinHTTP callbackは通知だけを渡す（ADR0085）。
 同じworkerの図要求は`diagram_render`が解析・計測・配置・描画を順に行う。`diagram_canvas`だけがGDI資源と

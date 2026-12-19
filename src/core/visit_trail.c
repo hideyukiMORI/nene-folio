@@ -3,12 +3,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* 件は、同じ番号の 3 つの並びで持つ（名前は中に写す）。 */
+/* 件は、同じ番号の 4 つの並びで持つ（名前は中に写す）。予定の面の件は名前が空で行が 0。 */
 struct visit_trail
 {
     char categories[visit_trail_limit][visit_trail_name_limit + 1];
     char notes[visit_trail_limit][visit_trail_name_limit + 1];
     size_t lines[visit_trail_limit];
+    enum visit_place_kind kinds[visit_trail_limit];
     size_t count;
     size_t position;
 };
@@ -31,13 +32,14 @@ static bool valid_name(const char *_Nonnull name)
 static bool same_note(const struct visit_trail *_Nonnull trail, size_t at,
                       const struct visit_place *_Nonnull place)
 {
-    return strcmp(trail->categories[at], place->category) == 0 &&
+    return trail->kinds[at] == VISIT_PLACE_NOTE &&
+           strcmp(trail->categories[at], place->category) == 0 &&
            strcmp(trail->notes[at], place->note) == 0;
 }
 
 static bool same_slot(const struct visit_trail *_Nonnull trail, size_t left, size_t right)
 {
-    return trail->lines[left] == trail->lines[right] &&
+    return trail->kinds[left] == trail->kinds[right] && trail->lines[left] == trail->lines[right] &&
            strcmp(trail->categories[left], trail->categories[right]) == 0 &&
            strcmp(trail->notes[left], trail->notes[right]) == 0;
 }
@@ -48,17 +50,40 @@ static void move_slot(struct visit_trail *_Nonnull trail, size_t to, size_t from
     memcpy(trail->categories[to], trail->categories[from], sizeof trail->categories[to]);
     memcpy(trail->notes[to], trail->notes[from], sizeof trail->notes[to]);
     trail->lines[to] = trail->lines[from];
+    trail->kinds[to] = trail->kinds[from];
+}
+
+static bool valid_place(const struct visit_place *_Nonnull place)
+{
+    switch (place->kind)
+    {
+    case VISIT_PLACE_NOTE:
+        return valid_name(place->category) && valid_name(place->note) && place->line != 0;
+    case VISIT_PLACE_AGENDA:
+        return true;
+    }
+    return false;
+}
+
+/* いま居る所が place と同じか（予定の面どうしなら名前と行を見ない）。 */
+static bool at_place(const struct visit_trail *_Nonnull trail,
+                     const struct visit_place *_Nonnull place)
+{
+    size_t at = trail->position;
+    if (trail->kinds[at] != place->kind)
+        return false;
+    return place->kind == VISIT_PLACE_AGENDA ||
+           (trail->lines[at] == place->line && same_note(trail, at, place));
 }
 
 enum visit_trail_outcome visit_trail_visit(struct visit_trail *_Nonnull trail,
                                            const struct visit_place *_Nonnull place)
 {
-    if (!valid_name(place->category) || !valid_name(place->note) || place->line == 0)
+    if (!valid_place(place))
         return VISIT_TRAIL_INVALID;
     if (trail->count > 0)
     {
-        if (trail->lines[trail->position] == place->line &&
-            same_note(trail, trail->position, place))
+        if (at_place(trail, place))
             return VISIT_TRAIL_ACCEPTED;
         trail->count = trail->position + 1;
     }
@@ -69,16 +94,20 @@ enum visit_trail_outcome visit_trail_visit(struct visit_trail *_Nonnull trail,
         trail->count -= 1;
     }
     size_t at = trail->count;
-    memcpy(trail->categories[at], place->category, strlen(place->category) + 1);
-    memcpy(trail->notes[at], place->note, strlen(place->note) + 1);
-    trail->lines[at] = place->line;
+    bool note = place->kind == VISIT_PLACE_NOTE;
+    const char *_Nonnull category = note ? place->category : "";
+    const char *_Nonnull name = note ? place->note : "";
+    memcpy(trail->categories[at], category, strlen(category) + 1);
+    memcpy(trail->notes[at], name, strlen(name) + 1);
+    trail->lines[at] = note ? place->line : 0;
+    trail->kinds[at] = place->kind;
     trail->position = trail->count++;
     return VISIT_TRAIL_ACCEPTED;
 }
 
 void visit_trail_mark(struct visit_trail *_Nonnull trail, size_t line)
 {
-    if (trail->count > 0 && line > 0)
+    if (trail->count > 0 && line > 0 && trail->kinds[trail->position] == VISIT_PLACE_NOTE)
         trail->lines[trail->position] = line;
 }
 
@@ -99,7 +128,8 @@ bool visit_trail_at(const struct visit_trail *_Nonnull trail, size_t index,
         return false;
     *out = (struct visit_place){.category = trail->categories[index],
                                 .note = trail->notes[index],
-                                .line = trail->lines[index]};
+                                .line = trail->lines[index],
+                                .kind = trail->kinds[index]};
     return true;
 }
 
@@ -179,7 +209,7 @@ void visit_trail_recategorize(struct visit_trail *_Nonnull trail, const char *_N
     bool fits = valid_name(to);
     for (size_t at = 0; at < trail->count; ++at)
     {
-        bool hit = strcmp(trail->categories[at], from) == 0;
+        bool hit = trail->kinds[at] == VISIT_PLACE_NOTE && strcmp(trail->categories[at], from) == 0;
         keep[at] = !hit || fits;
         if (hit && fits)
             memcpy(trail->categories[at], to, strlen(to) + 1);

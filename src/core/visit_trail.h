@@ -17,11 +17,12 @@ constexpr size_t visit_trail_name_limit = 255;
 
 [[nodiscard]] enum visit_trail_outcome
 visit_trail_create(struct visit_trail *_Nullable *_Nonnull out);
-/* place へ行ったことを覚える。いま居る所と同じノートの同じ行なら、何も変えない。 */
+/* place へ行ったことを覚える。いま居る所と同じノートの同じ行なら、何も変えない。予定の面
+ * （kind が VISIT_PLACE_AGENDA）は名前と行を見ずに覚え、いま居る所も予定の面なら何も変えない。 */
 [[nodiscard]] enum visit_trail_outcome visit_trail_visit(struct visit_trail *_Nonnull trail,
                                                          const struct visit_place *_Nonnull place);
-/* いま居る所の行を line に直す（離れる前の、読んでいた場所）。並びが空か、line が 0
- * なら何もしない。
+/* いま居る所の行を line に直す（離れる前の、読んでいた場所）。並びが空か、line が 0、いま居る所が
+ * 予定の面なら何もしない。
  */
 void visit_trail_mark(struct visit_trail *_Nonnull trail, size_t line);
 [[nodiscard]] size_t visit_trail_count(const struct visit_trail *_Nonnull trail);

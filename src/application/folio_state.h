@@ -7,6 +7,7 @@
 #include "tag_apply_status.h"
 #include "tag_management_step.h"
 #include "tag_management_summary.h"
+#include "task_agenda.h"
 #include "task_request.h"
 #include "task_result.h"
 struct tag_update;
@@ -47,6 +48,7 @@ folio_state_tag_management_phase(const struct folio_state *_Nonnull state);
 #include "discovery_target_check.h"
 #include "drawer_cursor.h"
 #include "drawer_metrics.h"
+#include "folio_agenda_status.h"
 #include "folio_command.h"
 #include "folio_command_target.h"
 #include "folio_cursor_kind.h"
@@ -904,7 +906,9 @@ void folio_state_visit(struct folio_state *_Nonnull state, size_t line);
  * 何もしない。 */
 void folio_state_mark_visit(struct folio_state *_Nonnull state, size_t line);
 /* direction の側の隣の所の、いまの一覧での場所と行。無くなったノートの件は捨てて、その先を見る。
- * 移る先が無ければ false で out と line は変えない。いま居る所は動かさない。 */
+ * 移る先が無ければ false で out と line は変えない。いま居る所は動かさない。その先が予定の面なら
+ * （ノートではない）false で、その件は残す: 呼び手は folio_state_visit_peek
+ * で見て面を出す（#1518）。 */
 [[nodiscard]] bool folio_state_visit_target(struct folio_state *_Nonnull state,
                                             enum visit_direction direction,
                                             struct note_ref *_Nonnull out, size_t *_Nonnull line);
@@ -918,6 +922,36 @@ void folio_state_mark_visit(struct folio_state *_Nonnull state, size_t line);
                                           struct visit_place *_Nonnull out);
 /* いま居る所を direction の側へ 1 つ移す（visit_target の先を開けた後に呼ぶ）。 */
 void folio_state_visit_step(struct folio_state *_Nonnull state, enum visit_direction direction);
+/* #1518: 予定の面へ来たことを、たどった所に覚える（いま居る所も予定の面なら何も変えない）。 */
+void folio_state_visit_agenda(struct folio_state *_Nonnull state);
+/* #1518 / ADR0137 decision 4 (amended): the agenda. Asking for it never reads a file at once: the
+ * bodies are read between inputs by the search's reader (folio_state_continue_index_filter) and
+ * the agenda is collected when every body is in. A search that reads every body collects it too.
+ * Once collected it is collected again between inputs after every save, reload, rename, move,
+ * delete and outside change. Asking again retries a failure, and collects again on a new day. */
+void folio_state_request_agenda(struct folio_state *_Nonnull state);
+/* #1518 review: whether the agenda shown is an earlier one, its collection again having failed. */
+[[nodiscard]] bool folio_state_agenda_outdated(const struct folio_state *_Nonnull state);
+[[nodiscard]] enum folio_agenda_status
+folio_state_agenda_status(const struct folio_state *_Nonnull state);
+/* The last collected agenda; absent until the first collection. Valid until the state changes. */
+[[nodiscard]] const struct task_agenda *_Nullable folio_state_agenda(
+    const struct folio_state *_Nonnull state);
+/* Grows by one with every collection (the window draws again when it changed). */
+[[nodiscard]] uint64_t folio_state_agenda_revision(const struct folio_state *_Nonnull state);
+/* The tasks in progress of the note at ref, when it is a task list in the collected agenda. False
+ * before the first collection and for other notes; out is unchanged. */
+[[nodiscard]] bool folio_state_note_open_tasks(const struct folio_state *_Nonnull state,
+                                               struct note_ref ref, size_t *_Nonnull out);
+/* Where the agenda's entry index is in the lists now. NO_SUCH_CATEGORY / NO_SUCH_NOTE when it has
+ * gone (or index is out of range); out is unchanged. */
+[[nodiscard]] enum folio_state_outcome
+folio_state_agenda_target(const struct folio_state *_Nonnull state, size_t index,
+                          struct note_ref *_Nonnull out);
+/* The open note's line for a place remembered as line and its text (bookmark_place_resolve on the
+ * saved body): the nearest line with that text, else line. 1 without a body. */
+[[nodiscard]] size_t folio_state_place_line(const struct folio_state *_Nonnull state, size_t line,
+                                            const char *_Nonnull text);
 /* #1425: 一覧の index 番目が指すノートの、いまの一覧での場所。カテゴリが無ければ NO_SUCH_CATEGORY、
  * ノートが無い・index が範囲の外なら NO_SUCH_NOTE で、out は変えない。何も読まない・変えない。 */
 [[nodiscard]] enum folio_state_outcome

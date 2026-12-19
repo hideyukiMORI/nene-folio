@@ -279,8 +279,42 @@ static void verify_state(void)
     test_adapter_destroy(adapter);
 }
 
+/* #1518: the agenda is a place of the trail without names; Alt+← returns to it from a note. */
+static void verify_agenda_place(void)
+{
+    struct visit_trail *_Nonnull trail = created();
+    struct visit_place agenda = {
+        .category = "x", .note = "y", .line = 9, .kind = VISIT_PLACE_AGENDA};
+    visit(trail, "one", 4);
+    require(visit_trail_visit(trail, &agenda) == VISIT_TRAIL_ACCEPTED &&
+                visit_trail_visit(trail, &agenda) == VISIT_TRAIL_ACCEPTED,
+            "the agenda is a place, and the same place twice is one");
+    expect_shape(trail, 2, 1);
+    visit_trail_mark(trail, 7);
+    struct visit_place place = {.category = "", .note = "", .line = 0};
+    require(visit_trail_at(trail, 1, &place) && place.kind == VISIT_PLACE_AGENDA &&
+                place.category[0] == '\0' && place.note[0] == '\0' && place.line == 0,
+            "the agenda keeps no names and no line, even when marked");
+    visit(trail, "two", 1);
+    visit_trail_step(trail, VISIT_BACK);
+    require(visit_trail_peek(trail, VISIT_BACK, &place) && place.kind == VISIT_PLACE_NOTE &&
+                strcmp(place.note, "one") == 0,
+            "back from the agenda is the note before it");
+    struct visit_place gone = {.category = "alpha", .note = "one", .line = 1};
+    visit_trail_forget(trail, &gone);
+    visit_trail_recategorize(trail, "", "beta");
+    expect_shape(trail, 2, 0);
+    require(visit_trail_at(trail, 0, &place) && place.kind == VISIT_PLACE_AGENDA,
+            "forgetting a note and renaming a category leave the agenda as it is");
+    struct visit_place note = {.category = "alpha", .note = "two", .line = 1};
+    require(visit_trail_visit(trail, &note) == VISIT_TRAIL_ACCEPTED, "same note from the agenda");
+    expect_shape(trail, 2, 1);
+    visit_trail_destroy(trail);
+}
+
 void run_visit_trail_tests(void)
 {
+    verify_agenda_place();
     verify_visit();
     verify_steps();
     verify_limit();

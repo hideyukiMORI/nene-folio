@@ -94,6 +94,7 @@
 #include "tag_strip_layout.h"
 #include "tag_surface_focus.h"
 #include "tag_update.h"
+#include "task_agenda_when.h"
 #include "task_mark_target.h"
 #include "text_draw_request.h"
 #include "text_wrap.h"
@@ -131,6 +132,9 @@ constexpr UINT_PTR surface_tooltip_base = 256;
 constexpr size_t draw_unit_limit = 1024;
 /* SDK V2の末尾lParamまで。SDKマクロのNULL参照を実行時に評価しない（ADR0048）。 */
 constexpr UINT tooltip_info_size = offsetof(TOOLINFOW, lParam) + sizeof(LPARAM);
+/* A name of the agenda's remembered task (note names are at most 255 bytes, its words are cut to
+ * bookmark_list_text_limit). */
+constexpr size_t agenda_mark_capacity = 512;
 
 struct folio_window
 {
@@ -189,7 +193,8 @@ struct folio_window
     HFONT _Nullable mono_font;
     /* 言葉（釦の名前など）を描く、言語ごとの同梱の書体（#1222）。番号・日時・キーは mono_font。 */
     HFONT _Nullable word_font;
-    HFONT _Nullable word_strong; /* 言葉の書体の太字（一覧の見出しの行。作れなければ word_font） */
+    HFONT _Nullable word_strong;  /* 言葉の書体の太字（一覧の見出しの行。作れなければ word_font） */
+    HFONT _Nullable agenda_title; /* #1518: the agenda's title, as large as a note's title */
     /* 設定の言語の行は、その行の言語の書体で名前を描く（#1279）。添字は enum folio_language。 */
     HFONT _Nullable language_fonts[folio_language_count];
     struct command_help_fonts help_fonts;
@@ -328,7 +333,15 @@ struct folio_window
     struct ui_part_metrics part_metrics;
     bool command_initializing; /* 同期の初期WM_SETTEXTを利用者のEN_CHANGEから区別する。 */
     bool removal_running;
-    bool visit_stepping; /* 「戻る／進む」で移っている間。新しい所として覚えない（#1447） */
+    bool visit_stepping;     /* 「戻る／進む」で移っている間。新しい所として覚えない（#1447） */
+    size_t agenda_selection; /* #1518: the agenda's row last chosen, shown again on 「戻る」 */
+    /* #1518 review: the task on that row, by its note, line and words, chosen again when the
+     * rows move (collected again, 「戻る」). The row is the fallback when the task is gone. */
+    bool agenda_marked;
+    size_t agenda_mark_line;
+    char agenda_mark_category[agenda_mark_capacity];
+    char agenda_mark_note[agenda_mark_capacity];
+    char agenda_mark_text[agenda_mark_capacity];
     enum session_phase session_phase;
     HWND _Nullable session_return_focus;
     enum ui_text session_reason;
@@ -568,6 +581,8 @@ static const struct
                                 ACCESSIBLE_MAIN_NONE},
     [ACCESSIBLE_NEW_CATEGORY] = {ACCESSIBLE_DRAWER, UI_TEXT_COMMAND_NEW_CATEGORY, true,
                                  UI_TEXT_EMPTY, ACCESSIBLE_MAIN_NONE},
+    [ACCESSIBLE_AGENDA] = {ACCESSIBLE_DRAWER, UI_TEXT_COMMAND_AGENDA, true, UI_TEXT_EMPTY,
+                           ACCESSIBLE_MAIN_NONE},
     [ACCESSIBLE_TREE] = {ACCESSIBLE_DRAWER, UI_TEXT_TITLE_CATEGORIES, true, UI_TEXT_EMPTY,
                          ACCESSIBLE_MAIN_NONE},
     [ACCESSIBLE_CATEGORY] = {ACCESSIBLE_TREE, UI_TEXT_EMPTY, true, UI_TEXT_EMPTY,
@@ -1443,6 +1458,65 @@ static bool bookmark_surface(const struct folio_window *_Nonnull self)
     return self->command_surface == COMMAND_SURFACE_BOOKMARKS;
 }
 
+/* #1518: the agenda, in the right area where the note is. */
+static bool agenda_surface(const struct folio_window *_Nonnull self)
+{
+    return self->command_surface == COMMAND_SURFACE_AGENDA;
+}
+
+/* The groups in the agenda's order, each a heading row over its tasks. */
+static const enum task_agenda_group agenda_groups[] = {TASK_AGENDA_OVERDUE, TASK_AGENDA_TODAY,
+                                                       TASK_AGENDA_WEEK,    TASK_AGENDA_LATER,
+                                                       TASK_AGENDA_UNDATED, TASK_AGENDA_ON_HOLD};
+static_assert(sizeof agenda_groups / sizeof agenda_groups[0] == task_agenda_group_count,
+              "every group of the agenda has its heading");
+
+/* The rows: each group with tasks is its heading, then its tasks. None before the collection. */
+static size_t agenda_row_count(const struct folio_window *_Nonnull self)
+{
+    const struct task_agenda *_Nullable agenda = folio_state_agenda(self->state);
+    if (agenda == nullptr)
+        return 0;
+    size_t rows = task_agenda_count(agenda);
+    for (size_t at = 0; at < task_agenda_group_count; ++at)
+        rows += task_agenda_group_size(agenda, agenda_groups[at]) != 0 ? 1 : 0;
+    return rows;
+}
+
+/* What row `slot` is: a group's heading (heading true, index its place in agenda_groups) or a
+ * task (index its entry). False past the rows. */
+static bool agenda_row(const struct folio_window *_Nonnull self, size_t slot,
+                       bool *_Nonnull heading, size_t *_Nonnull index)
+{
+    const struct task_agenda *_Nullable agenda = folio_state_agenda(self->state);
+    size_t row = 0;
+    size_t entry = 0;
+    for (size_t at = 0; agenda != nullptr && at < task_agenda_group_count; ++at)
+    {
+        size_t size = task_agenda_group_size(agenda, agenda_groups[at]);
+        if (size == 0)
+            continue;
+        *heading = slot == row;
+        *index = slot == row ? at : entry + (slot - row - 1);
+        if (slot <= row + size)
+            return true;
+        row += size + 1;
+        entry += size;
+    }
+    return false;
+}
+
+static bool agenda_entry_row(const struct folio_window *_Nonnull self, size_t slot,
+                             size_t *_Nonnull entry)
+{
+    bool heading = true;
+    size_t index = 0;
+    if (!agenda_row(self, slot, &heading, &index) || heading)
+        return false;
+    *entry = index;
+    return true;
+}
+
 static bool preview_surface(const struct folio_window *_Nonnull self)
 {
     return self->command_surface == COMMAND_SURFACE_HISTORY || bookmark_surface(self);
@@ -1474,6 +1548,21 @@ static bool bookmark_heading_row(const struct folio_window *_Nonnull self, size_
 
 static void sync_bookmark_preview(struct folio_window *_Nonnull self);
 static void open_bookmark_row(struct folio_window *_Nonnull self);
+/* #1518: the agenda's surface; the definitions are with its drawing, near the idle work. */
+static RECT agenda_surface_rect(const struct folio_window *_Nonnull self);
+static void draw_agenda_surface(const struct folio_window *_Nonnull self, HDC device, RECT bounds);
+static void open_agenda_row(struct folio_window *_Nonnull self);
+static bool agenda_navigate(struct folio_window *_Nonnull self, WPARAM key);
+static bool agenda_scroll(struct folio_window *_Nonnull self, WPARAM key);
+static void click_agenda_surface(struct folio_window *_Nonnull self, POINT point);
+static bool agenda_row_name(const struct folio_window *_Nonnull self, size_t slot,
+                            char16_t *_Nonnull out);
+static bool agenda_status_text(const struct folio_window *_Nonnull self, char *_Nonnull out);
+static RECT agenda_status_rect(const struct folio_window *_Nonnull self);
+static void agenda_drawer_name(const struct folio_window *_Nonnull self, char *_Nonnull out);
+static bool agenda_visit(struct folio_window *_Nonnull self, enum visit_direction direction);
+static void agenda_collected(struct folio_window *_Nonnull self);
+static void execute_agenda(struct folio_window *_Nonnull self, const char *_Nonnull argument);
 static bool holds_document(const struct folio_window *_Nonnull self, struct note_ref target);
 static void invalidate_part(const struct folio_window *_Nonnull self, enum accessible_kind kind);
 static void execute_go_back(struct folio_window *_Nonnull self, const char *_Nonnull argument);
@@ -1527,6 +1616,8 @@ static int command_surface_rows(const struct folio_window *_Nonnull self)
     case COMMAND_SURFACE_BOOKMARKS:
     case COMMAND_SURFACE_HISTORY:
         return history_surface_rows(self);
+    case COMMAND_SURFACE_AGENDA:
+        return (int)agenda_row_count(self);
     case COMMAND_SURFACE_MENU:
         return (int)folio_menu_action_count(self->menu.context);
     case COMMAND_SURFACE_EX:
@@ -1560,6 +1651,7 @@ static int command_help_rows(const struct folio_window *_Nonnull self)
     case COMMAND_SURFACE_MENU:
     case COMMAND_SURFACE_BOOKMARKS:
     case COMMAND_SURFACE_HISTORY:
+    case COMMAND_SURFACE_AGENDA:
         return 0;
     }
     return 0;
@@ -1579,7 +1671,8 @@ static int command_box_height(int rows, int help_rows)
 static bool command_surface_listing(enum command_surface_mode surface)
 {
     return surface == COMMAND_SURFACE_SETTINGS || surface == COMMAND_SURFACE_HISTORY ||
-           surface == COMMAND_SURFACE_MENU || surface == COMMAND_SURFACE_ABOUT;
+           surface == COMMAND_SURFACE_MENU || surface == COMMAND_SURFACE_ABOUT ||
+           surface == COMMAND_SURFACE_AGENDA;
 }
 
 /* 行の一覧を自分で送る面。EDIT の無い面と、絞り込みの欄を持つブックマークの面（ADR 0132 の決定
@@ -1721,6 +1814,17 @@ static HFONT _Nullable create_word_font(enum folio_language language, UINT dpi, 
                        DEFAULT_PITCH | FF_DONTCARE, face);
 }
 
+/* #1518: the agenda's title in the words' face, bold, at the size of the pane's large titles. */
+constexpr int base_agenda_title_font = 22;
+static HFONT _Nullable create_agenda_title_font(enum folio_language language, UINT dpi)
+{
+    wchar_t face[LF_FACESIZE];
+    ui_face_for(language, face);
+    return CreateFontW(-scale(base_agenda_title_font, dpi), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+                       DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                       DEFAULT_PITCH | FF_DONTCARE, face);
+}
+
 static void release_word_fonts(struct folio_window *_Nonnull self)
 {
     if (self->word_font != nullptr)
@@ -1732,6 +1836,11 @@ static void release_word_fonts(struct folio_window *_Nonnull self)
     {
         DeleteObject(self->word_strong);
         self->word_strong = nullptr;
+    }
+    if (self->agenda_title != nullptr)
+    {
+        DeleteObject(self->agenda_title);
+        self->agenda_title = nullptr;
     }
     for (size_t index = 0; index < folio_language_count; ++index)
     {
@@ -1748,6 +1857,7 @@ static void refresh_word_font(struct folio_window *_Nonnull self, UINT dpi)
     release_word_fonts(self);
     self->word_font = create_word_font(folio_state_language(self->state), dpi, FW_NORMAL);
     self->word_strong = create_word_font(folio_state_language(self->state), dpi, FW_BOLD);
+    self->agenda_title = create_agenda_title_font(folio_state_language(self->state), dpi);
     for (size_t index = 0; index < folio_language_count; ++index)
     {
         self->language_fonts[index] = create_word_font((enum folio_language)index, dpi, FW_NORMAL);
@@ -2433,6 +2543,8 @@ static RECT command_surface_rect(const struct folio_window *_Nonnull self)
     case COMMAND_SURFACE_BOOKMARKS:
     case COMMAND_SURFACE_HISTORY:
         return command_palette_rect(self);
+    case COMMAND_SURFACE_AGENDA:
+        return agenda_surface_rect(self);
     }
     return command_palette_rect(self);
 }
@@ -2773,10 +2885,14 @@ static RECT preview_rows_rect(const struct folio_window *_Nonnull self)
     return rows;
 }
 
+static RECT agenda_rows_rect(const struct folio_window *_Nonnull self);
+
 static RECT command_rows_rect(const struct folio_window *_Nonnull self)
 {
     if (discovery_surface(self))
         return discovery_geometry(self).rows;
+    if (agenda_surface(self))
+        return agenda_rows_rect(self);
     if (tag_surface(self))
         return tag_rows_rect(self);
     if (self->command_surface == COMMAND_SURFACE_MENU)
@@ -4426,6 +4542,8 @@ static bool part_selected(const struct folio_window *_Nonnull self, enum accessi
     /* お気に入りの札の Toggle の状態。描画（左の欄）と同じ application の値（#1199）。 */
     if (kind == ACCESSIBLE_FILTER_FAVORITES)
         return folio_state_note_scope(self->state) == NOTE_SCOPE_FAVORITES;
+    if (kind == ACCESSIBLE_AGENDA)
+        return agenda_surface(self); /* the drawer's current place (#1518 review) */
     if (accessible_controls[kind].parent == ACCESSIBLE_FILTER_MATCH_GROUP)
         return selected_match_kind(self) == kind;
     if (accessible_controls[kind].parent == ACCESSIBLE_SEARCH_SCOPE_GROUP)
@@ -7899,6 +8017,11 @@ static void draw_help_surface(const struct folio_window *_Nonnull self, HDC devi
 /* 履歴の面。題・行の名前・案内・知らせは言葉の書体、行の頭の版の番号は等幅（#1262）。 */
 static void draw_history_surface(const struct folio_window *_Nonnull self, HDC device, RECT bounds)
 {
+    if (agenda_surface(self))
+    {
+        draw_agenda_surface(self, device, bounds); /* #1518: a listing without the card */
+        return;
+    }
     ui_part_draw_surface(device, &self->palette, bounds);
     HGDIOBJ previous = SelectObject(device, word_font(self));
     draw_floating_header(
@@ -7966,6 +8089,7 @@ static void draw_command_surface(const struct folio_window *_Nonnull self, HDC d
     case COMMAND_SURFACE_MENU:
     case COMMAND_SURFACE_BOOKMARKS:
     case COMMAND_SURFACE_HISTORY:
+    case COMMAND_SURFACE_AGENDA:
         draw_history_surface(self, device, bounds);
         return;
     }
@@ -10907,6 +11031,8 @@ static void release_history(struct folio_window *_Nonnull self)
     }
     if (bookmark_surface(self))
         folio_state_leave_bookmarks(self->state);
+    if (agenda_surface(self))
+        redraw_drawer(self); /* the drawer's 「予定」 row loses its selected face */
 }
 
 /* 面を隠す経路はここ 1 か所。面がフォーカスを持っていれば、隠す前に覚えた戻り先
@@ -14843,6 +14969,7 @@ static void (*_Nonnull const command_runs[])(struct folio_window *_Nonnull self,
     [FOLIO_COMMAND_TOGGLE_TASK] = execute_toggle_task,
     [FOLIO_COMMAND_HOLD_TASK] = execute_hold_task,
     [FOLIO_COMMAND_TOGGLE_TASK_LIST] = execute_toggle_task_list,
+    [FOLIO_COMMAND_AGENDA] = execute_agenda,
 };
 
 /* GUI・キー・Exで同じ操作と引数を実行する（ADR0020）。 */
@@ -15861,6 +15988,11 @@ static void click_command_surface(struct folio_window *_Nonnull self, POINT poin
         click_history_surface(self, point);
         return;
     }
+    if (agenda_surface(self))
+    {
+        click_agenda_surface(self, point);
+        return;
+    }
     if (self->command_surface != COMMAND_SURFACE_PALETTE)
     {
         /* 置換の欄は 2 つあるので、既に自分の欄にいるならフォーカスを奪わない。 */
@@ -16371,6 +16503,9 @@ static void step_visit(struct folio_window *_Nonnull self, enum visit_direction 
     size_t line = 1;
     if (!folio_state_visit_target(self->state, direction, &ref, &line))
     {
+        /* The agenda, next or behind notes that vanished (they are forgotten above). */
+        if (agenda_visit(self, direction))
+            return;
         struct ui_text_request said = {.id = nowhere,
                                        .language = folio_state_language(self->state)};
         if (ui_text_format(&said, self->result_line, sizeof self->result_line) ==
@@ -16769,8 +16904,9 @@ static bool visit_tooltip(const struct folio_window *_Nonnull self, enum accessi
         return false;
     bool back = kind == ACCESSIBLE_GO_BACK;
     struct visit_place place = {.category = "", .note = "", .line = 0};
-    if (!folio_state_visit_peek(self->state, back ? VISIT_BACK : VISIT_FORWARD, &place))
-        return false;
+    if (!folio_state_visit_peek(self->state, back ? VISIT_BACK : VISIT_FORWARD, &place) ||
+        place.kind == VISIT_PLACE_AGENDA)
+        return false; /* the agenda has no note's name and line: the usual name and key */
     enum folio_language language = folio_state_language(self->state);
     struct ui_text_request request = {.id = back ? UI_TEXT_TOOLTIP_GO_BACK
                                                  : UI_TEXT_TOOLTIP_GO_FORWARD,
@@ -17327,6 +17463,11 @@ static bool execute_selection_input(struct folio_window *_Nonnull self)
         repeat_search(self, false);
         return true;
     }
+    if (agenda_surface(self))
+    {
+        open_agenda_row(self);
+        return true;
+    }
     return false;
 }
 
@@ -17379,6 +17520,7 @@ static void execute_command_input(struct folio_window *_Nonnull self)
     case COMMAND_SURFACE_MENU:
     case COMMAND_SURFACE_BOOKMARKS:
     case COMMAND_SURFACE_HISTORY:
+    case COMMAND_SURFACE_AGENDA:
         utf8_text_destroy(query);
         return;
     case COMMAND_SURFACE_EX:
@@ -17540,7 +17682,7 @@ static bool command_return(struct folio_window *_Nonnull self)
         activate_preview_row(self);
         return true;
     }
-    execute_command_input(self);
+    execute_command_input(self); /* the agenda's Enter goes through execute_selection_input */
     return true;
 }
 
@@ -17814,6 +17956,8 @@ static bool command_navigate(struct folio_window *_Nonnull self, WPARAM key)
     {
         return preview_navigate(self, key);
     }
+    if (agenda_surface(self))
+        return agenda_navigate(self, key);
     return navigate_palette_keys(self, key);
 }
 
@@ -17975,6 +18119,8 @@ static bool wheel_candidate_navigation(struct folio_window *_Nonnull self, WPARA
         return tag_navigate(self, key);
     if (preview_surface(self))
         return preview_navigate(self, key);
+    if (agenda_surface(self))
+        return agenda_scroll(self, key);
     return false;
 }
 
@@ -18821,7 +18967,7 @@ static const enum accessible_kind drawer_tools[] = {
     ACCESSIBLE_FILTER_MATCH_ANY, ACCESSIBLE_FILTER_CLEAR,
     ACCESSIBLE_SEARCH_SCOPE_ALL, ACCESSIBLE_SEARCH_SCOPE_FILTERED,
     ACCESSIBLE_INDEX_COUNT,      ACCESSIBLE_NEW_CATEGORY,
-    ACCESSIBLE_NEW_NOTE};
+    ACCESSIBLE_NEW_NOTE,         ACCESSIBLE_AGENDA};
 /* タグごとの札の tool の id（札の番号を足す・#1247）。種類の値とは重ならない所に置く。 */
 constexpr UINT_PTR drawer_tag_tool_base = 0x200;
 
@@ -21366,6 +21512,8 @@ static WORD shortcut_virtual_key(enum folio_shortcut_key key)
         return 'B';
     case FOLIO_SHORTCUT_KEY_F11:
         return VK_F11;
+    case FOLIO_SHORTCUT_KEY_T:
+        return 'T';
     }
     return 0;
 }
@@ -21846,6 +21994,8 @@ static enum ui_text surface_title(const struct folio_window *_Nonnull self)
     case COMMAND_SURFACE_BOOKMARKS:
     case COMMAND_SURFACE_HISTORY:
         return bookmark_surface(self) ? UI_TEXT_BOOKMARKS_TITLE : UI_TEXT_COMMAND_HISTORY;
+    case COMMAND_SURFACE_AGENDA:
+        return UI_TEXT_AGENDA_TITLE;
     }
     return UI_TEXT_EMPTY;
 }
@@ -21869,6 +22019,9 @@ static HRESULT surface_row_count(const struct folio_window *_Nonnull self, size_
     case COMMAND_SURFACE_BOOKMARKS:
     case COMMAND_SURFACE_HISTORY:
         *out = preview_list_count(self);
+        return S_OK;
+    case COMMAND_SURFACE_AGENDA:
+        *out = agenda_row_count(self);
         return S_OK;
     case COMMAND_SURFACE_ABOUT:
         *out = about_text_count;
@@ -21907,7 +22060,7 @@ static HRESULT surface_row_count(const struct folio_window *_Nonnull self, size_
 static bool surface_has_list(const struct folio_window *_Nonnull self)
 {
     return (self->command_surface == COMMAND_SURFACE_PALETTE && !command_keys(self)) ||
-           framed_surface(self) || preview_surface(self) ||
+           framed_surface(self) || preview_surface(self) || agenda_surface(self) ||
            self->command_surface == COMMAND_SURFACE_MENU;
 }
 
@@ -21920,6 +22073,9 @@ static enum accessible_kind surface_row_kind(const struct folio_window *_Nonnull
         return ACCESSIBLE_SURFACE_TOGGLE;
     if (about_surface(self))
         return ACCESSIBLE_SURFACE_TEXT;
+    size_t entry = 0;
+    if (agenda_surface(self) && !agenda_entry_row(self, at, &entry))
+        return ACCESSIBLE_SURFACE_TEXT; /* a group's heading is read, not chosen */
     if (self->command_surface != COMMAND_SURFACE_SETTINGS)
     {
         return ACCESSIBLE_SURFACE_CHOICE;
@@ -22344,6 +22500,8 @@ static HRESULT surface_choice_name(const struct folio_window *_Nonnull self, siz
 
     if (preview_surface(self))
         return surface_history_name(self, slot, out->name);
+    if (agenda_surface(self))
+        return agenda_row_name(self, slot, out->name) ? S_OK : accessibility_node_unavailable;
     HRESULT result = S_OK;
     if (self->command_surface == COMMAND_SURFACE_THEMES)
         result = prepare_theme_candidates(self);
@@ -22421,6 +22579,8 @@ static bool bookmark_status_text(const struct folio_window *_Nonnull self, char 
 static void surface_empty_status(const struct folio_window *_Nonnull self, char *_Nonnull out)
 {
     if (bookmark_status_text(self, out))
+        return;
+    if (agenda_status_text(self, out))
         return;
     /* #941: the picker names the note it moves; it is moved without being opened. */
     if (move_surface(self))
@@ -22693,11 +22853,23 @@ static void surface_key_view(const struct folio_window *_Nonnull self, struct ac
         (void)wide_units(ui_text_line(key, folio_state_language(self->state)), out->accelerator);
 }
 
+/* #1518: the agenda's rows read as drawn: a heading (text) or a task (a choice). */
+static bool surface_agenda_name(const struct folio_window *_Nonnull self,
+                                struct accessible_item item, struct accessible_view *_Nonnull out)
+{
+    if (!agenda_surface(self) ||
+        (item.kind != ACCESSIBLE_SURFACE_TEXT && item.kind != ACCESSIBLE_SURFACE_CHOICE))
+        return false;
+    if (!agenda_row_name(self, item.slot, out->name))
+        out->name[0] = u'\0';
+    return true;
+}
+
 static HRESULT surface_name(const struct folio_window *_Nonnull self, struct accessible_item item,
                             struct accessible_view *_Nonnull out)
 {
     if (surface_tag_heading(self, item, out) || surface_tag_name(self, item, out) ||
-        surface_about_name(self, item, out))
+        surface_about_name(self, item, out) || surface_agenda_name(self, item, out))
         return S_OK;
     if (item.kind == ACCESSIBLE_SURFACE_CHOICE)
         return surface_choice_name(self, item.slot, out);
@@ -22875,6 +23047,8 @@ static RECT surface_status_rect(const struct folio_window *_Nonnull self)
         return about_notice_rect(self);
     if (bookmark_surface(self) && folio_state_bookmark_removed(self->state))
         return bookmark_notice_rect(self); /* 押すと戻る 1 行そのもの */
+    if (agenda_surface(self))
+        return agenda_status_rect(self);
     RECT bounds = {0};
     GetClientRect(self->command_layer, &bounds);
     int height = scale(base_command_status_height, GetDpiForWindow(self->handle));
@@ -23993,6 +24167,11 @@ static bool formatted_part_name(const struct folio_window *_Nonnull self, enum a
         new_note_destination(self, out, false);
         return true;
     }
+    if (kind == ACCESSIBLE_AGENDA)
+    {
+        agenda_drawer_name(self, out);
+        return true;
+    }
     return false;
 }
 
@@ -25056,6 +25235,7 @@ static bool accessible_command(enum accessible_kind kind, enum folio_command *_N
                     {ACCESSIBLE_NEW_NOTE, FOLIO_COMMAND_NEW},
                     {ACCESSIBLE_GUIDE_NEW_NOTE, FOLIO_COMMAND_NEW},
                     {ACCESSIBLE_NEW_CATEGORY, FOLIO_COMMAND_NEW_CATEGORY},
+                    {ACCESSIBLE_AGENDA, FOLIO_COMMAND_AGENDA},
                     {ACCESSIBLE_SAVE, FOLIO_COMMAND_SAVE},
                     {ACCESSIBLE_HELP, FOLIO_COMMAND_HELP},
                     {ACCESSIBLE_FIND, FOLIO_COMMAND_FIND},
@@ -25570,6 +25750,7 @@ static void keyboard_tab_step(struct folio_window *_Nonnull self, bool forward)
                                           ACCESSIBLE_FILTER_MATCH_ALL,
                                           ACCESSIBLE_FILTER_CLEAR,
                                           ACCESSIBLE_SEARCH_SCOPE_ALL,
+                                          ACCESSIBLE_AGENDA,
                                           ACCESSIBLE_NEW_CATEGORY,
                                           ACCESSIBLE_TREE,
                                           ACCESSIBLE_SPLITTER,
@@ -26021,6 +26202,662 @@ static void continue_drop(struct folio_window *_Nonnull self)
     folio_window_end_dispatch(self);
 }
 
+/* ---- #1518 / ADR0137 decision 4: the agenda, in the right area where the note is ------------- */
+
+/* The agenda's own measures. The rows are the command rows' height; a page leaves the room of
+ * the title, the one-line count and the guidance. The note's name has a column of its own. */
+constexpr int base_agenda_edge = 40;
+constexpr int base_agenda_top = 16;
+constexpr int base_agenda_title = 44;
+constexpr int base_agenda_summary = 24;
+constexpr int base_agenda_notice = 24;
+constexpr int base_agenda_gap = 12;
+constexpr int base_agenda_mark = 12;
+constexpr int base_agenda_mark_gap = 14;
+constexpr int base_agenda_note = 160;
+constexpr int base_agenda_column_gap = 16;
+constexpr size_t agenda_text_capacity = 512;
+constexpr size_t agenda_wheel_rows = 3;
+
+/* The right area under the header, between the splitter and the status line (as the note). */
+static RECT agenda_surface_rect(const struct folio_window *_Nonnull self)
+{
+    struct folio_regions regions = regions_for(self);
+    RECT pane = regions.pane;
+    if (IsRectEmpty(&pane))
+        return command_palette_rect(self);
+    if (!IsRectEmpty(&regions.splitter) && regions.splitter.right > pane.left)
+        pane.left = regions.splitter.right;
+    pane.bottom -= scale(base_pane_bottom, GetDpiForWindow(self->handle));
+    return pane;
+}
+
+/* The side room: 40 DIP, less in a narrow pane (a tenth of the width). */
+static int agenda_edge(const struct folio_window *_Nonnull self, RECT client)
+{
+    int edge = scale(base_agenda_edge, GetDpiForWindow(self->handle));
+    int narrow = (client.right - client.left) / 10;
+    return edge < narrow ? edge : narrow;
+}
+
+/* #1518 review: the line under the count: the list shown is an earlier one (its collection
+ * again failed), or notes could not be read. The earlier list is said first. */
+static bool agenda_notice(const struct folio_window *_Nonnull self, char *_Nonnull out)
+{
+    const struct task_agenda *_Nullable agenda = folio_state_agenda(self->state);
+    enum folio_language language = folio_state_language(self->state);
+    if (agenda == nullptr)
+        return false;
+    if (folio_state_agenda_outdated(self->state))
+    {
+        (void)bounded_text_copy(out, agenda_text_capacity,
+                                ui_text_line(UI_TEXT_AGENDA_OUTDATED, language));
+        return true;
+    }
+    const struct ui_text_request request = {
+        .id = UI_TEXT_AGENDA_UNREAD, .language = language, .n = task_agenda_unread(agenda)};
+    return task_agenda_unread(agenda) != 0 &&
+           ui_text_format(&request, out, agenda_text_capacity) == UI_TEXT_FORMAT_READY;
+}
+
+/* The notice's line, under the count's (empty when there is none). */
+static RECT agenda_notice_rect(const struct folio_window *_Nonnull self)
+{
+    RECT client = {0};
+    GetClientRect(self->command_layer, &client);
+    UINT dpi = GetDpiForWindow(self->handle);
+    int edge = agenda_edge(self, client);
+    char line[agenda_text_capacity];
+    int top = client.top + scale(base_agenda_top + base_agenda_title + base_agenda_summary, dpi);
+    int height = agenda_notice(self, line) ? scale(base_agenda_notice, dpi) : 0;
+    return (RECT){client.left + edge, top, client.right - edge, top + height};
+}
+
+static RECT agenda_rows_rect(const struct folio_window *_Nonnull self)
+{
+    RECT client = {0};
+    GetClientRect(self->command_layer, &client);
+    UINT dpi = GetDpiForWindow(self->handle);
+    int edge = agenda_edge(self, client);
+    int top = agenda_notice_rect(self).bottom + scale(base_agenda_gap, dpi);
+    int bottom = client.bottom - scale(base_command_status_height, dpi);
+    int row = scale(base_command_row_height, dpi);
+    if (bottom < top)
+        bottom = top;
+    bottom = top + (bottom - top) / row * row;
+    return (RECT){client.left + edge, top, client.right - edge, bottom};
+}
+
+/* A group's name: 「期限切れ」…; today's has the day (「今日　12/19（土）」). */
+static void agenda_group_name(const struct folio_window *_Nonnull self,
+                              enum task_agenda_group group, char *_Nonnull out)
+{
+    static const enum ui_text names[] = {[TASK_AGENDA_OVERDUE] = UI_TEXT_AGENDA_OVERDUE,
+                                         [TASK_AGENDA_TODAY] = UI_TEXT_AGENDA_TODAY,
+                                         [TASK_AGENDA_WEEK] = UI_TEXT_AGENDA_WEEK,
+                                         [TASK_AGENDA_LATER] = UI_TEXT_AGENDA_LATER,
+                                         [TASK_AGENDA_UNDATED] = UI_TEXT_AGENDA_UNDATED,
+                                         [TASK_AGENDA_ON_HOLD] = UI_TEXT_AGENDA_ON_HOLD};
+    enum folio_language language = folio_state_language(self->state);
+    const struct task_agenda *_Nullable agenda = folio_state_agenda(self->state);
+    char day[agenda_text_capacity] = "";
+    if (group == TASK_AGENDA_TODAY && agenda != nullptr)
+    {
+        int32_t today = task_agenda_today(agenda);
+        const struct task_agenda_when when = {
+            .date = {.kind = TASK_DATE_DAY, .first_day = today, .last_day = today},
+            .group = TASK_AGENDA_WEEK, /* the day written out, as the other groups write it */
+            .today = today,
+            .language = language};
+        (void)task_agenda_when_format(&when, day, sizeof day);
+    }
+    const struct ui_text_request request = {.id = names[group], .language = language, .from = day};
+    if (ui_text_format(&request, out, agenda_text_capacity) != UI_TEXT_FORMAT_READY)
+        out[0] = '\0';
+}
+
+static void agenda_entry_when(const struct folio_window *_Nonnull self,
+                              const struct task_agenda_entry *_Nonnull entry, char *_Nonnull out)
+{
+    const struct task_agenda *_Nullable agenda = folio_state_agenda(self->state);
+    const struct task_agenda_when when = {.date = entry->date,
+                                          .group = entry->group,
+                                          .today =
+                                              agenda != nullptr ? task_agenda_today(agenda) : 0,
+                                          .language = folio_state_language(self->state)};
+    if (task_agenda_when_format(&when, out, agenda_text_capacity) != UI_TEXT_FORMAT_READY)
+        out[0] = '\0';
+}
+
+/* What a screen reader says for a row: 「期限切れ　1 件」 for a heading,
+ * 「見積もりを出す　12/18（金） 進行中タスク一覧」 for a task (the bookmark list's precedent: the
+ * row's own words). */
+static bool agenda_row_text(const struct folio_window *_Nonnull self, size_t slot,
+                            char *_Nonnull out)
+{
+    const struct task_agenda *_Nullable agenda = folio_state_agenda(self->state);
+    bool heading = false;
+    size_t index = 0;
+    if (agenda == nullptr || !agenda_row(self, slot, &heading, &index))
+        return false;
+    enum folio_language language = folio_state_language(self->state);
+    char name[agenda_text_capacity];
+    if (heading)
+    {
+        agenda_group_name(self, agenda_groups[index], name);
+        const struct ui_text_request request = {
+            .id = UI_TEXT_AGENDA_HEADING,
+            .language = language,
+            .n = task_agenda_group_size(agenda, agenda_groups[index]),
+            .name = name};
+        return ui_text_format(&request, out, agenda_text_capacity) == UI_TEXT_FORMAT_READY;
+    }
+    struct task_agenda_entry entry = task_agenda_at(agenda, index);
+    agenda_entry_when(self, &entry, name);
+    const struct ui_text_request request = {.id = UI_TEXT_AGENDA_ROW,
+                                            .language = language,
+                                            .name = entry.text,
+                                            .from = name,
+                                            .to = task_agenda_note_at(agenda, entry.note).note};
+    return ui_text_format(&request, out, agenda_text_capacity) == UI_TEXT_FORMAT_READY;
+}
+
+static bool agenda_row_name(const struct folio_window *_Nonnull self, size_t slot,
+                            char16_t *_Nonnull out)
+{
+    char text[agenda_text_capacity];
+    if (!agenda_row_text(self, slot, text))
+        return false;
+    (void)wide_units(text, out);
+    return true;
+}
+
+/* The line said when there is no row to show: collecting, failed, no task list, no task. */
+static bool agenda_empty_id(const struct folio_window *_Nonnull self, enum ui_text *_Nonnull out)
+{
+    const struct task_agenda *_Nullable agenda = folio_state_agenda(self->state);
+    switch (folio_state_agenda_status(self->state))
+    {
+    case FOLIO_AGENDA_UNREQUESTED:
+    case FOLIO_AGENDA_COLLECTING:
+        *out = UI_TEXT_AGENDA_COLLECTING;
+        return agenda == nullptr;
+    case FOLIO_AGENDA_FAILED:
+        *out = UI_TEXT_AGENDA_FAILED;
+        return agenda == nullptr;
+    case FOLIO_AGENDA_READY:
+        break;
+    }
+    if (agenda == nullptr || task_agenda_count(agenda) != 0)
+        return false;
+    *out = task_agenda_note_count(agenda) == 0 ? UI_TEXT_AGENDA_NO_LISTS : UI_TEXT_AGENDA_NONE;
+    return true;
+}
+
+/* The surface's status: the line said when there is no row, else the notice under the count. */
+static bool agenda_status_text(const struct folio_window *_Nonnull self, char *_Nonnull out)
+{
+    enum ui_text said = UI_TEXT_AGENDA_COLLECTING;
+    if (!agenda_surface(self))
+        return false;
+    if (!agenda_empty_id(self, &said))
+    {
+        char line[agenda_text_capacity];
+        if (!agenda_notice(self, line))
+            return false;
+        (void)bounded_text_copy(out, replace_status_capacity, line);
+        return true;
+    }
+    (void)bounded_text_copy(out, replace_status_capacity,
+                            ui_text_line(said, folio_state_language(self->state)));
+    return true;
+}
+
+static RECT agenda_status_rect(const struct folio_window *_Nonnull self)
+{
+    enum ui_text said = UI_TEXT_AGENDA_COLLECTING;
+    return agenda_empty_id(self, &said) ? agenda_rows_rect(self) : agenda_notice_rect(self);
+}
+
+/* The drawer's row: 「予定」, with the count of tasks in progress once they are collected. */
+static void agenda_drawer_name(const struct folio_window *_Nonnull self, char *_Nonnull out)
+{
+    enum folio_language language = folio_state_language(self->state);
+    const struct task_agenda *_Nullable agenda = folio_state_agenda(self->state);
+    if (agenda == nullptr)
+    {
+        (void)bounded_text_copy(out, draw_unit_limit, ui_text_line(UI_TEXT_AGENDA_TITLE, language));
+        return;
+    }
+    const struct ui_text_request request = {
+        .id = UI_TEXT_AGENDA_DRAWER, .language = language, .n = task_agenda_open(agenda)};
+    if (ui_text_format(&request, out, draw_unit_limit) != UI_TEXT_FORMAT_READY)
+        out[0] = '\0';
+}
+
+/* One line ending at bounds.right. Measured with the letter spacing it is drawn with (DT_RIGHT
+ * places it without the spacing, and the end is cut). Returns the width. */
+static int draw_right_utf8(HDC device, const char *_Nonnull text, RECT bounds)
+{
+    int width = measure_utf8(device, text);
+    if (bounds.right - width > bounds.left)
+        bounds.left = bounds.right - width;
+    draw_utf8(device, text, bounds);
+    return width;
+}
+
+/* The task box: an empty square; on hold, its left half filled, so it reads without colour. */
+static void draw_agenda_mark(HDC device, RECT row, int size, enum task_state state)
+{
+    int top = (row.top + row.bottom - size) / 2;
+    RECT box = {row.left, top, row.left + size, top + size};
+    HBRUSH ink = CreateSolidBrush(GetTextColor(device));
+    FrameRect(device, &box, ink);
+    if (state == TASK_STATE_ON_HOLD)
+    {
+        RECT half = {box.left, box.top, box.left + size / 2, box.bottom};
+        FillRect(device, &half, ink); /* ◧, as the note's own task box (#1521) */
+    }
+    DeleteObject(ink);
+}
+
+/* A task's row: mark, words, then the date right-aligned before the note's column. An overdue
+ * date is drawn bold in the danger colour, under its group's heading (it reads in black and
+ * white by the heading and the weight). */
+static void draw_agenda_entry(const struct folio_window *_Nonnull self, HDC device, RECT row,
+                              size_t index)
+{
+    UINT dpi = GetDpiForWindow(self->handle);
+    const struct task_agenda *_Nonnull agenda = folio_state_agenda(self->state);
+    struct task_agenda_entry entry = task_agenda_at(agenda, index);
+    COLORREF ink = GetTextColor(device);
+    draw_agenda_mark(device, row, scale(base_agenda_mark, dpi), entry.state);
+    int note_width = scale(base_agenda_note, dpi);
+    int gap = scale(base_agenda_column_gap, dpi);
+    bool roomy = row.right - row.left > note_width * 3;
+    RECT note = {row.right - note_width, row.top, row.right, row.bottom};
+    if (roomy)
+    {
+        SetTextColor(device, self->palette.dialog_secondary);
+        draw_utf8(device, task_agenda_note_at(agenda, entry.note).note, note);
+    }
+    char when[agenda_text_capacity];
+    agenda_entry_when(self, &entry, when);
+    bool overdue = entry.group == TASK_AGENDA_OVERDUE;
+    HGDIOBJ words = SelectObject(device, overdue ? strong_font(self) : word_font(self));
+    SetTextColor(device, overdue ? self->palette.danger_ink : self->palette.dialog_secondary);
+    RECT date = {row.left, row.top, roomy ? note.left - gap : row.right, row.bottom};
+    int width = draw_right_utf8(device, when, date);
+    SelectObject(device, words);
+    SetTextColor(device, ink);
+    RECT text = {row.left + scale(base_agenda_mark + base_agenda_mark_gap, dpi), row.top,
+                 date.right - width - (width != 0 ? gap : 0), row.bottom};
+    draw_utf8(device, entry.text, text);
+}
+
+/* A group's heading: its name on the left, its count on the right, a rule under it. */
+static void draw_agenda_heading(const struct folio_window *_Nonnull self, HDC device, RECT row,
+                                size_t at)
+{
+    const struct task_agenda *_Nonnull agenda = folio_state_agenda(self->state);
+    char name[agenda_text_capacity];
+    agenda_group_name(self, agenda_groups[at], name);
+    HGDIOBJ words = SelectObject(device, strong_font(self));
+    SetTextColor(device, agenda_groups[at] == TASK_AGENDA_OVERDUE ? self->palette.danger_ink
+                                                                  : self->palette.current_text);
+    draw_utf8(device, name, row);
+    char count[24];
+    (void)snprintf(count, sizeof count, "%zu", task_agenda_group_size(agenda, agenda_groups[at]));
+    (void)draw_right_utf8(device, count, row);
+    SelectObject(device, words);
+    RECT rule = {row.left, row.bottom - 1, row.right, row.bottom};
+    HBRUSH brush = CreateSolidBrush(self->palette.dialog_border);
+    FillRect(device, &rule, brush);
+    DeleteObject(brush);
+}
+
+static void draw_agenda_row(const struct folio_window *_Nonnull self, HDC device, RECT row,
+                            size_t slot)
+{
+    bool heading = false;
+    size_t index = 0;
+    if (!agenda_row(self, slot, &heading, &index))
+        return;
+    if (heading)
+    {
+        draw_agenda_heading(self, device, row, index);
+        return;
+    }
+    bool selected = slot == self->command_selection;
+    if (selected)
+    {
+        HBRUSH brush = CreateSolidBrush(self->palette.selected_background);
+        FillRect(device, &row, brush);
+        DeleteObject(brush);
+    }
+    SetTextColor(device, selected ? self->palette.selected_text : self->palette.current_text);
+    RECT inside = row;
+    inside.left += scale(base_command_row_padding, GetDpiForWindow(self->handle));
+    inside.right -= scale(base_command_row_padding, GetDpiForWindow(self->handle));
+    draw_agenda_entry(self, device, inside, index);
+}
+
+/* The title, the count of the tasks in progress and on hold, and the guidance at the foot. */
+static void draw_agenda_chrome(const struct folio_window *_Nonnull self, HDC device, RECT bounds)
+{
+    UINT dpi = GetDpiForWindow(self->handle);
+    enum folio_language language = folio_state_language(self->state);
+    int edge = agenda_edge(self, bounds);
+    int top = bounds.top + scale(base_agenda_top, dpi);
+    RECT title = {bounds.left + edge, top, bounds.right - edge,
+                  top + scale(base_agenda_title, dpi)};
+    HGDIOBJ words = SelectObject(device, self->agenda_title != nullptr ? self->agenda_title
+                                                                       : strong_font(self));
+    SetTextColor(device, self->palette.current_text);
+    draw_utf8(device, ui_text_line(UI_TEXT_AGENDA_TITLE, language), title);
+    SelectObject(device, word_font(self));
+    SetTextColor(device, self->palette.dialog_secondary);
+    const struct task_agenda *_Nullable agenda = folio_state_agenda(self->state);
+    RECT summary = {title.left, title.bottom, title.right,
+                    title.bottom + scale(base_agenda_summary, dpi)};
+    char line[agenda_text_capacity] = "";
+    const struct ui_text_request request = {.id = UI_TEXT_AGENDA_SUMMARY,
+                                            .language = language,
+                                            .k = agenda != nullptr ? task_agenda_open(agenda) : 0,
+                                            .n = agenda != nullptr ? task_agenda_held(agenda) : 0};
+    if (agenda != nullptr && ui_text_format(&request, line, sizeof line) == UI_TEXT_FORMAT_READY)
+        draw_utf8(device, line, summary);
+    if (agenda_notice(self, line))
+        draw_utf8(device, line, agenda_notice_rect(self));
+    RECT guidance = {title.left, bounds.bottom - scale(base_command_status_height, dpi),
+                     title.right, bounds.bottom};
+    draw_utf8(device, ui_text_line(UI_TEXT_AGENDA_GUIDANCE, language), guidance);
+    SelectObject(device, words);
+}
+
+static void draw_agenda_surface(const struct folio_window *_Nonnull self, HDC device, RECT bounds)
+{
+    HBRUSH ground = CreateSolidBrush(self->palette.pane);
+    FillRect(device, &bounds, ground);
+    DeleteObject(ground);
+    HGDIOBJ previous = SelectObject(device, word_font(self));
+    draw_agenda_chrome(self, device, bounds);
+    RECT rows = agenda_rows_rect(self);
+    enum ui_text empty = UI_TEXT_AGENDA_COLLECTING;
+    if (agenda_empty_id(self, &empty))
+    {
+        SetTextColor(device, self->palette.dialog_secondary);
+        (void)wrapped_text(device, ui_text_line(empty, folio_state_language(self->state)), rows,
+                           true);
+        SelectObject(device, previous);
+        return;
+    }
+    int height = scale(base_command_row_height, GetDpiForWindow(self->handle));
+    size_t count = command_visible_rows(self);
+    for (size_t visible = 0; visible < count; ++visible)
+    {
+        RECT row = {rows.left, rows.top + (int)visible * height, rows.right,
+                    rows.top + (int)(visible + 1) * height};
+        draw_agenda_row(self, device, row, self->command_first + visible);
+    }
+    SelectObject(device, previous);
+}
+
+/* The next task's row from `slot` going `down` (headings are passed over). False at the end. */
+static bool agenda_step_from(const struct folio_window *_Nonnull self, size_t slot, bool down,
+                             size_t *_Nonnull out)
+{
+    size_t rows = agenda_row_count(self);
+    size_t entry = 0;
+    while (down ? slot + 1 < rows : slot > 0)
+    {
+        slot = down ? slot + 1 : slot - 1;
+        if (agenda_entry_row(self, slot, &entry))
+        {
+            *out = slot;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Remembers the task on `slot` by what it is (#1518 review). */
+static void agenda_remember(struct folio_window *_Nonnull self, size_t slot)
+{
+    const struct task_agenda *_Nullable agenda = folio_state_agenda(self->state);
+    size_t index = 0;
+    if (agenda == nullptr || !agenda_entry_row(self, slot, &index))
+        return;
+    struct task_agenda_entry entry = task_agenda_at(agenda, index);
+    struct task_agenda_note note = task_agenda_note_at(agenda, entry.note);
+    self->agenda_marked = bounded_text_copy(self->agenda_mark_category, agenda_mark_capacity,
+                                            note.category) == strlen(note.category) &&
+                          bounded_text_copy(self->agenda_mark_note, agenda_mark_capacity,
+                                            note.note) == strlen(note.note) &&
+                          bounded_text_copy(self->agenda_mark_text, agenda_mark_capacity,
+                                            entry.text) == strlen(entry.text);
+    self->agenda_mark_line = entry.line;
+}
+
+/* The row of entry `entry` (below every group's heading). */
+static size_t agenda_slot_of(const struct folio_window *_Nonnull self, size_t entry)
+{
+    const struct task_agenda *_Nonnull agenda = folio_state_agenda(self->state);
+    size_t row = 0;
+    size_t first = 0;
+    for (size_t at = 0; at < task_agenda_group_count; ++at)
+    {
+        size_t size = task_agenda_group_size(agenda, agenda_groups[at]);
+        if (size != 0 && entry < first + size)
+            return row + 1 + (entry - first);
+        row += size != 0 ? size + 1 : 0;
+        first += size;
+    }
+    return 0;
+}
+
+/* The row of the remembered task, else `fallback` (its nearest task is chosen from there). */
+static size_t agenda_marked_slot(const struct folio_window *_Nonnull self, size_t fallback)
+{
+    const struct task_agenda *_Nullable agenda = folio_state_agenda(self->state);
+    const struct task_agenda_mark mark = {.category = self->agenda_mark_category,
+                                          .note = self->agenda_mark_note,
+                                          .line = self->agenda_mark_line,
+                                          .text = self->agenda_mark_text};
+    size_t index = 0;
+    if (!self->agenda_marked || agenda == nullptr || !task_agenda_locate(agenda, &mark, &index))
+        return fallback;
+    return agenda_slot_of(self, index);
+}
+
+/* The selection on a task's row: the one asked for when it is one, else the nearest below, else
+ * the nearest above. The first heading's row (0) is shown when the first task is chosen. */
+static void agenda_settle_selection(struct folio_window *_Nonnull self, size_t wanted)
+{
+    size_t rows = agenda_row_count(self);
+    size_t entry = 0;
+    size_t slot = wanted < rows ? wanted : (rows == 0 ? 0 : rows - 1);
+    if (rows != 0 && !agenda_entry_row(self, slot, &entry) &&
+        !agenda_step_from(self, slot, true, &slot))
+        (void)agenda_step_from(self, slot, false, &slot);
+    self->command_selection = slot;
+    if (self->command_first >= rows)
+        self->command_first = 0;
+    reveal_command_selection(self);
+    if (self->command_selection == 1)
+        self->command_first = 0; /* the first group's heading stays in sight */
+    agenda_remember(self, slot);
+}
+
+static void agenda_page(struct folio_window *_Nonnull self, bool down)
+{
+    size_t page = command_visible_rows(self);
+    page = page > 1 ? page - 1 : 1;
+    size_t slot = self->command_selection;
+    size_t wanted = down ? slot + page : (slot > page ? slot - page : 0);
+    agenda_settle_selection(self, wanted);
+}
+
+static bool agenda_navigate(struct folio_window *_Nonnull self, WPARAM key)
+{
+    size_t slot = self->command_selection;
+    switch (key)
+    {
+    case VK_UP:
+    case VK_DOWN:
+        if (agenda_step_from(self, slot, key == VK_DOWN, &slot))
+            agenda_settle_selection(self, slot);
+        break;
+    case VK_PRIOR:
+    case VK_NEXT:
+        agenda_page(self, key == VK_NEXT);
+        break;
+    case VK_HOME:
+    case VK_END:
+        agenda_settle_selection(self, key == VK_HOME ? 0 : SIZE_MAX);
+        break;
+    default:
+        return false; /* Win32の仮想キーは開いた集合。 */
+    }
+    redraw_command_layer(self);
+    accessibility_host_schedule(self->accessibility);
+    return true;
+}
+
+/* The wheel moves the view, not the selection (the list may be longer than the pane). */
+static bool agenda_scroll(struct folio_window *_Nonnull self, WPARAM key)
+{
+    size_t rows = agenda_row_count(self);
+    size_t visible = command_visible_rows(self);
+    size_t last = rows > visible ? rows - visible : 0;
+    size_t first = self->command_first;
+    first = key == VK_UP ? (first > agenda_wheel_rows ? first - agenda_wheel_rows : 0)
+                         : first + agenda_wheel_rows;
+    self->command_first = first < last ? first : last;
+    redraw_command_layer(self);
+    return true;
+}
+
+/* #1518 decision: Enter or a click opens the task's note at its line. The note is opened the way
+ * a bookmark opens it (saved first); the line is found again by its words if it has moved. */
+static void open_agenda_row(struct folio_window *_Nonnull self)
+{
+    const struct task_agenda *_Nullable agenda = folio_state_agenda(self->state);
+    size_t index = 0;
+    if (agenda == nullptr || !agenda_entry_row(self, self->command_selection, &index))
+        return;
+    struct note_ref ref = {.category = 0, .note = 0};
+    enum folio_state_outcome located = folio_state_agenda_target(self->state, index, &ref);
+    if (located != FOLIO_STATE_READY)
+    {
+        report_outcome(self, located);
+        return;
+    }
+    struct task_agenda_entry entry = task_agenda_at(agenda, index);
+    char place[agenda_text_capacity];
+    (void)bounded_text_copy(place, sizeof place, entry.place);
+    size_t line = entry.line;
+    self->agenda_selection = self->command_selection;
+    if (!hide_command_surface(self))
+        return;
+    bool same = holds_document(self, ref);
+    leave_place(self);
+    enum folio_state_outcome outcome = open_link_note(self, ref);
+    if (outcome != FOLIO_STATE_READY)
+    {
+        if (outcome != FOLIO_STATE_CANCELLED)
+            report_outcome(self, outcome);
+        return;
+    }
+    redraw_drawer(self);
+    focus_pane(self);
+    go_to_line(self, same, folio_state_place_line(self->state, line, place));
+}
+
+static void click_agenda_surface(struct folio_window *_Nonnull self, POINT point)
+{
+    RECT rows = agenda_rows_rect(self);
+    if (!PtInRect(&rows, point))
+        return;
+    int height = scale(base_command_row_height, GetDpiForWindow(self->handle));
+    size_t slot = self->command_first + (size_t)((point.y - rows.top) / height);
+    size_t index = 0;
+    if (!agenda_entry_row(self, slot, &index))
+        return; /* a heading and the room below the rows are not chosen */
+    self->command_selection = slot;
+    open_agenda_row(self);
+}
+
+/* Shows the agenda surface in the right area, with the selection it last had. */
+static void show_agenda_surface(struct folio_window *_Nonnull self)
+{
+    show_pane_layout(self);
+    if (self->command_surface == COMMAND_SURFACE_CLOSED)
+        open_command_surface(self, COMMAND_SURFACE_AGENDA);
+    else
+    {
+        release_history(self);
+        if (!set_command_surface(self, COMMAND_SURFACE_AGENDA))
+            return;
+        clear_command_status(self);
+    }
+    self->command_first = 0;
+    agenda_settle_selection(self, agenda_marked_slot(self, self->agenda_selection));
+    rearrange_keeping_line(self);
+    focus_command_input(self);
+    redraw_command_layer(self);
+    redraw_drawer(self);
+}
+
+/* 「予定を開く」 (Ctrl+T, `:agenda`, the drawer's row). Asking never reads a file at once: the
+ * collection runs between inputs (ADR0137 as amended, ADR 0024 / 0068). Again while it is open,
+ * it closes. */
+static void execute_agenda(struct folio_window *_Nonnull self, const char *_Nonnull argument)
+{
+    (void)argument;
+    if (agenda_surface(self))
+    {
+        close_command_surface(self);
+        return;
+    }
+    if (self->command_surface != COMMAND_SURFACE_CLOSED && !hide_command_surface(self))
+        return;
+    leave_place(self);
+    folio_state_request_agenda(self->state);
+    folio_state_visit_agenda(self->state);
+    self->agenda_selection = 0;
+    self->agenda_marked = false;
+    show_agenda_surface(self);
+    invalidate_part(self, ACCESSIBLE_GO_BACK);
+    invalidate_part(self, ACCESSIBLE_GO_FORWARD);
+}
+
+/* 「戻る／進む」 to the agenda: it is shown again (collected again if a change made it stale). */
+static bool agenda_visit(struct folio_window *_Nonnull self, enum visit_direction direction)
+{
+    struct visit_place place = {.category = "", .note = "", .line = 0};
+    if (!folio_state_visit_peek(self->state, direction, &place) || place.kind != VISIT_PLACE_AGENDA)
+        return false;
+    folio_state_visit_step(self->state, direction);
+    folio_state_request_agenda(self->state);
+    show_agenda_surface(self);
+    invalidate_part(self, ACCESSIBLE_GO_BACK);
+    invalidate_part(self, ACCESSIBLE_GO_FORWARD);
+    return true;
+}
+
+/* After a collection between inputs: the open agenda and the drawer's counts are drawn again. */
+static void agenda_collected(struct folio_window *_Nonnull self)
+{
+    if (agenda_surface(self))
+    {
+        agenda_settle_selection(self, agenda_marked_slot(self, self->command_selection));
+        redraw_command_layer(self);
+        accessibility_host_schedule(self->accessibility);
+    }
+    redraw_drawer(self);
+}
+
 bool folio_window_idle_work_ready(const struct folio_window *_Nonnull self)
 {
     if (self->adopting)
@@ -26033,7 +26870,8 @@ bool folio_window_idle_work_ready(const struct folio_window *_Nonnull self)
     return (management_running(self) || folio_state_index_work_pending(self->state) ||
             minimap_idle_ready(self)) &&
            !self->filter_saving &&
-           (self->command_surface == COMMAND_SURFACE_CLOSED || tag_surface(self)) &&
+           (self->command_surface == COMMAND_SURFACE_CLOSED || tag_surface(self) ||
+            agenda_surface(self)) &&
            folio_window_accessible_ready(self);
 }
 
@@ -26057,11 +26895,24 @@ static void tag_filter_counted(struct folio_window *_Nonnull self)
     accessibility_host_schedule(self->accessibility);
 }
 
+/* One step of the corpus's reading; when it collected the agenda (or gave up), the agenda and the
+ * drawer's counts are drawn again (#1518). */
+static enum folio_state_outcome continue_index_and_agenda(struct folio_window *_Nonnull self)
+{
+    uint64_t agenda = folio_state_agenda_revision(self->state);
+    enum folio_agenda_status collecting = folio_state_agenda_status(self->state);
+    enum folio_state_outcome outcome = folio_state_continue_index_filter(self->state);
+    if (agenda != folio_state_agenda_revision(self->state) ||
+        collecting != folio_state_agenda_status(self->state))
+        agenda_collected(self);
+    return outcome;
+}
+
 static void continue_index_filter(struct folio_window *_Nonnull self)
 {
     folio_window_begin_dispatch(self);
     enum tag_catalog_status before = folio_state_tag_catalog_status(self->state);
-    enum folio_state_outcome outcome = folio_state_continue_index_filter(self->state);
+    enum folio_state_outcome outcome = continue_index_and_agenda(self);
     if (tag_surface(self) && before != folio_state_tag_catalog_status(self->state))
         tag_query_changed(self);
     if (tag_surface(self) && outcome != FOLIO_STATE_READY)
@@ -26220,6 +27071,8 @@ static LRESULT on_accessibility_message(struct folio_window *_Nonnull self, UINT
         return self->focus_cues || self->focus_cues_always;
     case folio_message_filter_focused:
         return self->filter_input != nullptr && GetFocus() == self->filter_input;
+    case folio_message_agenda_open:
+        return agenda_surface(self) ? 1 : 0;
     case folio_message_part_pressed:
         return drawer_part_pressed(self, wparam, lparam);
     case folio_message_drawer_band:

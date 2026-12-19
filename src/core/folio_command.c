@@ -340,6 +340,12 @@ static const struct
                                         {"tasklist", ""},
                                         FOLIO_COMMAND_SCOPE_NOTE,
                                         FOLIO_ARGUMENT_NONE},
+    [FOLIO_COMMAND_AGENDA] = {FOLIO_COMMAND_AGENDA,
+                              UI_TEXT_COMMAND_AGENDA,
+                              1,
+                              {"agenda", ""},
+                              FOLIO_COMMAND_SCOPE_APP,
+                              FOLIO_ARGUMENT_NONE},
 
 };
 /* 1 つの命令に 1 行。行の数が命令の数と違えばコンパイルが落ちる。途中の書き忘れ（空の行）は
@@ -387,6 +393,7 @@ bool folio_command_listed(enum folio_command command)
     case FOLIO_COMMAND_MOVE_NOTE:
     case FOLIO_COMMAND_COLLAPSE_ALL:
     case FOLIO_COMMAND_BOOKMARKS:
+    case FOLIO_COMMAND_AGENDA:
     case FOLIO_COMMAND_GO_BACK:
     case FOLIO_COMMAND_GO_FORWARD:
     case FOLIO_COMMAND_TOGGLE_FULLSCREEN:

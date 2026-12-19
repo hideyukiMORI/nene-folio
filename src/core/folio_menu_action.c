@@ -44,6 +44,9 @@ static const struct folio_menu_action operations[] = {
      FOLIO_TEXT_EDIT_NONE},
     {FOLIO_MENU_ACTION_COMMAND, FOLIO_COMMAND_TOGGLE_TASK_LIST, FOLIO_MENU_GROUP_SECOND, '3',
      FOLIO_TEXT_EDIT_NONE},
+    /* #1518: the agenda of every task list, after the task commands. */
+    {FOLIO_MENU_ACTION_COMMAND, FOLIO_COMMAND_AGENDA, FOLIO_MENU_GROUP_SECOND, '4',
+     FOLIO_TEXT_EDIT_NONE},
     /* #1447: back and forward through the places read. */
     {FOLIO_MENU_ACTION_COMMAND, FOLIO_COMMAND_GO_BACK, FOLIO_MENU_GROUP_SECOND, 'W',
      FOLIO_TEXT_EDIT_NONE},
