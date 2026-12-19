@@ -13,13 +13,15 @@ struct folio_settings
     bool minimap;
     bool motion;
     bool note_header;
+    bool outline;
     struct caret_effects caret;
     enum note_order order;
     enum folio_theme_choice theme;
     enum folio_language language;
 };
 
-constexpr uint32_t settings_version = 9;
+constexpr uint32_t settings_version = 10;
+constexpr uint32_t settings_version_9 = 9;
 constexpr uint32_t settings_version_8 = 8;
 constexpr uint32_t settings_version_7 = 7;
 constexpr uint32_t settings_version_6 = 6;
@@ -65,6 +67,7 @@ static struct folio_settings defaults(void)
         .minimap = true,
         .motion = true,
         .note_header = true,
+        .outline = false,
         .caret = {.motion = false, .duration = caret_glide_time_default, .sparks = false},
         .order = NOTE_ORDER_FAVORITES_FIRST,
         .theme = FOLIO_THEME_CHOICE_SYSTEM,
@@ -112,6 +115,15 @@ folio_settings_with_note_header(const struct folio_settings *_Nonnull settings, 
 {
     struct folio_settings values = *settings;
     values.note_header = note_header;
+    return create(&values, out);
+}
+
+enum folio_settings_outcome
+folio_settings_with_outline(const struct folio_settings *_Nonnull settings, bool outline,
+                            struct folio_settings *_Nullable *_Nonnull out)
+{
+    struct folio_settings values = *settings;
+    values.outline = outline;
     return create(&values, out);
 }
 
@@ -228,7 +240,7 @@ static bool read_flag(struct json_reader *_Nonnull reader, const char *_Nonnull 
     return expect_key(reader, key) && read_boolean(reader, value);
 }
 
-/* 版 9 のキャレットの 3 つ。時間は範囲の中の整数だけを受ける。 */
+/* 版 9 から足したキャレットの 3 つ。時間は範囲の中の整数だけを受ける。 */
 static bool read_caret(struct json_reader *_Nonnull reader, struct caret_effects *_Nonnull caret)
 {
     if (!read_flag(reader, "caret_motion", &caret->motion) ||
@@ -239,6 +251,15 @@ static bool read_caret(struct json_reader *_Nonnull reader, struct caret_effects
         return false;
     caret->duration = duration;
     return read_flag(reader, "caret_sparks", &caret->sparks);
+}
+
+/* 版 9 から足してきたキー（キャレットの 3 つ・見出しの欄）。read_options の続き。 */
+static bool read_later_options(struct json_reader *_Nonnull reader,
+                               struct folio_settings *_Nonnull values, uint32_t version)
+{
+    if (version >= settings_version_9 && !read_caret(reader, &values->caret))
+        return false;
+    return version < settings_version || read_flag(reader, "outline", &values->outline);
 }
 
 /* 版 5 から足してきたキー。足した順が文書の中の順である。 */
@@ -254,7 +275,7 @@ static bool read_options(struct json_reader *_Nonnull reader,
         return false;
     if (version >= settings_version_8 && !read_flag(reader, "note_header", &values->note_header))
         return false;
-    return version < settings_version || read_caret(reader, &values->caret);
+    return read_later_options(reader, values, version);
 }
 
 static bool document_end(struct json_reader *_Nonnull reader)
@@ -373,6 +394,8 @@ void folio_settings_write(const struct folio_settings *_Nonnull settings,
     json_writer_unsigned(writer, settings->caret.duration);
     json_writer_key(writer, "caret_sparks");
     json_writer_boolean(writer, settings->caret.sparks);
+    json_writer_key(writer, "outline");
+    json_writer_boolean(writer, settings->outline);
     json_writer_object_end(writer);
 }
 
@@ -394,6 +417,11 @@ bool folio_settings_motion(const struct folio_settings *_Nonnull settings)
 bool folio_settings_note_header(const struct folio_settings *_Nonnull settings)
 {
     return settings->note_header;
+}
+
+bool folio_settings_outline(const struct folio_settings *_Nonnull settings)
+{
+    return settings->outline;
 }
 
 enum folio_theme_choice folio_settings_theme(const struct folio_settings *_Nonnull settings)

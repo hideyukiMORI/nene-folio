@@ -643,12 +643,19 @@ static void remove_cut_category(const struct storage_state *_Nonnull location)
     RemoveDirectoryW(folder);
 }
 
+/* #1512: set only while the outline case rebuilds its fixture to read the open column back. */
+static bool fixture_keeps_outline;
+
 /* The data folder is kept between runs. A run that stopped with the note header collapsed
- * (#1264) must not hide the mode pair and the actions from the next one. */
+ * (#1264) must not hide the mode pair and the actions from the next one, and one that stopped
+ * with the headings column open (#1512) must not narrow the next one's body. */
 static void fixture_settings(struct folio_state *_Nonnull state)
 {
     require(folio_state_set_number(state, true) == FOLIO_STATE_READY, "line numbers enabled");
     require(folio_state_set_note_header(state, true) == FOLIO_STATE_READY, "note header shown");
+    if (!fixture_keeps_outline)
+        require(folio_state_set_outline(state, false) == FOLIO_STATE_READY,
+                "headings column closed");
 }
 
 static void create_fixture(struct native_fixture *_Nonnull fixture)
@@ -19486,6 +19493,43 @@ static void outline_toggle(struct folio_window *_Nonnull window,
             "and opens it again");
 }
 
+/* #1512: the column's open state is a saved setting. A state rebuilt from the same data folder
+ * after the column was left open starts its next window with the column open. */
+static void outline_remembered(struct native_fixture *_Nonnull fixture)
+{
+    require(folio_state_set_outline(fixture->state, true) == FOLIO_STATE_READY,
+            "leave the column open");
+    destroy_fixture(fixture);
+    fixture_keeps_outline = true;
+    create_fixture(fixture);
+    fixture_keeps_outline = false;
+    require(folio_state_outline(fixture->state), "the rebuilt state reads the open column back");
+    require(folio_state_select_note(fixture->state, 0, 0, FOLIO_UNTITLED_PROTECT) ==
+                FOLIO_STATE_READY,
+            "select the outline note again");
+    folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_NOTE);
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "restarted outline window");
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    UINT dpi = GetDpiForWindow(root);
+    require(SetWindowPos(root, nullptr, 20, 20, MulDiv(900, (int)dpi, 96),
+                         MulDiv(620, (int)dpi, 96), SWP_NOZORDER | SWP_NOACTIVATE),
+            "restarted outline size");
+    pump(window);
+    struct accessible_view column = outline_read(window, ACCESSIBLE_OUTLINE);
+    require(!column.offscreen && !IsRectEmpty(&column.bounds),
+            "the next start shows the column that was left open");
+    native_key_input(window, 'O', FCONTROL | FSHIFT);
+    pump(window);
+    require(!folio_state_outline(fixture->state) &&
+                outline_read(window, ACCESSIBLE_OUTLINE).offscreen,
+            "Ctrl+Shift+O closes the remembered column");
+    folio_window_destroy(window);
+    folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_BOTH);
+}
+
 /* #975 / ADR0114: the headings column in the main window, in each look. */
 static void outline_column(struct native_fixture *_Nonnull fixture)
 {
@@ -19503,7 +19547,8 @@ static void outline_column(struct native_fixture *_Nonnull fixture)
                         FOLIO_STATE_READY,
                 "outline palette");
         folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_NOTE);
-        folio_state_set_outline(fixture->state, false);
+        require(folio_state_set_outline(fixture->state, false) == FOLIO_STATE_READY,
+                "outline starts closed");
         struct folio_window *window = nullptr;
         require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY,
                                     &window) == FOLIO_WINDOW_CREATED,
@@ -19528,10 +19573,12 @@ static void outline_column(struct native_fixture *_Nonnull fixture)
         outline_chosen_recolor(window);
         outline_narrow(window, fixture);
         folio_window_destroy(window);
-        folio_state_set_outline(fixture->state, false);
+        require(folio_state_set_outline(fixture->state, false) == FOLIO_STATE_READY,
+                "outline closed after the look");
         folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_BOTH);
     }
     favorite_high_contrast = false;
+    outline_remembered(fixture);
 }
 
 static void text_menu_cases(struct native_fixture *_Nonnull fixture)
