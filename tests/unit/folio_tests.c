@@ -682,6 +682,7 @@ static void run_part_tests(void)
     run_bookmark_tests();
     run_bookmark_state_tests();
     run_visit_trail_tests();
+    run_fullscreen_header_tests();
     run_line_index_tests();
 }
 

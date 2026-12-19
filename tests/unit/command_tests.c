@@ -252,7 +252,7 @@ static void verify_listed(void)
                                   FOLIO_LANGUAGE_JA),
             "the palette finds the toggle by label");
     /* パレットの箱の高さはlisted数で決まり、Ex専用の2操作は数えない（補正9）。 */
-    require(folio_command_listed_count() == 46, "forty-six operations are offered on a surface");
+    require(folio_command_listed_count() == 47, "forty-seven operations are offered on a surface");
     require(folio_command_listed_count() == folio_command_count() - 2,
             "exactly the two unlisted Ex grammars are left out");
     require(folio_command_alias_count(FOLIO_COMMAND_REPLACE) == 0 &&
@@ -466,11 +466,12 @@ static const enum folio_command catalog_order[] = {FOLIO_COMMAND_SAVE,
                                                    FOLIO_COMMAND_GO_BACK,
                                                    FOLIO_COMMAND_GO_FORWARD,
                                                    FOLIO_COMMAND_REVEAL_NOTE,
-                                                   FOLIO_COMMAND_REVEAL_CATEGORY};
+                                                   FOLIO_COMMAND_REVEAL_CATEGORY,
+                                                   FOLIO_COMMAND_TOGGLE_FULLSCREEN};
 
 static void verify_catalog(void)
 {
-    require(folio_command_count() == 48, "only implemented commands are registered");
+    require(folio_command_count() == 49, "only implemented commands are registered");
     for (size_t index = 0; index < folio_command_count(); ++index)
     {
         enum folio_command command = folio_command_at(index);
@@ -942,6 +943,7 @@ static const enum folio_command operation_commands[] = {FOLIO_COMMAND_SAVE_AS,
                                                         FOLIO_COMMAND_TOGGLE_MINIMAP,
                                                         FOLIO_COMMAND_TOGGLE_OUTLINE,
                                                         FOLIO_COMMAND_TOGGLE_NOTE_HEADER,
+                                                        FOLIO_COMMAND_TOGGLE_FULLSCREEN,
                                                         FOLIO_COMMAND_IMPORT,
                                                         FOLIO_COMMAND_EXPORT_NOTE,
                                                         FOLIO_COMMAND_EXPORT_CATEGORY,
@@ -952,10 +954,10 @@ static const enum folio_command operation_commands[] = {FOLIO_COMMAND_SAVE_AS,
 static void verify_menu_catalog(void)
 {
     const size_t counts[] = {
-        [FOLIO_MENU_OPERATIONS] = 25, [FOLIO_MENU_LAYOUT] = 3,   [FOLIO_MENU_CATEGORY] = 8,
+        [FOLIO_MENU_OPERATIONS] = 26, [FOLIO_MENU_LAYOUT] = 3,   [FOLIO_MENU_CATEGORY] = 8,
         [FOLIO_MENU_NOTE] = 5,        [FOLIO_MENU_EMPTY] = 1,    [FOLIO_MENU_TEXT_EDIT] = 5,
         [FOLIO_MENU_TEXT_VIEW] = 4,   [FOLIO_MENU_TEXT_LINK] = 6};
-    require(folio_command_count() == 48, "stable command IDs and count");
+    require(folio_command_count() == 49, "stable command IDs and count");
     for (size_t context = 0; context < sizeof counts / sizeof counts[0]; ++context)
     {
         require(folio_menu_action_count((enum folio_menu_context)context) == counts[context],
@@ -1006,10 +1008,41 @@ static void verify_note_shortcut(enum folio_shortcut_action action, enum folio_s
     require(found == 1, "note action has exactly one real shortcut");
 }
 
+/* #1504 / ADR 0136: F11 and Alt+Enter both run the one command, from the table read anywhere. */
+static void verify_fullscreen_shortcuts(void)
+{
+    size_t found = 0;
+    for (size_t at = 0; at < folio_shortcut_count(); ++at)
+    {
+        const struct folio_shortcut *binding = folio_shortcut_at(at);
+        if (folio_shortcut_command(binding) != FOLIO_COMMAND_TOGGLE_FULLSCREEN)
+            continue;
+        found += 1;
+        bool f11 = folio_shortcut_key(binding) == FOLIO_SHORTCUT_KEY_F11 &&
+                   folio_shortcut_modifiers(binding) == FOLIO_SHORTCUT_MOD_NONE;
+        bool enter = folio_shortcut_key(binding) == FOLIO_SHORTCUT_KEY_ENTER &&
+                     folio_shortcut_modifiers(binding) == FOLIO_SHORTCUT_MOD_ALT;
+        require((f11 || enter) && folio_shortcut_route(binding) == FOLIO_SHORTCUT_HACCEL &&
+                    folio_shortcut_action(binding) == FOLIO_SHORTCUT_ACTION_COMMAND,
+                "the full screen keys are F11 and Alt+Enter in the table read from anywhere");
+    }
+    require(found == 2, "two keys for the one full screen command");
+    require(
+        same_text(folio_shortcut_command_hint(FOLIO_COMMAND_TOGGLE_FULLSCREEN, FOLIO_LANGUAGE_EN),
+                  "F11"),
+        "the menu and the key guide show F11");
+    expect_command(":fullscreen", FOLIO_COMMAND_TOGGLE_FULLSCREEN, "the Ex name of full screen");
+    require(folio_command_scope(FOLIO_COMMAND_TOGGLE_FULLSCREEN) == FOLIO_COMMAND_SCOPE_APP &&
+                !folio_command_needs_input(FOLIO_COMMAND_TOGGLE_FULLSCREEN) &&
+                !folio_command_destructive(FOLIO_COMMAND_TOGGLE_FULLSCREEN),
+            "full screen needs no note and asks nothing");
+}
+
 static void verify_menu_shortcuts(void)
 {
     verify_note_shortcut(FOLIO_SHORTCUT_ACTION_TOGGLE_MODE, FOLIO_SHORTCUT_KEY_E);
     verify_note_shortcut(FOLIO_SHORTCUT_ACTION_OPERATIONS, FOLIO_SHORTCUT_KEY_M);
+    verify_fullscreen_shortcuts();
     for (size_t at = 0; at < folio_shortcut_count(); ++at)
     {
         const struct folio_shortcut *binding = folio_shortcut_at(at);

@@ -156,6 +156,7 @@ static bool bare_url_visual_case;
 static bool search_key_visual_case;
 static bool text_menu_case;
 static bool window_place_case;
+static bool fullscreen_case; /* #1504: F11 / Alt+Enter */
 static bool code_copy_keys_case_selected;
 static bool code_copy_scroll_case;
 static bool code_copy_scroll_96;
@@ -19540,16 +19541,302 @@ static void text_menu_cases(struct native_fixture *_Nonnull fixture)
     text_menu_languages(fixture);
 }
 
+/* #1504 / ADR 0136: F11 / Alt+Enter as main.c delivers them (Alt+Enter is a system key). */
+static bool fullscreen_key(struct folio_window *_Nonnull window, HWND target, UINT key,
+                           BYTE modifiers)
+{
+    BYTE original[256], keyboard[256] = {0};
+    require(GetKeyboardState(original), "save full screen keyboard state");
+    keyboard[VK_MENU] = (modifiers & FALT) != 0 ? 0x80 : 0;
+    keyboard[VK_CONTROL] = (modifiers & FCONTROL) != 0 ? 0x80 : 0;
+    keyboard[VK_SHIFT] = (modifiers & FSHIFT) != 0 ? 0x80 : 0;
+    keyboard[key] = 0x80;
+    require(SetKeyboardState(keyboard), "full screen key pressed");
+    bool alt = (modifiers & FALT) != 0;
+    MSG message = {.hwnd = target,
+                   .message = alt ? WM_SYSKEYDOWN : WM_KEYDOWN,
+                   .wParam = key,
+                   .lParam = alt ? (LPARAM)(1 | (1 << 29)) : 1};
+    bool translated = folio_window_translate(window, &message);
+    if (!translated)
+    {
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+    }
+    pump(window);
+    require(SetKeyboardState(original), "restore full screen keyboard state");
+    return translated;
+}
+
+static RECT fullscreen_monitor(HWND root)
+{
+    MONITORINFO monitor = {.cbSize = sizeof monitor};
+    require(GetMonitorInfoW(MonitorFromWindow(root, MONITOR_DEFAULTTONEAREST), &monitor),
+            "the window's screen");
+    return monitor.rcMonitor;
+}
+
+static bool fullscreen_covers(HWND root)
+{
+    RECT bounds;
+    RECT screen = fullscreen_monitor(root);
+    GetWindowRect(root, &bounds);
+    return EqualRect(&bounds, &screen) && !IsZoomed(root);
+}
+
+static bool fullscreen_marked(HWND root)
+{
+    return GetPropW(root, L"NonRudeHWND") != nullptr;
+}
+
+/* The timer that reads the pointer runs only while the window fills the screen. Killing it is
+ * the only question Win32 answers about a timer; a test that finds it starts it again by leaving
+ * and entering. */
+static bool fullscreen_timer_running(HWND root)
+{
+    return KillTimer(root, 88) != 0;
+}
+
+/* The body's top in the main window's client: the band above it is 44 DIP or nothing. */
+static int fullscreen_body_top(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    RECT body;
+    GetWindowRect(folio_window_accessible_window(window, ACCESSIBLE_BODY), &body);
+    MapWindowPoints(nullptr, root, (POINT *)&body, 2);
+    return body.top;
+}
+
+static bool fullscreen_part_offscreen(struct folio_window *_Nonnull window,
+                                      enum accessible_kind kind)
+{
+    struct accessible_item item = {.kind = kind};
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &item, &view) == S_OK, "read a part of the band");
+    return view.offscreen;
+}
+
+static void fullscreen_expect_band(struct folio_window *_Nonnull window, int shown_top, bool shown,
+                                   const char *_Nonnull reason)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    int band = MulDiv(44, (int)GetDpiForWindow(root), 96);
+    require(fullscreen_body_top(window) == (shown ? shown_top : shown_top - band) &&
+                fullscreen_part_offscreen(window, ACCESSIBLE_CLOSE) == !shown &&
+                fullscreen_part_offscreen(window, ACCESSIBLE_LAYOUT_DRAWER) == !shown,
+            reason);
+}
+
+/* Enter and leave from the body: the screen, the mark, the band, the button and the timer. */
+static void fullscreen_enter_leave(struct folio_window *_Nonnull window, int shown_top)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SetFocus(body);
+    require(fullscreen_marked(root) && !fullscreen_timer_running(root),
+            "a normal window keeps the mark and has no pointer timer");
+    require(fullscreen_key(window, body, VK_F11, 0), "F11 is a key of the window");
+    require(fullscreen_covers(root) && !fullscreen_marked(root),
+            "F11 fills the screen and takes the mark off");
+    fullscreen_expect_band(window, shown_top, false, "the band is hidden: the body moves up");
+    struct accessible_item item = {.kind = ACCESSIBLE_MAXIMIZE};
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &item, &view) == S_OK &&
+                wcscmp(view.name, L"全画面を終える") == 0,
+            "the band's square button ends the full screen");
+    (void)fullscreen_key(window, GetFocus(), VK_ESCAPE, 0);
+    require(fullscreen_covers(root), "Esc does not leave the full screen");
+    MSG held = {
+        .hwnd = GetFocus(), .message = WM_KEYDOWN, .wParam = VK_F11, .lParam = 1 | (1 << 30)};
+    BYTE original[256], keyboard[256] = {0};
+    require(GetKeyboardState(original), "save the held key state");
+    keyboard[VK_F11] = 0x80;
+    require(SetKeyboardState(keyboard), "F11 held");
+    require(folio_window_translate(window, &held), "a held F11 is taken");
+    pump(window);
+    require(SetKeyboardState(original), "F11 released");
+    require(fullscreen_covers(root), "holding F11 does not toggle again");
+    require(fullscreen_timer_running(root), "the pointer timer runs in the full screen");
+    require(fullscreen_key(window, GetFocus(), VK_F11, 0), "F11 again");
+    RECT bounds;
+    GetWindowRect(root, &bounds);
+    require(bounds.left == 90 && bounds.top == 70 && bounds.right == 850 && bounds.bottom == 630 &&
+                fullscreen_marked(root) && !fullscreen_timer_running(root),
+            "leaving returns the place, the mark, and stops the timer");
+    fullscreen_expect_band(window, shown_top, true, "the band is back in a normal window");
+}
+
+/* F6 to the band shows it; the focus going back to the text hides it again. */
+static void fullscreen_band_focus(struct folio_window *_Nonnull window, int shown_top)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SetFocus(body);
+    require(fullscreen_key(window, body, VK_F11, 0) && fullscreen_covers(root), "full screen");
+    fullscreen_expect_band(window, shown_top, false, "hidden at first");
+    (void)fullscreen_key(window, body, VK_F6, 0);
+    require(GetFocus() == root, "F6 moves the keyboard to the band");
+    fullscreen_expect_band(window, shown_top, true, "the band shows while it has the keyboard");
+    SetFocus(body);
+    SendMessageW(root, WM_NULL, 0, 0);
+    fullscreen_expect_band(window, shown_top, false, "the band hides when the keyboard leaves");
+    require(fullscreen_key(window, body, VK_F11, 0) && !fullscreen_covers(root), "leave");
+}
+
+/* From a maximized window: back to maximized. */
+static void fullscreen_from_maximized(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    ShowWindow(root, SW_MAXIMIZE);
+    pump(window);
+    require(IsZoomed(root), "the window is maximized");
+    SetFocus(body);
+    require(fullscreen_key(window, body, VK_F11, 0) && fullscreen_covers(root),
+            "a maximized window fills the whole screen, not the work area");
+    require(fullscreen_key(window, GetFocus(), VK_F11, 0) && IsZoomed(root),
+            "and leaving returns it maximized");
+    ShowWindow(root, SW_RESTORE);
+    pump(window);
+    require(SetWindowPos(root, nullptr, 90, 70, 760, 560, SWP_NOZORDER | SWP_NOACTIVATE),
+            "the normal place again");
+    pump(window);
+}
+
+/* Alt+Enter while editing, and both keys from the list's filter input. */
+static void fullscreen_from_inputs(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    action(window, ACCESSIBLE_EDIT);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SetFocus(body);
+    require(fullscreen_key(window, body, VK_RETURN, FALT) && fullscreen_covers(root),
+            "Alt+Enter in the editor fills the screen");
+    require(fullscreen_key(window, body, VK_RETURN, FALT) && !fullscreen_covers(root),
+            "and leaves it");
+    action(window, ACCESSIBLE_VIEW);
+    HWND filter = folio_window_accessible_window(window, ACCESSIBLE_FILTER);
+    SetFocus(filter);
+    require(fullscreen_key(window, filter, VK_F11, 0) && fullscreen_covers(root),
+            "F11 in the filter input fills the screen");
+    require(fullscreen_key(window, filter, VK_RETURN, FALT) && !fullscreen_covers(root),
+            "Alt+Enter there leaves it");
+}
+
+/* A surface stays open and is placed again for the new size. */
+static void fullscreen_with_surface(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    invoke_operation(window, FOLIO_COMMAND_DISCOVER_NOTES);
+    pump(window);
+    HWND input = GetFocus();
+    require(input != nullptr && input != root && IsChild(root, input), "the surface has the keys");
+    HWND layer = GetParent(input);
+    RECT before;
+    GetWindowRect(layer, &before);
+    require(fullscreen_key(window, input, VK_F11, 0) && fullscreen_covers(root),
+            "F11 in a surface fills the screen");
+    RECT after;
+    RECT screen = fullscreen_monitor(root);
+    GetWindowRect(layer, &after);
+    require(IsWindowVisible(layer) && GetFocus() == input && !EqualRect(&before, &after) &&
+                (after.left + after.right) / 2 - (screen.left + screen.right) / 2 <= 1 &&
+                (screen.left + screen.right) / 2 - (after.left + after.right) / 2 <= 1,
+            "the surface stays open and is centred on the screen again");
+    require(fullscreen_key(window, input, VK_RETURN, FALT) && !fullscreen_covers(root) &&
+                IsWindowVisible(layer),
+            "Alt+Enter in the surface leaves, the surface still open");
+    (void)fullscreen_key(window, input, VK_ESCAPE, 0);
+}
+
+static int fullscreen_width(HWND root)
+{
+    RECT bounds;
+    GetWindowRect(root, &bounds);
+    return bounds.right - bounds.left;
+}
+
+/* The list-only layout keeps the full screen; leaving gives the layout's own window shape. */
+static void fullscreen_list_only(struct native_fixture *_Nonnull fixture,
+                                 struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SetFocus(body);
+    require(fullscreen_key(window, body, VK_F11, 0) && fullscreen_covers(root), "full screen");
+    (void)fullscreen_key(window, GetFocus(), '1', FCONTROL | FSHIFT);
+    require(folio_state_layout_mode(fixture->state) == FOLIO_LAYOUT_DRAWER &&
+                fullscreen_covers(root),
+            "the list-only layout keeps the whole screen");
+    require(fullscreen_key(window, GetFocus(), VK_F11, 0) && fullscreen_width(root) < 760,
+            "leaving in the list-only layout narrows the window");
+    require(fullscreen_key(window, GetFocus(), VK_F11, 0) && fullscreen_covers(root),
+            "the narrow window fills the screen too");
+    (void)fullscreen_key(window, GetFocus(), '2', FCONTROL | FSHIFT);
+    require(fullscreen_key(window, GetFocus(), VK_F11, 0) && fullscreen_width(root) == 760,
+            "leaving in both returns the width the window had before the list only");
+}
+
+/* Closing in the full screen records the place before it (ADR 0108), not the screen. */
+static void fullscreen_closes(struct native_fixture *_Nonnull fixture)
+{
+    require(storage_state_set_window_restore(fixture->location, true) == STORAGE_READY,
+            "carry the place over");
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "window to close in the full screen");
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    require(SetWindowPos(root, nullptr, 90, 70, 700, 480, SWP_NOZORDER | SWP_NOACTIVATE),
+            "the place before the full screen");
+    pump(window);
+    require(fullscreen_key(window, root, VK_F11, 0) && fullscreen_covers(root), "full screen");
+    SendMessageW(root, WM_CLOSE, 0, 0);
+    pump(window);
+    require(!IsWindow(root), "the full screen window closed");
+    struct window_placement recorded = storage_state_window(fixture->location);
+    require(recorded.placed && recorded.x == 90 && recorded.y == 70 && recorded.width == 700 &&
+                recorded.height == 480 && !recorded.maximized,
+            "closing in the full screen records the place before it");
+    folio_window_destroy(window);
+    require(storage_state_set_window_restore(fixture->location, false) == STORAGE_READY,
+            "leave the fixture at the initial place");
+}
+
+static void fullscreen_window(struct native_fixture *_Nonnull fixture)
+{
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "full screen window");
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    require(SetWindowPos(root, nullptr, 90, 70, 760, 560, SWP_NOZORDER | SWP_NOACTIVATE),
+            "the place before the full screen");
+    pump(window);
+    int shown_top = fullscreen_body_top(window);
+    fullscreen_enter_leave(window, shown_top);
+    fullscreen_band_focus(window, shown_top);
+    fullscreen_from_maximized(window);
+    fullscreen_from_inputs(window);
+    fullscreen_with_surface(window);
+    fullscreen_list_only(fixture, window);
+    folio_window_destroy(window);
+    folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_BOTH);
+    fullscreen_closes(fixture);
+}
+
 static bool window_or_footnote_case(void)
 {
     return window_place_case || footnote_jump_case || definition_list_case || outline_case ||
-           open_link_case;
+           open_link_case || fullscreen_case;
 }
 
 static void run_window_or_footnote(struct native_fixture *_Nonnull fixture)
 {
     if (window_place_case)
         window_place(fixture);
+    else if (fullscreen_case)
+        fullscreen_window(fixture);
     else if (definition_list_case)
         definition_list(fixture);
     else if (outline_case)
@@ -24172,6 +24459,7 @@ static void select_clipboard_fixture(const char *_Nonnull selector)
     search_key_visual_case = strcmp(selector, "--search-key-visual") == 0;
     text_menu_case = strcmp(selector, "--text-menu") == 0;
     window_place_case = strcmp(selector, "--window-place") == 0;
+    fullscreen_case = strcmp(selector, "--fullscreen") == 0;
     footnote_jump_case = strcmp(selector, "--footnote-jump") == 0;
     definition_list_case = strcmp(selector, "--definition-list") == 0;
     outside_refresh_case = strcmp(selector, "--outside-refresh") == 0;
@@ -24181,8 +24469,9 @@ static void select_clipboard_fixture(const char *_Nonnull selector)
     outline_96 = strcmp(selector, "--outline-96") == 0;
     outline_case = strcmp(selector, "--outline") == 0 || outline_96;
     bare_url_visual_case = strcmp(selector, "--bare-url-visual") == 0 || search_key_visual_case ||
-                           text_menu_case || window_place_case || footnote_jump_case ||
-                           definition_list_case || outline_case || open_link_case;
+                           text_menu_case || window_place_case || fullscreen_case ||
+                           footnote_jump_case || definition_list_case || outline_case ||
+                           open_link_case;
     code_copy_visual_case = strcmp(selector, "--code-copy-visual") == 0 || bare_url_visual_case;
     code_copy_keys_case_selected = strcmp(selector, "--code-copy-keys") == 0;
     code_copy_scroll_96 = strcmp(selector, "--code-copy-scroll-96") == 0;

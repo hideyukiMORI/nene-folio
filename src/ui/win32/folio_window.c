@@ -54,6 +54,7 @@
 #include "folio_step.h"
 #include "folio_theme_choice.h"
 #include "footnote_target.h"
+#include "fullscreen_header.h"
 #include "history_row_view.h"
 #include "icon_paint.h"
 #include "key_guide.h"
@@ -353,6 +354,16 @@ struct folio_window
     UINT wide_dpi;            /* wide_widthを測ったときの窓のDPI。 */
     WINDOWPLACEMENT wide_placement;
     bool restore_maximized;
+    /* #1504 / ADR 0136: 全画面。入る前の配置（最大化を含む）と窓の矩形・DPI、入ったときの表示を
+     * 持つ（設定にも窓の記録にも書かない）。帯は、出しているか（band）と、ポインターが上端に来て
+     * まだ帯の下へ出ていないか（pointer）。 */
+    bool fullscreen;
+    bool fullscreen_band;
+    bool fullscreen_pointer;
+    enum folio_layout_mode fullscreen_layout;
+    WINDOWPLACEMENT fullscreen_placement;
+    RECT fullscreen_bounds;
+    UINT fullscreen_dpi;
     /* `:%s` が 1 件も一致しなかった。欄は閉じず、置換の欄と同じ 1 行を出す（ADR 0028 の補正） */
     bool command_no_match;
     enum folio_state_outcome command_failure;
@@ -376,6 +387,10 @@ constexpr UINT_PTR discovery_motion_timer = 86;
 /* data の変化の知らせをまとめる。最後の知らせからこの間を置いて 1 回だけ読み直す（ADR0119）。 */
 constexpr UINT_PTR outside_timer = 87;
 constexpr UINT outside_settle = 300;
+/* #1504 / ADR 0136 の決定 6: 全画面のあいだだけ、ポインターを見る間隔と、帯を出す上端の幅。 */
+constexpr UINT_PTR fullscreen_timer = 88;
+constexpr UINT fullscreen_tick = 100;
+constexpr int fullscreen_reach = 2;
 /* #928: twice the first lengths (8 and 6 frames), which were too quick to be seen. */
 constexpr unsigned char discovery_open_frame_count = 16;
 constexpr unsigned char discovery_selection_frame_count = 12;
@@ -813,6 +828,8 @@ constexpr size_t gutter_row_capacity = 256;
 constexpr DWORD attribute_corner_preference = 33;
 constexpr DWORD attribute_border_color = 34;
 constexpr DWORD corner_round_small = 3;
+constexpr DWORD corner_square = 1;           /* DWMWCP_DONOTROUND */
+constexpr COLORREF border_none = 0xFFFFFFFE; /* DWMWA_COLOR_NONE */
 /* 設定の歯車と、現在の選択の印の寸法（96 DPI）。歯車は close_rect と同じ 24px の箱へ
  * 面のパスで塗る（ADR 0033 の決定 6）ので、放射線の長さの定数は要らない。 */
 /* ---- 共通ヘッダーの寸法（余白の原則: 窓の縁 16・枠の内側 8・4 の倍数。#349 で設計席が確定）----
@@ -924,6 +941,7 @@ static HWND surface_return_target(const struct folio_window *_Nonnull self, HWND
 static void redraw_drawer(const struct folio_window *_Nonnull self);
 static void redraw_command_layer(const struct folio_window *_Nonnull self);
 static void rearrange_keeping_line(struct folio_window *_Nonnull self);
+static struct window_placement fullscreen_record(const struct folio_window *_Nonnull self);
 /* The commands that show or hide a part around the body (the minimap, the headings column,
  * the note's top part). */
 static bool view_toggle_command(enum folio_command command)
@@ -934,7 +952,8 @@ static bool view_toggle_command(enum folio_command command)
 /* The commands a held key must not repeat: a second run would undo the first. */
 static bool single_press_command(enum folio_command command)
 {
-    return view_toggle_command(command) || command == FOLIO_COMMAND_TOGGLE_BOOKMARK;
+    return view_toggle_command(command) || command == FOLIO_COMMAND_TOGGLE_BOOKMARK ||
+           command == FOLIO_COMMAND_TOGGLE_FULLSCREEN;
 }
 static void apply_drawer_width(struct folio_window *_Nonnull self, int width);
 static bool keyboard_accelerator(struct folio_window *_Nonnull self, WORD id);
@@ -1133,7 +1152,7 @@ static bool holds_document(const struct folio_window *_Nonnull self, struct note
 static void show_outside_change(struct folio_window *_Nonnull self);
 static void open_requested(struct folio_window *_Nonnull self);
 static void open_link_notice(struct folio_window *_Nonnull self, enum ui_text line);
-static void decorate(HWND handle, struct folio_palette palette);
+static void decorate(HWND handle, struct folio_palette palette, bool whole_screen);
 static void refresh_tooltip_style(const struct folio_window *_Nonnull self);
 static void refresh_tooltip_rects(const struct folio_window *_Nonnull self);
 static void activate_tooltip(const struct folio_window *_Nonnull self);
@@ -1181,15 +1200,34 @@ static struct drawer_width_range drawer_width_for(const struct folio_window *_No
     return (struct drawer_width_range){.minimum = minimum, .maximum = maximum, .value = width};
 }
 
+/* #1504 / ADR 0136 の決定 6: 全画面で上の帯を隠しているか。隠しているあいだ、帯は高さ 0 として
+ * 領域を割る。帯の部品は client の上の外（負の座標）に置かれるので、押せず、描かれない。 */
+static bool band_concealed(const struct folio_window *_Nonnull self)
+{
+    return self->fullscreen && !self->fullscreen_band;
+}
+
+/* 上の帯がいま占める高さ（物理px）。帯の下に置く面・幕は、ここから下に置く。 */
+static int band_height(const struct folio_window *_Nonnull self, UINT dpi)
+{
+    return band_concealed(self) ? 0 : scale(base_common_header_height, dpi);
+}
+
+/* 隠した帯の部品は、読み上げからも画面の外として見える。 */
+static bool band_part_hidden(const struct folio_window *_Nonnull self, enum accessible_kind kind)
+{
+    return band_concealed(self) && accessible_controls[kind].region == ACCESSIBLE_MAIN_HEADER;
+}
+
 /* 表示/配置/paint/hitが同じclient・DPI・application値から領域を導く。 */
 static struct folio_regions regions_for(const struct folio_window *_Nonnull self)
 {
     RECT client;
     GetClientRect(self->handle, &client);
     UINT dpi = GetDpiForWindow(self->handle);
-    int top = scale(base_common_header_height, dpi);
+    int top = band_height(self, dpi);
     struct folio_regions regions = {
-        .header = {0, 0, client.right, top},
+        .header = {0, top - scale(base_common_header_height, dpi), client.right, top},
         .drawer = {0, top, 0, client.bottom - scale(base_pane_bottom, dpi)},
         .pane = {0, top, client.right, client.bottom}};
     switch (folio_state_layout_mode(self->state))
@@ -1843,7 +1881,7 @@ static RECT command_palette_rect(const struct folio_window *_Nonnull self)
      * 望む高さであり、窓に入らなければ下で丸める。入った分の配り方は command_visible_help。 */
     int height =
         scale(command_box_height(command_surface_rows(self), command_help_rows(self)), dpi);
-    int header = scale(base_common_header_height, dpi);
+    int header = band_height(self, dpi);
     int top = header + scale(ui_part_edge, dpi);
     int available_height =
         client.bottom - pane_notice_height(self) - top - scale(ui_part_edge, dpi);
@@ -1970,7 +2008,7 @@ static RECT settings_dialog_rect(const struct folio_window *_Nonnull self)
                                                                    : base_settings_height;
     int height = scale(wanted, dpi);
     width = width < client.right - edge ? width : client.right - edge;
-    int header = scale(base_common_header_height, dpi);
+    int header = band_height(self, dpi);
     height = height < client.bottom - header - edge ? height : client.bottom - header - edge;
     int top = header + (client.bottom - header - height) / 2;
     return (RECT){(client.right - width) / 2, top, (client.right + width) / 2, top + height};
@@ -2339,7 +2377,7 @@ static RECT attach_surface_rect(const struct folio_window *_Nonnull self)
     int edge = scale(base_attach_popover_edge, dpi);
     int width = scale(base_attach_popover_width, dpi);
     int height = scale(base_attach_popover_height, dpi);
-    int header = scale(base_common_header_height, dpi);
+    int header = band_height(self, dpi);
     width = width < client.right - 2 * edge ? width : client.right - 2 * edge;
     RECT anchor = attach_anchor(self);
     int left = (client.right - width) / 2;
@@ -2871,9 +2909,8 @@ static HRGN _Nullable settings_backdrop_region(const struct folio_window *_Nonnu
     RECT client;
     GetClientRect(self->handle, &client);
     RECT card = command_surface_rect(self);
-    HRGN _Nullable region =
-        CreateRectRgn(0, scale(base_common_header_height, GetDpiForWindow(self->handle)),
-                      client.right, client.bottom);
+    HRGN _Nullable region = CreateRectRgn(0, band_height(self, GetDpiForWindow(self->handle)),
+                                          client.right, client.bottom);
     HRGN _Nullable hole = CreateRectRgn(card.left, card.top, card.right, card.bottom);
     if (region == nullptr || hole == nullptr)
     {
@@ -2911,8 +2948,8 @@ static bool set_native_backdrop_region(const struct folio_window *_Nonnull self)
 {
     RECT client;
     GetClientRect(self->handle, &client);
-    HRGN region = CreateRectRgn(0, scale(base_common_header_height, GetDpiForWindow(self->handle)),
-                                client.right, client.bottom);
+    HRGN region = CreateRectRgn(0, band_height(self, GetDpiForWindow(self->handle)), client.right,
+                                client.bottom);
     if (region == nullptr)
         return false;
     if (!SetWindowRgn(self->settings_backdrop, region, TRUE))
@@ -4652,6 +4689,9 @@ static struct ui_part_paint part_paint(const struct folio_window *_Nonnull self,
 
 static enum ui_text part_label(const struct folio_window *_Nonnull self, enum accessible_kind kind)
 {
+    /* #1504: 全画面のあいだ、□ は「全画面を終える」になる。 */
+    if (kind == ACCESSIBLE_MAXIMIZE && self->fullscreen)
+        return UI_TEXT_TOOLTIP_LEAVE_FULLSCREEN;
     if (kind == ACCESSIBLE_MAXIMIZE)
         return IsZoomed(self->handle) ? UI_TEXT_TOOLTIP_RESTORE : UI_TEXT_TOOLTIP_MAXIMIZE;
     /* 山形の釦の名前は、押すと起きること（隠す／表示）。 */
@@ -7927,7 +7967,8 @@ static void draw_command_surface(const struct folio_window *_Nonnull self, HDC d
 /* 主窓と外周を覆う子が共有する、screen座標とDPIによる唯一のresize判定。 */
 static LRESULT resize_hit(const struct folio_window *_Nonnull self, LPARAM lparam)
 {
-    if (IsZoomed(self->handle))
+    /* #1504: 全画面のあいだも、辺と角では大きさを変えない。 */
+    if (IsZoomed(self->handle) || self->fullscreen)
     {
         return HTNOWHERE;
     }
@@ -7969,7 +8010,7 @@ static LRESULT hit_test(const struct folio_window *_Nonnull self, LPARAM lparam)
     RECT group = layout_slot_rect(self);
     /* #1386: 最大化の釦は Windows に釦と答える。載せてしばらくするとスナップレイアウトが出る。
      * 押下と hover は非クライアントのマウスメッセージで受けて、ほかの釦と同じ処理へ渡す。 */
-    if (PtInRect(&maximize, point) && part_enabled(self, ACCESSIBLE_MAXIMIZE))
+    if (PtInRect(&maximize, point) && part_enabled(self, ACCESSIBLE_MAXIMIZE) && !self->fullscreen)
         return HTMAXBUTTON;
     RECT back = go_back_rect(self);
     RECT ahead = go_forward_rect(self);
@@ -7977,7 +8018,8 @@ static LRESULT hit_test(const struct folio_window *_Nonnull self, LPARAM lparam)
                   PtInRect(&settings, point) || PtInRect(&help, point) ||
                   PtInRect(&minimize, point) || PtInRect(&maximize, point) ||
                   PtInRect(&back, point) || PtInRect(&ahead, point);
-    return button ? HTCLIENT : HTCAPTION;
+    /* #1504: 全画面のあいだ、帯をつかんでの移動とダブルクリックの最大化は働かない。 */
+    return button || self->fullscreen ? HTCLIENT : HTCAPTION;
 }
 
 /* 操作帯の配置と更新判定が共有する外枠。更新範囲外なら字面の計測もしない。 */
@@ -9059,7 +9101,8 @@ static void draw_common_header(const struct folio_window *_Nonnull self, HDC dev
     draw_icon_part(self, device, ACCESSIBLE_SETTINGS, ICON_PAINT_SETTINGS);
     draw_icon_part(self, device, ACCESSIBLE_MINIMIZE, ICON_PAINT_MINIMIZE);
     draw_icon_part(self, device, ACCESSIBLE_MAXIMIZE,
-                   IsZoomed(self->handle) ? ICON_PAINT_RESTORE : ICON_PAINT_MAXIMIZE);
+                   IsZoomed(self->handle) || self->fullscreen ? ICON_PAINT_RESTORE
+                                                              : ICON_PAINT_MAXIMIZE);
     draw_icon_part(self, device, ACCESSIBLE_CLOSE, ICON_PAINT_CLOSE);
     SetTextCharacterExtra(device, 0);
 }
@@ -10619,13 +10662,14 @@ static bool change_layout_geometry(struct folio_window *_Nonnull self,
     {
         return false;
     }
-    if (mode == FOLIO_LAYOUT_DRAWER && !remember_wide_window(self))
+    if (mode == FOLIO_LAYOUT_DRAWER && !self->fullscreen && !remember_wide_window(self))
     {
         return false;
     }
     self->layout_changing = true;
     folio_state_set_layout_mode(self->state, mode);
-    bool changed = resize_layout_window(self, previous, mode);
+    /* #1504 / ADR 0136 の決定 4: 全画面のあいだは領域の割り方だけを変え、窓の大きさは変えない。 */
+    bool changed = self->fullscreen || resize_layout_window(self, previous, mode);
     if (!changed)
     {
         folio_state_set_layout_mode(self->state, previous);
@@ -11703,9 +11747,12 @@ static LRESULT query_session_end(struct folio_window *_Nonnull self)
  * it was maximized before, that placement), not the narrow one the next start could not use. */
 static struct window_placement closing_placement(const struct folio_window *_Nonnull self)
 {
-    struct window_placement closing = window_restore_capture(self->handle);
-    if (!closing.placed || folio_state_layout_mode(self->state) != FOLIO_LAYOUT_DRAWER ||
-        self->wide_width <= 0)
+    /* #1504 / ADR 0136 の決定 5: 全画面のまま閉じたら、入る前の配置とそのときの表示で記録する。 */
+    struct window_placement closing =
+        self->fullscreen ? fullscreen_record(self) : window_restore_capture(self->handle);
+    enum folio_layout_mode layout =
+        self->fullscreen ? self->fullscreen_layout : folio_state_layout_mode(self->state);
+    if (!closing.placed || layout != FOLIO_LAYOUT_DRAWER || self->wide_width <= 0)
         return closing;
     if (self->restore_maximized)
     {
@@ -12185,7 +12232,7 @@ static void recolor_window(struct folio_window *_Nonnull self)
         }
         self->command_brush = brush;
     }
-    decorate(self->handle, self->palette);
+    decorate(self->handle, self->palette, self->fullscreen);
     if (self->drawer != nullptr)
     {
         drawer_window_recolor(self->drawer);
@@ -14296,6 +14343,177 @@ static void tag_clear_filters(struct folio_window *_Nonnull self)
     tag_action_finished(self, outcome);
 }
 
+/* #1504 / ADR 0136: 窓のいるモニターの全体の矩形。 */
+static bool whole_screen(const struct folio_window *_Nonnull self, RECT *_Nonnull out)
+{
+    MONITORINFO monitor = {.cbSize = sizeof monitor};
+    if (!GetMonitorInfoW(MonitorFromWindow(self->handle, MONITOR_DEFAULTTONEAREST), &monitor))
+        return false;
+    *out = monitor.rcMonitor;
+    return true;
+}
+
+static void place_window(const struct folio_window *_Nonnull self, RECT bounds)
+{
+    SetWindowPos(self->handle, nullptr, bounds.left, bounds.top, bounds.right - bounds.left,
+                 bounds.bottom - bounds.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
+/* モニターの構成・倍率が変わったとき（決定 3）。いまいるモニターの全体へ置き直す。 */
+static void refit_fullscreen(struct folio_window *_Nonnull self)
+{
+    RECT screen;
+    if (self->fullscreen && !IsIconic(self->handle) && whole_screen(self, &screen))
+        place_window(self, screen);
+}
+
+/* 全画面のあいだ、OS の窓の命令のうち、形を変えるもの（最大化・大きさ・移動）は働かない。 */
+static bool fullscreen_holds_shape(const struct folio_window *_Nonnull self, WPARAM command)
+{
+    WPARAM kind = command & 0xFFF0;
+    return self->fullscreen && (kind == SC_MAXIMIZE || kind == SC_SIZE || kind == SC_MOVE);
+}
+
+/* 入る前の配置を、窓の記録（ADR 0108）の形で。最大化でなければ、そのときの窓の矩形そのもの
+ * （window_restore_capture と同じ。スナップした窓も見えていたとおりに）。 */
+static struct window_placement fullscreen_record(const struct folio_window *_Nonnull self)
+{
+    struct window_placement record =
+        window_restore_from(&self->fullscreen_placement, self->fullscreen_dpi);
+    if (record.placed && !record.maximized)
+    {
+        RECT bounds = self->fullscreen_bounds;
+        record.x = bounds.left;
+        record.y = bounds.top;
+        record.width = bounds.right - bounds.left;
+        record.height = bounds.bottom - bounds.top;
+    }
+    return record;
+}
+
+/* キーボードの focus が上の帯の部品にある（F6・Tab で移った。押下では印が下りる）。 */
+static bool band_focused(const struct folio_window *_Nonnull self)
+{
+    return self->focus_cues && GetFocus() == self->handle &&
+           accessible_controls[self->keyboard_target].region == ACCESSIBLE_MAIN_HEADER;
+}
+
+/* 帯から開くメニュー（表示の選択）が開いている。 */
+static bool band_menu_open(const struct folio_window *_Nonnull self)
+{
+    return self->command_surface == COMMAND_SURFACE_MENU && self->menu.context == FOLIO_MENU_LAYOUT;
+}
+
+/* 決定 6: 帯を出す・隠す。ポインター・focus・メニューのどれかが帯を求めていれば出す。
+ * 変わったときだけ、読んでいる行を保って置き直す。 */
+static void sync_fullscreen_band(struct folio_window *_Nonnull self)
+{
+    if (!self->fullscreen || self->handle == nullptr || !IsWindowVisible(self->handle))
+        return;
+    bool wanted = self->fullscreen_pointer || band_focused(self) || band_menu_open(self);
+    if (wanted == self->fullscreen_band)
+        return;
+    self->fullscreen_band = wanted;
+    rearrange_keeping_line(self);
+    InvalidateRect(self->handle, nullptr, FALSE);
+    accessibility_host_schedule(self->accessibility);
+}
+
+/* 全画面のあいだだけ動くタイマー。本文と左の欄は子窓で主窓にマウスの移動が届かないので、
+ * タイマーの知らせが持つポインターの位置をここで読む（共有の pointer を読み直さない・ARC-007）。
+ * 全画面ではクライアントが窓の全体なので、クライアントの座標がそのまま窓の上からの位置になる。 */
+static void watch_fullscreen_pointer(struct folio_window *_Nonnull self)
+{
+    POINT pointer = ui_pointer_message_point(self->handle);
+    RECT client = {0};
+    GetClientRect(self->handle, &client);
+    struct fullscreen_header_request request = {
+        .pointer_x = pointer.x,
+        .pointer_y = pointer.y,
+        .width = client.right,
+        .band_height = scale(base_common_header_height, GetDpiForWindow(self->handle)),
+        .reach = fullscreen_reach,
+        .shown = self->fullscreen_band};
+    self->fullscreen_pointer = fullscreen_header_pointer(&request);
+    sync_fullscreen_band(self);
+}
+
+/* 決定 3: 入る前の配置を覚え、最大化なら解いてから、いまいるモニターの全体へ置く。印
+ * NonRudeHWND を外し、シェルに全画面の窓として扱わせる。 */
+static void enter_fullscreen(struct folio_window *_Nonnull self)
+{
+    WINDOWPLACEMENT placement = {.length = sizeof placement};
+    RECT bounds;
+    RECT screen;
+    if (!GetWindowPlacement(self->handle, &placement) || !GetWindowRect(self->handle, &bounds) ||
+        !whole_screen(self, &screen))
+        return;
+    self->fullscreen_placement = placement;
+    self->fullscreen_bounds = bounds;
+    self->fullscreen_dpi = GetDpiForWindow(self->handle);
+    self->fullscreen_layout = folio_state_layout_mode(self->state);
+    self->fullscreen = true;
+    self->fullscreen_band = false;
+    self->fullscreen_pointer = false;
+    RemovePropW(self->handle, not_fullscreen_property);
+    decorate(self->handle, self->palette, true);
+    if (IsZoomed(self->handle))
+        ShowWindow(self->handle, SW_SHOWNOACTIVATE);
+    place_window(self, screen);
+    (void)SetTimer(self->handle, fullscreen_timer, fullscreen_tick, nullptr);
+}
+
+/* 入る前の窓の矩形。倍率が変わっていれば、大きさをいまの倍率へ直す。 */
+static RECT fullscreen_return_bounds(const struct folio_window *_Nonnull self)
+{
+    RECT bounds = self->fullscreen_bounds;
+    UINT dpi = GetDpiForWindow(self->handle);
+    if (dpi == 0 || self->fullscreen_dpi == 0 || dpi == self->fullscreen_dpi)
+        return bounds;
+    bounds.right =
+        bounds.left + MulDiv(bounds.right - bounds.left, (int)dpi, (int)self->fullscreen_dpi);
+    bounds.bottom =
+        bounds.top + MulDiv(bounds.bottom - bounds.top, (int)dpi, (int)self->fullscreen_dpi);
+    return bounds;
+}
+
+/* 印を戻し、覚えた配置へ戻す（最大化から入ったなら最大化へ）。入ったときと表示が違えば、
+ * いつもの切り替えの道を 1 回通して、いまの表示の窓の形にする（決定 4）。 */
+static void leave_fullscreen(struct folio_window *_Nonnull self)
+{
+    KillTimer(self->handle, fullscreen_timer);
+    self->fullscreen = false;
+    self->fullscreen_band = false;
+    self->fullscreen_pointer = false;
+    SetPropW(self->handle, not_fullscreen_property, (HANDLE)(INT_PTR)1);
+    decorate(self->handle, self->palette, false);
+    SetWindowPlacement(self->handle, &self->fullscreen_placement);
+    if (!IsZoomed(self->handle))
+        place_window(self, fullscreen_return_bounds(self));
+    enum folio_layout_mode now = folio_state_layout_mode(self->state);
+    if (now != self->fullscreen_layout &&
+        !change_layout_geometry(self, self->fullscreen_layout, now))
+        report_outcome(self, FOLIO_STATE_OUT_OF_MEMORY);
+    rearrange_keeping_line(self);
+}
+
+/* #1504 / ADR 0136 の決定 1・7: F11 / Alt+Enter・メニュー・パレット・帯の □。変換中は効かない
+ * （同期の面と modal_owner の内側は execute_command が止める）。 */
+static void execute_toggle_fullscreen(struct folio_window *_Nonnull self,
+                                      const char *_Nonnull argument)
+{
+    (void)argument;
+    if (self->root_composing || self->command_composing || self->filter_composing ||
+        (self->pane != nullptr && note_pane_composing(self->pane)) || IsIconic(self->handle))
+        return;
+    if (self->fullscreen)
+        leave_fullscreen(self);
+    else
+        enter_fullscreen(self);
+    InvalidateRect(self->handle, nullptr, FALSE);
+    accessibility_host_schedule(self->accessibility);
+}
+
 /* コマンドごとの行き先を 1 か所に置く（ADR 0027 の 2026-10-06 の補正）。全値を明示し、
  * 値を足して行を書き忘れると CNF-009 が落ちる（switch を離れて失う -Wswitch-enum の代わり）。
  * enum の外の値は作られないので添字の範囲検査は書かない。 */
@@ -14349,6 +14567,7 @@ static void (*_Nonnull const command_runs[])(struct folio_window *_Nonnull self,
     [FOLIO_COMMAND_GO_FORWARD] = execute_go_forward,
     [FOLIO_COMMAND_REVEAL_NOTE] = execute_reveal_note,
     [FOLIO_COMMAND_REVEAL_CATEGORY] = execute_reveal_category,
+    [FOLIO_COMMAND_TOGGLE_FULLSCREEN] = execute_toggle_fullscreen,
 };
 
 /* GUI・キー・Exで同じ操作と引数を実行する（ADR0020）。 */
@@ -18734,6 +18953,7 @@ static void apply_dpi(struct folio_window *_Nonnull self, LPARAM lparam)
     SetWindowPos(self->handle, nullptr, suggested->left, suggested->top,
                  suggested->right - suggested->left, suggested->bottom - suggested->top,
                  SWP_NOZORDER | SWP_NOACTIVATE);
+    refit_fullscreen(self); /* #1504: 全画面なら、OS の勧める矩形ではなくモニターの全体へ */
 }
 
 /* 最大化中の窓の矩形は枠ぶん画面より大きいので、client をモニタの作業領域に収める。 */
@@ -19112,7 +19332,7 @@ static bool backdrop_point(const struct folio_window *_Nonnull self, POINT point
     if (!GetClientRect(self->handle, &client) || !GetWindowRect(self->command_layer, &layer))
         return false;
     MapWindowPoints(nullptr, self->handle, (POINT *)&layer, 2);
-    client.top += scale(base_common_header_height, GetDpiForWindow(self->handle));
+    client.top += band_height(self, GetDpiForWindow(self->handle));
     return PtInRect(&client, point) && !PtInRect(&layer, point);
 }
 
@@ -20302,6 +20522,8 @@ static LRESULT on_child_request(struct folio_window *_Nonnull self, UINT message
 static LRESULT shell_system_action(struct folio_window *_Nonnull self, WPARAM wparam, LPARAM lparam)
 {
     cancel_part_press(self);
+    if (fullscreen_holds_shape(self, wparam))
+        return 0;
     if (self->native_modal_depth > 0)
         modal_owner_capture_focus(self->modal_owner);
     LRESULT result = DefWindowProcW(self->handle, WM_SYSCOMMAND, wparam, lparam);
@@ -20481,6 +20703,11 @@ static LRESULT on_minimap_timer(struct folio_window *_Nonnull self, WPARAM timer
         outside_settled(self);
         return 0;
     }
+    if (timer == fullscreen_timer)
+    {
+        watch_fullscreen_pointer(self);
+        return 0;
+    }
     if (timer == discovery_motion_timer)
     {
         discovery_motion_tick(self);
@@ -20616,6 +20843,9 @@ static LRESULT on_shell_message(struct folio_window *_Nonnull self, UINT message
     case WM_ACTIVATEAPP:
         application_activation(self, wparam);
         return DefWindowProcW(self->handle, message, wparam, lparam);
+    case WM_DISPLAYCHANGE:
+        refit_fullscreen(self);
+        return DefWindowProcW(self->handle, message, wparam, lparam);
     default:
         return on_child_request(self, message, wparam, lparam);
     }
@@ -20724,6 +20954,7 @@ static LRESULT CALLBACK window_message(HWND window, UINT message, WPARAM wparam,
     LRESULT result = on_message(self, message, wparam, lparam);
     resume_appearance(self);
     discovery_motion_sync(self);
+    sync_fullscreen_band(self);
     return result;
 }
 
@@ -20752,12 +20983,13 @@ static bool ensure_classes(HINSTANCE instance)
            ensure_named_class(instance, settings_backdrop_class, settings_backdrop_procedure);
 }
 
-/* Windows 11 の小さな角丸と、テーマに合わせた縁の色。古い OS では無視される。 */
-static void decorate(HWND handle, struct folio_palette palette)
+/* Windows 11 の小さな角丸と、テーマに合わせた縁の色。古い OS では無視される。全画面のあいだ
+ * （#1504）は、画面の角を丸めず、縁も描かない。 */
+static void decorate(HWND handle, struct folio_palette palette, bool whole_screen)
 {
-    DWORD corner = corner_round_small;
+    DWORD corner = whole_screen ? corner_square : corner_round_small;
     DwmSetWindowAttribute(handle, attribute_corner_preference, &corner, sizeof corner);
-    COLORREF border = palette.border;
+    COLORREF border = whole_screen ? border_none : palette.border;
     DwmSetWindowAttribute(handle, attribute_border_color, &border, sizeof border);
 }
 
@@ -20827,6 +21059,8 @@ static WORD shortcut_virtual_key(enum folio_shortcut_key key)
         return VK_RETURN;
     case FOLIO_SHORTCUT_KEY_B:
         return 'B';
+    case FOLIO_SHORTCUT_KEY_F11:
+        return VK_F11;
     }
     return 0;
 }
@@ -20925,7 +21159,7 @@ static bool create_main_window(struct folio_window *_Nonnull self, HINSTANCE ins
         return false;
     if (restored)
         window_restore_settle(handle, &saved);
-    decorate(handle, self->palette);
+    decorate(handle, self->palette, false);
     /* この窓は全画面にならない。タスクバーを自動で隠す設定では作業領域がモニター全体になり、
      * 最大化の client が画面を覆う。シェルに全画面と見なされてタスクバーが出て来なくならない
      * よう、見せる前に印を付ける（#1400。印は窓と一緒に window_finalized で外す）。 */
@@ -21063,7 +21297,9 @@ static bool text_menu_context(enum folio_menu_context context)
 
 static bool repeated_note_shortcut(const MSG *_Nonnull message)
 {
-    if (message->message != WM_KEYDOWN || (message->lParam & ((LPARAM)1 << 30)) == 0)
+    /* Alt+Enter（#1504）は WM_SYSKEYDOWN で届く。押し続けても 1 回だけにする。 */
+    if ((message->message != WM_KEYDOWN && message->message != WM_SYSKEYDOWN) ||
+        (message->lParam & ((LPARAM)1 << 30)) == 0)
         return false;
     BYTE modifiers = pressed_shortcut_modifiers();
     for (size_t at = 0; at < folio_shortcut_count(); ++at)
@@ -23893,7 +24129,8 @@ HRESULT folio_window_accessible_read(struct folio_window *_Nonnull self,
         accessible_main_bounds(self, item->kind, out);
     }
     out->offscreen = out->offscreen || !accessible_visible(self, item->kind) ||
-                     !IsWindowVisible(self->handle) || IsIconic(self->handle);
+                     !IsWindowVisible(self->handle) || IsIconic(self->handle) ||
+                     band_part_hidden(self, item->kind);
     struct accessible_item focus = {.kind = ACCESSIBLE_WINDOW};
     out->focused = folio_window_accessible_focus(self, ACCESSIBLE_WINDOW, &focus) == S_OK &&
                    accessible_item_equal(focus, *item);
@@ -24599,6 +24836,13 @@ static HRESULT accessible_select_note(struct folio_window *_Nonnull self,
 /* 可否とInvokeの検査後だけ呼ぶ。captureを返して同じOS command経路へ合流する。 */
 static void invoke_shell(struct folio_window *_Nonnull self, enum accessible_kind kind)
 {
+    /* #1504: 全画面のあいだ、□ は全画面を終える。 */
+    if (kind == ACCESSIBLE_MAXIMIZE && self->fullscreen)
+    {
+        cancel_part_press(self);
+        execute_command(self, FOLIO_COMMAND_TOGGLE_FULLSCREEN, "");
+        return;
+    }
     WPARAM command = kind == ACCESSIBLE_CLOSE      ? SC_CLOSE
                      : kind == ACCESSIBLE_MINIMIZE ? SC_MINIMIZE
                      : IsZoomed(self->handle)      ? SC_RESTORE
