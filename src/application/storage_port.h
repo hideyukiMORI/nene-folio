@@ -8,6 +8,7 @@ struct storage_path;
 struct startup_settings;
 struct window_placement;
 struct open_request;
+struct task_counts;
 /* OS由来の不変な配置とtyped I/O。adapterとdefaultはstateより長く生きる。 */
 struct storage_port
 {
@@ -40,5 +41,12 @@ struct storage_port
                                                      const char *_Nonnull note);
     /* No note was open: the file goes away. A file that was not there is a success. */
     enum storage_outcome (*_Nonnull clear_last_note)(struct storage_adapter *_Nonnull adapter);
+    /* #1530 / ADR0137 decision 8: the per-machine file of the task counts last collected, beside
+     * the last-note file. A missing, unreadable, malformed, too large or newer file leaves `out`
+     * alone (no counts); it never stops a start. The caller destroys what it gets. */
+    void (*_Nonnull read_task_counts)(struct storage_adapter *_Nonnull adapter,
+                                      struct task_counts *_Nullable *_Nonnull out);
+    enum storage_outcome (*_Nonnull store_task_counts)(struct storage_adapter *_Nonnull adapter,
+                                                       const struct task_counts *_Nonnull counts);
 };
 #endif

@@ -21669,6 +21669,11 @@ enum folio_window_outcome folio_window_create(struct folio_state *_Nonnull state
         folio_window_destroy(self);
         return FOLIO_WINDOW_NOT_CREATED;
     }
+    /* #1530 / ADR0137 decision 8: the counts kept from the last collection, so the drawer's first
+     * drawing shows them. Only this small file is read; no note is. */
+    struct task_counts *_Nullable kept = nullptr;
+    storage_state_read_task_counts(storage, &kept);
+    folio_state_adopt_task_counts(state, kept);
     if (!create_main_window(self, instance))
     {
         folio_window_destroy(self);
@@ -26423,14 +26428,14 @@ static RECT agenda_status_rect(const struct folio_window *_Nonnull self)
 static void agenda_drawer_name(const struct folio_window *_Nonnull self, char *_Nonnull out)
 {
     enum folio_language language = folio_state_language(self->state);
-    const struct task_agenda *_Nullable agenda = folio_state_agenda(self->state);
-    if (agenda == nullptr)
+    size_t open = 0;
+    if (!folio_state_open_tasks(self->state, &open))
     {
         (void)bounded_text_copy(out, draw_unit_limit, ui_text_line(UI_TEXT_AGENDA_TITLE, language));
         return;
     }
     const struct ui_text_request request = {
-        .id = UI_TEXT_AGENDA_DRAWER, .language = language, .n = task_agenda_open(agenda)};
+        .id = UI_TEXT_AGENDA_DRAWER, .language = language, .n = open};
     if (ui_text_format(&request, out, draw_unit_limit) != UI_TEXT_FORMAT_READY)
         out[0] = '\0';
 }
@@ -26905,6 +26910,11 @@ static enum folio_state_outcome continue_index_and_agenda(struct folio_window *_
     if (agenda != folio_state_agenda_revision(self->state) ||
         collecting != folio_state_agenda_status(self->state))
         agenda_collected(self);
+    /* #1530 / ADR0137 decision 8: counts a collection changed replace the per-machine file. A
+     * failed write is not said: the counts are made again by the next collection. */
+    const struct task_counts *_Nullable due = folio_state_take_due_task_counts(self->state);
+    if (due != nullptr)
+        (void)storage_state_store_task_counts(self->storage, due);
     return outcome;
 }
 

@@ -20558,6 +20558,58 @@ static void agenda_empty(struct native_fixture *_Nonnull fixture,
     require(task_saved_has(fixture, "tasks: true"), "the note is a task list again");
 }
 
+/* #1530 / ADR0137 decision 8: a start with the counts file of an earlier run shows its counts
+ * before anything is collected (a kept note the lists do not hold shows nothing); the collection
+ * replaces them and rewrites the file. The fixture starts again, as the next start would. */
+static void agenda_kept_counts(struct native_fixture *_Nonnull fixture)
+{
+    destroy_fixture(fixture);
+    *fixture = (struct native_fixture){0};
+    create_fixture(fixture); /* its window file starts without the counts file */
+    char kept[512];
+    const char *category = folio_state_category_name(fixture->state, 0);
+    require(snprintf(kept, sizeof kept,
+                     "{\"version\":1,\"notes\":[{\"category\":\"%s\",\"note\":\"one\","
+                     "\"open\":4},{\"category\":\"%s\",\"note\":\"gone\",\"open\":9}]}",
+                     category, category) > 0 &&
+                test_window_file_set_task_counts(kept),
+            "the counts file of an earlier run");
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "the next start's window");
+    pump(window);
+    require(folio_state_agenda_status(fixture->state) == FOLIO_AGENDA_UNREQUESTED &&
+                folio_state_agenda(fixture->state) == nullptr &&
+                !folio_state_index_work_pending(fixture->state),
+            "nothing is collected or read at the start");
+    agenda_drawer_reads(window, L"予定　進行中 4 件",
+                        "the drawer's row shows the kept count, without the note that is gone");
+    struct accessible_item item =
+        index_row(fixture->state, ACCESSIBLE_NOTE,
+                  (struct note_ref){0, agenda_note_index(fixture->state, "one")});
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &item, &view) == S_OK &&
+                wcscmp((const wchar_t *)view.help, L"進行中のタスク 4 件") == 0,
+            "the note's row shows its kept count");
+    struct accessible_request request = {.item = {.kind = ACCESSIBLE_AGENDA},
+                                         .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &request) == S_OK, "press the agenda row");
+    pump(window);
+    agenda_collect(window, fixture->state);
+    agenda_drawer_reads(window, L"予定　進行中 1 件",
+                        "collected, the notes' own count replaces it");
+    size_t stores = 0;
+    const char *file = test_window_file_task_counts(&stores);
+    require(stores == 1 && strstr(file, "\"one\"") != nullptr &&
+                strstr(file, "\"open\": 1") != nullptr && strstr(file, "\"open\": 4") == nullptr &&
+                strstr(file, "gone") == nullptr,
+            "and the collection rewrote the counts file");
+    (void)native_key_input_to(window, GetFocus(), VK_ESCAPE, 0);
+    pump(window);
+    folio_window_destroy(window);
+}
+
 static void agenda_pane(struct native_fixture *_Nonnull fixture)
 {
     require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
@@ -20578,10 +20630,12 @@ static void agenda_pane(struct native_fixture *_Nonnull fixture)
     agenda_back_over_gone(fixture, window);
     agenda_unread_notice(fixture, window);
     agenda_empty(fixture, window);
-    printf("agenda: drawer row, collection, rows, jump, back and empty state at %u checks\n",
+    folio_window_destroy(window);
+    agenda_kept_counts(fixture);
+    printf("agenda: drawer row, collection, rows, jump, back, empty state and kept counts at %u "
+           "checks\n",
            checks);
     fflush(stdout);
-    folio_window_destroy(window);
 }
 
 static bool window_or_footnote_case(void)

@@ -3,9 +3,11 @@
 #include "allocation_probe.h"
 #include "bookmark_list.h"
 #include "diagram_calendar.h"
+#include "json_writer.h"
 #include "note_text.h"
 #include "task_agenda.h"
 #include "task_agenda_when.h"
+#include "task_counts.h"
 #include "unit_tests.h"
 #include <stdint.h>
 #include <stdio.h>
@@ -441,6 +443,188 @@ static void verify_when(void)
     require(task_agenda_when_format(&when, small, 0) == UI_TEXT_FORMAT_TOO_LONG, "no room at all");
 }
 
+/* #1530 / ADR0137 decision 8: the kept counts. */
+static struct task_agenda *_Nonnull counts_agenda(struct note_text *_Nonnull first,
+                                                  struct note_text *_Nonnull second)
+{
+    struct task_agenda_source sources[] = {{"Work", "plan", first}, {"Home", "todo", second}};
+    struct task_agenda *agenda = nullptr;
+    require(task_agenda_create(sources, 2, day_of(2026, 12, 19), &agenda) == TASK_AGENDA_READY &&
+                agenda != nullptr,
+            "collect the counts' agenda");
+    return agenda;
+}
+
+static enum task_counts_outcome counts_parse(const char *_Nonnull text)
+{
+    struct task_counts *counts = nullptr;
+    enum task_counts_outcome outcome = task_counts_parse(text, strlen(text), &counts);
+    require((outcome == TASK_COUNTS_READY) == (counts != nullptr), "failure preserves out");
+    task_counts_destroy(counts);
+    return outcome;
+}
+
+/* The counts of an agenda, written and read back the same; only notes with tasks in progress. */
+static void verify_counts_round_trip(void)
+{
+    struct note_text *first = agenda_note(first_list);
+    struct note_text *second = agenda_note(second_list);
+    struct task_agenda *agenda = counts_agenda(first, second);
+    struct task_counts *counts = nullptr;
+    require(task_counts_from_agenda(agenda, &counts) == TASK_COUNTS_READY &&
+                task_counts_count(counts) == 2,
+            "the agenda's task lists with tasks in progress");
+    size_t open = 0;
+    require(task_counts_find(counts, "Work", "plan", &open) && open == 4 &&
+                task_counts_find(counts, "Home", "todo", &open) && open == 2,
+            "each list's tasks in progress");
+    open = 99;
+    require(!task_counts_find(counts, "Home", "plan", &open) && open == 99,
+            "a note is found by both names; out is unchanged otherwise");
+    struct json_writer *writer = nullptr;
+    require(json_writer_create(&writer) == JSON_WRITER_ACCEPTED, "writer");
+    task_counts_write(counts, writer);
+    require(json_writer_finish(writer) == JSON_WRITER_ACCEPTED, "the counts are written");
+    const char *written = json_writer_text(writer);
+    const char *plan = strstr(written, "\"plan\"");
+    const char *todo = strstr(written, "\"todo\"");
+    require(strncmp(written, "{\n", 2) == 0 && strstr(written, "\"version\": 1") != nullptr &&
+                plan != nullptr && todo != nullptr && plan < todo &&
+                strstr(written, "\"open\": 4") != nullptr &&
+                strstr(written, "\"open\": 2") != nullptr,
+            "in the version 1 form, in the lists' order");
+    struct task_counts *read = nullptr;
+    require(task_counts_parse(json_writer_text(writer), json_writer_length(writer), &read) ==
+                    TASK_COUNTS_READY &&
+                task_counts_equal(counts, read),
+            "and read back the same");
+    json_writer_destroy(writer);
+    struct task_counts *other = nullptr;
+    static const char changed[] =
+        "{\"version\":1,\"notes\":[{\"category\":\"Work\",\"note\":\"plan\",\"open\":3},"
+        "{\"category\":\"Home\",\"note\":\"todo\",\"open\":2}]}";
+    require(task_counts_parse(changed, sizeof changed - 1, &other) == TASK_COUNTS_READY &&
+                !task_counts_equal(counts, other),
+            "a changed count is not equal");
+    task_counts_destroy(other);
+    other = nullptr;
+    require(task_counts_parse("{\"version\":1,\"notes\":[]}", 24, &other) == TASK_COUNTS_READY &&
+                task_counts_count(other) == 0 && !task_counts_equal(counts, other),
+            "no notes is counts too, and not equal");
+    task_counts_destroy(other);
+    task_counts_destroy(read);
+    task_counts_destroy(counts);
+    task_agenda_destroy(agenda);
+    note_text_destroy(first);
+    note_text_destroy(second);
+}
+
+/* A file that is not the form is no counts, with its own outcome. */
+static void verify_counts_refused(void)
+{
+    require(counts_parse("") == TASK_COUNTS_MALFORMED &&
+                counts_parse("[]") == TASK_COUNTS_MALFORMED,
+            "not the form");
+    require(counts_parse("{\"version\":2,\"notes\":[]}") == TASK_COUNTS_NEWER_VERSION,
+            "a later version");
+    require(counts_parse("{\"version\":0,\"notes\":[]}") == TASK_COUNTS_MALFORMED, "version 0");
+    require(counts_parse("{\"notes\":[],\"version\":1}") == TASK_COUNTS_MALFORMED,
+            "the keys in another order");
+    require(counts_parse("{\"version\":1,\"notes\":[{\"category\":\"a\",\"note\":\"b\","
+                         "\"open\":0}]}") == TASK_COUNTS_MALFORMED,
+            "a count of 0 is never written");
+    require(counts_parse("{\"version\":1,\"notes\":[{\"category\":\"a\",\"note\":\"b\","
+                         "\"open\":1025}]}") == TASK_COUNTS_MALFORMED,
+            "more than a note's task limit");
+    require(counts_parse("{\"version\":1,\"notes\":[{\"category\":\"\",\"note\":\"b\","
+                         "\"open\":1}]}") == TASK_COUNTS_MALFORMED,
+            "an empty name");
+    require(counts_parse("{\"version\":1,\"notes\":[{\"category\":\"a\\u0000\",\"note\":\"b\","
+                         "\"open\":1}]}") == TASK_COUNTS_MALFORMED,
+            "a name holding NUL");
+    require(counts_parse("{\"version\":1,\"notes\":[{\"category\":\"a\",\"note\":\"b\",\"open\":1},"
+                         "{\"category\":\"a\",\"note\":\"b\",\"open\":2}]}") ==
+                TASK_COUNTS_MALFORMED,
+            "a note twice");
+    require(counts_parse("{\"version\":1,\"notes\":[{\"category\":\"a\",\"note\":\"b\",\"open\":1}]"
+                         "} x") == TASK_COUNTS_MALFORMED,
+            "anything after the document");
+    char name[task_counts_name_limit + 2];
+    memset(name, 'n', sizeof name - 1);
+    name[sizeof name - 1] = '\0';
+    char text[task_counts_name_limit + 96];
+    require(snprintf(text, sizeof text,
+                     "{\"version\":1,\"notes\":[{\"category\":\"a\",\"note\":\"%s\",\"open\":1}]}",
+                     name) > 0 &&
+                counts_parse(text) == TASK_COUNTS_MALFORMED,
+            "a name longer than the limit");
+    name[task_counts_name_limit] = '\0';
+    require(snprintf(text, sizeof text,
+                     "{\"version\":1,\"notes\":[{\"category\":\"a\",\"note\":\"%s\",\"open\":1}]}",
+                     name) > 0 &&
+                counts_parse(text) == TASK_COUNTS_READY,
+            "a name at the limit");
+}
+
+/* Past the limits: too many bytes, too many notes. */
+static void verify_counts_too_large(void)
+{
+    struct task_counts *counts = nullptr;
+    require(task_counts_parse("{}", task_counts_file_limit + 1, &counts) == TASK_COUNTS_TOO_LARGE &&
+                counts == nullptr,
+            "a file past the byte limit is not read");
+    size_t capacity = 64 + (task_counts_limit + 1) * 48;
+    char *text = malloc(capacity);
+    require(text != nullptr, "the long fixture");
+    size_t length = (size_t)snprintf(text, capacity, "{\"version\":1,\"notes\":[");
+    for (size_t at = 0; at <= task_counts_limit; ++at)
+        length += (size_t)snprintf(text + length, capacity - length,
+                                   "%s{\"category\":\"c\",\"note\":\"n%zu\",\"open\":1}",
+                                   at == 0 ? "" : ",", at);
+    length += (size_t)snprintf(text + length, capacity - length, "]}");
+    require(counts_parse(text) == TASK_COUNTS_TOO_LARGE, "more notes than the limit");
+    free(text);
+}
+
+static bool counts_with_failure(size_t nth)
+{
+    struct note_text *first = agenda_note(first_list);
+    struct note_text *second = agenda_note(second_list);
+    struct task_agenda *agenda = counts_agenda(first, second);
+    static const char text[] =
+        "{\"version\":1,\"notes\":[{\"category\":\"Work\",\"note\":\"plan\",\"open\":4}]}";
+    struct task_counts *made = nullptr;
+    struct task_counts *read = nullptr;
+    allocation_probe_fail_at(nth);
+    enum task_counts_outcome from = task_counts_from_agenda(agenda, &made);
+    allocation_probe_fail_at(0);
+    allocation_probe_fail_at(nth);
+    enum task_counts_outcome parsed = task_counts_parse(text, sizeof text - 1, &read);
+    allocation_probe_fail_at(0);
+    require((from == TASK_COUNTS_READY || from == TASK_COUNTS_OUT_OF_MEMORY) &&
+                (parsed == TASK_COUNTS_READY || parsed == TASK_COUNTS_OUT_OF_MEMORY) &&
+                (from == TASK_COUNTS_READY) == (made != nullptr) &&
+                (parsed == TASK_COUNTS_READY) == (read != nullptr),
+            "a typed allocation failure preserves out");
+    bool done = from == TASK_COUNTS_READY && parsed == TASK_COUNTS_READY;
+    task_counts_destroy(made);
+    task_counts_destroy(read);
+    task_agenda_destroy(agenda);
+    note_text_destroy(first);
+    note_text_destroy(second);
+    return done;
+}
+
+static void verify_counts_allocation(void)
+{
+    if (!allocation_enabled())
+        return;
+    size_t nth = 1;
+    while (nth < 64 && !counts_with_failure(nth))
+        ++nth;
+    require(nth > 1 && nth < 64, "the counts' allocations fail one at a time, then they are made");
+}
+
 void run_task_agenda_tests(void)
 {
     verify_groups();
@@ -451,4 +635,8 @@ void run_task_agenda_tests(void)
     verify_locate();
     verify_allocation();
     verify_when();
+    verify_counts_round_trip();
+    verify_counts_refused();
+    verify_counts_too_large();
+    verify_counts_allocation();
 }
