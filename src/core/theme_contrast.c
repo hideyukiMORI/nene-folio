@@ -530,6 +530,22 @@ static struct theme_diff system_diff(const struct theme_palette *_Nonnull palett
                                .removed_mark = palette->current_text};
 }
 
+struct rgb_color theme_contrast_danger(const struct theme_palette *_Nonnull palette)
+{
+    switch (palette->contrast)
+    {
+    case FOLIO_CONTRAST_HIGH:
+        return palette->current_text;
+    case FOLIO_CONTRAST_STANDARD:
+        break;
+    }
+    const struct rgb_color reds[] = {{168, 32, 40}, {255, 140, 128}};
+    for (size_t at = 0; at < sizeof reds / sizeof reds[0]; ++at)
+        if (theme_contrast_ratio(reds[at], palette->dialog_surface) >= 4.5)
+            return reds[at];
+    return palette->current_text;
+}
+
 struct theme_diff theme_contrast_diff(const struct theme_palette *_Nonnull palette)
 {
     switch (palette->contrast)

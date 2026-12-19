@@ -380,6 +380,28 @@ static void verify_diff_colors(void)
             "a surface that cannot keep readable text stays untinted");
 }
 
+/* 危ない操作の色（#1493）: どの内蔵テーマでも面に 4.5:1 以上で、字の色とは違う赤。高コントラストは
+ * 字の色のまま。赤が届かない面では字の色。 */
+static void verify_danger(void)
+{
+    for (size_t index = 0; index < folio_theme_count(); ++index)
+    {
+        const struct theme_palette *_Nonnull palette = folio_theme_palette(folio_theme_at(index));
+        struct rgb_color danger = theme_contrast_danger(palette);
+        require(theme_contrast_ratio(danger, palette->dialog_surface) >= 4.5 &&
+                    !rgb_color_equal(danger, palette->current_text) && danger.red > danger.green,
+                "every built-in theme gets a readable red for dangerous actions");
+    }
+    struct theme_palette system = *folio_theme_palette(folio_theme_at(0));
+    system.contrast = FOLIO_CONTRAST_HIGH;
+    require(rgb_color_equal(theme_contrast_danger(&system), system.current_text),
+            "high contrast keeps the system ink for dangerous actions");
+    struct theme_palette faint = *folio_theme_palette(folio_theme_at(0));
+    faint.dialog_surface = (struct rgb_color){128, 64, 64};
+    require(rgb_color_equal(theme_contrast_danger(&faint), faint.current_text),
+            "a surface no red can stand out on falls back to the text color");
+}
+
 /* hoverは文字の可読性と外形を保ち、塗りのある主操作を下辺の棒だけに変えない（#496）。 */
 static void verify_primary_hover(void)
 {
@@ -521,6 +543,7 @@ void run_theme_tests(void)
     verify_line_roles();
     verify_unsaved_signal();
     verify_primary_hover();
+    verify_danger();
     verify_primary_hover_system_pair();
     verify_diff_colors();
     verify_line_fallback();

@@ -39,4 +39,9 @@ theme_contrast_primary_hover(const struct theme_palette *_Nonnull palette);
  * 地との比が大きいほう。高コントラストでは地を塗らず、記号は current_text（#1413）。 */
 [[nodiscard]] struct theme_diff theme_contrast_diff(const struct theme_palette *_Nonnull palette);
 
+/* 危ない操作（「タグの全体管理」の「削除…」）の字と枠の色（#1493）。dialog_surface に 4.5:1 以上の
+ * 赤を、暗い赤 → 明るい赤の順に選ぶ。どちらも届かなければ current_text。高コントラストでは
+ * current_text（色で示さず、文言と確認で示す）。 */
+[[nodiscard]] struct rgb_color theme_contrast_danger(const struct theme_palette *_Nonnull palette);
+
 #endif

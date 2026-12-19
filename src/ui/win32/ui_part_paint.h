@@ -25,6 +25,7 @@ struct ui_part_paint
     bool selected;
     bool focused;
     bool disabled;
+    bool danger; /* 危ない操作（A 中立コマンドだけ）。字と枠を danger_ink にする（#1493） */
 };
 
 #endif
