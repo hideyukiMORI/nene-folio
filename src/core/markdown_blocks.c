@@ -51,6 +51,8 @@ struct markdown_blocks
      * between, or RichEdit joins the two into one table. */
     bool after_description;
     enum markdown_task_kind task;
+    /* #1521: where the text of the list item the open paragraph opens starts, or none. */
+    size_t item;
     char fence;
     size_t fence_length;
     size_t fence_indent;
@@ -129,12 +131,14 @@ static void record(struct markdown_blocks *_Nonnull parser, enum markdown_source
     if (parser->map == nullptr || parser->map_failed)
         return;
     size_t first = (size_t)(lines.bytes - parser->source);
-    struct markdown_source_entry entry = {.rtf = text_buffer_length(parser->out),
-                                          .begin = line_begin(parser, first),
-                                          .end = line_end(parser, first + lines.length),
-                                          .caret = (size_t)(caret - parser->source),
-                                          .kind = kind,
-                                          .group = grouped(kind) ? parser->group : 0};
+    struct markdown_source_entry entry = {
+        .rtf = text_buffer_length(parser->out),
+        .begin = line_begin(parser, first),
+        .end = line_end(parser, first + lines.length),
+        .caret = (size_t)(caret - parser->source),
+        .kind = kind,
+        .group = grouped(kind) ? parser->group : 0,
+        .item = kind == MARKDOWN_SOURCE_PARAGRAPH ? parser->item : markdown_source_none};
     /* Not the outcome: the next step of the traversal would write over it. */
     parser->map_failed = !markdown_source_map_add(parser->map, entry);
 }
@@ -361,6 +365,7 @@ static bool flush_definition(struct markdown_blocks *_Nonnull parser)
     parser->after_description = parser->definition == MARKDOWN_DEFINITION_DESCRIPTION;
     parser->span_count = parser->inline_length = 0;
     parser->task = MARKDOWN_TASK_KIND_NONE;
+    parser->item = markdown_source_none;
     parser->definition = MARKDOWN_DEFINITION_NONE;
     return true;
 }
@@ -395,6 +400,7 @@ static bool flush(struct markdown_blocks *_Nonnull parser)
     text_buffer_append_text(parser->out, "\\par\n");
     parser->span_count = parser->inline_length = parser->heading = 0;
     parser->task = MARKDOWN_TASK_KIND_NONE;
+    parser->item = markdown_source_none;
     return true;
 }
 
@@ -761,8 +767,10 @@ static void task_marker(struct markdown_blocks *_Nonnull parser,
                         struct markdown_line *_Nonnull line)
 {
     size_t start = line->content;
-    if (parser->span_count != 0 || !markdown_containers_task_start(parser->containers) ||
-        line->length - start < 4 || line->bytes[start] != '[' || line->bytes[start + 2] != ']' ||
+    if (parser->span_count != 0 || !markdown_containers_task_start(parser->containers))
+        return;
+    parser->item = (size_t)(line->bytes + start - parser->source);
+    if (line->length - start < 4 || line->bytes[start] != '[' || line->bytes[start + 2] != ']' ||
         (line->bytes[start + 3] != ' ' && line->bytes[start + 3] != '\t'))
         return;
     char mark = line->bytes[start + 1];
@@ -1217,6 +1225,7 @@ enum markdown_rtf_outcome markdown_blocks_render(struct markdown_render render,
                                      .contrast = options.contrast,
                                      .outcome = MARKDOWN_RTF_CONVERTED,
                                      .code_end = code_end_none,
+                                     .item = markdown_source_none,
                                      .map = options.map};
     parser.outcome = markdown_containers_create(&parser.containers);
     if (parser.outcome == MARKDOWN_RTF_CONVERTED)
