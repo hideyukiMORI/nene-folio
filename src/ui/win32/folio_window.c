@@ -94,6 +94,7 @@
 #include "tag_strip_layout.h"
 #include "tag_surface_focus.h"
 #include "tag_update.h"
+#include "task_mark_target.h"
 #include "text_draw_request.h"
 #include "text_wrap.h"
 #include "theme_candidates.h"
@@ -956,7 +957,8 @@ static bool view_toggle_command(enum folio_command command)
 static bool single_press_command(enum folio_command command)
 {
     return view_toggle_command(command) || command == FOLIO_COMMAND_TOGGLE_BOOKMARK ||
-           command == FOLIO_COMMAND_TOGGLE_FULLSCREEN;
+           command == FOLIO_COMMAND_TOGGLE_FULLSCREEN || command == FOLIO_COMMAND_TOGGLE_TASK ||
+           command == FOLIO_COMMAND_HOLD_TASK || command == FOLIO_COMMAND_TOGGLE_TASK_LIST;
 }
 static void apply_drawer_width(struct folio_window *_Nonnull self, int width);
 static bool keyboard_accelerator(struct folio_window *_Nonnull self, WORD id);
@@ -1022,6 +1024,8 @@ static bool session_input_message(UINT message)
     case folio_message_open_menu:
     case folio_message_report_outcome:
     case folio_message_choose_color:
+    case folio_message_task_pressed:
+    case folio_message_task_key:
         return true;
     default:
         /* Win32のmessageは開いた集合（C-017）。 */
@@ -9645,6 +9649,11 @@ static const bool inline_outcomes[] = {
     [FOLIO_STATE_CATEGORY_HISTORY_NOT_RECYCLED] = false,
     [FOLIO_STATE_CATEGORY_REMOVE_FAILED] = false,
     [FOLIO_STATE_CATEGORY_NOT_SELECTED] = true,
+    [FOLIO_STATE_TASKS_OFF] = true,
+    [FOLIO_STATE_TASKS_UNREADABLE] = true,
+    [FOLIO_STATE_TASKS_UNAVAILABLE] = true,
+    [FOLIO_STATE_TASK_NOT_FOUND] = true,
+    [FOLIO_STATE_TASK_LIMIT] = true,
 };
 
 static bool inline_outcome(enum folio_state_outcome outcome)
@@ -14255,6 +14264,208 @@ static bool tag_apply(struct folio_window *_Nonnull self)
     return outcome == FOLIO_STATE_READY;
 }
 
+/* #1517: a caret place after one replacement: before it, kept; inside, kept up to the new end;
+ * after it, moved by the change of length. */
+static size_t place_after_edit(size_t place, struct note_search_span span, size_t length)
+{
+    if (place <= span.start)
+        return place;
+    if (place >= span.end)
+        return place - (span.end - span.start) + length;
+    return place - span.start < length ? place : span.start + length;
+}
+
+/* #1517 / ADR0137 decision 3: one replacement into the note, the way a tag change goes in. While
+ * editing it is one Undo unit and the caret stays on its text. While viewing, the editor of the
+ * same source takes it and the common save returns to viewing at the same scroll; a failed save
+ * keeps the change in the editor. */
+static enum folio_state_outcome apply_note_edit(struct folio_window *_Nonnull self,
+                                                const struct replace_edit *_Nonnull edit)
+{
+    bool viewing = folio_state_pane_mode(self->state) == PANE_MODE_VIEW;
+    struct note_pane_geometry view = {0};
+    bool scrolled = viewing && note_pane_viewport(self->pane, &view);
+    size_t start = 0;
+    size_t end = 0;
+    bool kept = !viewing && note_pane_selection(self->pane, &start, &end);
+    enum folio_state_outcome outcome = enter_edit(self);
+    if (outcome != FOLIO_STATE_READY)
+        return outcome;
+    struct note_search_span span = replace_edit_span(edit);
+    note_pane_replace(self->pane, span, replace_edit_units(edit));
+    if (kept)
+        note_pane_restore_selection(
+            self->pane,
+            (struct note_search_span){place_after_edit(start, span, replace_edit_length(edit)),
+                                      place_after_edit(end, span, replace_edit_length(edit))});
+    if (viewing)
+        outcome = flush_edit(self);
+    if (outcome == FOLIO_STATE_READY && scrolled)
+        note_pane_scroll_pixels(self->pane, view.first);
+    InvalidateRect(self->handle, nullptr, FALSE);
+    return outcome;
+}
+
+static enum ui_text task_notice(enum task_state state)
+{
+    switch (state)
+    {
+    case TASK_STATE_IN_PROGRESS:
+        return UI_TEXT_TASK_NOW_IN_PROGRESS;
+    case TASK_STATE_ON_HOLD:
+        return UI_TEXT_TASK_NOW_ON_HOLD;
+    case TASK_STATE_DONE:
+        return UI_TEXT_TASK_NOW_DONE;
+    }
+    return UI_TEXT_TASK_NOW_DONE;
+}
+
+static void say_result(struct folio_window *_Nonnull self, enum ui_text id, size_t line)
+{
+    struct ui_text_request said = {
+        .id = id, .language = folio_state_language(self->state), .n = line};
+    if (ui_text_format(&said, self->result_line, sizeof self->result_line) == UI_TEXT_FORMAT_READY)
+        show_result_line(self);
+}
+
+/* #1517: the task whose mark is on a source line, changed and saved. Reads the editor's text while
+ * editing, the saved body while viewing (the source a tag change reads). */
+static enum folio_state_outcome run_task_change(struct folio_window *_Nonnull self, size_t line,
+                                                enum task_action action,
+                                                struct task_result *_Nonnull out)
+{
+    const char16_t *_Nonnull units = u"";
+    size_t count = 0;
+    enum folio_state_outcome outcome = tag_editor_source(self, &units, &count);
+    struct task_request request = {.units = units, .count = count, .line = line, .action = action};
+    if (outcome == FOLIO_STATE_READY)
+        outcome = folio_state_change_task(self->state, &request, out);
+    if (outcome == FOLIO_STATE_READY && out->edit != nullptr)
+        outcome = apply_note_edit(self, out->edit);
+    replace_edit_destroy(out->edit);
+    out->edit = nullptr;
+    return outcome;
+}
+
+/* Changes the task and says so in one line. A note that is not a task list is left alone, and
+ * true is returned only when something answered (the key is used). */
+static bool change_task_at(struct folio_window *_Nonnull self, size_t line, enum task_action action,
+                           bool quiet_when_off)
+{
+    if (self->pane == nullptr)
+        return false;
+    struct task_result result = {.edit = nullptr, .state = TASK_STATE_IN_PROGRESS};
+    enum folio_state_outcome outcome = run_task_change(self, line, action, &result);
+    if (outcome == FOLIO_STATE_TASKS_OFF && quiet_when_off)
+        return false;
+    if (outcome == FOLIO_STATE_READY)
+        say_result(self, task_notice(result.state), line);
+    else
+        report_outcome(self, outcome);
+    return true;
+}
+
+static void change_caret_task(struct folio_window *_Nonnull self, enum task_action action)
+{
+    if (!hide_command_surface(self) || self->pane == nullptr)
+        return;
+    (void)change_task_at(self, bookmark_line(self), action, false);
+}
+
+static void execute_toggle_task(struct folio_window *_Nonnull self, const char *_Nonnull argument)
+{
+    (void)argument;
+    change_caret_task(self, TASK_ACTION_TOGGLE);
+}
+
+static void execute_hold_task(struct folio_window *_Nonnull self, const char *_Nonnull argument)
+{
+    (void)argument;
+    change_caret_task(self, TASK_ACTION_ON_HOLD);
+}
+
+/* #1517 / ADR0137 decision 1: the note becomes a task list, or an ordinary note again. */
+static void execute_toggle_task_list(struct folio_window *_Nonnull self,
+                                     const char *_Nonnull argument)
+{
+    (void)argument;
+    if (!hide_command_surface(self) || self->pane == nullptr)
+        return;
+    const char16_t *_Nonnull units = u"";
+    size_t count = 0;
+    enum note_tasks_mark mark = NOTE_TASKS_MARK_OFF;
+    struct replace_edit *_Nullable edit = nullptr;
+    enum folio_state_outcome outcome = tag_editor_source(self, &units, &count);
+    if (outcome == FOLIO_STATE_READY)
+        outcome = folio_state_tasks_mark(self->state, units, count, &mark);
+    if (outcome == FOLIO_STATE_READY)
+        outcome = folio_state_toggle_task_list(self->state, units, count, &edit);
+    if (outcome == FOLIO_STATE_READY && edit != nullptr)
+        outcome = apply_note_edit(self, edit);
+    replace_edit_destroy(edit);
+    if (outcome == FOLIO_STATE_READY)
+        say_result(self, mark == NOTE_TASKS_MARK_ON ? UI_TEXT_TASK_LIST_OFF : UI_TEXT_TASK_LIST_ON,
+                   0);
+    else
+        report_outcome(self, outcome);
+}
+
+/* #1517: Ctrl+Enter while editing. Only a task list's note uses the key. */
+static bool task_key(struct folio_window *_Nonnull self)
+{
+    if (self->pane == nullptr || self->command_surface != COMMAND_SURFACE_CLOSED ||
+        folio_state_pane_mode(self->state) != PANE_MODE_EDIT || session_busy(self))
+        return false;
+    return change_task_at(self, bookmark_line(self), TASK_ACTION_TOGGLE, true);
+}
+
+/* #1517: the line of the task's mark under the caret (the menu opened on it). */
+static bool selected_task_line(struct folio_window *_Nonnull self, size_t *_Nonnull line)
+{
+    struct utf8_text *_Nullable target = nullptr;
+    bool found = note_pane_link_selection(self->pane, &target) == NOTE_PANE_LINK_READY &&
+                 task_mark_target_parse(utf8_text_bytes(target), utf8_text_length(target), line) ==
+                     TASK_MARK_TARGET_LINE;
+    utf8_text_destroy(target);
+    return found;
+}
+
+/* The mark's menu: in progress, on hold, done. */
+static bool menu_task_action(enum folio_text_edit edit, enum task_action *_Nonnull out)
+{
+    switch (edit)
+    {
+    case FOLIO_TEXT_EDIT_TASK_IN_PROGRESS:
+        *out = TASK_ACTION_IN_PROGRESS;
+        return true;
+    case FOLIO_TEXT_EDIT_TASK_ON_HOLD:
+        *out = TASK_ACTION_ON_HOLD;
+        return true;
+    case FOLIO_TEXT_EDIT_TASK_DONE:
+        *out = TASK_ACTION_DONE;
+        return true;
+    case FOLIO_TEXT_EDIT_NONE:
+    case FOLIO_TEXT_EDIT_UNDO:
+    case FOLIO_TEXT_EDIT_CUT:
+    case FOLIO_TEXT_EDIT_COPY:
+    case FOLIO_TEXT_EDIT_PASTE:
+    case FOLIO_TEXT_EDIT_SELECT_ALL:
+    case FOLIO_TEXT_EDIT_OPEN_LINK:
+    case FOLIO_TEXT_EDIT_COPY_LINK:
+    case FOLIO_TEXT_EDIT_EDIT_HERE:
+    case FOLIO_TEXT_EDIT_COPY_MARKDOWN:
+        return false;
+    }
+    return false;
+}
+
+static void menu_task(struct folio_window *_Nonnull self, enum task_action action)
+{
+    size_t line = 0;
+    if (selected_task_line(self, &line))
+        (void)change_task_at(self, line, action, false);
+}
+
 /* 1 回の付け外し（#1469・ADR 0135 の決定 3）。面の選択へ入れた 1 件を、すぐ本文へ入れる
  * （前書きの範囲だけの 1 つの置き換え。閲覧からは、保存して閲覧へ戻る）。入ったら、次の
  * 合流点（保存の状態と、ノートの頭の札を確定した後）で面を開き直す。ここで開き直すと、
@@ -14618,6 +14829,9 @@ static void (*_Nonnull const command_runs[])(struct folio_window *_Nonnull self,
     [FOLIO_COMMAND_REVEAL_NOTE] = execute_reveal_note,
     [FOLIO_COMMAND_REVEAL_CATEGORY] = execute_reveal_category,
     [FOLIO_COMMAND_TOGGLE_FULLSCREEN] = execute_toggle_fullscreen,
+    [FOLIO_COMMAND_TOGGLE_TASK] = execute_toggle_task,
+    [FOLIO_COMMAND_HOLD_TASK] = execute_hold_task,
+    [FOLIO_COMMAND_TOGGLE_TASK_LIST] = execute_toggle_task_list,
 };
 
 /* GUI・キー・Exで同じ操作と引数を実行する（ADR0020）。 */
@@ -16346,6 +16560,12 @@ static void activate_link_target(struct folio_window *_Nonnull self, const char 
     if (activate_footnote(self, bytes, length))
         return;
     size_t slot = 0;
+    /* #1517: a task's mark. The body is poured again after the press, so not inside EN_LINK. */
+    if (task_mark_target_parse(bytes, length, &slot) == TASK_MARK_TARGET_LINE)
+    {
+        PostMessageW(self->handle, folio_message_task_pressed, (WPARAM)slot, 0);
+        return;
+    }
     switch (code_copy_target_parse(bytes, length, &slot))
     {
     case CODE_COPY_TARGET_SLOT:
@@ -16384,6 +16604,20 @@ static void open_web_selection(struct folio_window *_Nonnull self)
     struct utf8_text *_Nullable target = nullptr;
     enum note_pane_link_outcome outcome = note_pane_link_selection(self->pane, &target);
     open_web_target(self, outcome, target);
+}
+
+/* Ctrl+Enter while viewing: the link under the caret; with none, the task on the caret's line in a
+ * task list (#1517). An ordinary note answers nothing, as before. */
+static void open_web_key(struct folio_window *_Nonnull self)
+{
+    if (!web_link_ready(self))
+        return;
+    struct utf8_text *_Nullable target = nullptr;
+    enum note_pane_link_outcome outcome = note_pane_link_selection(self->pane, &target);
+    if (outcome == NOTE_PANE_LINK_ABSENT)
+        (void)change_task_at(self, bookmark_line(self), TASK_ACTION_TOGGLE, true);
+    else
+        open_web_target(self, outcome, target);
 }
 
 static LRESULT web_link_notice(struct folio_window *_Nonnull self, const ENLINK *_Nonnull notice)
@@ -20533,8 +20767,14 @@ static LRESULT on_child_request(struct folio_window *_Nonnull self, UINT message
     switch (message)
     {
     case folio_message_open_web_link:
-        open_web_selection(self);
+        open_web_key(self);
         return 0;
+    case folio_message_task_pressed:
+        if (web_link_ready(self))
+            (void)change_task_at(self, (size_t)wparam, TASK_ACTION_TOGGLE, false);
+        return 0;
+    case folio_message_task_key:
+        return task_key(self) ? 1 : 0;
     case WM_COPYDATA: /* a second start hands over its link (#1071) */
         return on_copy_data(self, lparam);
     case folio_message_open_link:
@@ -21346,6 +21586,7 @@ static bool text_menu_context(enum folio_menu_context context)
     case FOLIO_MENU_TEXT_EDIT:
     case FOLIO_MENU_TEXT_VIEW:
     case FOLIO_MENU_TEXT_LINK:
+    case FOLIO_MENU_TEXT_TASK:
         return true;
     }
     return false;
@@ -26003,8 +26244,9 @@ static void measure_source_items(struct folio_window *_Nonnull self)
     struct markdown_source_selection selection = {0};
     size_t total = 0;
     size_t native = 0;
-    bool body_menu =
-        self->menu.context == FOLIO_MENU_TEXT_VIEW || self->menu.context == FOLIO_MENU_TEXT_LINK;
+    bool body_menu = self->menu.context == FOLIO_MENU_TEXT_VIEW ||
+                     self->menu.context == FOLIO_MENU_TEXT_LINK ||
+                     self->menu.context == FOLIO_MENU_TEXT_TASK;
     bool read = body_menu && self->pane != nullptr &&
                 note_pane_paragraph_selection(self->pane, &selection, &total);
     self->menu_source_copy = read && folio_state_source_mapped(self->state, total);
@@ -26797,9 +27039,12 @@ static void copy_markdown(struct folio_window *_Nonnull self)
 
 static void menu_run_text(struct folio_window *_Nonnull self, enum folio_text_edit edit)
 {
+    enum task_action action = TASK_ACTION_TOGGLE;
     if (self->pane == nullptr)
         return;
-    if (edit == FOLIO_TEXT_EDIT_OPEN_LINK)
+    if (menu_task_action(edit, &action))
+        menu_task(self, action);
+    else if (edit == FOLIO_TEXT_EDIT_OPEN_LINK)
         open_web_selection(self);
     else if (edit == FOLIO_TEXT_EDIT_COPY_LINK)
         copy_web_selection(self);

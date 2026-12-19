@@ -145,7 +145,17 @@ enum folio_state_outcome : unsigned char
     FOLIO_STATE_CATEGORY_HAS_FILES,
     FOLIO_STATE_CATEGORY_HISTORY_NOT_RECYCLED,
     FOLIO_STATE_CATEGORY_REMOVE_FAILED,
-    FOLIO_STATE_CATEGORY_NOT_SELECTED /* カーソルも現在文書のカテゴリも無い（ADR 0039 補正 6） */
+    FOLIO_STATE_CATEGORY_NOT_SELECTED, /* カーソルも現在文書のカテゴリも無い（ADR 0039 補正 6） */
+    /* #1517 / ADR0137: いまのノートはタスクの一覧ではない（印が無い・false）。何も変えていない */
+    FOLIO_STATE_TASKS_OFF,
+    /* 前書きの tasks が true でも false でもない。印も行も変えない（決定 1） */
+    FOLIO_STATE_TASKS_UNREADABLE,
+    /* 前書きが未対応・破損・上限で、印を書き換えられない（決定 1・ADR 0092 のまま） */
+    FOLIO_STATE_TASKS_UNAVAILABLE,
+    /* 指した行（キャレットの行・押した印の行）にタスクが無い。何も変えていない */
+    FOLIO_STATE_TASK_NOT_FOUND,
+    /* タスクの行が 1 ノートの上限（task_lines_max_count）を超える。何も変えていない */
+    FOLIO_STATE_TASK_LIMIT
 };
 
 #endif

@@ -1,5 +1,6 @@
 /* 登録表の操作が受ける引数の種類（ADR 0026 の決定 8）。
- * takes_name() の真偽を一般化したもので、閉じた集合なので操作が増えたら switch が落ちる。 */
+ * takes_name() の真偽を一般化したもの。登録表の行がすべて値を書く（欠けると
+ * -Wmissing-field-initializers\n * でコンパイルが落ちる・#1517）。 */
 #ifndef NENEFOLIO_FOLIO_ARGUMENT_KIND_H
 #define NENEFOLIO_FOLIO_ARGUMENT_KIND_H
 

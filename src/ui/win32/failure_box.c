@@ -134,6 +134,11 @@ static constexpr bool io_sounds[] = {
     [FOLIO_STATE_CATEGORY_HISTORY_NOT_RECYCLED] = true,
     [FOLIO_STATE_CATEGORY_REMOVE_FAILED] = true,
     [FOLIO_STATE_CATEGORY_NOT_SELECTED] = false,
+    [FOLIO_STATE_TASKS_OFF] = false,
+    [FOLIO_STATE_TASKS_UNREADABLE] = false,
+    [FOLIO_STATE_TASKS_UNAVAILABLE] = false,
+    [FOLIO_STATE_TASK_NOT_FOUND] = false,
+    [FOLIO_STATE_TASK_LIMIT] = false,
 };
 
 static bool io_failure(enum folio_state_outcome outcome)

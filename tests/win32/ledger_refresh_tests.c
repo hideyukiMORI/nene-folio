@@ -21,6 +21,7 @@
 #include "storage_adapter.h"
 #include "storage_native_path.h"
 #include "storage_state.h"
+#include "test_clock.h"
 #include "test_window_file.h"
 #include "transfer_adapter.h"
 #include "web_link_adapter.h"
@@ -315,13 +316,15 @@ static void open_state(struct fixture *_Nonnull fixture)
     struct clipboard_port clipboard = clipboard_adapter_port(fixture->clipboard);
     struct transfer_port transfer = transfer_adapter_port();
     struct image_port images = image_adapter_port(fixture->images);
+    struct clock_port calendar = test_clock_port();
     struct folio_ports ports = {.persistence = &disk,
                                 .appearance = &appearance,
                                 .regex = &regex,
                                 .web_link = &web,
                                 .clipboard = &clipboard,
                                 .transfer = &transfer,
-                                .images = &images};
+                                .images = &images,
+                                .calendar = &calendar};
     require(folio_state_create(&ports, &fixture->state) == FOLIO_STATE_READY, "application state");
     require(folio_state_set_note_order(fixture->state, NOTE_ORDER_MANUAL) == FOLIO_STATE_READY,
             "manual order, so that a category with stars can be reordered");

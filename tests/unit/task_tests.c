@@ -9,6 +9,8 @@
 #include "persisted_size_limit.h"
 #include "replace_edit.h"
 #include "task_lines.h"
+#include "task_mark_target.h"
+#include "text_buffer.h"
 #include "unit_tests.h"
 #include <stdint.h>
 #include <stdio.h>
@@ -376,6 +378,46 @@ static void first_date_only(void)
             "the first completion day, apart from the date");
     line = single("a @done(2026-02-30) @done(2026-12-1) @done(2026-12-19", &count);
     require(line.done.kind == TASK_DATE_NONE, "a completion day must exist and be written whole");
+    /* #1517: verbatim parts come from the reading view's own pairing (markdown_inline_tokens). */
+    line = single("see <https://example.com/ @2026-12-22> @2026-12-23", &count);
+    require(line.date.first_day == day(2026, 12, 23), "an autolink is not read");
+    line = single("`a @2026-12-22 `` @2026-12-23 ` @2026-12-24", &count);
+    require(line.date.first_day == day(2026, 12, 24),
+            "a code span closes only on a run of its own length, as the reading view draws it");
+}
+
+/* #1517 / ADR0137 decision 3: the reading view's mark target carries the source line. */
+static void mark_targets(void)
+{
+    struct text_buffer *out = nullptr;
+    require(text_buffer_create(&out) == TEXT_BUFFER_ACCEPTED, "target buffer");
+    task_mark_target_append(out, 1204);
+    require(text_buffer_finish(out) == TEXT_BUFFER_ACCEPTED &&
+                strcmp(text_buffer_bytes(out), "nenefolio-task:1204") == 0,
+            "the target is the scheme and the line in decimal");
+    size_t line = 7;
+    require(task_mark_target_parse(text_buffer_bytes(out), text_buffer_length(out), &line) ==
+                    TASK_MARK_TARGET_LINE &&
+                line == 1204,
+            "the written target reads back");
+    text_buffer_destroy(out);
+    static const char *const others[] = {"nenefolio-task:",           "nenefolio-task:0",
+                                         "nenefolio-task:012",        "nenefolio-task:1x",
+                                         "nenefolio-task:1234567890", "nenefolio-code:1",
+                                         "https://example.com/",      "nenefolio-task:-1"};
+    for (size_t index = 0; index < sizeof others / sizeof others[0]; ++index)
+    {
+        line = 7;
+        require(task_mark_target_parse(others[index], strlen(others[index]), &line) ==
+                        TASK_MARK_TARGET_OTHER &&
+                    line == 7,
+                "only the canonical form is a task's mark, and out is kept");
+    }
+    char beyond[32];
+    int written = snprintf(beyond, sizeof beyond, "nenefolio-task:%zu", persisted_size_limit + 2);
+    require(written > 0 &&
+                task_mark_target_parse(beyond, (size_t)written, &line) == TASK_MARK_TARGET_OTHER,
+            "no note has a line past its size");
 }
 
 static void many_lines(size_t count, enum task_lines_outcome expected)
@@ -713,6 +755,7 @@ void run_task_tests(void)
     date_shapes();
     dates_not_read();
     first_date_only();
+    mark_targets();
     many_lines(task_lines_max_count, TASK_LINES_READY);
     many_lines(task_lines_max_count + 1, TASK_LINES_LIMIT);
     changes();

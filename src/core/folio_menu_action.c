@@ -36,6 +36,14 @@ static const struct folio_menu_action operations[] = {
      FOLIO_TEXT_EDIT_NONE},
     {FOLIO_MENU_ACTION_COMMAND, FOLIO_COMMAND_BOOKMARKS, FOLIO_MENU_GROUP_SECOND, 'U',
      FOLIO_TEXT_EDIT_NONE},
+    /* #1517 / ADR0137: the task on the caret's line, and the note's task list mark. Every letter
+     * is taken in this menu, so their access keys are digits. */
+    {FOLIO_MENU_ACTION_COMMAND, FOLIO_COMMAND_TOGGLE_TASK, FOLIO_MENU_GROUP_SECOND, '1',
+     FOLIO_TEXT_EDIT_NONE},
+    {FOLIO_MENU_ACTION_COMMAND, FOLIO_COMMAND_HOLD_TASK, FOLIO_MENU_GROUP_SECOND, '2',
+     FOLIO_TEXT_EDIT_NONE},
+    {FOLIO_MENU_ACTION_COMMAND, FOLIO_COMMAND_TOGGLE_TASK_LIST, FOLIO_MENU_GROUP_SECOND, '3',
+     FOLIO_TEXT_EDIT_NONE},
     /* #1447: back and forward through the places read. */
     {FOLIO_MENU_ACTION_COMMAND, FOLIO_COMMAND_GO_BACK, FOLIO_MENU_GROUP_SECOND, 'W',
      FOLIO_TEXT_EDIT_NONE},
@@ -132,6 +140,22 @@ static const struct folio_menu_action text_link[] = {
      FOLIO_TEXT_EDIT_EDIT_HERE},
     {FOLIO_MENU_ACTION_TEXT, FOLIO_COMMAND_HELP, FOLIO_MENU_GROUP_THIRD, 'A',
      FOLIO_TEXT_EDIT_SELECT_ALL}};
+/* #1517 / ADR0137 decision 3: viewing, on a task's mark: its three states first. */
+static const struct folio_menu_action text_task[] = {
+    {FOLIO_MENU_ACTION_TEXT, FOLIO_COMMAND_HELP, FOLIO_MENU_GROUP_FIRST, 'P',
+     FOLIO_TEXT_EDIT_TASK_IN_PROGRESS},
+    {FOLIO_MENU_ACTION_TEXT, FOLIO_COMMAND_HELP, FOLIO_MENU_GROUP_FIRST, 'H',
+     FOLIO_TEXT_EDIT_TASK_ON_HOLD},
+    {FOLIO_MENU_ACTION_TEXT, FOLIO_COMMAND_HELP, FOLIO_MENU_GROUP_FIRST, 'D',
+     FOLIO_TEXT_EDIT_TASK_DONE},
+    {FOLIO_MENU_ACTION_TEXT, FOLIO_COMMAND_HELP, FOLIO_MENU_GROUP_SECOND, 'C',
+     FOLIO_TEXT_EDIT_COPY},
+    {FOLIO_MENU_ACTION_TEXT, FOLIO_COMMAND_HELP, FOLIO_MENU_GROUP_SECOND, 'M',
+     FOLIO_TEXT_EDIT_COPY_MARKDOWN},
+    {FOLIO_MENU_ACTION_TEXT, FOLIO_COMMAND_HELP, FOLIO_MENU_GROUP_SECOND, 'E',
+     FOLIO_TEXT_EDIT_EDIT_HERE},
+    {FOLIO_MENU_ACTION_TEXT, FOLIO_COMMAND_HELP, FOLIO_MENU_GROUP_THIRD, 'A',
+     FOLIO_TEXT_EDIT_SELECT_ALL}};
 static const struct folio_menu_action layout[] = {
     {FOLIO_MENU_ACTION_COMMAND, FOLIO_COMMAND_LAYOUT_DRAWER, FOLIO_MENU_GROUP_FIRST, '1',
      FOLIO_TEXT_EDIT_NONE},
@@ -160,6 +184,8 @@ size_t folio_menu_action_count(enum folio_menu_context context)
         return sizeof text_view / sizeof text_view[0];
     case FOLIO_MENU_TEXT_LINK:
         return sizeof text_link / sizeof text_link[0];
+    case FOLIO_MENU_TEXT_TASK:
+        return sizeof text_task / sizeof text_task[0];
     }
     return 0;
 }
@@ -184,6 +210,8 @@ const struct folio_menu_action *_Nonnull folio_menu_action_at(enum folio_menu_co
         return &text_view[index];
     case FOLIO_MENU_TEXT_LINK:
         return &text_link[index];
+    case FOLIO_MENU_TEXT_TASK:
+        return &text_task[index];
     }
     return &operations[0];
 }
@@ -226,6 +254,12 @@ static enum ui_text text_caption(enum folio_text_edit edit)
         return UI_TEXT_MENU_EDIT_HERE;
     case FOLIO_TEXT_EDIT_COPY_MARKDOWN:
         return UI_TEXT_MENU_COPY_MARKDOWN;
+    case FOLIO_TEXT_EDIT_TASK_IN_PROGRESS:
+        return UI_TEXT_MENU_TASK_IN_PROGRESS;
+    case FOLIO_TEXT_EDIT_TASK_ON_HOLD:
+        return UI_TEXT_MENU_TASK_ON_HOLD;
+    case FOLIO_TEXT_EDIT_TASK_DONE:
+        return UI_TEXT_MENU_TASK_DONE;
     }
     return UI_TEXT_MENU_UNDO;
 }
@@ -239,6 +273,9 @@ static const char *_Nonnull text_key(enum folio_text_edit edit)
     case FOLIO_TEXT_EDIT_COPY_LINK:
     case FOLIO_TEXT_EDIT_EDIT_HERE:
     case FOLIO_TEXT_EDIT_COPY_MARKDOWN:
+    case FOLIO_TEXT_EDIT_TASK_IN_PROGRESS:
+    case FOLIO_TEXT_EDIT_TASK_ON_HOLD:
+    case FOLIO_TEXT_EDIT_TASK_DONE:
         return ""; /* no key of their own: the menu shows its access key */
     case FOLIO_TEXT_EDIT_UNDO:
         return "Ctrl+Z";

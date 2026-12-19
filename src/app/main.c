@@ -3,6 +3,7 @@
  * （FR-015 / ADR 0025 の決定 6）。どちらも文言は application が作る。 */
 #include "appearance_adapter.h"
 #include "clipboard_adapter.h"
+#include "clock_adapter.h"
 #include "data_watch.h"
 #include "folio_launch_link.h"
 #include "folio_palette.h"
@@ -236,13 +237,15 @@ static int run_from_storage(struct storage_state *_Nonnull storage,
         return 1;
     }
     struct clipboard_port copies = clipboard_adapter_port(clipboard);
+    struct clock_port calendar = clock_adapter_port();
     struct folio_ports ports = {.persistence = &files,
                                 .appearance = &looks,
                                 .regex = &finder,
                                 .web_link = &links,
                                 .clipboard = &copies,
                                 .transfer = &transfer,
-                                .images = &pictures};
+                                .images = &pictures,
+                                .calendar = &calendar};
     int code = run(&ports, storage, launch);
     clipboard_adapter_destroy(clipboard);
     image_adapter_destroy(images);

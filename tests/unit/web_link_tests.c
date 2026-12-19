@@ -659,7 +659,8 @@ static struct folio_state *_Nonnull create_state(struct persistence_adapter *_No
                                 .web_link = &links,
                                 .clipboard = test_clipboard_port(),
                                 .transfer = test_transfer_port(),
-                                .images = test_image_port()};
+                                .images = test_image_port(),
+                                .calendar = test_clock_port()};
     struct folio_state *state = nullptr;
     require(folio_state_create(&ports, &state) == FOLIO_STATE_READY, "state for link intents");
     return state;

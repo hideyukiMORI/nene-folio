@@ -3,9 +3,12 @@
  * 操作は意図（folio_state_toggle_category 等）として渡すだけ（ARC-011）。 */
 #ifndef NENEFOLIO_FOLIO_STATE_H
 #define NENEFOLIO_FOLIO_STATE_H
+#include "note_tasks_mark.h"
 #include "tag_apply_status.h"
 #include "tag_management_step.h"
 #include "tag_management_summary.h"
+#include "task_request.h"
+#include "task_result.h"
 struct tag_update;
 struct note_tag;
 struct open_request;
@@ -732,6 +735,28 @@ folio_state_enter_edit_tag(struct folio_state *_Nonnull state, const char16_t *_
 [[nodiscard]] enum folio_state_outcome
 folio_state_apply_tag_edit(struct folio_state *_Nonnull state, const char16_t *_Nonnull units,
                            size_t count, struct replace_edit *_Nullable *_Nonnull out);
+/* #1517 / ADR0137 decision 1: the current note's task list mark, read from the source a tag change
+ * reads (EDIT: the editor's units; VIEW: the saved body, never edited with characters the editor
+ * alters). Failure preserves out. */
+[[nodiscard]] enum folio_state_outcome
+folio_state_tasks_mark(const struct folio_state *_Nonnull state, const char16_t *_Nonnull units,
+                       size_t count, enum note_tasks_mark *_Nonnull out);
+/* One native replacement that makes the current note a task list, or (when it is one) an
+ * ordinary note again (`tasks: false`). Applied like a tag change: once through note_pane_replace,
+ * from VIEW after entering EDIT, then the shared save. A mark that is neither true nor false, and
+ * a front matter that cannot be rewritten, are refused. Failure preserves out. */
+[[nodiscard]] enum folio_state_outcome
+folio_state_toggle_task_list(struct folio_state *_Nonnull state, const char16_t *_Nonnull units,
+                             size_t count, struct replace_edit *_Nullable *_Nonnull out);
+/* ADR0137 decision 3: one native replacement that changes the task whose mark is on the request's
+ * source line (its mark and its `@done(…)`, today from the clock port). Refused when the note is
+ * not a task list, the line holds no task, or the note has too many. READY with an omitted edit
+ * means the line already has the state. Applied like folio_state_toggle_task_list. Failure
+ * preserves out. */
+[[nodiscard]] enum folio_state_outcome
+folio_state_change_task(struct folio_state *_Nonnull state,
+                        const struct task_request *_Nonnull request,
+                        struct task_result *_Nonnull out);
 [[nodiscard]] enum tag_catalog_status
 folio_state_tag_catalog_status(const struct folio_state *_Nonnull state);
 /* AVAILABLE is required; snapshot is valid until request/close/destroy. */

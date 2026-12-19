@@ -1304,13 +1304,12 @@ static void markdown_inline_tokens_destroy(struct markdown_inline_token *_Nullab
     free(next);
 }
 
-enum markdown_rtf_outcome markdown_inline_tokens_render(struct markdown_render render,
-                                                        struct markdown_view view)
+/* The token metadata of a non-empty valid view, for the render and for the verbatim ranges alike.
+ * Failure leaves both outputs null. */
+static enum markdown_rtf_outcome
+allocate_tokens(struct markdown_view view, struct markdown_inline_token *_Nullable *_Nonnull tokens,
+                size_t *_Nullable *_Nonnull next)
 {
-    if (!markdown_view_valid(view))
-        return MARKDOWN_RTF_INVALID_INPUT;
-    if (view.length == 0)
-        return MARKDOWN_RTF_CONVERTED;
     if (view.length == SIZE_MAX)
         return MARKDOWN_RTF_OUT_OF_MEMORY;
     if (view.length > SIZE_MAX / sizeof(struct markdown_inline_token) - 1)
@@ -1322,13 +1321,71 @@ enum markdown_rtf_outcome markdown_inline_tokens_render(struct markdown_render r
         scratch = count;
     /* Each extent emits at most its byte length: count <= N, scratch <= N + 1.
      * The unchanged pre-scan length guard bounds both allocations. */
-    struct markdown_inline_token *_Nullable tokens = calloc(count, sizeof *tokens);
-    size_t *_Nullable next = calloc(scratch, sizeof *next);
-    if (tokens == nullptr || next == nullptr)
+    *tokens = calloc(count, sizeof **tokens);
+    *next = calloc(scratch, sizeof **next);
+    if (*tokens == nullptr || *next == nullptr)
     {
-        markdown_inline_tokens_destroy(tokens, next);
+        markdown_inline_tokens_destroy(*tokens, *next);
+        *tokens = nullptr;
+        *next = nullptr;
         return MARKDOWN_RTF_OUT_OF_MEMORY;
     }
+    return MARKDOWN_RTF_CONVERTED;
+}
+
+/* #1517: the bytes of [start, end) that lie below limit. */
+static void mark_range(bool *_Nonnull marks, size_t limit, size_t start, size_t end)
+{
+    for (size_t index = start; index < end && index < limit; ++index)
+        marks[index] = true;
+}
+
+enum markdown_rtf_outcome markdown_inline_tokens_verbatim(struct markdown_view view,
+                                                          bool *_Nonnull marks, size_t limit)
+{
+    for (size_t index = 0; index < limit; ++index)
+        marks[index] = false;
+    if (!markdown_view_valid(view))
+        return MARKDOWN_RTF_INVALID_INPUT;
+    if (view.length == 0)
+        return MARKDOWN_RTF_CONVERTED;
+    struct markdown_inline_token *_Nullable tokens = nullptr;
+    size_t *_Nullable next = nullptr;
+    enum markdown_rtf_outcome outcome = allocate_tokens(view, &tokens, &next);
+    if (outcome != MARKDOWN_RTF_CONVERTED)
+        return outcome;
+    /* Nothing is written: the render's own output and media are never reached from the pairing. */
+    struct markdown_inline_tokens parser = {
+        .view = view, .tokens = tokens, .outcome = MARKDOWN_RTF_CONVERTED};
+    tokenize(&parser);
+    pair_inline_ranges(&parser, next);
+    for (size_t index = 0; index < parser.count; ++index)
+    {
+        const struct markdown_inline_token *token = &parser.tokens[index];
+        if (token->kind == MARKDOWN_INLINE_AUTOLINK)
+            mark_range(marks, limit, token->start, token->start + token->length);
+        if (token->kind == MARKDOWN_INLINE_CODE && token->opens)
+        {
+            const struct markdown_inline_token *close = &parser.tokens[token->mate];
+            mark_range(marks, limit, token->start, close->start + close->length);
+        }
+    }
+    markdown_inline_tokens_destroy(tokens, next);
+    return MARKDOWN_RTF_CONVERTED;
+}
+
+enum markdown_rtf_outcome markdown_inline_tokens_render(struct markdown_render render,
+                                                        struct markdown_view view)
+{
+    if (!markdown_view_valid(view))
+        return MARKDOWN_RTF_INVALID_INPUT;
+    if (view.length == 0)
+        return MARKDOWN_RTF_CONVERTED;
+    struct markdown_inline_token *_Nullable tokens = nullptr;
+    size_t *_Nullable next = nullptr;
+    enum markdown_rtf_outcome allocated = allocate_tokens(view, &tokens, &next);
+    if (allocated != MARKDOWN_RTF_CONVERTED)
+        return allocated;
     struct markdown_inline_tokens parser = {.view = view,
                                             .tokens = tokens,
                                             .out = render.text,

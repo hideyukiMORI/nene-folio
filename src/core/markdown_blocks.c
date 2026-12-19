@@ -16,6 +16,7 @@
 #include "note_metadata.h"
 #include "note_text.h"
 #include "rtf_text.h"
+#include "task_mark_target.h"
 #include "text_buffer.h"
 #include "ui_text.h"
 #include <stdint.h>
@@ -53,6 +54,13 @@ struct markdown_blocks
     enum markdown_task_kind task;
     /* #1521: where the text of the list item the open paragraph opens starts, or none. */
     size_t item;
+    /* #1517 / ADR0137: the note is a task list (`tasks: true`): `[-]` is a mark too, and a
+     * paragraph's mark is a link to its source line (`task_line`). `counted` is how far the
+     * source lines have been counted, and `lines` the line that byte is on. */
+    bool tasks;
+    size_t task_line;
+    size_t counted;
+    size_t lines;
     char fence;
     size_t fence_length;
     size_t fence_indent;
@@ -206,26 +214,51 @@ static void indent(struct text_buffer *_Nonnull out, size_t value)
     rtf_text_number(out, value);
 }
 
-static bool task_label(struct text_buffer *_Nonnull out, enum markdown_task_kind task)
+/* The check's glyph: an empty box, a box with a check, and (#1517) a box with a bar for on hold,
+ * so the three states differ by shape alone, in the text colour. */
+static const char *_Nullable task_glyph(enum markdown_task_kind task)
 {
     switch (task)
     {
     case MARKDOWN_TASK_KIND_NONE:
-        return false;
+        return nullptr;
     case MARKDOWN_TASK_KIND_OPEN:
-        text_buffer_append_text(out, "\\u9744?\\tab ");
-        return true;
+        return "\\u9744?"; /* U+2610 BALLOT BOX */
     case MARKDOWN_TASK_KIND_DONE:
-        text_buffer_append_text(out, "\\u9745?\\tab ");
-        return true;
+        return "\\u9745?"; /* U+2611 BALLOT BOX WITH CHECK */
+    case MARKDOWN_TASK_KIND_HOLD:
+        return "\\u8863?"; /* U+229F SQUARED MINUS */
     }
-    return false;
+    return nullptr;
 }
 
-static void marker_label(struct markdown_blocks *_Nonnull parser, enum markdown_task_kind task)
+/* #1517 / ADR0137 decision 3: in a task list the glyph is a link to the mark's source line, so
+ * a click, the link key and the reader's link all reach the one change. It keeps the text colour
+ * and no underline: it looks like every other check. */
+static bool task_label(struct markdown_blocks *_Nonnull parser, enum markdown_task_kind task,
+                       bool linked)
+{
+    const char *_Nullable glyph = task_glyph(task);
+    if (glyph == nullptr)
+        return false;
+    if (linked)
+    {
+        text_buffer_append_text(parser->out, "{\\field{\\*\\fldinst{HYPERLINK \"");
+        task_mark_target_append(parser->out, parser->task_line);
+        text_buffer_append_text(parser->out, "\"}}{\\fldrslt{\\cf1\\ul0 ");
+    }
+    text_buffer_append_text(parser->out, glyph);
+    if (linked)
+        text_buffer_append_text(parser->out, "}}}");
+    text_buffer_append_text(parser->out, "\\tab ");
+    return true;
+}
+
+static void marker_label(struct markdown_blocks *_Nonnull parser, enum markdown_task_kind task,
+                         bool linked)
 {
     text_buffer_append_text(parser->out, "{\\f0\\fs22\\cf1\\b0\\highlight0 ");
-    bool labelled = task_label(parser->out, task);
+    bool labelled = task_label(parser, task, linked);
     if (!labelled && !markdown_containers_marker_ordered(parser->containers))
         text_buffer_append_text(parser->out, "\\bullet\\tab ");
     if (!labelled && markdown_containers_marker_ordered(parser->containers))
@@ -255,7 +288,7 @@ static void marker_paragraph(struct markdown_blocks *_Nonnull parser)
     indent(parser->out, body);
     marker_position(parser, body);
     text_buffer_append_text(parser->out, "\\sb0\\sa0\\sl240\\slmult1 ");
-    marker_label(parser, MARKDOWN_TASK_KIND_NONE);
+    marker_label(parser, MARKDOWN_TASK_KIND_NONE, false);
     text_buffer_append_text(parser->out, "\\par\n");
 }
 
@@ -288,7 +321,7 @@ static void heading_header(struct markdown_blocks *_Nonnull parser)
     {
         marker_position(parser, parser->paragraph_indent);
         text_buffer_append_text(parser->out, " ");
-        marker_label(parser, parser->task);
+        marker_label(parser, parser->task, false);
     }
     else
         text_buffer_append_text(parser->out, " ");
@@ -311,7 +344,7 @@ static void paragraph_header(struct markdown_blocks *_Nonnull parser)
     text_buffer_append_text(parser->out, "\\sl240\\slmult1");
     text_buffer_append_text(parser->out, parser->paragraph_quote ? "\\cf3 " : "\\cf1 ");
     if (marker)
-        marker_label(parser, parser->task);
+        marker_label(parser, parser->task, parser->tasks);
 }
 
 /* #971 / ADR0113: a term is a line in the link colour; a description is a one-cell table row
@@ -763,6 +796,32 @@ static bool indented_ends(struct markdown_blocks *_Nonnull parser, struct markdo
     return !indented_resumes(parser, (size_t)(line.bytes - parser->source));
 }
 
+/* #1517: the source line (from 1) that holds `at`, counted the way task_lines_number counts (an LF,
+ * a CRLF and a lone CR each end one). Items come in source order, so the count only goes on. */
+static size_t source_line(struct markdown_blocks *_Nonnull parser, size_t at)
+{
+    for (; parser->counted < at; ++parser->counted)
+        if (parser->source[parser->counted] == '\n' ||
+            (parser->source[parser->counted] == '\r' &&
+             parser->source[parser->counted + 1] != '\n'))
+            ++parser->lines;
+    return parser->lines;
+}
+
+/* The kind the byte between the brackets marks. `[-]` is a mark only in a task list (#1517). */
+static bool task_kind_of(char mark, bool tasks, enum markdown_task_kind *_Nonnull out)
+{
+    if (mark == '-' && tasks)
+        *out = MARKDOWN_TASK_KIND_HOLD;
+    else if (mark == ' ')
+        *out = MARKDOWN_TASK_KIND_OPEN;
+    else if (mark == 'x' || mark == 'X')
+        *out = MARKDOWN_TASK_KIND_DONE;
+    else
+        return false;
+    return true;
+}
+
 static void task_marker(struct markdown_blocks *_Nonnull parser,
                         struct markdown_line *_Nonnull line)
 {
@@ -773,10 +832,10 @@ static void task_marker(struct markdown_blocks *_Nonnull parser,
     if (line->length - start < 4 || line->bytes[start] != '[' || line->bytes[start + 2] != ']' ||
         (line->bytes[start + 3] != ' ' && line->bytes[start + 3] != '\t'))
         return;
-    char mark = line->bytes[start + 1];
-    if (mark != ' ' && mark != 'x' && mark != 'X')
+    if (!task_kind_of(line->bytes[start + 1], parser->tasks, &parser->task))
         return;
-    parser->task = mark == ' ' ? MARKDOWN_TASK_KIND_OPEN : MARKDOWN_TASK_KIND_DONE;
+    if (parser->tasks)
+        parser->task_line = source_line(parser, parser->item);
     line->content += 4;
 }
 
@@ -1226,7 +1285,9 @@ enum markdown_rtf_outcome markdown_blocks_render(struct markdown_render render,
                                      .outcome = MARKDOWN_RTF_CONVERTED,
                                      .code_end = code_end_none,
                                      .item = markdown_source_none,
+                                     .lines = 1,
                                      .map = options.map};
+    parser.tasks = note_metadata_tasks(note_text_metadata(text)) == NOTE_TASKS_MARK_ON;
     parser.outcome = markdown_containers_create(&parser.containers);
     if (parser.outcome == MARKDOWN_RTF_CONVERTED)
         parser.outcome = markdown_references_create(text, &parser.references);

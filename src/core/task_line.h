@@ -21,7 +21,9 @@ struct task_line
  * the item's text starts to the end of its last line. Only the first line is read for the mark,
  * the date and the completion day; the rest is looked at only to see where an inline code span
  * opened on the first line ends. Words are separated by a space, a tab, U+3000 or the line's ends;
- * a word inside inline code or after a backslash is never read. On NOT_TASK out is unchanged. */
+ * a word inside inline code or an autolink, or after a backslash, is never read. The code and the
+ * autolinks are the ones the reading view draws (markdown_inline_tokens_verbatim, #1517). On any
+ * result but FOUND out is unchanged. */
 [[nodiscard]] enum task_line_outcome task_line_read(const char *_Nonnull source,
                                                     struct note_byte_span item,
                                                     struct task_line *_Nonnull out);

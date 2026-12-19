@@ -4,6 +4,10 @@
 #include "task_line.h"
 #include "diagram_calendar.h"
 #include "diagram_date.h"
+#include "markdown_inline_tokens.h"
+#include "markdown_span.h"
+#include "markdown_view.h"
+#include <stdlib.h>
 #include <string.h>
 
 constexpr size_t day_word = 11;   /* @YYYY-MM-DD */
@@ -158,34 +162,6 @@ static bool take_word(const char *_Nonnull source, struct note_byte_span word,
     return false;
 }
 
-static size_t run_end(const char *_Nonnull source, size_t at, size_t end)
-{
-    while (at < end && source[at] == '`')
-        ++at;
-    return at;
-}
-
-/* CommonMark 6.1: a backtick run opens code that the next run of the same length closes, on this
- * line or a later one of the paragraph. Without one the run is ordinary text. */
-static size_t after_code(const char *_Nonnull source, size_t at, size_t end)
-{
-    size_t open = run_end(source, at, end);
-    size_t length = open - at;
-    for (size_t look = open; look < end;)
-    {
-        if (source[look] != '`')
-        {
-            ++look;
-            continue;
-        }
-        size_t close = run_end(source, look, end);
-        if (close - look == length)
-            return close;
-        look = close;
-    }
-    return open;
-}
-
 /* CommonMark 2.1's ASCII punctuation, which a backslash escapes. */
 static bool punctuation(char byte)
 {
@@ -196,19 +172,23 @@ static bool punctuation(char byte)
     return false;
 }
 
-/* Where reading goes on after the byte at `at`: past an escape, past inline code, past a word
- * that was read, or to the next byte. */
-static size_t step(const char *_Nonnull source, struct note_byte_span line, size_t end,
-                   struct task_line *_Nonnull out)
+/* Where reading goes on after the byte at `at`: past an escape, past a word that was read, or to
+ * the next byte. `verbatim` marks the line's bytes that the reading view draws as code or as an
+ * autolink (indexed from line.start's first byte, out->text.start); none of them is read. */
+static size_t step(const char *_Nonnull source, struct note_byte_span line,
+                   const bool *_Nonnull verbatim, struct task_line *_Nonnull out)
 {
     size_t at = line.start;
+    if (verbatim[at - out->text.start])
+        return at + 1;
     if (source[at] == '\\' && at + 1 < line.end && punctuation(source[at + 1]))
         return at + 2;
-    if (source[at] == '`')
-        return after_code(source, at, end);
     if (source[at] != '@' || !blank_before(source, out->text.start, at))
         return at + 1;
     struct note_byte_span word = {at, word_end(source, at, line.end)};
+    for (size_t inside = word.start; inside < word.end; ++inside)
+        if (verbatim[inside - out->text.start])
+            return at + 1;
     return take_word(source, word, out) ? word.end : at + 1;
 }
 
@@ -217,6 +197,62 @@ static size_t line_end(const char *_Nonnull source, size_t at, size_t end)
     while (at < end && source[at] != '\n' && source[at] != '\r')
         ++at;
     return at;
+}
+
+/* Where the line after the one ending at `at` starts (a CRLF is one newline). */
+static size_t next_line(const char *_Nonnull source, size_t at, size_t end)
+{
+    if (at < end && source[at] == '\r' && at + 1 < end && source[at + 1] == '\n')
+        return at + 2;
+    return at < end ? at + 1 : at;
+}
+
+static size_t line_count(const char *_Nonnull source, size_t at, size_t end)
+{
+    size_t count = 1;
+    for (size_t cursor = line_end(source, at, end); cursor < end;
+         cursor = line_end(source, next_line(source, cursor, end), end))
+        ++count;
+    return count;
+}
+
+/* #1517: which bytes of the first line the reading view draws as code or an autolink. The view is
+ * the item's text from after the mark to its end, one span per line, as markdown_blocks hands the
+ * paragraph to the inline renderer (a continuation line keeps its container prefix here, which
+ * holds no backtick and no `<`, so the pairing is the same). */
+static enum task_line_outcome verbatim_bytes(const char *_Nonnull source,
+                                             struct note_byte_span text, size_t item_end,
+                                             bool *_Nullable *_Nonnull out)
+{
+    size_t count = line_count(source, text.start, item_end);
+    struct markdown_span *_Nullable spans = calloc(count, sizeof *spans);
+    bool *_Nullable marks = calloc(text.end - text.start + 1, sizeof *marks);
+    if (spans == nullptr || marks == nullptr)
+    {
+        free(spans);
+        free(marks);
+        return TASK_LINE_OUT_OF_MEMORY;
+    }
+    size_t offset = 0;
+    size_t start = text.start;
+    for (size_t index = 0; index < count; ++index)
+    {
+        size_t end = line_end(source, start, item_end);
+        spans[index] = (struct markdown_span){source + start, end - start, offset};
+        offset += end - start + 1;
+        start = next_line(source, end, item_end);
+    }
+    struct markdown_view view = {.spans = spans, .count = count, .length = offset - 1};
+    enum markdown_rtf_outcome paired =
+        markdown_inline_tokens_verbatim(view, marks, text.end - text.start);
+    free(spans);
+    if (paired == MARKDOWN_RTF_OUT_OF_MEMORY)
+    {
+        free(marks);
+        return TASK_LINE_OUT_OF_MEMORY;
+    }
+    *out = marks;
+    return TASK_LINE_FOUND;
 }
 
 static bool state_of(char mark, enum task_state *_Nonnull out)
@@ -248,8 +284,12 @@ enum task_line_outcome task_line_read(const char *_Nonnull source, struct note_b
         return TASK_LINE_NOT_TASK;
     line.text = (struct note_byte_span){item.start + 4, end};
     line.date_word = line.done_word = (struct note_byte_span){end, end};
+    bool *_Nullable verbatim = nullptr;
+    if (verbatim_bytes(source, line.text, item.end, &verbatim) != TASK_LINE_FOUND)
+        return TASK_LINE_OUT_OF_MEMORY;
     for (size_t at = line.text.start; at < end;)
-        at = step(source, (struct note_byte_span){at, end}, item.end, &line);
+        at = step(source, (struct note_byte_span){at, end}, verbatim, &line);
+    free(verbatim);
     *out = line;
     return TASK_LINE_FOUND;
 }

@@ -45,7 +45,7 @@ nenefolio_target(nenefolio_core core STATIC
     src/core/category_ledger.c src/core/category_name.c src/core/note_ledger.c src/core/drawer_source.c src/core/drawer_layout.c src/core/chip_flow.c
     src/core/text_buffer.c src/core/note_text.c src/core/note_file_times.c src/core/markdown_rtf.c src/core/rtf_palette.c
     src/core/note_tag.c src/core/note_tags.c src/core/metadata_scalar.c src/core/note_metadata.c
-    src/core/task_line.c src/core/task_lines.c
+    src/core/task_line.c src/core/task_lines.c src/core/task_mark_target.c
     src/core/tag_catalog.c src/core/tag_edit_snapshot.c src/core/tag_update.c src/core/note_excerpt.c src/core/note_identity.c src/core/note_source.c src/core/discovery_target.c
     src/core/rtf_text.c src/core/markdown_source_map.c src/core/markdown_source_lookup.c src/core/markdown_blocks.c src/core/markdown_inline_tokens.c
     src/core/code_language.c src/core/code_syntax.c
@@ -127,7 +127,7 @@ nenefolio_target(nenefolio_adapters adapters_win32 STATIC
     src/adapters/win32/data_watch.c src/adapters/win32/request_file.c src/adapters/win32/shell_reveal.c
     src/adapters/win32/file_bytes.c src/adapters/win32/file_times.c src/adapters/win32/persistence_adapter.c
     src/adapters/win32/appearance_adapter.c src/adapters/win32/regex_adapter.c
-    src/adapters/win32/web_link_adapter.c src/adapters/win32/clipboard_adapter.c src/adapters/win32/transfer_adapter.c
+    src/adapters/win32/web_link_adapter.c src/adapters/win32/clipboard_adapter.c src/adapters/win32/transfer_adapter.c src/adapters/win32/clock_adapter.c
     src/adapters/win32/diagram_canvas.c
     src/adapters/win32/diagram_native_shape.c
     src/adapters/win32/diagram_render.c
@@ -212,7 +212,7 @@ add_custom_command(TARGET nenefolio POST_BUILD
 
 # #504: 設定のUIA巡回が有限で一意なことを実windowの公開境界で固定する。
 nenefolio_target(settings_accessibility_tests win32_tests EXECUTABLE
-    tests/win32/settings_accessibility_tests.c tests/win32/settings_accessibility_tests.rc tests/win32/test_window_file.c)
+    tests/win32/settings_accessibility_tests.c tests/win32/settings_accessibility_tests.rc tests/win32/test_window_file.c tests/win32/test_clock.c)
 nenefolio_link(settings_accessibility_tests nenefolio_core)
 nenefolio_link(settings_accessibility_tests nenefolio_application)
 nenefolio_link(settings_accessibility_tests nenefolio_adapters)
@@ -242,7 +242,7 @@ set_tests_properties(minimap_structure PROPERTIES TIMEOUT 30)
 
 # #510: document readiness and bounded idle work without timer delivery.
 nenefolio_target(minimap_scheduling_tests win32_tests EXECUTABLE
-    tests/win32/minimap_scheduling_tests.c tests/win32/minimap_scheduling_tests.rc tests/win32/test_window_file.c)
+    tests/win32/minimap_scheduling_tests.c tests/win32/minimap_scheduling_tests.rc tests/win32/test_window_file.c tests/win32/test_clock.c)
 nenefolio_link(minimap_scheduling_tests nenefolio_core)
 nenefolio_link(minimap_scheduling_tests nenefolio_application)
 nenefolio_link(minimap_scheduling_tests nenefolio_adapters)
@@ -308,7 +308,7 @@ add_test(NAME tag_catalog_projection COMMAND tag_catalog_tests)
 
 # #1069 / ADR0117: ledgers on real files are read again before each write. No window.
 nenefolio_target(ledger_refresh_tests win32_tests EXECUTABLE
-    tests/win32/ledger_refresh_tests.c tests/win32/test_window_file.c)
+    tests/win32/ledger_refresh_tests.c tests/win32/test_window_file.c tests/win32/test_clock.c)
 nenefolio_link(ledger_refresh_tests nenefolio_core)
 nenefolio_link(ledger_refresh_tests nenefolio_application)
 nenefolio_link(ledger_refresh_tests nenefolio_adapters)
@@ -318,7 +318,7 @@ set_tests_properties(ledger_refresh_native PROPERTIES TIMEOUT 30)
 
 foreach(native_host motion_native_tests tags_native_tests favorites_native_tests image_status_tests save_as_native_tests rename_native_tests move_edit_native_tests first_save_native_tests first_save_modal_native_tests)
     nenefolio_target(${native_host} win32_tests EXECUTABLE
-        tests/win32/image_status_tests.c tests/win32/image_status_tests.rc tests/win32/test_window_file.c)
+        tests/win32/image_status_tests.c tests/win32/image_status_tests.rc tests/win32/test_window_file.c tests/win32/test_clock.c)
     nenefolio_link(${native_host} nenefolio_core)
     nenefolio_link(${native_host} nenefolio_application)
     nenefolio_link(${native_host} nenefolio_adapters)
@@ -400,13 +400,14 @@ add_test(NAME text_menu_native COMMAND image_status_tests --text-menu)
 add_test(NAME window_place_native COMMAND image_status_tests --window-place)
 add_test(NAME fullscreen_native COMMAND image_status_tests --fullscreen)
 add_test(NAME footnote_jump_native COMMAND image_status_tests --footnote-jump)
+add_test(NAME task_toggle_native COMMAND image_status_tests --task-toggle)
 add_test(NAME definition_list_native COMMAND image_status_tests --definition-list)
 add_test(NAME outline_native COMMAND image_status_tests --outline)
 add_test(NAME open_link_native COMMAND image_status_tests --open-link)
 add_test(NAME outside_refresh_native COMMAND image_status_tests --outside-refresh)
 add_test(NAME request_prompt_native COMMAND image_status_tests --request-prompt)
 add_test(NAME outline_96_native COMMAND image_status_tests --outline-96)
-set_tests_properties(window_place_native fullscreen_native footnote_jump_native definition_list_native outline_native outline_96_native open_link_native outside_refresh_native request_prompt_native PROPERTIES TIMEOUT 30 RESOURCE_LOCK image_status_data)
+set_tests_properties(window_place_native fullscreen_native footnote_jump_native task_toggle_native definition_list_native outline_native outline_96_native open_link_native outside_refresh_native request_prompt_native PROPERTIES TIMEOUT 30 RESOURCE_LOCK image_status_data)
 set_tests_properties(text_menu_native PROPERTIES TIMEOUT 30 RESOURCE_LOCK image_status_data)
 add_test(NAME editor_format_native COMMAND image_status_tests --format-keys)
 add_test(NAME layout_edit_native COMMAND image_status_tests --layout)

@@ -15,6 +15,7 @@
 #include "category_ledger.h"
 #include "category_name.h"
 #include "clipboard_port.h"
+#include "clock_port.h"
 #include "discovery_source.h"
 #include "discovery_target.h"
 #include "drawer_layout.h"
@@ -58,6 +59,7 @@
 #include "tag_edit_snapshot.h"
 #include "tag_update.h"
 #include "tag_update_request.h"
+#include "task_lines.h"
 #include "text_buffer.h"
 #include "transfer_port.h"
 #include "ui_font.h"
@@ -84,6 +86,7 @@ struct folio_state
     struct persistence_port port;
     struct web_link_port web_link;
     struct clipboard_port clipboard;
+    struct clock_port calendar; /* #1517: today, for a task's @done(…) */
     struct transfer_port transfer;
     struct image_port images;
     uint64_t image_origin_revision;
@@ -1106,6 +1109,7 @@ static void adopt_ports(struct folio_state *_Nonnull state,
     state->regex = *ports->regex;
     state->web_link = *ports->web_link;
     state->clipboard = *ports->clipboard;
+    state->calendar = *ports->calendar;
     state->transfer = *ports->transfer;
     state->images = *ports->images;
     state->appearance = *ports->appearance;
@@ -6638,6 +6642,11 @@ static const enum ui_text failure_lines[] = {
     [FOLIO_STATE_CATEGORY_HISTORY_NOT_RECYCLED] = UI_TEXT_FAILURE_CATEGORY_HISTORY_NOT_RECYCLED,
     [FOLIO_STATE_CATEGORY_REMOVE_FAILED] = UI_TEXT_FAILURE_CATEGORY_REMOVE_FAILED,
     [FOLIO_STATE_CATEGORY_NOT_SELECTED] = UI_TEXT_FAILURE_CATEGORY_NOT_SELECTED,
+    [FOLIO_STATE_TASKS_OFF] = UI_TEXT_FAILURE_TASKS_OFF,
+    [FOLIO_STATE_TASKS_UNREADABLE] = UI_TEXT_FAILURE_TASKS_UNREADABLE,
+    [FOLIO_STATE_TASKS_UNAVAILABLE] = UI_TEXT_FAILURE_TASKS_UNAVAILABLE,
+    [FOLIO_STATE_TASK_NOT_FOUND] = UI_TEXT_FAILURE_TASK_NOT_FOUND,
+    [FOLIO_STATE_TASK_LIMIT] = UI_TEXT_FAILURE_TASK_LIMIT,
 };
 
 const char *_Nonnull folio_state_failure_line(enum folio_state_outcome outcome,
@@ -6868,7 +6877,8 @@ static enum folio_state_outcome query_held_note(const struct folio_state *_Nonnu
     bool named = command == FOLIO_COMMAND_RENAME || command == FOLIO_COMMAND_TRASH_NOTE ||
                  command == FOLIO_COMMAND_HISTORY || command == FOLIO_COMMAND_TOGGLE_FAVORITE ||
                  command == FOLIO_COMMAND_TOGGLE_BOOKMARK || command == FOLIO_COMMAND_MOVE_NOTE ||
-                 command == FOLIO_COMMAND_REVEAL_NOTE;
+                 command == FOLIO_COMMAND_REVEAL_NOTE || command == FOLIO_COMMAND_TOGGLE_TASK ||
+                 command == FOLIO_COMMAND_HOLD_TASK || command == FOLIO_COMMAND_TOGGLE_TASK_LIST;
     bool editing = command == FOLIO_COMMAND_REPLACE || command == FOLIO_COMMAND_SUBSTITUTE ||
                    command == FOLIO_COMMAND_DISCARD_EDITS;
     if (named && state->document == FOLIO_DOCUMENT_UNTITLED)
@@ -7498,6 +7508,175 @@ enum folio_state_outcome folio_state_apply_tag_edit(struct folio_state *_Nonnull
     if (result == FOLIO_STATE_READY)
         *out = edit;
     return result;
+}
+
+enum folio_state_outcome folio_state_tasks_mark(const struct folio_state *_Nonnull state,
+                                                const char16_t *_Nonnull units, size_t count,
+                                                enum note_tasks_mark *_Nonnull out)
+{
+    struct note_text *_Nullable current = nullptr;
+    enum folio_state_outcome outcome = tag_source(state, units, count, &current);
+    if (outcome == FOLIO_STATE_READY)
+        *out = note_metadata_tasks(note_text_metadata(current));
+    note_text_destroy(current);
+    return outcome;
+}
+
+static enum folio_state_outcome tasks_edit_outcome(enum note_tasks_edit_outcome made)
+{
+    switch (made)
+    {
+    case NOTE_TASKS_EDIT_READY:
+    case NOTE_TASKS_EDIT_UNCHANGED:
+        return FOLIO_STATE_READY;
+    case NOTE_TASKS_EDIT_UNAVAILABLE:
+    case NOTE_TASKS_EDIT_LIMIT:
+        return FOLIO_STATE_TASKS_UNAVAILABLE;
+    case NOTE_TASKS_EDIT_UNREADABLE:
+        return FOLIO_STATE_TASKS_UNREADABLE;
+    case NOTE_TASKS_EDIT_OUT_OF_MEMORY:
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    }
+    return FOLIO_STATE_TASKS_UNAVAILABLE;
+}
+
+enum folio_state_outcome folio_state_toggle_task_list(struct folio_state *_Nonnull state,
+                                                      const char16_t *_Nonnull units, size_t count,
+                                                      struct replace_edit *_Nullable *_Nonnull out)
+{
+    if (state->document == FOLIO_DOCUMENT_UNTITLED)
+        return FOLIO_STATE_NAME_REQUIRED; /* #1517: the press saves; a draft is named first */
+    struct note_text *_Nullable current = nullptr;
+    enum folio_state_outcome outcome = tag_source(state, units, count, &current);
+    if (outcome != FOLIO_STATE_READY)
+        return outcome;
+    const struct note_metadata *_Nonnull metadata = note_text_metadata(current);
+    struct replace_edit *_Nullable edit = nullptr;
+    enum note_tasks_edit_outcome made = note_metadata_tasks(metadata) == NOTE_TASKS_MARK_ON
+                                            ? note_metadata_unmark_tasks(metadata, &edit)
+                                            : note_metadata_mark_tasks(metadata, &edit);
+    note_text_destroy(current);
+    outcome = tasks_edit_outcome(made);
+    if (outcome == FOLIO_STATE_READY)
+        *out = edit;
+    return outcome;
+}
+
+static enum folio_state_outcome task_lines_outcome(enum task_lines_outcome made)
+{
+    switch (made)
+    {
+    case TASK_LINES_READY:
+        return FOLIO_STATE_READY;
+    case TASK_LINES_LIMIT:
+        return FOLIO_STATE_TASK_LIMIT;
+    case TASK_LINES_UNREADABLE: /* the reading view refuses the text too: no line is a task */
+        return FOLIO_STATE_TASK_NOT_FOUND;
+    case TASK_LINES_OUT_OF_MEMORY:
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    }
+    return FOLIO_STATE_TASK_NOT_FOUND;
+}
+
+static enum folio_state_outcome task_change_outcome(enum task_change_outcome made)
+{
+    switch (made)
+    {
+    case TASK_CHANGE_READY:
+    case TASK_CHANGE_UNCHANGED:
+        return FOLIO_STATE_READY;
+    case TASK_CHANGE_INVALID: /* a known line and state: only a clock's impossible day */
+        return FOLIO_STATE_TASK_NOT_FOUND;
+    case TASK_CHANGE_LIMIT:
+        return FOLIO_STATE_NOTE_TOO_LARGE;
+    case TASK_CHANGE_OUT_OF_MEMORY:
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    }
+    return FOLIO_STATE_TASK_NOT_FOUND;
+}
+
+/* The state a press asks for, from the line's state now (ADR0137 decision 3). */
+static enum task_state wanted_task_state(enum task_state now, enum task_action action)
+{
+    switch (action)
+    {
+    case TASK_ACTION_TOGGLE:
+        return now == TASK_STATE_DONE ? TASK_STATE_IN_PROGRESS : TASK_STATE_DONE;
+    case TASK_ACTION_IN_PROGRESS:
+        return TASK_STATE_IN_PROGRESS;
+    case TASK_ACTION_ON_HOLD:
+        return TASK_STATE_ON_HOLD;
+    case TASK_ACTION_DONE:
+        return TASK_STATE_DONE;
+    }
+    return now;
+}
+
+static bool task_on_line(const struct task_lines *_Nonnull lines, size_t line,
+                         size_t *_Nonnull index)
+{
+    for (size_t at = 0; at < task_lines_count(lines); ++at)
+        if (task_lines_number(lines, at) == line)
+        {
+            *index = at;
+            return true;
+        }
+    return false;
+}
+
+static enum folio_state_outcome task_mark_outcome(enum note_tasks_mark mark)
+{
+    switch (mark)
+    {
+    case NOTE_TASKS_MARK_ON:
+        return FOLIO_STATE_READY;
+    case NOTE_TASKS_MARK_OFF:
+        return FOLIO_STATE_TASKS_OFF;
+    case NOTE_TASKS_MARK_UNREADABLE:
+        return FOLIO_STATE_TASKS_UNREADABLE;
+    }
+    return FOLIO_STATE_TASKS_OFF;
+}
+
+/* The change on one collected line; lines borrow the current text. */
+static enum folio_state_outcome change_task_line(const struct folio_state *_Nonnull state,
+                                                 const struct task_lines *_Nonnull lines,
+                                                 const struct task_request *_Nonnull request,
+                                                 struct task_result *_Nonnull out)
+{
+    size_t index = 0;
+    if (!task_on_line(lines, request->line, &index))
+        return FOLIO_STATE_TASK_NOT_FOUND;
+    enum task_state wanted = wanted_task_state(task_lines_at(lines, index).state, request->action);
+    struct task_change change = {.state = wanted,
+                                 .today = state->calendar.today(state->calendar.adapter)};
+    struct replace_edit *_Nullable edit = nullptr;
+    enum folio_state_outcome outcome =
+        task_change_outcome(task_lines_change(lines, index, change, &edit));
+    if (outcome == FOLIO_STATE_READY)
+        *out = (struct task_result){.edit = edit, .state = wanted};
+    return outcome;
+}
+
+enum folio_state_outcome folio_state_change_task(struct folio_state *_Nonnull state,
+                                                 const struct task_request *_Nonnull request,
+                                                 struct task_result *_Nonnull out)
+{
+    if (state->document == FOLIO_DOCUMENT_UNTITLED)
+        return FOLIO_STATE_NAME_REQUIRED;
+    struct note_text *_Nullable current = nullptr;
+    enum folio_state_outcome outcome = tag_source(state, request->units, request->count, &current);
+    if (outcome != FOLIO_STATE_READY)
+        return outcome;
+    struct task_lines *_Nullable lines = nullptr;
+    outcome = task_mark_outcome(note_metadata_tasks(note_text_metadata(current)));
+    if (outcome == FOLIO_STATE_READY)
+        outcome = task_lines_outcome(task_lines_create(current, &lines));
+    if (outcome == FOLIO_STATE_READY)
+        outcome = change_task_line(state, lines, request, out);
+    task_lines_destroy(lines);
+    note_text_destroy(current);
+    return outcome;
 }
 
 static void tag_current_destroy(struct folio_state *_Nonnull state)

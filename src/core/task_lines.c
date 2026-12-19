@@ -58,6 +58,10 @@ static enum task_lines_outcome traverse(const struct note_text *_Nonnull text,
             (struct markdown_render){scratch, media, 22, nullptr}, text,
             (struct markdown_blocks_options){
                 .language = FOLIO_LANGUAGE_EN, .contrast = FOLIO_CONTRAST_STANDARD, .map = map});
+    /* The drawn text is thrown away, but a failure to grow it is still a failure (#1517: every
+     * allocation that fails is reported, as the collection's tests require). */
+    if (outcome == MARKDOWN_RTF_CONVERTED && text_buffer_finish(scratch) != TEXT_BUFFER_ACCEPTED)
+        outcome = MARKDOWN_RTF_OUT_OF_MEMORY;
     text_buffer_destroy(scratch);
     markdown_media_destroy(media);
     if (outcome != MARKDOWN_RTF_CONVERTED)
@@ -80,30 +84,41 @@ static size_t line_number(const char *_Nonnull source, size_t *_Nonnull cursor,
     return *number;
 }
 
-static bool task_at(const char *_Nonnull source, struct markdown_source_entry entry,
-                    struct task_line *_Nonnull out)
+static enum task_line_outcome task_at(const char *_Nonnull source,
+                                      struct markdown_source_entry entry,
+                                      struct task_line *_Nonnull out)
 {
-    return entry.kind == MARKDOWN_SOURCE_PARAGRAPH && entry.item != markdown_source_none &&
-           task_line_read(source, (struct note_byte_span){entry.item, entry.end}, out) ==
-               TASK_LINE_FOUND;
+    if (entry.kind != MARKDOWN_SOURCE_PARAGRAPH || entry.item == markdown_source_none)
+        return TASK_LINE_NOT_TASK;
+    return task_line_read(source, (struct note_byte_span){entry.item, entry.end}, out);
 }
 
-static size_t count_tasks(const char *_Nonnull source,
-                          const struct markdown_source_map *_Nonnull map)
+/* The number of task lines, or false when one could not be read for want of memory. */
+static bool count_tasks(const char *_Nonnull source, const struct markdown_source_map *_Nonnull map,
+                        size_t *_Nonnull count)
 {
-    size_t count = 0;
     struct task_line line;
     for (size_t index = 0; index < markdown_source_map_count(map); ++index)
-        if (task_at(source, markdown_source_map_at(map, index), &line))
-            ++count;
-    return count;
+        switch (task_at(source, markdown_source_map_at(map, index), &line))
+        {
+        case TASK_LINE_FOUND:
+            ++*count;
+            break;
+        case TASK_LINE_NOT_TASK:
+            break;
+        case TASK_LINE_OUT_OF_MEMORY:
+            return false;
+        }
+    return true;
 }
 
 static enum task_lines_outcome gather(struct task_lines *_Nonnull lines,
                                       const struct markdown_source_map *_Nonnull map)
 {
     const char *_Nonnull source = note_text_bytes(lines->text);
-    size_t count = count_tasks(source, map);
+    size_t count = 0;
+    if (!count_tasks(source, map, &count))
+        return TASK_LINES_OUT_OF_MEMORY;
     if (count > task_lines_max_count)
         return TASK_LINES_LIMIT;
     if (count == 0)
@@ -116,8 +131,15 @@ static enum task_lines_outcome gather(struct task_lines *_Nonnull lines,
     for (size_t index = 0; index < markdown_source_map_count(map); ++index)
     {
         struct task_line line;
-        if (!task_at(source, markdown_source_map_at(map, index), &line))
+        switch (task_at(source, markdown_source_map_at(map, index), &line))
+        {
+        case TASK_LINE_FOUND:
+            break;
+        case TASK_LINE_NOT_TASK:
             continue;
+        case TASK_LINE_OUT_OF_MEMORY:
+            return TASK_LINES_OUT_OF_MEMORY;
+        }
         lines->entries[lines->count].line = line;
         lines->entries[lines->count++].number = line_number(source, &cursor, &number, line.mark);
     }
