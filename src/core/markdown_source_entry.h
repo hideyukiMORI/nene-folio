@@ -16,5 +16,9 @@ struct markdown_source_entry
     size_t caret;
     enum markdown_source_kind kind;
     size_t group;
+    /* #1521: for a paragraph that opens a list item, where the item's text starts (right after
+     * the marker and its spaces, where a task's `[ ]` is looked for); markdown_source_none
+     * (markdown_source_map.h) for every other entry. */
+    size_t item;
 };
 #endif

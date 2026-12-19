@@ -24,6 +24,7 @@ void run_storage_state_tests(void);
 void run_window_placement_tests(void);
 void run_text_tests(void);
 void run_tag_tests(void);
+void run_task_tests(void);
 void run_tag_management_tests(void);
 void run_discovery_tests(void);
 void run_body_discovery_tests(void);

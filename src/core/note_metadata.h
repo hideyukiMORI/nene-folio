@@ -5,6 +5,8 @@
 #include "note_metadata_outcome.h"
 #include "note_metadata_status.h"
 #include "note_tag_edit_outcome.h"
+#include "note_tasks_edit_outcome.h"
+#include "note_tasks_mark.h"
 #include <stddef.h>
 struct note_metadata;
 struct note_tags;
@@ -38,5 +40,21 @@ note_metadata_edit(const struct note_metadata *_Nonnull metadata,
 note_metadata_rewrite(const struct note_metadata *_Nonnull metadata,
                       const struct note_tags *_Nonnull desired,
                       struct note_text *_Nullable *_Nonnull out);
+/* #1521 / ADR0137: the `tasks` mark. Only a NONE or SUPPORTED metadata has a known mark; every
+ * other status reads as UNREADABLE. */
+[[nodiscard]] enum note_tasks_mark
+note_metadata_tasks(const struct note_metadata *_Nonnull metadata);
+/* One native editor replacement that makes the note a task list, the same way as edit: an existing
+ * `false` token becomes `true`, a supported header without the key gets `tasks: true` before its
+ * closing line, and a note without a header gets one at its start. Every non-READY preserves out.
+ */
+[[nodiscard]] enum note_tasks_edit_outcome
+note_metadata_mark_tasks(const struct note_metadata *_Nonnull metadata,
+                         struct replace_edit *_Nullable *_Nonnull out);
+/* The replacement that makes a task list ordinary again: the `true` token becomes `false`, so no
+ * other byte of the header changes and a header is never left empty. */
+[[nodiscard]] enum note_tasks_edit_outcome
+note_metadata_unmark_tasks(const struct note_metadata *_Nonnull metadata,
+                           struct replace_edit *_Nullable *_Nonnull out);
 void note_metadata_destroy(struct note_metadata *_Nullable metadata);
 #endif

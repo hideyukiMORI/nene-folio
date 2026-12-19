@@ -1,4 +1,5 @@
 #include "replace_edit.h"
+#include "note_source.h"
 
 #include <stdint.h>
 #include <stdlib.h>
@@ -45,6 +46,24 @@ void replace_edit_append(struct replace_edit *_Nonnull edit, const char16_t *_No
     memcpy(edit->units + edit->length, units, taken * sizeof *edit->units);
     edit->length += taken;
     edit->units[edit->length] = u'\0';
+}
+
+void replace_edit_append_source(struct replace_edit *_Nonnull edit, const char *_Nonnull bytes,
+                                size_t length)
+{
+    for (size_t at = 0; at < length;)
+    {
+        uint32_t point = note_source_next(bytes, length, &at);
+        char16_t units[2] = {(char16_t)point, 0};
+        size_t count = 1;
+        if (point > 0xffff)
+        {
+            units[0] = (char16_t)(0xd800 + ((point - 0x10000) >> 10));
+            units[1] = (char16_t)(0xdc00 + ((point - 0x10000) & 0x3ff));
+            count = 2;
+        }
+        replace_edit_append(edit, units, count);
+    }
 }
 
 struct note_search_span replace_edit_span(const struct replace_edit *_Nonnull edit)
