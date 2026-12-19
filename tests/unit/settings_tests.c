@@ -190,9 +190,9 @@ static void expect_migration(const char *_Nonnull text, const char *_Nonnull des
     folio_settings_write(settings, writer);
     folio_settings_destroy(settings);
     require(json_writer_finish(writer) == JSON_WRITER_ACCEPTED, "the document is complete");
-    require(strstr(json_writer_text(writer), "\"version\": 9") != nullptr &&
+    require(strstr(json_writer_text(writer), "\"version\": 10") != nullptr &&
                 strstr(json_writer_text(writer), "\"language\": \"ja\"") != nullptr,
-            "writing always produces version 9");
+            "writing always produces version 10");
     json_writer_destroy(writer);
 }
 
@@ -260,7 +260,7 @@ static void verify_parse(void)
 /* 黙って既定値へ落とさない形（決定 1）。無い・壊れているは呼び出し側が区別する。 */
 static void verify_refusals(void)
 {
-    expect_refusal("{\"version\": 10, \"number\": true, \"theme\": \"dark\", "
+    expect_refusal("{\"version\": 11, \"number\": true, \"theme\": \"dark\", "
                    "\"language\": \"ja\"}",
                    FOLIO_SETTINGS_UNSUPPORTED_VERSION,
                    "a newer version is refused, not downgraded");
@@ -353,9 +353,9 @@ static void verify_catalog_schema(void)
     folio_settings_write(settings, writer);
     folio_settings_destroy(settings);
     require(json_writer_finish(writer) == JSON_WRITER_ACCEPTED &&
-                strstr(json_writer_text(writer), "\"version\": 9") != nullptr &&
+                strstr(json_writer_text(writer), "\"version\": 10") != nullptr &&
                 strstr(json_writer_text(writer), "\"language\": \"en\"") != nullptr,
-            "writing migrated version 3 preserves its language in version 9");
+            "writing migrated version 3 preserves its language in version 10");
     json_writer_destroy(writer);
 }
 
@@ -525,7 +525,7 @@ static void verify_motion_refusals(void)
     expect_refusal("{\"version\":7,\"number\":false,\"theme\":\"system\",\"language\":\"ja\","
                    "\"minimap\":true,\"motion\":true,\"note_order\":\"manual\"}",
                    FOLIO_SETTINGS_MALFORMED, "motion cannot precede note order");
-    expect_refusal("{\"version\":10,\"number\":false}", FOLIO_SETTINGS_UNSUPPORTED_VERSION,
+    expect_refusal("{\"version\":11,\"number\":false}", FOLIO_SETTINGS_UNSUPPORTED_VERSION,
                    "a later schema is not interpreted as version seven");
 }
 
@@ -651,7 +651,7 @@ static void verify_header_refusals(void)
     expect_refusal("{\"version\":8,\"number\":false,\"theme\":\"system\",\"language\":\"ja\","
                    "\"minimap\":true,\"note_order\":\"manual\",\"note_header\":true}",
                    FOLIO_SETTINGS_MALFORMED, "version eight still requires motion");
-    expect_refusal("{\"version\":10,\"number\":false}", FOLIO_SETTINGS_UNSUPPORTED_VERSION,
+    expect_refusal("{\"version\":11,\"number\":false}", FOLIO_SETTINGS_UNSUPPORTED_VERSION,
                    "a later schema is not interpreted as version eight");
 }
 
@@ -700,8 +700,8 @@ static void verify_header_roundtrip(void)
     const char *header = strstr(json_writer_text(writer), "\"note_header\": false");
     const char *caret = strstr(json_writer_text(writer), "\"caret_motion\": false");
     require(motion != nullptr && header != nullptr && motion < header && caret != nullptr &&
-                header < caret && strstr(json_writer_text(writer), "\"version\": 9") != nullptr,
-            "a version eight file is written as version nine, with the caret defaults last");
+                header < caret && strstr(json_writer_text(writer), "\"version\": 10") != nullptr,
+            "a version eight file is written as version ten, with the caret defaults after it");
     struct folio_settings *reread = nullptr;
     require(folio_settings_parse(json_writer_text(writer), json_writer_length(writer), &reread) ==
                     FOLIO_SETTINGS_READY &&
@@ -829,10 +829,11 @@ static void verify_caret_roundtrip(void)
     const char *glide = strstr(json_writer_text(writer), "\"caret_motion\": false");
     const char *length = strstr(json_writer_text(writer), "\"caret_motion_time\": 300");
     const char *sparks = strstr(json_writer_text(writer), "\"caret_sparks\": false");
+    const char *outline = strstr(json_writer_text(writer), "\"outline\": false");
     require(header != nullptr && glide != nullptr && length != nullptr && sparks != nullptr &&
-                header < glide && glide < length && length < sparks &&
-                strchr(sparks, ',') == nullptr,
-            "version nine writes the three caret keys last, in order");
+                outline != nullptr && header < glide && glide < length && length < sparks &&
+                sparks < outline,
+            "the three caret keys are written in order, before the outline key");
     struct folio_settings *reread = nullptr;
     require(folio_settings_parse(json_writer_text(writer), json_writer_length(writer), &reread) ==
                     FOLIO_SETTINGS_READY &&
@@ -843,8 +844,199 @@ static void verify_caret_roundtrip(void)
     folio_settings_destroy(settings);
 }
 
+/* #1512: 版1〜9は outline を持たず、読むと false（見出しの欄は閉じている）になる。 */
+static const char *_Nonnull const outline_body =
+    ",\"number\":true,\"theme\":\"dark\",\"language\":\"en\",\"minimap\":false,"
+    "\"note_order\":\"manual\",\"motion\":false,\"note_header\":false,\"caret_motion\":true,"
+    "\"caret_motion_time\":40,\"caret_sparks\":true";
+
+/* `{"version":<version>` と版 9 のキーの並び、suffix、`}` をつなぐ。長さを返す。 */
+static size_t outline_document(char *_Nonnull text, size_t capacity, const char *_Nonnull version,
+                               const char *_Nonnull suffix)
+{
+    const char *parts[] = {"{\"version\":", version, outline_body, suffix, "}"};
+    size_t count = 0;
+    for (size_t at = 0; at < sizeof parts / sizeof parts[0]; ++at)
+    {
+        size_t length = strlen(parts[at]);
+        require(count + length < capacity, "the outline document fits");
+        memcpy(text + count, parts[at], length);
+        count += length;
+    }
+    text[count] = '\0';
+    return count;
+}
+
+static void verify_outline_legacy(void)
+{
+    char nine[320];
+    (void)outline_document(nine, sizeof nine, "9", "");
+    const char *legacy[] = {
+        version_one,
+        version_two,
+        version_three,
+        "{\"version\":4,\"number\":true,\"theme\":\"dark\",\"language\":\"en\"}",
+        "{\"version\":5,\"number\":true,\"theme\":\"dark\",\"language\":\"en\",\"minimap\":false}",
+        "{\"version\":6,\"number\":true,\"theme\":\"dark\",\"language\":\"en\",\"minimap\":false,"
+        "\"note_order\":\"manual\"}",
+        "{\"version\":7,\"number\":true,\"theme\":\"dark\",\"language\":\"en\",\"minimap\":false,"
+        "\"note_order\":\"manual\",\"motion\":false}",
+        "{\"version\":8,\"number\":true,\"theme\":\"dark\",\"language\":\"en\",\"minimap\":false,"
+        "\"note_order\":\"manual\",\"motion\":false,\"note_header\":false}",
+        nine};
+    for (size_t at = 0; at < sizeof legacy / sizeof legacy[0]; ++at)
+    {
+        struct folio_settings *settings = nullptr;
+        require(folio_settings_parse(legacy[at], strlen(legacy[at]), &settings) ==
+                        FOLIO_SETTINGS_READY &&
+                    !folio_settings_outline(settings),
+                "all nine legacy schemas load with the headings column closed");
+        folio_settings_destroy(settings);
+    }
+    struct folio_settings *kept = nullptr;
+    require(folio_settings_parse(nine, strlen(nine), &kept) == FOLIO_SETTINGS_READY &&
+                folio_settings_caret(kept).sparks && !folio_settings_note_header(kept),
+            "version nine keeps its other preferences while gaining the closed column");
+    folio_settings_destroy(kept);
+    struct folio_settings *fresh = nullptr;
+    require(folio_settings_default(&fresh) == FOLIO_SETTINGS_READY &&
+                !folio_settings_outline(fresh),
+            "the headings column is closed by default");
+    folio_settings_destroy(fresh);
+}
+
+static void verify_outline_refusals(void)
+{
+    const char *suffixes[] = {",\"outline\":true", ",\"outline\":true,\"outline\":false"};
+    for (size_t at = 0; at < sizeof suffixes / sizeof suffixes[0]; ++at)
+    {
+        char text[400];
+        (void)outline_document(text, sizeof text, "9", suffixes[at]);
+        expect_refusal(text, FOLIO_SETTINGS_MALFORMED,
+                       "version nine does not carry the outline key");
+    }
+    char text[400];
+    size_t length = outline_document(text, sizeof text, "10", ",\"outline\":true");
+    struct folio_settings *settings = nullptr;
+    require(folio_settings_parse(text, length, &settings) == FOLIO_SETTINGS_READY &&
+                folio_settings_outline(settings) && folio_settings_caret(settings).sparks &&
+                !folio_settings_note_header(settings),
+            "the same keys as version ten restore an open column");
+    folio_settings_destroy(settings);
+    (void)outline_document(text, sizeof text, "10", ",\"outline\":true,\"outline\":false");
+    expect_refusal(text, FOLIO_SETTINGS_MALFORMED, "version ten has one outline key");
+    const char *bad[] = {"",
+                         ",\"outline\":1",
+                         ",\"outline\":null",
+                         ",\"outline\":\"true\"",
+                         ",\"Outline\":true",
+                         ",\"outline\":true,\"extra\":false"};
+    const char *prefix =
+        "{\"version\":10,\"number\":false,\"theme\":\"system\",\"language\":\"ja\","
+        "\"minimap\":true,\"note_order\":\"manual\",\"motion\":true,"
+        "\"note_header\":true,\"caret_motion\":false,\"caret_motion_time\":120,"
+        "\"caret_sparks\":false";
+    for (size_t at = 0; at < sizeof bad / sizeof bad[0]; ++at)
+    {
+        char shape[400];
+        size_t count = strlen(prefix);
+        memcpy(shape, prefix, count);
+        memcpy(shape + count, bad[at], strlen(bad[at]));
+        count += strlen(bad[at]);
+        shape[count++] = '}';
+        shape[count] = '\0';
+        expect_refusal(shape, FOLIO_SETTINGS_MALFORMED, "version ten outline has one exact shape");
+    }
+    expect_refusal("{\"version\":10,\"number\":false,\"theme\":\"system\",\"language\":\"ja\","
+                   "\"minimap\":true,\"note_order\":\"manual\",\"motion\":true,"
+                   "\"note_header\":true,\"outline\":true,\"caret_motion\":false,"
+                   "\"caret_motion_time\":120,\"caret_sparks\":false}",
+                   FOLIO_SETTINGS_MALFORMED, "the outline key cannot precede the caret keys");
+    expect_refusal("{\"version\":11,\"number\":false}", FOLIO_SETTINGS_UNSUPPORTED_VERSION,
+                   "a later schema is not interpreted as version ten");
+}
+
+static void verify_outline_roundtrip(void)
+{
+    struct folio_settings *source = nullptr;
+    require(folio_settings_default(&source) == FOLIO_SETTINGS_READY, "outline source");
+    struct folio_settings *opened = nullptr;
+    require(folio_settings_with_outline(source, true, &opened) == FOLIO_SETTINGS_READY &&
+                folio_settings_outline(opened) && !folio_settings_outline(source) &&
+                folio_settings_minimap(opened) && folio_settings_note_header(opened),
+            "opening the column copies every other preference and leaves the source closed");
+    struct folio_settings *copies[7] = {nullptr};
+    require(folio_settings_with_number(opened, true, &copies[0]) == FOLIO_SETTINGS_READY &&
+                folio_settings_with_minimap(opened, false, &copies[1]) == FOLIO_SETTINGS_READY &&
+                folio_settings_with_theme(opened, FOLIO_THEME_CHOICE_DARK, &copies[2]) ==
+                    FOLIO_SETTINGS_READY &&
+                folio_settings_with_language(opened, FOLIO_LANGUAGE_EN, &copies[3]) ==
+                    FOLIO_SETTINGS_READY &&
+                folio_settings_with_note_order(opened, NOTE_ORDER_MANUAL, &copies[4]) ==
+                    FOLIO_SETTINGS_READY &&
+                folio_settings_with_motion(opened, false, &copies[5]) == FOLIO_SETTINGS_READY &&
+                folio_settings_with_note_header(opened, false, &copies[6]) == FOLIO_SETTINGS_READY,
+            "other setting changes derive from an open column");
+    for (size_t at = 0; at < sizeof copies / sizeof copies[0]; ++at)
+    {
+        require(folio_settings_outline(copies[at]),
+                "every other setting copy keeps the column open");
+        folio_settings_destroy(copies[at]);
+    }
+    struct json_writer *writer = nullptr;
+    require(json_writer_create(&writer) == JSON_WRITER_ACCEPTED, "outline writer");
+    folio_settings_write(opened, writer);
+    require(json_writer_finish(writer) == JSON_WRITER_ACCEPTED, "outline document is complete");
+    const char *sparks = strstr(json_writer_text(writer), "\"caret_sparks\": false");
+    const char *outline = strstr(json_writer_text(writer), "\"outline\": true");
+    require(sparks != nullptr && outline != nullptr && sparks < outline &&
+                strchr(outline, ',') == nullptr &&
+                strstr(json_writer_text(writer), "\"version\": 10") != nullptr,
+            "version ten writes the outline key last");
+    struct folio_settings *reread = nullptr;
+    require(folio_settings_parse(json_writer_text(writer), json_writer_length(writer), &reread) ==
+                    FOLIO_SETTINGS_READY &&
+                folio_settings_outline(reread),
+            "an open column reads back open");
+    folio_settings_destroy(reread);
+    json_writer_destroy(writer);
+    struct folio_settings *closed = nullptr;
+    require(folio_settings_with_outline(opened, false, &closed) == FOLIO_SETTINGS_READY &&
+                !folio_settings_outline(closed) && folio_settings_outline(opened),
+            "closing the column is a new copy too");
+    folio_settings_destroy(closed);
+    folio_settings_destroy(opened);
+    folio_settings_destroy(source);
+}
+
+static void verify_outline_allocation(void)
+{
+    struct folio_settings *original = nullptr;
+    require(folio_settings_default(&original) == FOLIO_SETTINGS_READY, "outline source");
+    struct folio_settings *changed = original;
+    allocation_probe_fail_at(1);
+    enum folio_settings_outcome result = folio_settings_with_outline(original, true, &changed);
+    size_t calls = allocation_probe_calls();
+    allocation_probe_fail_at(0);
+    if (calls != 0)
+        require(result == FOLIO_SETTINGS_OUT_OF_MEMORY && changed == original,
+                "outline allocation refusal preserves the caller's old owner");
+    if (calls == 0)
+    {
+        require(result == FOLIO_SETTINGS_READY && folio_settings_outline(changed),
+                "outline copy commits the new preference");
+        folio_settings_destroy(changed);
+    }
+    require(!folio_settings_outline(original), "outline factory never mutates its source");
+    folio_settings_destroy(original);
+}
+
 void run_settings_tests(void)
 {
+    verify_outline_legacy();
+    verify_outline_refusals();
+    verify_outline_roundtrip();
+    verify_outline_allocation();
     verify_caret_legacy();
     verify_caret_refusals();
     verify_caret_roundtrip();

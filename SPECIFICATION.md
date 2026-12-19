@@ -126,29 +126,34 @@ OS終了通知（WM_QUERYENDSESSION / WM_ENDSESSION）は[ADR0053](docs/adr/0053
 | テーマの切り替え | 決めた（Issue #294）。設定の版4で125種類の名前を追加し、旧3語を保持する | ADR0049が固定catalogと検索面を定める。動的再着色はADR0031を維持する |
 | 表示言語 | 決めた（Issue #76 で実装済み）。設定の版 3 に `"language": "ja" \| "en" \| "zh-Hans"` を持つ | 初期は `ja`。OS の表示言語への追従は対象外（ADR 0032 の決定 9） |
 
-### 2-1. `data/settings.json`（版 6）
+### 2-1. `data/settings.json`（版 10）
 
 効果を実装したキーだけが入る。**キーの順序も形のうち**で、違えば既定値へ黙って落ちずに拒む（ARC-009）。
 
 ```json
 {
-  "version": 7,
+  "version": 10,
   "number": false,
   "theme": "system",
   "language": "ja",
   "minimap": true,
   "note_order": "favorites_first",
-  "motion": true
+  "motion": true,
+  "note_header": true,
+  "caret_motion": false,
+  "caret_motion_time": 120,
+  "caret_sparks": false,
+  "outline": false
 }
 ```
 
 - `number`（FR-021 / 版 1 から）・`theme`（FR-016 / 版 2 で追加。`"system"` / `"light"` / `"dark"`と、版4からの125テーマID。出典は[theme-sources.json](docs/theme-sources.json)）・
   `language`（FR-024 / 版 3 で追加。`"ja"` / `"en"` / `"zh-Hans"`。綴りは BCP 47 のまま）・
-  `minimap`（FR-042 / 版5で追加、bool、既定true）・`note_order`（FR-044 / 版6で追加、`"manual"` / `"favorites_first"`、既定は後者）・`motion`（FR-049 / 版7で追加、bool、既定true）・`note_header`（#1264 / 版8で追加、bool、既定true＝ノートの上部を表示）・`caret_motion`・`caret_motion_time`・`caret_sparks`（FR-067 / 版9で追加。bool 既定false・40〜300の整数 既定120・bool 既定false）。
+  `minimap`（FR-042 / 版5で追加、bool、既定true）・`note_order`（FR-044 / 版6で追加、`"manual"` / `"favorites_first"`、既定は後者）・`motion`（FR-049 / 版7で追加、bool、既定true）・`note_header`（#1264 / 版8で追加、bool、既定true＝ノートの上部を表示）・`caret_motion`・`caret_motion_time`・`caret_sparks`（FR-067 / 版9で追加。bool 既定false・40〜300の整数 既定120・bool 既定false）・`outline`（#1512 / 版10で追加、bool、既定false＝「見出し」の欄を閉じて始める）。
 - **版 1 の形 `{"version": 1, "number": <bool>}` と版 2 の形
   `{"version": 2, "number": <bool>, "theme": "…"}` も読めて**、足りないキーに既定値
   （`theme` は `"system"`・`language` は `"ja"`）を埋める（移行）。
-  版3も旧3語のthemeと言語をそのまま読み、版4の全themeも保持する。版1〜4にはminimap=true、版1〜5にはnote_order=favorites_first、版1〜6にはmotion=true、版1〜7にはnote_header=true、版1〜8にはキャレットの3つの既定値を補う。書くのは常に版9なので、旧版は次の明示的な設定変更で版9になる。起動だけでは書き換えない。未知のテーマ名・順序は不正として上書きしない。
+  版3も旧3語のthemeと言語をそのまま読み、版4の全themeも保持する。版1〜4にはminimap=true、版1〜5にはnote_order=favorites_first、版1〜6にはmotion=true、版1〜7にはnote_header=true、版1〜8にはキャレットの3つの既定値、版1〜9にはoutline=falseを補う。書くのは常に版10なので、旧版は次の明示的な設定変更で版10になる。起動だけでは書き換えない。未知のテーマ名・順序は不正として上書きしない。
 - ファイルが無ければ既定値で始め、**起動時には作らない**。未知の版・壊れた値は既定値で起動して理由を 1 回見せ、
   そのセッションは設定を変えず**上書きもしない**（ADR 0025 の決定 6）。
 - 変更は**先に書いてから採用する**ので、表示と保存が食い違わない。

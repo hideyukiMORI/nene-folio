@@ -40,6 +40,16 @@ struct note_metadata
         size_t token_end;
     } *_Nullable items;
     size_t item_count;
+    /* #1521 / ADR0137: the `tasks` key, and the span of its true/false token when it has one. */
+    enum
+    {
+        TASKS_ABSENT,
+        TASKS_ON,
+        TASKS_OFF,
+        TASKS_UNREADABLE
+    } tasks;
+    size_t tasks_value;
+    size_t tasks_value_end;
     /* Construction-only key spans and block state; no parse borrow escapes its owning note_text. */
     struct
     {
@@ -55,6 +65,7 @@ struct note_metadata
     } block;
     size_t indent;
     bool collect_tags;
+    bool collect_tasks;
     bool allocation_failed;
 };
 
@@ -236,6 +247,36 @@ static bool remember_tag(struct note_metadata *_Nonnull metadata,
     return true;
 }
 
+constexpr size_t boolean_spellings = 3;
+
+static bool spelled(const struct metadata_scalar *_Nonnull scalar,
+                    const char *_Nonnull const *_Nonnull words)
+{
+    for (size_t index = 0; index < boolean_spellings; ++index)
+        if (metadata_scalar_length(scalar) == strlen(words[index]) &&
+            memcmp(metadata_scalar_bytes(scalar), words[index], strlen(words[index])) == 0)
+            return true;
+    return false;
+}
+
+/* The YAML 1.2 core schema booleans; a quoted "true" is a string, not the mark. */
+static void remember_tasks(struct note_metadata *_Nonnull metadata,
+                           const struct metadata_scalar *_Nonnull scalar, size_t token)
+{
+    static const char *const yes[boolean_spellings] = {"true", "True", "TRUE"};
+    static const char *const no[boolean_spellings] = {"false", "False", "FALSE"};
+    if (metadata_scalar_is_string(scalar))
+        return;
+    if (spelled(scalar, yes))
+        metadata->tasks = TASKS_ON;
+    else if (spelled(scalar, no))
+        metadata->tasks = TASKS_OFF;
+    else
+        return;
+    metadata->tasks_value = token;
+    metadata->tasks_value_end = token + metadata_scalar_consumed(scalar);
+}
+
 static bool scalar(struct note_metadata *_Nonnull metadata, struct markdown_line line,
                    size_t *_Nonnull at, bool flow)
 {
@@ -246,6 +287,9 @@ static bool scalar(struct note_metadata *_Nonnull metadata, struct markdown_line
     if (!scalar_result(metadata, outcome))
         return false;
     size_t line_start = (size_t)(line.bytes - metadata->source);
+    /* Only the one-line value of the key itself; items of a sequence are not the mark. */
+    if (metadata->collect_tasks && !flow && metadata->block == BLOCK_NONE)
+        remember_tasks(metadata, value, line_start + *at);
     bool accepted =
         !metadata->collect_tags || remember_tag(metadata, value, line_start + *at, line_start);
     if (accepted && metadata->collect_tags)
@@ -355,6 +399,9 @@ static bool mapping(struct note_metadata *_Nonnull metadata, struct markdown_lin
     metadata->block = BLOCK_NONE;
     metadata->indent = 0;
     metadata->collect_tags = key == 4 && memcmp(line.bytes, "tags", 4) == 0;
+    metadata->collect_tasks = key == 5 && memcmp(line.bytes, "tasks", 5) == 0;
+    if (metadata->collect_tasks)
+        metadata->tasks = TASKS_UNREADABLE;
     at = separation(line, at);
     if (metadata->collect_tags)
     {
@@ -670,12 +717,12 @@ static struct note_byte_span edit_range(const struct note_metadata *_Nonnull met
     return (struct note_byte_span){0, 0};
 }
 
-static enum note_tag_edit_outcome rewrite(const struct note_metadata *_Nonnull metadata,
+/* The whole changed note, not yet checked against what was asked. */
+static enum note_tag_edit_outcome patched(const struct note_metadata *_Nonnull metadata,
+                                          struct note_byte_span range,
                                           const struct text_buffer *_Nonnull patch,
-                                          const struct note_tags *_Nonnull desired,
                                           struct note_text *_Nullable *_Nonnull out)
 {
-    struct note_byte_span range = edit_range(metadata);
     size_t kept = metadata->length - (range.end - range.start);
     size_t added = text_buffer_length(patch);
     if (kept > persisted_size_limit || added > persisted_size_limit - kept)
@@ -686,45 +733,33 @@ static enum note_tag_edit_outcome rewrite(const struct note_metadata *_Nonnull m
     text_buffer_append(candidate_text, metadata->source, range.start);
     text_buffer_append(candidate_text, text_buffer_bytes(patch), added);
     text_buffer_append(candidate_text, metadata->source + range.end, metadata->length - range.end);
-    struct note_text *_Nullable body = nullptr;
     enum note_tag_edit_outcome outcome = NOTE_TAG_EDIT_OUT_OF_MEMORY;
     if (text_buffer_finish(candidate_text) == TEXT_BUFFER_ACCEPTED &&
         note_text_create(text_buffer_bytes(candidate_text), text_buffer_length(candidate_text),
-                         &body) == NOTE_TEXT_ACCEPTED)
-    {
-        /* Every changed candidate starts with the metadata opener, not a body FEFF. */
-        const struct note_metadata *_Nonnull parsed = note_text_metadata(body);
-        outcome =
-            parsed->status == NOTE_METADATA_SUPPORTED && note_tags_equal(parsed->tags, desired)
-                ? NOTE_TAG_EDIT_READY
-                : NOTE_TAG_EDIT_LIMIT;
-    }
+                         out) == NOTE_TEXT_ACCEPTED)
+        outcome = NOTE_TAG_EDIT_READY;
     text_buffer_destroy(candidate_text);
-    if (outcome != NOTE_TAG_EDIT_READY)
-    {
-        note_text_destroy(body);
-        return outcome;
-    }
-    *out = body;
     return outcome;
 }
 
-static void native_append(struct replace_edit *_Nonnull edit, const char *_Nonnull bytes,
-                          size_t length)
+static enum note_tag_edit_outcome rewrite(const struct note_metadata *_Nonnull metadata,
+                                          const struct text_buffer *_Nonnull patch,
+                                          const struct note_tags *_Nonnull desired,
+                                          struct note_text *_Nullable *_Nonnull out)
 {
-    for (size_t at = 0; at < length;)
+    struct note_text *_Nullable body = nullptr;
+    enum note_tag_edit_outcome outcome = patched(metadata, edit_range(metadata), patch, &body);
+    if (outcome != NOTE_TAG_EDIT_READY)
+        return outcome;
+    /* Every changed candidate starts with the metadata opener, not a body FEFF. */
+    const struct note_metadata *_Nonnull parsed = note_text_metadata(body);
+    if (parsed->status != NOTE_METADATA_SUPPORTED || !note_tags_equal(parsed->tags, desired))
     {
-        uint32_t point = note_source_next(bytes, length, &at);
-        char16_t units[2] = {(char16_t)point, 0};
-        size_t count = 1;
-        if (point > 0xffff)
-        {
-            units[0] = (char16_t)(0xd800 + ((point - 0x10000) >> 10));
-            units[1] = (char16_t)(0xdc00 + ((point - 0x10000) & 0x3ff));
-            count = 2;
-        }
-        replace_edit_append(edit, units, count);
+        note_text_destroy(body);
+        return NOTE_TAG_EDIT_LIMIT;
     }
+    *out = body;
+    return outcome;
 }
 
 static enum note_tag_edit_outcome native_edit(const struct note_metadata *_Nonnull metadata,
@@ -741,7 +776,7 @@ static enum note_tag_edit_outcome native_edit(const struct note_metadata *_Nonnu
     if (replace_edit_create(span, note_source_units(bytes, length, NOTE_SOURCE_PARAGRAPH), &edit) !=
         REPLACE_EDIT_READY)
         return NOTE_TAG_EDIT_OUT_OF_MEMORY;
-    native_append(edit, bytes, length);
+    replace_edit_append_source(edit, bytes, length);
     *out = edit;
     return NOTE_TAG_EDIT_READY;
 }
@@ -806,6 +841,122 @@ enum note_tag_edit_outcome note_metadata_rewrite(const struct note_metadata *_No
     outcome = rewrite(metadata, patch, desired, out);
     text_buffer_destroy(patch);
     return outcome;
+}
+
+enum note_tasks_mark note_metadata_tasks(const struct note_metadata *_Nonnull metadata)
+{
+    if (!note_metadata_available(metadata))
+        return NOTE_TASKS_MARK_UNREADABLE;
+    switch (metadata->tasks)
+    {
+    case TASKS_ABSENT:
+    case TASKS_OFF:
+        return NOTE_TASKS_MARK_OFF;
+    case TASKS_ON:
+        return NOTE_TASKS_MARK_ON;
+    case TASKS_UNREADABLE:
+        return NOTE_TASKS_MARK_UNREADABLE;
+    }
+    return NOTE_TASKS_MARK_UNREADABLE;
+}
+
+static enum note_tasks_edit_outcome tasks_outcome(enum note_tag_edit_outcome outcome)
+{
+    switch (outcome)
+    {
+    case NOTE_TAG_EDIT_READY:
+        return NOTE_TASKS_EDIT_READY;
+    case NOTE_TAG_EDIT_UNCHANGED:
+        return NOTE_TASKS_EDIT_UNCHANGED;
+    case NOTE_TAG_EDIT_UNAVAILABLE:
+        return NOTE_TASKS_EDIT_UNAVAILABLE;
+    case NOTE_TAG_EDIT_LIMIT:
+        return NOTE_TASKS_EDIT_LIMIT;
+    case NOTE_TAG_EDIT_OUT_OF_MEMORY:
+        return NOTE_TASKS_EDIT_OUT_OF_MEMORY;
+    }
+    return NOTE_TASKS_EDIT_OUT_OF_MEMORY;
+}
+
+/* Where the mark goes, and what is written there: the token itself, or a new line. */
+static struct note_byte_span tasks_patch(const struct note_metadata *_Nonnull metadata,
+                                         enum note_tasks_mark desired,
+                                         struct text_buffer *_Nonnull patch)
+{
+    const char *_Nonnull word = desired == NOTE_TASKS_MARK_ON ? "true" : "false";
+    if (metadata->tasks != TASKS_ABSENT)
+    {
+        text_buffer_append_text(patch, word);
+        return (struct note_byte_span){metadata->tasks_value, metadata->tasks_value_end};
+    }
+    const char *_Nonnull newline = line_break(metadata);
+    bool header = metadata->status == NOTE_METADATA_SUPPORTED;
+    if (!header)
+    {
+        text_buffer_append_text(patch, "---");
+        text_buffer_append_text(patch, newline);
+    }
+    text_buffer_append_text(patch, "tasks: ");
+    text_buffer_append_text(patch, word);
+    text_buffer_append_text(patch, newline);
+    if (!header)
+    {
+        text_buffer_append_text(patch, "---");
+        text_buffer_append_text(patch, newline);
+    }
+    return header ? (struct note_byte_span){metadata->closing, metadata->closing}
+                  : (struct note_byte_span){0, 0};
+}
+
+/* Checked like a tag change: the whole changed note is read again by the same parser and must
+ * say what was asked, or nothing is replaced. */
+static enum note_tasks_edit_outcome tasks_edit(const struct note_metadata *_Nonnull metadata,
+                                               enum note_tasks_mark desired,
+                                               struct replace_edit *_Nullable *_Nonnull out)
+{
+    struct text_buffer *_Nullable patch = nullptr;
+    if (text_buffer_create(&patch) != TEXT_BUFFER_ACCEPTED)
+        return NOTE_TASKS_EDIT_OUT_OF_MEMORY;
+    struct note_byte_span range = tasks_patch(metadata, desired, patch);
+    struct note_text *_Nullable body = nullptr;
+    enum note_tag_edit_outcome outcome = NOTE_TAG_EDIT_OUT_OF_MEMORY;
+    if (text_buffer_finish(patch) == TEXT_BUFFER_ACCEPTED)
+        outcome = patched(metadata, range, patch, &body);
+    if (outcome == NOTE_TAG_EDIT_READY && note_metadata_tasks(note_text_metadata(body)) != desired)
+        outcome = NOTE_TAG_EDIT_LIMIT;
+    if (outcome == NOTE_TAG_EDIT_READY)
+        outcome = native_edit(metadata, range, patch, out);
+    note_text_destroy(body);
+    text_buffer_destroy(patch);
+    return tasks_outcome(outcome);
+}
+
+static enum note_tasks_edit_outcome tasks_refusal(const struct note_metadata *_Nonnull metadata,
+                                                  enum note_tasks_mark desired)
+{
+    enum note_tasks_mark mark = note_metadata_tasks(metadata);
+    if (!note_metadata_available(metadata))
+        return NOTE_TASKS_EDIT_UNAVAILABLE;
+    if (mark == NOTE_TASKS_MARK_UNREADABLE)
+        return NOTE_TASKS_EDIT_UNREADABLE;
+    return mark == desired ? NOTE_TASKS_EDIT_UNCHANGED : NOTE_TASKS_EDIT_READY;
+}
+
+enum note_tasks_edit_outcome note_metadata_mark_tasks(const struct note_metadata *_Nonnull metadata,
+                                                      struct replace_edit *_Nullable *_Nonnull out)
+{
+    enum note_tasks_edit_outcome refusal = tasks_refusal(metadata, NOTE_TASKS_MARK_ON);
+    return refusal == NOTE_TASKS_EDIT_READY ? tasks_edit(metadata, NOTE_TASKS_MARK_ON, out)
+                                            : refusal;
+}
+
+enum note_tasks_edit_outcome
+note_metadata_unmark_tasks(const struct note_metadata *_Nonnull metadata,
+                           struct replace_edit *_Nullable *_Nonnull out)
+{
+    enum note_tasks_edit_outcome refusal = tasks_refusal(metadata, NOTE_TASKS_MARK_OFF);
+    return refusal == NOTE_TASKS_EDIT_READY ? tasks_edit(metadata, NOTE_TASKS_MARK_OFF, out)
+                                            : refusal;
 }
 
 void note_metadata_destroy(struct note_metadata *_Nullable metadata)

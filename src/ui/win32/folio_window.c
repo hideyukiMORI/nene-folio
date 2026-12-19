@@ -13543,13 +13543,20 @@ static void execute_toggle_minimap_command(struct folio_window *_Nonnull self,
     apply_minimap(self);
 }
 
-/* #975 / ADR0114: open or close the headings column. The state is the application's, for this
- * run only; the column itself appears where a note is being read and there is room. */
+/* #975 / #1512 / ADR0114: open or close the headings column. The value is a saved setting (the
+ * next start opens the same way); a refused save is reported the way the minimap's is and changes
+ * nothing. The column itself appears where a note is being read and there is room. */
 static void apply_outline(struct folio_window *_Nonnull self)
 {
+    enum folio_state_outcome outcome =
+        folio_state_set_outline(self->state, !folio_state_outline(self->state));
+    if (outcome != FOLIO_STATE_READY)
+    {
+        report_outcome(self, outcome);
+        return;
+    }
     if (!hide_command_surface(self))
         return;
-    folio_state_set_outline(self->state, !folio_state_outline(self->state));
     cancel_part_press(self);
     (void)note_outline_set_hover(self->outline, note_outline_none);
     self->outline_wheel = 0;

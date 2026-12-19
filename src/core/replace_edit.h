@@ -21,6 +21,10 @@ replace_edit_create(struct note_search_span span, size_t capacity,
 /* 末尾へ足す。合計が capacity を超える呼び出しは、超えたぶんを捨てる（先に数えてから呼ぶ）。 */
 void replace_edit_append(struct replace_edit *_Nonnull edit, const char16_t *_Nonnull units,
                          size_t count);
+/* 検証済みの UTF-8 を編集の字として足す（ADR0095 の段落の投影: どの改行も CR 1 つ、補助面の字は
+ * 2 単位）。先に note_source_units(..., NOTE_SOURCE_PARAGRAPH) で数えてから作る（#1521）。 */
+void replace_edit_append_source(struct replace_edit *_Nonnull edit, const char *_Nonnull bytes,
+                                size_t length);
 [[nodiscard]] struct note_search_span replace_edit_span(const struct replace_edit *_Nonnull edit);
 /* 終端付き。edit が生きている間だけ有効。 */
 [[nodiscard]] const char16_t *_Nonnull replace_edit_units(const struct replace_edit *_Nonnull edit);

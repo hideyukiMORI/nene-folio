@@ -601,6 +601,12 @@ static bool run_tag_target_tests(const char *_Nonnull argument)
         printf("tag metadata and edit allocation failures passed\n");
         return true;
     }
+    if (strcmp(argument, "--tasks") == 0)
+    {
+        run_task_tests();
+        printf("task list mark, task lines and state changes passed\n");
+        return true;
+    }
     if (strcmp(argument, "--tags") != 0)
         return false;
     run_tag_tests();
@@ -684,6 +690,7 @@ static void run_part_tests(void)
     run_visit_trail_tests();
     run_fullscreen_header_tests();
     run_line_index_tests();
+    run_task_tests();
 }
 
 static void run_full_suite(void)
