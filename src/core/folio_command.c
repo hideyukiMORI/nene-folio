@@ -168,6 +168,10 @@ static const struct
                                   UI_TEXT_COMMAND_GO_FORWARD,
                                   1,
                                   {"forward", ""}},
+    [FOLIO_COMMAND_TOGGLE_FULLSCREEN] = {FOLIO_COMMAND_TOGGLE_FULLSCREEN,
+                                         UI_TEXT_COMMAND_TOGGLE_FULLSCREEN,
+                                         1,
+                                         {"fullscreen", ""}},
 
 };
 
@@ -215,6 +219,7 @@ static enum folio_argument_kind argument_kind(enum folio_command command)
     case FOLIO_COMMAND_BOOKMARKS:
     case FOLIO_COMMAND_GO_BACK:
     case FOLIO_COMMAND_GO_FORWARD:
+    case FOLIO_COMMAND_TOGGLE_FULLSCREEN:
     case FOLIO_COMMAND_EXPAND_ALL:
     case FOLIO_COMMAND_REVEAL_NOTE:
     case FOLIO_COMMAND_REVEAL_CATEGORY:
@@ -268,6 +273,7 @@ bool folio_command_listed(enum folio_command command)
     case FOLIO_COMMAND_BOOKMARKS:
     case FOLIO_COMMAND_GO_BACK:
     case FOLIO_COMMAND_GO_FORWARD:
+    case FOLIO_COMMAND_TOGGLE_FULLSCREEN:
     case FOLIO_COMMAND_EXPAND_ALL:
     case FOLIO_COMMAND_REVEAL_NOTE:
     case FOLIO_COMMAND_REVEAL_CATEGORY:
@@ -653,6 +659,7 @@ enum folio_command_scope folio_command_scope(enum folio_command command)
     case FOLIO_COMMAND_BOOKMARKS:
     case FOLIO_COMMAND_GO_BACK:
     case FOLIO_COMMAND_GO_FORWARD:
+    case FOLIO_COMMAND_TOGGLE_FULLSCREEN:
     case FOLIO_COMMAND_EXPAND_ALL:
         return FOLIO_COMMAND_SCOPE_APP;
     case FOLIO_COMMAND_IMPORT:

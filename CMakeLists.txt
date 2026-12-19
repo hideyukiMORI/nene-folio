@@ -83,6 +83,7 @@ nenefolio_target(nenefolio_core core STATIC
   src/core/line_diff.c
   src/core/bookmark_list.c
   src/core/visit_trail.c
+  src/core/fullscreen_header.c
   src/core/bookmark_place.c src/core/bookmark_view.c
   src/core/caret_sparks.c
   src/core/jump_label.c
@@ -114,7 +115,7 @@ nenefolio_target(folio_tests unit_tests EXECUTABLE
     tests/unit/command_tests.c tests/unit/note_name_tests.c tests/unit/rename_tests.c
     tests/unit/category_name_tests.c
     tests/unit/search_tests.c tests/unit/filter_tests.c tests/unit/settings_tests.c
-    tests/unit/theme_tests.c tests/unit/line_index_tests.c tests/unit/caret_tests.c tests/unit/line_diff_tests.c tests/unit/history_compare_tests.c tests/unit/bookmark_tests.c tests/unit/bookmark_state_tests.c tests/unit/visit_trail_tests.c tests/unit/replace_tests.c
+    tests/unit/theme_tests.c tests/unit/line_index_tests.c tests/unit/caret_tests.c tests/unit/line_diff_tests.c tests/unit/history_compare_tests.c tests/unit/bookmark_tests.c tests/unit/bookmark_state_tests.c tests/unit/visit_trail_tests.c tests/unit/fullscreen_header_tests.c tests/unit/replace_tests.c
     tests/unit/replace_state_tests.c tests/unit/replace_preview_tests.c tests/unit/ui_text_tests.c
     tests/unit/font_bundle_tests.c tests/unit/size_overflow_tests.c)
 nenefolio_link(folio_tests nenefolio_core)
@@ -397,6 +398,7 @@ add_test(NAME code_copy_scroll_native COMMAND image_status_tests --code-copy-scr
 add_test(NAME code_copy_scroll_96_native COMMAND image_status_tests --code-copy-scroll-96)
 add_test(NAME text_menu_native COMMAND image_status_tests --text-menu)
 add_test(NAME window_place_native COMMAND image_status_tests --window-place)
+add_test(NAME fullscreen_native COMMAND image_status_tests --fullscreen)
 add_test(NAME footnote_jump_native COMMAND image_status_tests --footnote-jump)
 add_test(NAME definition_list_native COMMAND image_status_tests --definition-list)
 add_test(NAME outline_native COMMAND image_status_tests --outline)
@@ -404,7 +406,7 @@ add_test(NAME open_link_native COMMAND image_status_tests --open-link)
 add_test(NAME outside_refresh_native COMMAND image_status_tests --outside-refresh)
 add_test(NAME request_prompt_native COMMAND image_status_tests --request-prompt)
 add_test(NAME outline_96_native COMMAND image_status_tests --outline-96)
-set_tests_properties(window_place_native footnote_jump_native definition_list_native outline_native outline_96_native open_link_native outside_refresh_native request_prompt_native PROPERTIES TIMEOUT 30 RESOURCE_LOCK image_status_data)
+set_tests_properties(window_place_native fullscreen_native footnote_jump_native definition_list_native outline_native outline_96_native open_link_native outside_refresh_native request_prompt_native PROPERTIES TIMEOUT 30 RESOURCE_LOCK image_status_data)
 set_tests_properties(text_menu_native PROPERTIES TIMEOUT 30 RESOURCE_LOCK image_status_data)
 add_test(NAME editor_format_native COMMAND image_status_tests --format-keys)
 add_test(NAME layout_edit_native COMMAND image_status_tests --layout)

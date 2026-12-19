@@ -74,6 +74,8 @@ enum folio_command : unsigned char
     FOLIO_COMMAND_REVEAL_NOTE,
     /* #1381 / ADR0125: カテゴリのフォルダーをエクスプローラーで開く。 */
     FOLIO_COMMAND_REVEAL_CATEGORY,
+    /* #1504 / ADR 0136: 窓を全画面にする・全画面を終える。 */
+    FOLIO_COMMAND_TOGGLE_FULLSCREEN,
 
 };
 

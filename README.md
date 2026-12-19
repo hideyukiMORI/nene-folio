@@ -58,6 +58,9 @@ and [1.1.0 notes](docs/release/1.1.0.md).
   Drag the boundary in Both view to resize the list. The chosen width is kept
   for the session, including view switches and temporary window shrinking. F6/Tab reaches the
   boundary; Left/Right, PageUp/PageDown, and Home/End adjust it. Esc cancels a drag (#475).
+- **Full screen**: F11 or Alt+Enter fills the current monitor and returns to the previous place, size, or
+  maximized state. The top band hides while in full screen and shows when the pointer reaches the top edge
+  or the keyboard moves to it (F6/Tab). Esc does not leave full screen (#1504).
 - **The drawer is an index** of `data/<category>/*.md`. Categories fold like an accordion, carry a colour
   and an order, and rows are reordered by drag (notes can move between categories). There is no scrollbar;
   the drawer scrolls by wheel and keys. A search box at the top filters every note by name and body.
