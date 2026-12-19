@@ -15,7 +15,8 @@ enum drawer_header_button : unsigned char
     DRAWER_HEADER_SCOPE_ALL, /* 検索の範囲の 2 択（#1292） */
     DRAWER_HEADER_SCOPE_FILTERED,
     DRAWER_HEADER_CLEAR,
-    DRAWER_HEADER_NEW_CATEGORY
+    DRAWER_HEADER_NEW_CATEGORY,
+    DRAWER_HEADER_AGENDA /* #1518: the agenda's row above the categories */
 };
 
 #endif

@@ -604,8 +604,9 @@ static bool run_tag_target_tests(const char *_Nonnull argument)
     if (strcmp(argument, "--tasks") == 0)
     {
         run_task_tests();
+        run_task_agenda_tests();
         run_task_state_tests();
-        printf("task list mark, task lines and state changes passed\n");
+        printf("task list mark, task lines, the agenda and state changes passed\n");
         return true;
     }
     if (strcmp(argument, "--tags") != 0)
@@ -692,6 +693,7 @@ static void run_part_tests(void)
     run_fullscreen_header_tests();
     run_line_index_tests();
     run_task_tests();
+    run_task_agenda_tests();
     run_task_state_tests();
 }
 

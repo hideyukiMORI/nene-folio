@@ -252,7 +252,7 @@ static void verify_listed(void)
                                   FOLIO_LANGUAGE_JA),
             "the palette finds the toggle by label");
     /* パレットの箱の高さはlisted数で決まり、Ex専用の2操作は数えない（補正9）。 */
-    require(folio_command_listed_count() == 50, "fifty operations are offered on a surface");
+    require(folio_command_listed_count() == 51, "fifty-one operations are offered on a surface");
     require(folio_command_listed_count() == folio_command_count() - 2,
             "exactly the two unlisted Ex grammars are left out");
     require(folio_command_alias_count(FOLIO_COMMAND_REPLACE) == 0 &&
@@ -470,11 +470,12 @@ static const enum folio_command catalog_order[] = {FOLIO_COMMAND_SAVE,
                                                    FOLIO_COMMAND_TOGGLE_FULLSCREEN,
                                                    FOLIO_COMMAND_TOGGLE_TASK,
                                                    FOLIO_COMMAND_HOLD_TASK,
-                                                   FOLIO_COMMAND_TOGGLE_TASK_LIST};
+                                                   FOLIO_COMMAND_TOGGLE_TASK_LIST,
+                                                   FOLIO_COMMAND_AGENDA};
 
 static void verify_catalog(void)
 {
-    require(folio_command_count() == 52, "only implemented commands are registered");
+    require(folio_command_count() == 53, "only implemented commands are registered");
     for (size_t index = 0; index < folio_command_count(); ++index)
     {
         enum folio_command command = folio_command_at(index);
@@ -946,6 +947,7 @@ static const enum folio_command operation_commands[] = {FOLIO_COMMAND_SAVE_AS,
                                                         FOLIO_COMMAND_TOGGLE_TASK,
                                                         FOLIO_COMMAND_HOLD_TASK,
                                                         FOLIO_COMMAND_TOGGLE_TASK_LIST,
+                                                        FOLIO_COMMAND_AGENDA,
                                                         FOLIO_COMMAND_GO_BACK,
                                                         FOLIO_COMMAND_GO_FORWARD,
                                                         FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY,
@@ -964,10 +966,10 @@ static const enum folio_command operation_commands[] = {FOLIO_COMMAND_SAVE_AS,
 static void verify_menu_catalog(void)
 {
     const size_t counts[] = {
-        [FOLIO_MENU_OPERATIONS] = 29, [FOLIO_MENU_LAYOUT] = 3,    [FOLIO_MENU_CATEGORY] = 8,
+        [FOLIO_MENU_OPERATIONS] = 30, [FOLIO_MENU_LAYOUT] = 3,    [FOLIO_MENU_CATEGORY] = 8,
         [FOLIO_MENU_NOTE] = 5,        [FOLIO_MENU_EMPTY] = 1,     [FOLIO_MENU_TEXT_EDIT] = 5,
         [FOLIO_MENU_TEXT_VIEW] = 4,   [FOLIO_MENU_TEXT_LINK] = 6, [FOLIO_MENU_TEXT_TASK] = 7};
-    require(folio_command_count() == 52, "stable command IDs and count");
+    require(folio_command_count() == 53, "stable command IDs and count");
     for (size_t context = 0; context < sizeof counts / sizeof counts[0]; ++context)
     {
         require(folio_menu_action_count((enum folio_menu_context)context) == counts[context],
@@ -1078,9 +1080,38 @@ static void verify_task_commands(void)
             "the mark's menu offers its three states first");
 }
 
+/* #1518 / ADR0137 decision 4: the agenda opens from anywhere by Ctrl+T and `:agenda`. */
+static void verify_agenda_command(void)
+{
+    expect_command(":agenda", FOLIO_COMMAND_AGENDA, "the Ex name of the agenda");
+    require(folio_command_scope(FOLIO_COMMAND_AGENDA) == FOLIO_COMMAND_SCOPE_APP &&
+                folio_command_listed(FOLIO_COMMAND_AGENDA) &&
+                !folio_command_needs_input(FOLIO_COMMAND_AGENDA) &&
+                !folio_command_destructive(FOLIO_COMMAND_AGENDA),
+            "the agenda needs no note and asks nothing");
+    size_t found = 0;
+    for (size_t at = 0; at < folio_shortcut_count(); ++at)
+    {
+        const struct folio_shortcut *binding = folio_shortcut_at(at);
+        bool control_t = folio_shortcut_key(binding) == FOLIO_SHORTCUT_KEY_T &&
+                         folio_shortcut_modifiers(binding) == FOLIO_SHORTCUT_MOD_CONTROL;
+        if (!control_t)
+            continue;
+        found += 1;
+        require(folio_shortcut_command(binding) == FOLIO_COMMAND_AGENDA &&
+                    folio_shortcut_route(binding) == FOLIO_SHORTCUT_HACCEL,
+                "Ctrl+T opens the agenda from anywhere");
+    }
+    require(found == 1, "Ctrl+T has one meaning");
+    require(
+        same_text(folio_shortcut_command_hint(FOLIO_COMMAND_AGENDA, FOLIO_LANGUAGE_JA), "Ctrl+T"),
+        "the menu and the key guide show Ctrl+T");
+}
+
 static void verify_menu_shortcuts(void)
 {
     verify_task_commands();
+    verify_agenda_command();
     verify_note_shortcut(FOLIO_SHORTCUT_ACTION_TOGGLE_MODE, FOLIO_SHORTCUT_KEY_E);
     verify_note_shortcut(FOLIO_SHORTCUT_ACTION_OPERATIONS, FOLIO_SHORTCUT_KEY_M);
     verify_fullscreen_shortcuts();

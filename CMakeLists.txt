@@ -45,7 +45,7 @@ nenefolio_target(nenefolio_core core STATIC
     src/core/category_ledger.c src/core/category_name.c src/core/note_ledger.c src/core/drawer_source.c src/core/drawer_layout.c src/core/chip_flow.c
     src/core/text_buffer.c src/core/note_text.c src/core/note_file_times.c src/core/markdown_rtf.c src/core/rtf_palette.c
     src/core/note_tag.c src/core/note_tags.c src/core/metadata_scalar.c src/core/note_metadata.c
-    src/core/task_line.c src/core/task_lines.c src/core/task_mark_target.c
+    src/core/task_line.c src/core/task_lines.c src/core/task_agenda.c src/core/task_agenda_when.c src/core/task_mark_target.c
     src/core/tag_catalog.c src/core/tag_edit_snapshot.c src/core/tag_update.c src/core/note_excerpt.c src/core/note_identity.c src/core/note_source.c src/core/discovery_target.c
     src/core/rtf_text.c src/core/markdown_source_map.c src/core/markdown_source_lookup.c src/core/markdown_blocks.c src/core/markdown_inline_tokens.c
     src/core/code_language.c src/core/code_syntax.c
@@ -107,7 +107,7 @@ nenefolio_target(folio_tests unit_tests EXECUTABLE
     tests/unit/open_request_tests.c tests/unit/open_place_tests.c
     tests/unit/web_link_tests.c tests/unit/code_copy_tests.c tests/unit/source_map_tests.c tests/unit/transfer_tests.c tests/unit/image_tests.c
     tests/unit/folio_tests.c tests/unit/text_tests.c tests/unit/json_tests.c
-    tests/unit/tag_tests.c tests/unit/task_tests.c tests/unit/tag_management_tests.c tests/unit/discovery_tests.c tests/unit/body_discovery_tests.c tests/unit/bounded_text_tests.c
+    tests/unit/tag_tests.c tests/unit/task_tests.c tests/unit/task_agenda_tests.c tests/unit/tag_management_tests.c tests/unit/discovery_tests.c tests/unit/body_discovery_tests.c tests/unit/bounded_text_tests.c
     tests/unit/ledger_tests.c tests/unit/layout_tests.c tests/unit/state_tests.c
     tests/unit/allocation_probe.c tests/unit/allocation_tests.c tests/unit/markdown_tests.c
     tests/unit/code_syntax_tests.c
@@ -401,13 +401,14 @@ add_test(NAME window_place_native COMMAND image_status_tests --window-place)
 add_test(NAME fullscreen_native COMMAND image_status_tests --fullscreen)
 add_test(NAME footnote_jump_native COMMAND image_status_tests --footnote-jump)
 add_test(NAME task_toggle_native COMMAND image_status_tests --task-toggle)
+add_test(NAME agenda_native COMMAND image_status_tests --agenda)
 add_test(NAME definition_list_native COMMAND image_status_tests --definition-list)
 add_test(NAME outline_native COMMAND image_status_tests --outline)
 add_test(NAME open_link_native COMMAND image_status_tests --open-link)
 add_test(NAME outside_refresh_native COMMAND image_status_tests --outside-refresh)
 add_test(NAME request_prompt_native COMMAND image_status_tests --request-prompt)
 add_test(NAME outline_96_native COMMAND image_status_tests --outline-96)
-set_tests_properties(window_place_native fullscreen_native footnote_jump_native task_toggle_native definition_list_native outline_native outline_96_native open_link_native outside_refresh_native request_prompt_native PROPERTIES TIMEOUT 30 RESOURCE_LOCK image_status_data)
+set_tests_properties(window_place_native fullscreen_native footnote_jump_native task_toggle_native agenda_native definition_list_native outline_native outline_96_native open_link_native outside_refresh_native request_prompt_native PROPERTIES TIMEOUT 30 RESOURCE_LOCK image_status_data)
 set_tests_properties(text_menu_native PROPERTIES TIMEOUT 30 RESOURCE_LOCK image_status_data)
 add_test(NAME editor_format_native COMMAND image_status_tests --format-keys)
 add_test(NAME layout_edit_native COMMAND image_status_tests --layout)

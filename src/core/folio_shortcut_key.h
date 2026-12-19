@@ -26,6 +26,7 @@ enum folio_shortcut_key : unsigned char
     FOLIO_SHORTCUT_KEY_B,
     FOLIO_SHORTCUT_KEY_LEFT,
     FOLIO_SHORTCUT_KEY_RIGHT,
-    FOLIO_SHORTCUT_KEY_F11
+    FOLIO_SHORTCUT_KEY_F11,
+    FOLIO_SHORTCUT_KEY_T
 };
 #endif

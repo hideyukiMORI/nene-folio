@@ -56,6 +56,15 @@ void bookmark_place_text(const char *_Nonnull body, size_t length, size_t line,
     }
 }
 
+void bookmark_place_text_at(const char *_Nonnull body, size_t length, size_t at,
+                            char out[_Nonnull static bookmark_list_text_limit + 1])
+{
+    size_t start = at < length ? at : length;
+    while (start > 0 && body[start - 1] != '\n')
+        start -= 1;
+    trimmed(body, start, line_end(body, length, start), out);
+}
+
 static size_t distance(size_t left, size_t right)
 {
     return left > right ? left - right : right - left;

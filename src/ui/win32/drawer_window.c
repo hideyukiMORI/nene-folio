@@ -118,6 +118,13 @@ constexpr int base_tag_chip_floor = 48;
 /* 札の字を 1 行に組み立てる大きさ（「# 」＋タグ名 ＋ 終端で足りる）。 */
 constexpr size_t chip_text_limit = 512;
 constexpr int base_category_band_height = 36;
+/* #1518: the agenda's row between the filter's band and the categories' band (a note row's
+ * height and its left edge), and the narrowest name a task list keeps before its count goes. */
+constexpr int base_agenda_height = 30;
+constexpr int base_agenda_icon = 14;
+constexpr int base_agenda_label_gap = 8;
+constexpr int base_count_gap = 8;
+constexpr int base_name_floor = 48;
 constexpr int base_filter_inset = 16; /* 欄の左右の余白（窓の縁 16・#349） */
 constexpr int base_filter_margin = 4; /* 欄の上下に空ける間 */
 constexpr int base_new_note_gap = 8;  /* 検索の欄と、右の「新しいノート」の印の間（#1291） */
@@ -798,10 +805,21 @@ static bool same_band(const struct drawer_filter_band *_Nonnull left,
            EqualRect(&left->tags, &right->tags) && EqualRect(&left->clear, &right->clear);
 }
 
+/* #1518: the agenda's row, the whole width of the drawer under the filter's band. */
+static RECT agenda_rect(const struct drawer_window *_Nonnull self)
+{
+    RECT client;
+    GetClientRect(self->handle, &client);
+    int top = filter_band(self).bottom;
+    return (RECT){0, top, client.right,
+                  top + scale(base_agenda_height, GetDpiForWindow(self->handle))};
+}
+
 static int band_height(const struct drawer_window *_Nonnull self)
 {
-    return filter_band(self).bottom +
-           scale(base_category_band_height, GetDpiForWindow(self->handle));
+    UINT dpi = GetDpiForWindow(self->handle);
+    return filter_band(self).bottom + scale(base_agenda_height, dpi) +
+           scale(base_category_band_height, dpi);
 }
 
 /* 札 1 つの状態。hover・押下・focus・無効は、帯のほかの釦と同じ元から取る。 */
@@ -1023,6 +1041,50 @@ static void draw_category_band(const struct drawer_window *_Nonnull self, HDC de
     ui_part_draw(device, &self->palette, &part);
 }
 
+/* The count of tasks in progress, as text ("12"). Empty when there is none to show. */
+static void open_count_text(size_t count, char16_t out[_Nonnull static 24])
+{
+    int written = count == 0 ? 0 : format_count(count, (wchar_t *)out);
+    out[written] = u'\0';
+}
+
+/* #1518: the agenda's row. A task box, 「予定」 and, once the tasks are collected, the count of
+ * tasks in progress at the right where a task list's count is. While the agenda is open in the
+ * right area the row has the selected face, as the open note's row does. */
+static void draw_agenda_row(const struct drawer_window *_Nonnull self, HDC device)
+{
+    UINT dpi = GetDpiForWindow(self->handle);
+    RECT row = agenda_rect(self);
+    bool open = SendMessageW(GetParent(self->handle), folio_message_agenda_open, 0, 0) != 0;
+    if (open)
+        fill_rect(device, row, self->palette.selected_background);
+    else if (self->header_hover == DRAWER_HEADER_AGENDA ||
+             (self->header_pressed == DRAWER_HEADER_AGENDA && self->header_inside))
+        frame_rect(device, row, self->palette.hover_line);
+    if (control_focused(self, ACCESSIBLE_AGENDA))
+        frame_rect(device, row, self->palette.focus_line);
+    COLORREF ink = open ? self->palette.selected_text : self->palette.note_text;
+    int indent = scale(base_header_indent, dpi);
+    int icon = scale(base_agenda_icon, dpi);
+    int top = (row.top + row.bottom - icon) / 2;
+    RECT box = {indent, top, indent + icon, top + icon};
+    frame_rect(device, box, ink);
+    RECT label = {box.right + scale(base_agenda_label_gap, dpi), row.top,
+                  row.right - scale(base_text_right, dpi), row.bottom};
+    SelectObject(device, self->note_font);
+    SetTextColor(device, ink);
+    draw_utf8(device, ui_text_line(UI_TEXT_AGENDA_TITLE, folio_state_language(self->state)), label,
+              DT_END_ELLIPSIS);
+    const struct task_agenda *_Nullable agenda = folio_state_agenda(self->state);
+    if (agenda == nullptr)
+        return; /* not collected yet: the row is there without a count (ADR0137, amended) */
+    char16_t count[24];
+    open_count_text(task_agenda_open(agenda), count);
+    SelectObject(device, self->mono_font);
+    DrawTextW(device, (const wchar_t *)count, -1, &label,
+              DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
+}
+
 /* 「新しいノート」の印は C 様式。「新しいカテゴリ」の＋と同じ 1 本を通る（#1291）。 */
 static void draw_new_note(const struct drawer_window *_Nonnull self, HDC device)
 {
@@ -1060,6 +1122,7 @@ static void draw_header(const struct drawer_window *_Nonnull self, HDC device)
     draw_scope_label(self, device, band.scope_label);
     draw_scope(self, device, SEARCH_SCOPE_ALL, band.scope_all);
     draw_scope(self, device, SEARCH_SCOPE_FILTERED, band.scope_filtered);
+    draw_agenda_row(self, device);
     draw_category_band(self, device);
 }
 
@@ -1171,6 +1234,33 @@ static void draw_favorite(const struct drawer_window *_Nonnull self, HDC device,
                     row.selected ? self->palette.selected_text : self->palette.note_text);
 }
 
+/* #1518: a task list's tasks in progress, right-aligned at the end of the name's room (left of
+ * the cursor's square and the star, which keep their places). Hidden when there are none, before
+ * the tasks are collected, and when the name would keep less than base_name_floor. Returns the
+ * right edge left for the name. */
+static int draw_open_count(const struct drawer_window *_Nonnull self, HDC device,
+                           struct drawer_row row, RECT bounds)
+{
+    size_t open = 0;
+    if (!folio_state_note_open_tasks(self->state, (struct note_ref){row.category, row.note},
+                                     &open) ||
+        open == 0)
+        return bounds.right;
+    char16_t count[24];
+    open_count_text(open, count);
+    SelectObject(device, self->mono_font);
+    RECT measured = {0, 0, 0, 0};
+    DrawTextW(device, (const wchar_t *)count, -1, &measured,
+              DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+    UINT dpi = GetDpiForWindow(self->handle);
+    int left = bounds.right - measured.right;
+    if (left - scale(base_count_gap, dpi) - bounds.left < scale(base_name_floor, dpi))
+        return bounds.right;
+    DrawTextW(device, (const wchar_t *)count, -1, &bounds,
+              DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
+    return left - scale(base_count_gap, dpi);
+}
+
 static void draw_note(const struct drawer_window *_Nonnull self, HDC device, struct drawer_row row,
                       int width)
 {
@@ -1187,8 +1277,9 @@ static void draw_note(const struct drawer_window *_Nonnull self, HDC device, str
     }
     draw_favorite(self, device, row);
     RECT bounds = {row.indent, row.top, width - scale(base_text_right, dpi), row.top + row.height};
-    SelectObject(device, self->note_font);
     SetTextColor(device, row.selected ? self->palette.selected_text : self->palette.note_text);
+    bounds.right = draw_open_count(self, device, row, bounds);
+    SelectObject(device, self->note_font);
     draw_utf8(device, row.text, bounds, DT_END_ELLIPSIS);
 }
 
@@ -1643,6 +1734,8 @@ static RECT header_button_rect(const struct drawer_window *_Nonnull self,
         return filter_band(self).clear;
     case DRAWER_HEADER_NEW_CATEGORY:
         return new_category_rect(self);
+    case DRAWER_HEADER_AGENDA:
+        return agenda_rect(self);
     }
     return (RECT){0, 0, 0, 0};
 }
@@ -1675,6 +1768,8 @@ static enum accessible_kind header_kind(enum drawer_header_button button)
         return ACCESSIBLE_FILTER_CLEAR;
     case DRAWER_HEADER_NEW_CATEGORY:
         return ACCESSIBLE_NEW_CATEGORY;
+    case DRAWER_HEADER_AGENDA:
+        return ACCESSIBLE_AGENDA;
     }
     return ACCESSIBLE_DRAWER;
 }
@@ -1714,6 +1809,9 @@ static struct drawer_header_hit header_hit_at(const struct drawer_window *_Nonnu
     RECT fresh = new_note_rect(self);
     if (PtInRect(&fresh, point))
         return (struct drawer_header_hit){DRAWER_HEADER_NEW_NOTE, 0};
+    RECT agenda = agenda_rect(self);
+    if (PtInRect(&agenda, point))
+        return (struct drawer_header_hit){DRAWER_HEADER_AGENDA, 0};
     RECT add = new_category_rect(self);
     return (struct drawer_header_hit){
         PtInRect(&add, point) ? DRAWER_HEADER_NEW_CATEGORY : DRAWER_HEADER_NONE, 0};
@@ -2062,6 +2160,7 @@ static void run_header(struct drawer_window *_Nonnull self, enum drawer_header_b
     case DRAWER_HEADER_SCOPE_ALL:
     case DRAWER_HEADER_SCOPE_FILTERED:
     case DRAWER_HEADER_CLEAR:
+    case DRAWER_HEADER_AGENDA: /* the same path as the command and a screen reader (#1518) */
         invoke_header(self, button);
         return;
     case DRAWER_HEADER_NEW_CATEGORY:
@@ -2520,6 +2619,23 @@ static struct accessible_item accessible_row_item(const struct drawer_window *_N
                                     .revision = folio_state_row_revision(self->state)};
 }
 
+/* #1518: a task list's count is read as the row's help (「進行中のタスク 5 件」), as it is drawn.
+ */
+static void open_tasks_help(const struct drawer_window *_Nonnull self, struct drawer_row row,
+                            struct accessible_view *_Nonnull out)
+{
+    size_t open = 0;
+    if (!folio_state_note_open_tasks(self->state, (struct note_ref){row.category, row.note},
+                                     &open) ||
+        open == 0)
+        return;
+    char line[filter_count_capacity];
+    const struct ui_text_request request = {
+        .id = UI_TEXT_AGENDA_NOTE_OPEN, .language = folio_state_language(self->state), .n = open};
+    if (ui_text_format(&request, line, sizeof line) == UI_TEXT_FORMAT_READY)
+        (void)wide_units(line, out->help);
+}
+
 static void accessible_row_view(struct drawer_window *_Nonnull self, struct drawer_row row,
                                 struct accessible_view *_Nonnull out)
 {
@@ -2540,6 +2656,7 @@ static void accessible_row_view(struct drawer_window *_Nonnull self, struct draw
         size_t written = 0;
         (void)utf16_text_fill(status, out->status, sizeof out->status / sizeof out->status[0],
                               &written);
+        open_tasks_help(self, row, out);
     }
     out->focusable = true;
     struct note_ref selected;
@@ -2602,6 +2719,8 @@ static RECT accessible_fixed_rect(const struct drawer_window *_Nonnull self,
     {
         return new_note_rect(self);
     }
+    if (kind == ACCESSIBLE_AGENDA)
+        return agenda_rect(self);
     if (kind == ACCESSIBLE_INDEX_COUNT)
     {
         /* 見出しの字の左端から、数の右端（「＋」の左 8）まで。カテゴリの段の高さ。 */

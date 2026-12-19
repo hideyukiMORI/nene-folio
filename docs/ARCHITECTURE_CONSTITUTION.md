@@ -94,6 +94,7 @@
 | 動作の保存選択と実効値 | 設定のmotion（版7から）とOS UNKNOWN/DISABLED/ALLOWED | coreの`folio_settings`と`appearance_snapshot`をapplicationが所有 | OS観測はappearance_adapterだけ。保存ON/外観READY/OS許可/標準コントラストの時だけ有効。OS失敗は保存値を変えない（ADR0096） |
 | ノートのタグ | Markdown front matterの名前集合。解析状態と元のbyte位置を伴う | coreの不変`note_metadata`を`note_text`が所有 | 同じparser/byte patchからGUIの`replace_edit`と全体管理の完成本文を導き、共通保存へ渡す（ADR0092/0093） |
 | タスクの一覧の印とタスクの状態 | front matter の `tasks: true` と、行の `[ ]`／`[-]`／`[x]`・`@done(…)`。ノートの原文の一部 | coreの不変`note_metadata`／`task_lines`（原文から読むだけ。`note_text`が所有） | 押す・キー・Exの意図からapplication（`folio_state_change_task`・`folio_state_toggle_task_list`）が1つの`replace_edit`を作り、タグと同じ道（閲覧は編集へ移って置き換え、共通保存）で入れる。閲覧の印の位置は描画が書く行番号（`task_mark_target`）だけ。今日の日付は`clock_port`から受け、時計は`clock_adapter`だけが読む（ADR0137） |
+| 予定（集めたタスクの一覧） | タスクの一覧のノートの進行中・保留の行の群・日付・ノート・行・文の頭。ファイルに書かない派生物 | coreの不変`task_agenda`をapplication（`folio_state`）が所有 | 検索のcorpus（ADR0024）の本文から、面を求めた後の合間の読み（ADR0068）の終わりにだけ作り直す。corpusを読み直す契機（保存・外からの変更・印・名前の変更・移動・削除）で古いと印し、本文を2回読まない。UIは件数と行を読むだけ（ADR0137の決定7） |
 | タグ付与の編集中session | 宛先・元本文snapshot・staged集合 | application | 面の開始/トグル/取消/適用。同一性と現本文の照合後だけ編集を返す（ADR0092） |
 | タグ全体管理 | 意図、準備済みの不変な一件変更、phase/位置/件別の適用結果 | application（`folio_state`） | 共通corpusの新しい読込から準備し、明示適用後に一件ずつ期待本文付きの共通保存へ渡す。公開済みと後処理失敗を分ける（ADR0093） |
 | タグの絞り込み条件 | 所有した名前集合とALL/ANY。catalog寿命から独立 | application（`folio_state`） | 共通queryと既存`index_filter_build`へ渡し、保存済みcorpusから完成集合を生成する（ADR0092） |

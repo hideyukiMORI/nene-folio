@@ -41,15 +41,15 @@ static bool has_invoke(enum accessible_kind kind)
 {
     return kind == ACCESSIBLE_SETTINGS || accessible_item_shell(kind) ||
            accessible_item_menu(kind) || kind == ACCESSIBLE_NEW_NOTE ||
-           kind == ACCESSIBLE_NEW_CATEGORY || kind == ACCESSIBLE_NOTE || kind == ACCESSIBLE_SAVE ||
-           kind == ACCESSIBLE_NOTE_HEADER || kind == ACCESSIBLE_GO_BACK ||
-           kind == ACCESSIBLE_GO_FORWARD || kind == ACCESSIBLE_HELP || kind == ACCESSIBLE_FIND ||
-           kind == ACCESSIBLE_TAG_EDIT || kind == ACCESSIBLE_TAG_FILTER ||
-           kind == ACCESSIBLE_FILTER_CLEAR || kind == ACCESSIBLE_FILTER_TAG ||
-           kind == ACCESSIBLE_FILTER_MORE || kind == ACCESSIBLE_SURFACE_CHOICE ||
-           kind == ACCESSIBLE_SURFACE_BUTTON || kind == ACCESSIBLE_OUTLINE_ITEM ||
-           kind == ACCESSIBLE_NOTE_TAG || kind == ACCESSIBLE_NOTE_TAG_MORE ||
-           kind == ACCESSIBLE_GUIDE_NEW_NOTE;
+           kind == ACCESSIBLE_NEW_CATEGORY || kind == ACCESSIBLE_AGENDA ||
+           kind == ACCESSIBLE_NOTE || kind == ACCESSIBLE_SAVE || kind == ACCESSIBLE_NOTE_HEADER ||
+           kind == ACCESSIBLE_GO_BACK || kind == ACCESSIBLE_GO_FORWARD || kind == ACCESSIBLE_HELP ||
+           kind == ACCESSIBLE_FIND || kind == ACCESSIBLE_TAG_EDIT ||
+           kind == ACCESSIBLE_TAG_FILTER || kind == ACCESSIBLE_FILTER_CLEAR ||
+           kind == ACCESSIBLE_FILTER_TAG || kind == ACCESSIBLE_FILTER_MORE ||
+           kind == ACCESSIBLE_SURFACE_CHOICE || kind == ACCESSIBLE_SURFACE_BUTTON ||
+           kind == ACCESSIBLE_OUTLINE_ITEM || kind == ACCESSIBLE_NOTE_TAG ||
+           kind == ACCESSIBLE_NOTE_TAG_MORE || kind == ACCESSIBLE_GUIDE_NEW_NOTE;
 }
 
 static bool has_selection(enum accessible_kind kind)
@@ -389,6 +389,7 @@ static const CONTROLTYPEID control_types[] = {
     [ACCESSIBLE_FIND] = UIA_ButtonControlTypeId,
     [ACCESSIBLE_NEW_NOTE] = UIA_ButtonControlTypeId,
     [ACCESSIBLE_NEW_CATEGORY] = UIA_ButtonControlTypeId,
+    [ACCESSIBLE_AGENDA] = UIA_ButtonControlTypeId,
     [ACCESSIBLE_FILTER_GROUP] = UIA_GroupControlTypeId,
     [ACCESSIBLE_FILTER_FAVORITES] = UIA_ButtonControlTypeId,
     [ACCESSIBLE_FILTER_CLEAR] = UIA_ButtonControlTypeId,

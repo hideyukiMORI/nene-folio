@@ -9,6 +9,10 @@
  * bookmark_list_text_limit バイトまでで、文字の途中では切らない。行が無ければ空。 */
 void bookmark_place_text(const char *_Nonnull body, size_t length, size_t line,
                          char out[_Nonnull static bookmark_list_text_limit + 1]);
+/* #1518: bookmark_place_text と同じ字を、行の番号でなく、その行の中の位置 at（バイト）から取る。
+ * at が本文より先なら最後の行。行を頭から数え直さないので、1 つのノートの多くの行に使える。 */
+void bookmark_place_text_at(const char *_Nonnull body, size_t length, size_t at,
+                            char out[_Nonnull static bookmark_list_text_limit + 1]);
 /* 開く行を決める。line 行目の字が text と同じなら line。違えば、字が text と同じ行のうち line に
  * いちばん近い行（同じ近さなら前の行）。text が空・同じ字の行が無いときは line（本文より先なら
  * 最後の行。本文が空なら 1）。 */

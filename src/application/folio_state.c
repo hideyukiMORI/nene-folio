@@ -16,6 +16,7 @@
 #include "category_name.h"
 #include "clipboard_port.h"
 #include "clock_port.h"
+#include "diagram_calendar.h"
 #include "discovery_source.h"
 #include "discovery_target.h"
 #include "drawer_layout.h"
@@ -59,6 +60,7 @@
 #include "tag_edit_snapshot.h"
 #include "tag_update.h"
 #include "tag_update_request.h"
+#include "task_agenda.h"
 #include "task_lines.h"
 #include "text_buffer.h"
 #include "transfer_port.h"
@@ -195,6 +197,13 @@ struct folio_state
     size_t corpus_note;
     struct note_corpus *_Nullable corpus; /* 本文の写し。最初の絞り込みで 1 回だけ読む */
     bool corpus_loaded;
+    /* #1518 / ADR0137 decision 4 (amended): the agenda, collected from the copy above. Wanted once
+     * it is opened or a search has read every body; stale when the copy or the lists changed. */
+    struct task_agenda *_Nullable agenda;
+    bool agenda_wanted;
+    bool agenda_stale;
+    bool agenda_failed;
+    uint64_t agenda_revision;
     /* trueならNAMEDかつcorpus_loaded。対象は現在文書の保存先で、state.bodyは保存済み正本。
      * 文書/保存先を変える前の共通同期で修復するため、別の本文・名前・添字を所有しない（#219）。 */
     bool copy_pending;
@@ -498,6 +507,15 @@ static void discard_index_build(struct folio_state *_Nonnull state)
     state->index_cursor = (struct note_ref){0};
 }
 
+/* #1518: a body in the copy or the lists changed (save, reload, rename, move, delete, new,
+ * outside changes): the agenda is collected again between inputs, once the copy is read. A failed
+ * collection is tried again with it. A change of the search alone does not pass here. */
+static void agenda_outdated(struct folio_state *_Nonnull state)
+{
+    state->agenda_stale = true;
+    state->agenda_failed = false;
+}
+
 static void restart_corpus_load(struct folio_state *_Nonnull state)
 {
     discard_index_build(state);
@@ -520,6 +538,7 @@ static void row_mapping_changed(struct folio_state *_Nonnull state)
 
 static void index_changed(struct folio_state *_Nonnull state)
 {
+    agenda_outdated(state);
     refresh_discovery(state);
     row_mapping_changed(state);
     if (state->ledger_revision != UINT64_MAX)
@@ -3611,6 +3630,7 @@ static enum folio_state_outcome note_store_result(enum note_store_outcome outcom
  * 未完成なら走査を先頭へ戻し、次の継続で保存済み本文を読む（ADR0068）。 */
 static enum folio_state_outcome refresh_copy(struct folio_state *_Nonnull state)
 {
+    agenda_outdated(state);
     restart_corpus_load(state);
     if (!state->corpus_loaded || state->document != FOLIO_DOCUMENT_NAMED)
     {
@@ -5559,10 +5579,145 @@ const struct tag_catalog *_Nonnull folio_state_tag_catalog(const struct folio_st
     return state->catalog;
 }
 
+static enum folio_state_outcome named_target(const struct folio_state *_Nonnull state,
+                                             const char *_Nonnull wanted_category,
+                                             const char *_Nonnull wanted_note,
+                                             struct note_ref *_Nonnull out);
+
+/* #1518: the agenda waits for the copy of the bodies, or for being collected again. */
+static bool agenda_pending(const struct folio_state *_Nonnull state)
+{
+    if (!state->agenda_wanted || state->agenda_failed)
+        return false;
+    return !state->corpus_loaded || state->agenda_stale || state->agenda == nullptr;
+}
+
 bool folio_state_index_work_pending(const struct folio_state *_Nonnull state)
 {
     return state->index_request != nullptr || state->catalog_status == TAG_CATALOG_PREPARING ||
-           state->tag_phase == TAG_MANAGEMENT_PREPARING;
+           state->tag_phase == TAG_MANAGEMENT_PREPARING || agenda_pending(state);
+}
+
+static int32_t agenda_today(const struct folio_state *_Nonnull state)
+{
+    int32_t day = 0;
+    (void)diagram_calendar_day(state->calendar.today(state->calendar.adapter), &day);
+    return day; /* a clock's impossible day is day 0: the groups are only less useful */
+}
+
+/* Every note in the lists' order, with its saved body from the copy (absent when unreadable). */
+static void agenda_sources(const struct folio_state *_Nonnull state,
+                           struct task_agenda_source *_Nonnull sources)
+{
+    size_t at = 0;
+    for (size_t category = 0; category < state->notes_count; ++category)
+    {
+        const char *_Nonnull folder = category_ledger_name(state->categories, category);
+        for (size_t note = 0; note < note_ledger_count(state->notes[category]); ++note)
+        {
+            const char *_Nonnull name = note_ledger_name(state->notes[category], note);
+            sources[at++] =
+                (struct task_agenda_source){.category = folder,
+                                            .note = name,
+                                            .text = note_corpus_body(state->corpus, folder, name)};
+        }
+    }
+}
+
+/* Collects the agenda from the loaded copy. The last one stays until the new one is made. */
+static enum folio_state_outcome collect_agenda(struct folio_state *_Nonnull state)
+{
+    state->agenda_failed = true;
+    size_t count = 0;
+    if (!index_note_count(state, &count) || count >= SIZE_MAX / sizeof(struct task_agenda_source))
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    struct task_agenda_source *_Nullable sources = malloc((count + 1) * sizeof *sources);
+    if (sources == nullptr)
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    agenda_sources(state, sources);
+    struct task_agenda *_Nullable fresh = nullptr;
+    enum task_agenda_outcome made = task_agenda_create(sources, count, agenda_today(state), &fresh);
+    free(sources);
+    if (made != TASK_AGENDA_READY || fresh == nullptr)
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    task_agenda_destroy(state->agenda);
+    state->agenda = fresh;
+    state->agenda_stale = false;
+    state->agenda_failed = false;
+    state->agenda_revision += 1;
+    return FOLIO_STATE_READY;
+}
+
+/* #1518: once every body is in the copy (for the agenda or for a search), the agenda is wanted
+ * and kept up to date from then on. A search's matching goes first: the agenda is collected in a
+ * later step, and its failure never stops the search. */
+static enum folio_state_outcome refresh_agenda(struct folio_state *_Nonnull state)
+{
+    state->agenda_wanted = true;
+    if (state->index_request != nullptr || state->agenda_failed ||
+        (!state->agenda_stale && state->agenda != nullptr))
+        return FOLIO_STATE_READY;
+    return collect_agenda(state);
+}
+
+void folio_state_request_agenda(struct folio_state *_Nonnull state)
+{
+    state->agenda_wanted = true;
+    state->agenda_failed = false;
+    if (state->agenda != nullptr && task_agenda_today(state->agenda) != agenda_today(state))
+        state->agenda_stale = true;
+}
+
+enum folio_agenda_status folio_state_agenda_status(const struct folio_state *_Nonnull state)
+{
+    if (state->agenda != nullptr)
+        return FOLIO_AGENDA_READY;
+    if (!state->agenda_wanted)
+        return FOLIO_AGENDA_UNREQUESTED;
+    return state->agenda_failed ? FOLIO_AGENDA_FAILED : FOLIO_AGENDA_COLLECTING;
+}
+
+const struct task_agenda *_Nullable folio_state_agenda(const struct folio_state *_Nonnull state)
+{
+    return state->agenda;
+}
+
+uint64_t folio_state_agenda_revision(const struct folio_state *_Nonnull state)
+{
+    return state->agenda_revision;
+}
+
+bool folio_state_note_open_tasks(const struct folio_state *_Nonnull state, struct note_ref ref,
+                                 size_t *_Nonnull out)
+{
+    size_t index = 0;
+    bool held = ref.category < state->notes_count &&
+                ref.note < note_ledger_count(state->notes[ref.category]);
+    if (state->agenda == nullptr || !held ||
+        !task_agenda_find(state->agenda, category_ledger_name(state->categories, ref.category),
+                          note_ledger_name(state->notes[ref.category], ref.note), &index))
+        return false;
+    *out = task_agenda_note_at(state->agenda, index).open;
+    return true;
+}
+
+enum folio_state_outcome folio_state_agenda_target(const struct folio_state *_Nonnull state,
+                                                   size_t index, struct note_ref *_Nonnull out)
+{
+    if (state->agenda == nullptr || index >= task_agenda_count(state->agenda))
+        return FOLIO_STATE_NO_SUCH_NOTE;
+    struct task_agenda_note note =
+        task_agenda_note_at(state->agenda, task_agenda_at(state->agenda, index).note);
+    return named_target(state, note.category, note.note, out);
+}
+
+size_t folio_state_place_line(const struct folio_state *_Nonnull state, size_t line,
+                              const char *_Nonnull text)
+{
+    if (state->body == nullptr)
+        return 1;
+    return bookmark_place_resolve(note_text_bytes(state->body), note_text_length(state->body), line,
+                                  text);
 }
 
 static void catalog_notes_destroy(const struct note_tags *_Nullable *_Nullable notes)
@@ -5602,6 +5757,8 @@ static void stop_index_preparation(struct folio_state *_Nonnull state,
         state->tag_notice = reason;
         state->tag_phase = TAG_MANAGEMENT_RESULT;
     }
+    if (state->agenda_wanted)
+        state->agenda_failed = true; /* after the cancel above, which asks for a new collection */
 }
 
 static enum folio_state_outcome prepare_corpus_entry(struct folio_state *_Nonnull state)
@@ -5636,6 +5793,8 @@ static enum folio_state_outcome prepare_index_corpus(struct folio_state *_Nonnul
         state->tag_phase = TAG_MANAGEMENT_PREVIEW;
     if (state->corpus_loaded && state->catalog_status == TAG_CATALOG_PREPARING)
         return build_tag_catalog(state);
+    if (state->corpus_loaded)
+        return refresh_agenda(state);
     return FOLIO_STATE_READY;
 }
 
@@ -6025,6 +6184,8 @@ bool folio_state_visit_target(struct folio_state *_Nonnull state, enum visit_dir
     struct visit_place place = {.category = "", .note = "", .line = 0};
     while (visit_trail_peek(state->trail, direction, &place))
     {
+        if (place.kind == VISIT_PLACE_AGENDA)
+            return false; /* #1518: the agenda is no note; the caller peeks for it first */
         if (named_target(state, place.category, place.note, out) == FOLIO_STATE_READY)
         {
             *line = place.line;
@@ -6051,6 +6212,13 @@ bool folio_state_visit_peek(const struct folio_state *_Nonnull state,
 void folio_state_visit_step(struct folio_state *_Nonnull state, enum visit_direction direction)
 {
     visit_trail_step(state->trail, direction);
+}
+
+void folio_state_visit_agenda(struct folio_state *_Nonnull state)
+{
+    struct visit_place agenda = {.category = "", .note = "", .line = 0, .kind = VISIT_PLACE_AGENDA};
+    enum visit_trail_outcome kept = visit_trail_visit(state->trail, &agenda);
+    (void)kept; /* the agenda is always a valid place */
 }
 
 void folio_state_close_bookmarks(struct folio_state *_Nonnull state)
@@ -6691,6 +6859,7 @@ void folio_state_destroy(struct folio_state *_Nullable state)
     index_filter_destroy(state->filter);
     folio_state_close_tag_edit(state);
     note_corpus_destroy(state->corpus);
+    task_agenda_destroy(state->agenda);
     folio_settings_destroy(state->settings);
     /* 下見は次の下見か破棄まで残る。捨てる契機は数え上げない（ADR 0028 の決定 6）。 */
     replace_preview_destroy(state->preview);
@@ -7738,6 +7907,7 @@ static void invalidate_corpus_dependents(struct folio_state *_Nonnull state)
 
 static void fresh_tag_corpus(struct folio_state *_Nonnull state)
 {
+    state->agenda_stale = true;
     state->corpus_loaded = false;
     state->corpus_category = 0;
     state->corpus_note = 0;

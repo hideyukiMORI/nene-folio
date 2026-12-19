@@ -28,7 +28,10 @@ enum command_surface_mode : unsigned char
     COMMAND_SURFACE_MOVE,
     /* #1425: ブックマークの一覧＋プレビュー。履歴の面と同じ並び（左に一覧・右にプレビュー）で、
      * EDIT を持たない（ADR 0132） */
-    COMMAND_SURFACE_BOOKMARKS
+    COMMAND_SURFACE_BOOKMARKS,
+    /* #1518 / ADR0137 decision 4: the agenda of every task list, in the note's place (the right
+     * area). Like the history, it has no EDIT: the layer takes the focus and the keys. */
+    COMMAND_SURFACE_AGENDA
 };
 
 #endif

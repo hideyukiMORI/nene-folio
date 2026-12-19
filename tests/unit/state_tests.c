@@ -10946,6 +10946,10 @@ static bool tag_catalog_allocation(size_t nth)
     struct folio_state *state = ready_state(&adapter);
     require(test_index_filter_complete(state, u"one", 3) == FOLIO_STATE_READY,
             "warm corpus fixture");
+    /* #1518: the search that read every body has the agenda collected in a later step. */
+    for (size_t step = 0; step < 8 && folio_state_index_work_pending(state); ++step)
+        require(folio_state_continue_index_filter(state) == FOLIO_STATE_READY,
+                "the agenda after the warm search");
     folio_state_request_tag_catalog(state);
     allocation_probe_fail_at(nth);
     enum folio_state_outcome result = finish_tag_catalog(state);
@@ -11584,8 +11588,184 @@ static void task_allocation_sweep(void)
     printf("task list mark: %zu allocation failures\n", nth - 1);
 }
 
+/* #1518 / ADR0137 decision 4 (amended): the agenda is read by the search's reader between inputs,
+ * never at startup, and collected again after every change of a body or of the lists. */
+static void drain_agenda(struct folio_state *_Nonnull state)
+{
+    size_t limit = folio_state_note_count(state) + 64;
+    while (folio_state_index_work_pending(state) && limit > 0)
+    {
+        require(folio_state_continue_index_filter(state) == FOLIO_STATE_READY,
+                "the agenda is read between inputs");
+        limit -= 1;
+    }
+    require(!folio_state_index_work_pending(state), "the agenda's reading ends");
+}
+
+static size_t open_tasks(const struct folio_state *_Nonnull state, struct note_ref ref)
+{
+    size_t count = SIZE_MAX;
+    require(folio_state_note_open_tasks(state, ref, &count), "a task list has a count");
+    return count;
+}
+
+static void save_task_done(struct folio_state *_Nonnull state)
+{
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY,
+            "open the first task list");
+    struct task_request request = task_at_line(4, TASK_ACTION_DONE);
+    struct task_result result = {.edit = nullptr, .state = TASK_STATE_IN_PROGRESS};
+    require(folio_state_change_task(state, &request, &result) == FOLIO_STATE_READY &&
+                result.edit != nullptr,
+            "the task in progress is to be done");
+    struct task_edited edited = apply_task_edit(task_note_units, task_note_count, result.edit);
+    replace_edit_destroy(result.edit);
+    require(folio_state_begin_edit(state) == FOLIO_STATE_READY &&
+                folio_state_end_edit(state, edited.units, edited.count) == FOLIO_STATE_READY,
+            "the change is saved");
+}
+
+static void verify_agenda_collects(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    adapter.note_body = task_note_body;
+    struct folio_state *state = ready_state(&adapter);
+    size_t notes = folio_state_note_count(state);
+    size_t count = 77;
+    require(!folio_state_index_work_pending(state) &&
+                folio_state_agenda_status(state) == FOLIO_AGENDA_UNREQUESTED &&
+                folio_state_agenda(state) == nullptr && adapter.note_reads == 0 &&
+                !folio_state_note_open_tasks(state, at(0, 0), &count) && count == 77,
+            "startup collects nothing and shows no counts");
+    folio_state_request_agenda(state);
+    require(folio_state_agenda_status(state) == FOLIO_AGENDA_COLLECTING &&
+                folio_state_index_work_pending(state) && adapter.note_reads == 0,
+            "asking reads nothing at once");
+    drain_agenda(state);
+    const struct task_agenda *agenda = folio_state_agenda(state);
+    require(folio_state_agenda_status(state) == FOLIO_AGENDA_READY && agenda != nullptr &&
+                task_agenda_count(agenda) == 2 * notes && task_agenda_open(agenda) == notes &&
+                folio_state_agenda_revision(state) == 1 && open_tasks(state, at(0, 0)) == 1,
+            "every note's tasks are collected once");
+    require(!folio_state_note_open_tasks(state, at(99, 0), &count) && count == 77,
+            "a place out of the lists has no count");
+    struct note_ref target = {.category = 9, .note = 9};
+    require(folio_state_agenda_target(state, 0, &target) == FOLIO_STATE_READY &&
+                folio_state_agenda_target(state, 2 * notes, &target) == FOLIO_STATE_NO_SUCH_NOTE,
+            "an entry's note is found in the lists");
+    save_task_done(state);
+    require(folio_state_index_work_pending(state), "a save asks for a new collection");
+    drain_agenda(state);
+    require(open_tasks(state, at(0, 0)) == 0 && folio_state_agenda_revision(state) == 2,
+            "the saved body is collected again");
+    require(folio_state_place_line(state, 4, "- [x] one @2026-12-24 @done(2026-12-19)") == 4 &&
+                folio_state_place_line(state, 9, "- [-] three") == 6,
+            "a line is found by its remembered text");
+    fixed_clock.today = (struct diagram_date){2026, 12, 25};
+    folio_state_request_agenda(state);
+    drain_agenda(state);
+    fixed_clock.today = (struct diagram_date){2026, 12, 19};
+    agenda = folio_state_agenda(state);
+    require(task_agenda_group_size(agenda, TASK_AGENDA_OVERDUE) == notes - 1,
+            "opening it on a new day collects it for that day");
+    folio_state_request_agenda(state);
+    require(folio_state_index_work_pending(state), "back to the fixed day");
+    drain_agenda(state);
+    struct note_name *name = accepted_note_name("uno");
+    require(folio_state_rename_note(state, name, u"", 0) == FOLIO_STATE_READY, "rename the list");
+    note_name_destroy(name);
+    drain_agenda(state);
+    size_t found = 0;
+    require(task_agenda_find(folio_state_agenda(state), "B", "uno", &found) &&
+                !task_agenda_find(folio_state_agenda(state), "B", "one", &found),
+            "a renamed note is collected by its new name");
+    require(folio_state_trash_note(state, at(0, 1), u"", 0) == FOLIO_STATE_READY, "delete one");
+    drain_agenda(state);
+    require(task_agenda_note_count(folio_state_agenda(state)) == notes - 1,
+            "a deleted note leaves the agenda");
+    folio_state_destroy(state);
+}
+
+static void verify_agenda_from_search(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    adapter.note_body = task_note_body;
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_set_index_filter(state, u"one", 3) == FOLIO_STATE_READY,
+            "a search reads every body");
+    drain_agenda(state);
+    require(folio_state_agenda_status(state) == FOLIO_AGENDA_READY &&
+                open_tasks(state, at(0, 0)) == 1,
+            "a search that read every body collects the agenda too");
+    uint64_t revision = folio_state_agenda_revision(state);
+    require(folio_state_set_index_filter(state, u"", 0) == FOLIO_STATE_READY &&
+                !folio_state_index_work_pending(state) &&
+                folio_state_agenda_revision(state) == revision,
+            "clearing the search changes no body: the agenda is not collected again");
+    folio_state_destroy(state);
+}
+
+/* Fails the nth core allocation of a collection. Returns whether the run reached it; `failed`
+ * says whether the collection gave up (some failures, as an unreadable body, are absorbed). */
+static bool agenda_allocation(size_t nth, bool *_Nonnull failed)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    adapter.note_body = task_note_body;
+    struct folio_state *state = ready_state(&adapter);
+    folio_state_request_agenda(state);
+    enum folio_state_outcome outcome = FOLIO_STATE_READY;
+    size_t limit = folio_state_note_count(state) + 64;
+    allocation_probe_fail_at(nth);
+    while (outcome == FOLIO_STATE_READY && folio_state_index_work_pending(state) && limit-- > 0)
+        outcome = folio_state_continue_index_filter(state);
+    bool reached = allocation_probe_calls() >= nth;
+    allocation_probe_fail_at(0);
+    *failed = outcome != FOLIO_STATE_READY;
+    if (*failed)
+    {
+        require(outcome == FOLIO_STATE_OUT_OF_MEMORY &&
+                    folio_state_agenda_status(state) == FOLIO_AGENDA_FAILED &&
+                    !folio_state_index_work_pending(state),
+                "a failed collection stops and says so");
+        folio_state_request_agenda(state);
+        drain_agenda(state);
+    }
+    require(folio_state_agenda_status(state) == FOLIO_AGENDA_READY, "asking again collects it");
+    folio_state_destroy(state);
+    return reached;
+}
+
+static bool core_allocations_probed(void)
+{
+    allocation_probe_fail_at(1);
+    struct note_text *value = nullptr;
+    enum note_text_outcome outcome = note_text_create("x", 1, &value);
+    allocation_probe_fail_at(0);
+    note_text_destroy(value);
+    return outcome == NOTE_TEXT_OUT_OF_MEMORY;
+}
+
+static void agenda_allocation_sweep(void)
+{
+    if (!core_allocations_probed())
+        return;
+    size_t nth = 1;
+    size_t failures = 0;
+    bool failed = false;
+    /* Every allocation of the reading and the collection, once each. */
+    while (nth < 8192 && agenda_allocation(nth, &failed))
+    {
+        failures += failed ? 1 : 0;
+        ++nth;
+    }
+    require(failures > 0 && nth > 1 && nth < 8192, "agenda sweep finishes after real injection");
+}
+
 void run_task_state_tests(void)
 {
+    verify_agenda_collects();
+    verify_agenda_from_search();
+    agenda_allocation_sweep();
     finder = test_regex_port();
     verify_task_toggle_saves();
     verify_task_save_failure();
