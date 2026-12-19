@@ -25,6 +25,8 @@ void run_window_placement_tests(void);
 void run_text_tests(void);
 void run_tag_tests(void);
 void run_task_tests(void);
+/* #1517: the application's task list and task changes (state_tests). */
+void run_task_state_tests(void);
 void run_tag_management_tests(void);
 void run_discovery_tests(void);
 void run_body_discovery_tests(void);
@@ -203,6 +205,9 @@ void run_tag_transfer_tests(void);
 struct clipboard_port;
 /* 書き込みを数えて覚えるだけの偽のクリップボード（code_copy_tests が持つ）。 */
 [[nodiscard]] const struct clipboard_port *_Nonnull test_clipboard_port(void);
+struct clock_port;
+/* #1517: a clock that always says 2026-12-19 (state_tests holds it). */
+[[nodiscard]] const struct clock_port *_Nonnull test_clock_port(void);
 void run_code_copy_tests(void);
 void run_source_map_tests(void);
 struct image_port;

@@ -14,6 +14,7 @@
 #include "regex_adapter.h"
 #include "storage_adapter.h"
 #include "storage_state.h"
+#include "test_clock.h"
 #include "test_window_file.h"
 #include "transfer_adapter.h"
 #include "web_link_adapter.h"
@@ -107,13 +108,15 @@ static void create_fixture(struct native_fixture *_Nonnull fixture)
                 IMAGE_READY,
             "image adapter");
     struct image_port images = image_adapter_port(fixture->images);
+    struct clock_port calendar = test_clock_port();
     struct folio_ports ports = {.persistence = &disk,
                                 .appearance = &appearance,
                                 .regex = &regex,
                                 .web_link = &web,
                                 .clipboard = &clipboard,
                                 .transfer = &transfer,
-                                .images = &images};
+                                .images = &images,
+                                .calendar = &calendar};
     require(folio_state_create(&ports, &fixture->state) == FOLIO_STATE_READY, "application state");
     require(folio_state_set_minimap(fixture->state, true) == FOLIO_STATE_READY, "minimap enabled");
     require(folio_state_set_number(fixture->state, true) == FOLIO_STATE_READY,

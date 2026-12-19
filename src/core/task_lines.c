@@ -58,6 +58,10 @@ static enum task_lines_outcome traverse(const struct note_text *_Nonnull text,
             (struct markdown_render){scratch, media, 22, nullptr}, text,
             (struct markdown_blocks_options){
                 .language = FOLIO_LANGUAGE_EN, .contrast = FOLIO_CONTRAST_STANDARD, .map = map});
+    /* The drawn text is thrown away, but a failure to grow it is still a failure (#1517: every
+     * allocation that fails is reported, as the collection's tests require). */
+    if (outcome == MARKDOWN_RTF_CONVERTED && text_buffer_finish(scratch) != TEXT_BUFFER_ACCEPTED)
+        outcome = MARKDOWN_RTF_OUT_OF_MEMORY;
     text_buffer_destroy(scratch);
     markdown_media_destroy(media);
     if (outcome != MARKDOWN_RTF_CONVERTED)
@@ -80,30 +84,41 @@ static size_t line_number(const char *_Nonnull source, size_t *_Nonnull cursor,
     return *number;
 }
 
-static bool task_at(const char *_Nonnull source, struct markdown_source_entry entry,
-                    struct task_line *_Nonnull out)
+static enum task_line_outcome task_at(const char *_Nonnull source,
+                                      struct markdown_source_entry entry,
+                                      struct task_line *_Nonnull out)
 {
-    return entry.kind == MARKDOWN_SOURCE_PARAGRAPH && entry.item != markdown_source_none &&
-           task_line_read(source, (struct note_byte_span){entry.item, entry.end}, out) ==
-               TASK_LINE_FOUND;
+    if (entry.kind != MARKDOWN_SOURCE_PARAGRAPH || entry.item == markdown_source_none)
+        return TASK_LINE_NOT_TASK;
+    return task_line_read(source, (struct note_byte_span){entry.item, entry.end}, out);
 }
 
-static size_t count_tasks(const char *_Nonnull source,
-                          const struct markdown_source_map *_Nonnull map)
+/* The number of task lines, or false when one could not be read for want of memory. */
+static bool count_tasks(const char *_Nonnull source, const struct markdown_source_map *_Nonnull map,
+                        size_t *_Nonnull count)
 {
-    size_t count = 0;
     struct task_line line;
     for (size_t index = 0; index < markdown_source_map_count(map); ++index)
-        if (task_at(source, markdown_source_map_at(map, index), &line))
-            ++count;
-    return count;
+        switch (task_at(source, markdown_source_map_at(map, index), &line))
+        {
+        case TASK_LINE_FOUND:
+            ++*count;
+            break;
+        case TASK_LINE_NOT_TASK:
+            break;
+        case TASK_LINE_OUT_OF_MEMORY:
+            return false;
+        }
+    return true;
 }
 
 static enum task_lines_outcome gather(struct task_lines *_Nonnull lines,
                                       const struct markdown_source_map *_Nonnull map)
 {
     const char *_Nonnull source = note_text_bytes(lines->text);
-    size_t count = count_tasks(source, map);
+    size_t count = 0;
+    if (!count_tasks(source, map, &count))
+        return TASK_LINES_OUT_OF_MEMORY;
     if (count > task_lines_max_count)
         return TASK_LINES_LIMIT;
     if (count == 0)
@@ -116,8 +131,15 @@ static enum task_lines_outcome gather(struct task_lines *_Nonnull lines,
     for (size_t index = 0; index < markdown_source_map_count(map); ++index)
     {
         struct task_line line;
-        if (!task_at(source, markdown_source_map_at(map, index), &line))
+        switch (task_at(source, markdown_source_map_at(map, index), &line))
+        {
+        case TASK_LINE_FOUND:
+            break;
+        case TASK_LINE_NOT_TASK:
             continue;
+        case TASK_LINE_OUT_OF_MEMORY:
+            return TASK_LINES_OUT_OF_MEMORY;
+        }
         lines->entries[lines->count].line = line;
         lines->entries[lines->count++].number = line_number(source, &cursor, &number, line.mark);
     }
@@ -210,14 +232,6 @@ static size_t blank_before(const char *_Nonnull source, size_t floor, size_t at)
     return at - floor >= 3 && ideographic_space(source + at - 3) ? 3 : 0;
 }
 
-/* The width of the blank that starts at `at`, never reaching `end`. */
-static size_t blank_after(const char *_Nonnull source, size_t at, size_t end)
-{
-    if (at < end && (source[at] == ' ' || source[at] == '\t'))
-        return 1;
-    return end - at >= 3 && ideographic_space(source + at) ? 3 : 0;
-}
-
 /* After the line's last word: trailing blanks (a hard break's two spaces) stay after it. */
 static size_t after_last_word(const char *_Nonnull source, struct note_byte_span text)
 {
@@ -228,26 +242,20 @@ static size_t after_last_word(const char *_Nonnull source, struct note_byte_span
     return at;
 }
 
-/* The bytes the `@done(…)` word takes away with it: the blank before it, or the one after it when
- * it is the first word (the blank before that one belongs to the mark). */
-static struct note_byte_span done_removal(const char *_Nonnull source,
-                                          const struct task_line *_Nonnull line)
-{
-    struct note_byte_span word = line->done_word;
-    if (word.start > line->text.start)
-        return (struct note_byte_span){
-            word.start - blank_before(source, line->text.start, word.start), word.end};
-    return (struct note_byte_span){word.start,
-                                   word.end + blank_after(source, word.end, line->text.end)};
-}
-
+/* Done adds today only when the line has no `@done(…)`, so a day written by hand stays. */
 static bool adds_done(const struct task_line *_Nonnull line, enum task_state wanted)
 {
     return wanted == TASK_STATE_DONE && line->done.kind == TASK_DATE_NONE;
 }
 
-/* What changes after the mark: an empty span where `@done(…)` goes in, the `@done(…)` word that
- * goes out, or nothing (an empty span right after the mark). */
+/* #1517 review: back to in progress or on hold, every `@done(…)` of the line goes. */
+static bool strips_done(const struct task_line *_Nonnull line, enum task_state wanted)
+{
+    return wanted != TASK_STATE_DONE && line->done.kind != TASK_DATE_NONE;
+}
+
+/* What changes after the mark: an empty span where `@done(…)` goes in, the line's text that is
+ * written again without its `@done(…)` words, or nothing (an empty span right after the mark). */
 static struct note_byte_span after_mark(const char *_Nonnull source,
                                         const struct task_line *_Nonnull line,
                                         enum task_state wanted)
@@ -257,8 +265,8 @@ static struct note_byte_span after_mark(const char *_Nonnull source,
         size_t at = after_last_word(source, line->text);
         return (struct note_byte_span){at, at};
     }
-    if (line->state == TASK_STATE_DONE && line->done.kind != TASK_DATE_NONE)
-        return done_removal(source, line);
+    if (strips_done(line, wanted))
+        return line->text;
     return (struct note_byte_span){line->mark + 1, line->mark + 1};
 }
 
@@ -302,6 +310,25 @@ static enum task_change_outcome native_change(const char *_Nonnull source,
     return TASK_CHANGE_READY;
 }
 
+/* Writes what follows the mark's byte, changed, and returns where the replaced bytes end: after
+ * what after_mark cuts, or after the last `@done(…)` taken out. 0 for want of memory (the mark's
+ * byte is always replaced, so the end is never 0). */
+static size_t write_after_mark(const char *_Nonnull source, const struct task_line *_Nonnull line,
+                               struct task_change change, struct text_buffer *_Nonnull patch)
+{
+    struct note_byte_span cut = after_mark(source, line, change.state);
+    text_buffer_append(patch, source + line->mark + 1, cut.start - line->mark - 1);
+    if (adds_done(line, change.state))
+    {
+        text_buffer_append_text(patch, cut.start > line->text.start ? " " : "");
+        append_done(patch, change.today);
+    }
+    if (!strips_done(line, change.state))
+        return cut.end;
+    size_t end = 0;
+    return task_line_strip_done(source, line, patch, &end) == TASK_LINE_FOUND ? end : 0;
+}
+
 /* The replacement runs from the mark to the end of what changes after it, so it is one edit. */
 static enum task_change_outcome change_line(const struct note_text *_Nonnull text,
                                             const struct task_line *_Nonnull line,
@@ -319,15 +346,10 @@ static enum task_change_outcome change_line(const struct note_text *_Nonnull tex
     if (text_buffer_create(&patch) != TEXT_BUFFER_ACCEPTED)
         return TASK_CHANGE_OUT_OF_MEMORY;
     text_buffer_append(patch, &mark, 1);
-    text_buffer_append(patch, source + line->mark + 1, cut.start - line->mark - 1);
-    if (added != 0)
-    {
-        text_buffer_append_text(patch, spaced ? " " : "");
-        append_done(patch, change.today);
-    }
+    size_t end = write_after_mark(source, line, change, patch);
     enum task_change_outcome outcome = TASK_CHANGE_OUT_OF_MEMORY;
-    if (text_buffer_finish(patch) == TEXT_BUFFER_ACCEPTED)
-        outcome = native_change(source, (struct note_byte_span){line->mark, cut.end}, patch, out);
+    if (end != 0 && text_buffer_finish(patch) == TEXT_BUFFER_ACCEPTED)
+        outcome = native_change(source, (struct note_byte_span){line->mark, end}, patch, out);
     text_buffer_destroy(patch);
     return outcome;
 }

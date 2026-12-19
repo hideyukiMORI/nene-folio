@@ -13,6 +13,7 @@ struct web_link_port;
 struct clipboard_port;
 struct transfer_port;
 struct image_port;
+struct clock_port;
 
 struct folio_ports
 {
@@ -23,6 +24,8 @@ struct folio_ports
     const struct clipboard_port *_Nonnull clipboard;
     const struct transfer_port *_Nonnull transfer;
     const struct image_port *_Nonnull images;
+    /* #1517: today's date for a task's `@done(…)` (ADR0137 decision 3). */
+    const struct clock_port *_Nonnull calendar;
 };
 
 #endif

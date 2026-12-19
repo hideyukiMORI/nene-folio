@@ -76,8 +76,18 @@ enum folio_command : unsigned char
     FOLIO_COMMAND_REVEAL_CATEGORY,
     /* #1504 / ADR 0136: 窓を全画面にする・全画面を終える。 */
     FOLIO_COMMAND_TOGGLE_FULLSCREEN,
+    /* #1517 / ADR0137 decision 3: the task on the caret's line, done or back in progress. */
+    FOLIO_COMMAND_TOGGLE_TASK,
+    /* #1517: the task on the caret's line, on hold. */
+    FOLIO_COMMAND_HOLD_TASK,
+    /* #1517 / ADR0137 decision 1: make the current note a task list, or an ordinary note again. */
+    FOLIO_COMMAND_TOGGLE_TASK_LIST,
 
 };
+
+/* 命令の数。末尾に命令を足したら、ここも末尾の名前へ替える。folio_command.c の表は
+ * static_assert でこの数と行の数を合わせる（#1517 のレビュー）。 */
+constexpr size_t folio_command_total = (size_t)FOLIO_COMMAND_TOGGLE_TASK_LIST + 1;
 
 [[nodiscard]] size_t folio_command_count(void);
 /* index は 0 <= index < folio_command_count()。 */

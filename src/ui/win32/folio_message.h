@@ -73,4 +73,10 @@ constexpr UINT folio_message_drawer_band = WM_APP + 27;
 /* #1442 / ADR0133: 起動の直後に、前に閉じたときのノートを開く。窓ができた後の、メッセージの待ちの
  * 先頭で開く（リンクと同じ理由）。 */
 constexpr UINT folio_message_reopen_last = WM_APP + 28;
+/* #1517 / ADR0137: タスクの印が押された。wParam は印の行（原文の行、1 始まり）。押した所
+ * （RichEdit の EN_LINK の中）では本文を流し直さず、メッセージの待ちの先頭で切り替える。 */
+constexpr UINT folio_message_task_pressed = WM_APP + 29;
+/* #1517: 編集表示の Ctrl+Enter。主窓がキャレットの行のタスクを切り替えたら非 0（キーを使った）。
+ * タスクの一覧でないノートでは 0 を返し、RichEdit の既定のまま（同期で送る）。 */
+constexpr UINT folio_message_task_key = WM_APP + 30;
 #endif

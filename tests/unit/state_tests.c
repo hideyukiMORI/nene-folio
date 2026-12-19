@@ -3,6 +3,7 @@
 #include "bookmark_list.h"
 #include "category_ledger.h"
 #include "category_name.h"
+#include "clock_port.h"
 #include "discovery_target.h"
 #include "drawer_layout.h"
 #include "folio_settings.h"
@@ -4248,6 +4249,13 @@ static const char *_Nonnull const expected_failure_lines[] = {
         "カテゴリのフォルダの削除を確認できませんでした。フォルダとごみ箱を確認してください。"
         "履歴や索引だけ処理済みの場合があります。",
     [FOLIO_STATE_CATEGORY_NOT_SELECTED] = "カテゴリを選んでください。",
+    [FOLIO_STATE_TASKS_OFF] = "このノートはタスクの一覧ではありません。",
+    [FOLIO_STATE_TASKS_UNREADABLE] =
+        "前書きの tasks が true でも false でもないので、印を変えません。原文を確認してください。",
+    [FOLIO_STATE_TASKS_UNAVAILABLE] =
+        "このノートの前書きは書き換えられない形なので、印を変えません。原文を確認してください。",
+    [FOLIO_STATE_TASK_NOT_FOUND] = "この行はタスクではありません。",
+    [FOLIO_STATE_TASK_LIMIT] = "タスクが 1024 件を超えるので、このノートのタスクは変えられません。",
 };
 
 static void verify_failure_lines(void)
@@ -4401,7 +4409,27 @@ const struct folio_ports *_Nonnull test_ports(const struct persistence_port *_No
     ports.clipboard = test_clipboard_port();
     ports.transfer = test_transfer_port();
     ports.images = test_image_port();
+    ports.calendar = test_clock_port();
     return &ports;
+}
+
+/* #1517: the unit tests never read the clock (ARC-007). The day is fixed. */
+struct clock_adapter
+{
+    struct diagram_date today;
+};
+
+static struct clock_adapter fixed_clock = {.today = {2026, 12, 19}};
+
+static struct diagram_date fixed_today(struct clock_adapter *_Nonnull adapter)
+{
+    return adapter->today;
+}
+
+const struct clock_port *_Nonnull test_clock_port(void)
+{
+    static const struct clock_port port = {.adapter = &fixed_clock, .today = fixed_today};
+    return &port;
 }
 
 struct appearance_port test_appearance_port(void)
@@ -11297,9 +11325,278 @@ static void listed_scope_allocation_sweep(void)
     printf("listed scope: %zu allocation failures\n", nth - 1);
 }
 
+/* #1517 / ADR0137: a task list note with a task in progress (line 4), done (5) and on hold (6). */
+static const char task_note_body[] = "---\ntasks: true\n---\n- [ ] one @2026-12-24\n"
+                                     "- [x] two @done(2026-12-01)\n- [-] three\nplain\n";
+static const char16_t task_note_units[] = u"---\rtasks: true\r---\r- [ ] one @2026-12-24\r"
+                                          u"- [x] two @done(2026-12-01)\r- [-] three\rplain\r";
+constexpr size_t task_note_count = sizeof task_note_units / sizeof task_note_units[0] - 1;
+constexpr size_t task_edited_limit = 256;
+
+struct task_edited
+{
+    char16_t units[task_edited_limit];
+    size_t count;
+};
+
+/* The editor's text after one native replacement, as note_pane_replace leaves it. */
+static struct task_edited apply_task_edit(const char16_t *_Nonnull units, size_t count,
+                                          const struct replace_edit *_Nonnull edit)
+{
+    struct note_search_span span = replace_edit_span(edit);
+    size_t length = replace_edit_length(edit);
+    require(span.end <= count && count - (span.end - span.start) + length < task_edited_limit,
+            "the replacement fits the test buffer");
+    struct task_edited out = {.count = 0};
+    memcpy(out.units, units, span.start * sizeof units[0]);
+    memcpy(out.units + span.start, replace_edit_units(edit), length * sizeof units[0]);
+    memcpy(out.units + span.start + length, units + span.end, (count - span.end) * sizeof units[0]);
+    out.count = count - (span.end - span.start) + length;
+    return out;
+}
+
+static struct folio_state *_Nonnull task_state(struct persistence_adapter *_Nonnull adapter)
+{
+    adapter->note_body = task_note_body;
+    struct folio_state *state = ready_state(adapter);
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY,
+            "select the task list note");
+    return state;
+}
+
+static struct task_request task_at_line(size_t line, enum task_action action)
+{
+    return (struct task_request){.units = u"", .count = 0, .line = line, .action = action};
+}
+
+/* VIEW: the press makes one replacement of the saved body; the UI enters EDIT, applies it once and
+ * saves through the common path. The date comes from the clock port, never the clock. */
+static void verify_task_toggle_saves(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = task_state(&adapter);
+    struct task_request request = task_at_line(4, TASK_ACTION_TOGGLE);
+    struct task_result result = {.edit = nullptr, .state = TASK_STATE_IN_PROGRESS};
+    require(folio_state_change_task(state, &request, &result) == FOLIO_STATE_READY &&
+                result.edit != nullptr && result.state == TASK_STATE_DONE &&
+                folio_state_pane_mode(state) == PANE_MODE_VIEW && adapter.note_writes == 0,
+            "a toggle in VIEW prepares one replacement and saves nothing itself");
+    struct task_edited edited = apply_task_edit(task_note_units, task_note_count, result.edit);
+    replace_edit_destroy(result.edit);
+    require(folio_state_begin_edit(state) == FOLIO_STATE_READY &&
+                folio_state_end_edit(state, edited.units, edited.count) == FOLIO_STATE_READY &&
+                adapter.note_writes == 1 &&
+                strstr(adapter.written_body, "- [x] one @2026-12-24 @done(2026-12-19)\n") !=
+                    nullptr &&
+                strstr(adapter.written_body, "- [-] three\n") != nullptr,
+            "the common save writes the done mark and today's @done from the clock port");
+    request = task_at_line(5, TASK_ACTION_TOGGLE);
+    require(folio_state_change_task(state, &request, &result) == FOLIO_STATE_READY &&
+                result.edit != nullptr && result.state == TASK_STATE_IN_PROGRESS,
+            "a done task toggles back in progress");
+    replace_edit_destroy(result.edit);
+    request = task_at_line(6, TASK_ACTION_ON_HOLD);
+    result.edit = nullptr;
+    require(folio_state_change_task(state, &request, &result) == FOLIO_STATE_READY &&
+                result.edit == nullptr && result.state == TASK_STATE_ON_HOLD,
+            "the state the line already has needs no replacement");
+    folio_state_destroy(state);
+}
+
+/* A failed save keeps the replaced text in EDIT, as a tag change does. */
+static void verify_task_save_failure(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = task_state(&adapter);
+    struct task_request request = task_at_line(6, TASK_ACTION_DONE);
+    struct task_result result = {.edit = nullptr, .state = TASK_STATE_IN_PROGRESS};
+    require(folio_state_change_task(state, &request, &result) == FOLIO_STATE_READY &&
+                result.edit != nullptr,
+            "hold to done prepares a replacement");
+    struct task_edited edited = apply_task_edit(task_note_units, task_note_count, result.edit);
+    replace_edit_destroy(result.edit);
+    adapter.note_write_outcome = PERSISTENCE_UNWRITABLE;
+    require(folio_state_begin_edit(state) == FOLIO_STATE_READY &&
+                folio_state_end_edit(state, edited.units, edited.count) ==
+                    FOLIO_STATE_NOTE_STORE_FAILED &&
+                folio_state_pane_mode(state) == PANE_MODE_EDIT,
+            "a failed save stays in EDIT with the change");
+    request = (struct task_request){
+        .units = edited.units, .count = edited.count, .line = 6, .action = TASK_ACTION_TOGGLE};
+    require(folio_state_change_task(state, &request, &result) == FOLIO_STATE_READY &&
+                result.edit != nullptr && result.state == TASK_STATE_IN_PROGRESS,
+            "EDIT reads the unsaved editor text, where the task is already done");
+    replace_edit_destroy(result.edit);
+    folio_state_destroy(state);
+}
+
+static void verify_task_refusals(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    struct task_request request = task_at_line(4, TASK_ACTION_TOGGLE);
+    struct task_result result = {.edit = nullptr, .state = TASK_STATE_ON_HOLD};
+    require(folio_state_change_task(state, &request, &result) == FOLIO_STATE_NOTHING_SELECTED &&
+                result.edit == nullptr && result.state == TASK_STATE_ON_HOLD,
+            "no document: refused, out preserved");
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_change_task(state, &request, &result) == FOLIO_STATE_TASKS_OFF,
+            "an ordinary note has no tasks to press");
+    folio_state_destroy(state);
+    state = task_state(&adapter);
+    request = task_at_line(7, TASK_ACTION_TOGGLE);
+    require(folio_state_change_task(state, &request, &result) == FOLIO_STATE_TASK_NOT_FOUND &&
+                result.edit == nullptr,
+            "a line without a mark is not a task");
+    require(folio_state_begin_edit(state) == FOLIO_STATE_READY, "edit an unreadable mark");
+    const char16_t unreadable[] = u"---\rtasks: maybe\r---\r- [ ] one\r";
+    request = (struct task_request){.units = unreadable,
+                                    .count = sizeof unreadable / sizeof unreadable[0] - 1,
+                                    .line = 4,
+                                    .action = TASK_ACTION_TOGGLE};
+    require(folio_state_change_task(state, &request, &result) == FOLIO_STATE_TASKS_UNREADABLE,
+            "a mark neither true nor false changes nothing");
+    struct replace_edit *edit = nullptr;
+    require(folio_state_toggle_task_list(state, unreadable, request.count, &edit) ==
+                    FOLIO_STATE_TASKS_UNREADABLE &&
+                edit == nullptr,
+            "nor can it be toggled");
+    const char16_t unsupported[] = u"---\rtags: *alias\r---\r- [ ] one\r";
+    require(folio_state_toggle_task_list(state, unsupported,
+                                         sizeof unsupported / sizeof unsupported[0] - 1,
+                                         &edit) == FOLIO_STATE_TASKS_UNAVAILABLE &&
+                edit == nullptr,
+            "a front matter that cannot be rewritten keeps its text");
+    const char16_t listed[] = u"---\rtasks: true\r---\r- [ ] one\r";
+    struct task_request draft = {.units = listed,
+                                 .count = sizeof listed / sizeof listed[0] - 1,
+                                 .line = 4,
+                                 .action = TASK_ACTION_TOGGLE};
+    require(folio_state_new_note(state, 0, FOLIO_UNTITLED_DISCARD) == FOLIO_STATE_READY &&
+                folio_state_toggle_task_list(state, u"", 0, &edit) == FOLIO_STATE_NAME_REQUIRED &&
+                folio_state_change_task(state, &draft, &result) == FOLIO_STATE_NAME_REQUIRED &&
+                edit == nullptr,
+            "a task list's draft is named before a press saves it");
+    /* #1517 review: the mark is read before the name, so an ordinary draft is just not a task
+     * list (the key stays the editor's), and an unreadable mark says so. */
+    draft = (struct task_request){
+        .units = u"- [ ] one\r", .count = 10, .line = 1, .action = TASK_ACTION_TOGGLE};
+    require(folio_state_change_task(state, &draft, &result) == FOLIO_STATE_TASKS_OFF &&
+                folio_state_change_task(state, &request, &result) == FOLIO_STATE_TASKS_UNREADABLE,
+            "an ordinary draft is no task list, before any name is asked");
+    folio_state_destroy(state);
+}
+
+/* ADR0137 decision 1: marking and unmarking are one replacement each, read back by the mark. */
+static void verify_task_list_toggle(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    enum note_tasks_mark mark = NOTE_TASKS_MARK_UNREADABLE;
+    struct replace_edit *edit = nullptr;
+    require(folio_state_tasks_mark(state, u"", 0, &mark) == FOLIO_STATE_NOTHING_SELECTED &&
+                mark == NOTE_TASKS_MARK_UNREADABLE &&
+                folio_state_toggle_task_list(state, u"", 0, &edit) == FOLIO_STATE_NOTHING_SELECTED,
+            "no document: nothing to mark");
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_tasks_mark(state, u"", 0, &mark) == FOLIO_STATE_READY &&
+                mark == NOTE_TASKS_MARK_OFF,
+            "an ordinary note is not a task list");
+    require(folio_state_toggle_task_list(state, u"", 0, &edit) == FOLIO_STATE_READY &&
+                edit != nullptr && adapter.note_writes == 0,
+            "marking prepares one replacement");
+    const char16_t plain[] = u"# Hello\r\rbody";
+    struct task_edited marked = apply_task_edit(plain, sizeof plain / sizeof plain[0] - 1, edit);
+    replace_edit_destroy(edit);
+    edit = nullptr;
+    require(folio_state_begin_edit(state) == FOLIO_STATE_READY &&
+                folio_state_tasks_mark(state, marked.units, marked.count, &mark) ==
+                    FOLIO_STATE_READY &&
+                mark == NOTE_TASKS_MARK_ON,
+            "the replaced text is a task list");
+    require(folio_state_toggle_task_list(state, marked.units, marked.count, &edit) ==
+                    FOLIO_STATE_READY &&
+                edit != nullptr,
+            "a task list is unmarked by one replacement");
+    struct task_edited unmarked = apply_task_edit(marked.units, marked.count, edit);
+    replace_edit_destroy(edit);
+    require(folio_state_tasks_mark(state, unmarked.units, unmarked.count, &mark) ==
+                    FOLIO_STATE_READY &&
+                mark == NOTE_TASKS_MARK_OFF,
+            "and reads back as an ordinary note (tasks: false)");
+    folio_state_destroy(state);
+}
+
+static bool task_change_allocation(size_t nth)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = task_state(&adapter);
+    struct task_request request = task_at_line(4, TASK_ACTION_TOGGLE);
+    struct task_result result = {.edit = nullptr, .state = TASK_STATE_ON_HOLD};
+    allocation_probe_fail_at(nth);
+    enum folio_state_outcome outcome = folio_state_change_task(state, &request, &result);
+    allocation_probe_fail_at(0);
+    require(outcome == FOLIO_STATE_READY || outcome == FOLIO_STATE_OUT_OF_MEMORY,
+            "a task change has a typed allocation failure");
+    if (outcome == FOLIO_STATE_OUT_OF_MEMORY)
+        require(result.edit == nullptr && result.state == TASK_STATE_ON_HOLD,
+                "a failed change preserves out");
+    replace_edit_destroy(result.edit);
+    result.edit = nullptr;
+    require(folio_state_change_task(state, &request, &result) == FOLIO_STATE_READY &&
+                result.edit != nullptr && adapter.note_writes == 0,
+            "the same state retries without saving");
+    replace_edit_destroy(result.edit);
+    folio_state_destroy(state);
+    return outcome == FOLIO_STATE_READY;
+}
+
+static bool task_list_allocation(size_t nth)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY,
+            "an ordinary note to mark");
+    struct replace_edit *edit = nullptr;
+    allocation_probe_fail_at(nth);
+    enum folio_state_outcome outcome = folio_state_toggle_task_list(state, u"", 0, &edit);
+    allocation_probe_fail_at(0);
+    require(outcome == FOLIO_STATE_READY || outcome == FOLIO_STATE_OUT_OF_MEMORY,
+            "marking has a typed allocation failure");
+    if (outcome == FOLIO_STATE_OUT_OF_MEMORY)
+        require(edit == nullptr, "a failed mark preserves out");
+    replace_edit_destroy(edit);
+    folio_state_destroy(state);
+    return outcome == FOLIO_STATE_READY;
+}
+
+static void task_allocation_sweep(void)
+{
+    size_t nth = 1;
+    while (nth < 128 && !task_change_allocation(nth))
+        ++nth;
+    require(nth > 1 && nth < 128, "task change sweep finishes after real injection");
+    printf("task change: %zu allocation failures and retries\n", nth - 1);
+    nth = 1;
+    while (nth < 128 && !task_list_allocation(nth))
+        ++nth;
+    require(nth > 1 && nth < 128, "task list sweep finishes after real injection");
+    printf("task list mark: %zu allocation failures\n", nth - 1);
+}
+
+void run_task_state_tests(void)
+{
+    finder = test_regex_port();
+    verify_task_toggle_saves();
+    verify_task_save_failure();
+    verify_task_refusals();
+    verify_task_list_toggle();
+}
+
 void run_tag_filter_allocation_tests(void)
 {
     finder = test_regex_port();
+    task_allocation_sweep();
     listed_scope_allocation_sweep();
     tag_catalog_allocation_sweep();
     verify_catalog_copy_failure();

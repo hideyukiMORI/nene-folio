@@ -14,166 +14,338 @@ static const struct
     enum ui_text label;
     size_t aliases;
     const char *_Nonnull names[alias_limit];
+    /* #1517: where the command acts and what it takes. Every row names both, so a missing one
+     * fails -Wmissing-field-initializers; two exhaustive switches no longer fit C-012. */
+    enum folio_command_scope scope;
+    enum folio_argument_kind argument;
 } catalog[] = {
     [FOLIO_COMMAND_DISCOVER_NOTES] = {FOLIO_COMMAND_DISCOVER_NOTES,
                                       UI_TEXT_COMMAND_DISCOVER_NOTES,
                                       0,
-                                      {"", ""}},
-    [FOLIO_COMMAND_MOVE_NOTE] = {FOLIO_COMMAND_MOVE_NOTE, UI_TEXT_COMMAND_MOVE_NOTE, 0, {"", ""}},
+                                      {"", ""},
+                                      FOLIO_COMMAND_SCOPE_APP,
+                                      FOLIO_ARGUMENT_NONE},
+    [FOLIO_COMMAND_MOVE_NOTE] = {FOLIO_COMMAND_MOVE_NOTE,
+                                 UI_TEXT_COMMAND_MOVE_NOTE,
+                                 0,
+                                 {"", ""},
+                                 FOLIO_COMMAND_SCOPE_NOTE,
+                                 FOLIO_ARGUMENT_NONE},
     [FOLIO_COMMAND_MANAGE_TAGS] = {FOLIO_COMMAND_MANAGE_TAGS,
                                    UI_TEXT_COMMAND_MANAGE_TAGS,
                                    0,
-                                   {"", ""}},
-    [FOLIO_COMMAND_EDIT_TAGS] = {FOLIO_COMMAND_EDIT_TAGS, UI_TEXT_COMMAND_EDIT_TAGS, 0, {"", ""}},
+                                   {"", ""},
+                                   FOLIO_COMMAND_SCOPE_APP,
+                                   FOLIO_ARGUMENT_NONE},
+    [FOLIO_COMMAND_EDIT_TAGS] = {FOLIO_COMMAND_EDIT_TAGS,
+                                 UI_TEXT_COMMAND_EDIT_TAGS,
+                                 0,
+                                 {"", ""},
+                                 FOLIO_COMMAND_SCOPE_NOTE,
+                                 FOLIO_ARGUMENT_NONE},
     [FOLIO_COMMAND_FILTER_TAGS] = {FOLIO_COMMAND_FILTER_TAGS,
                                    UI_TEXT_COMMAND_FILTER_TAGS,
                                    0,
-                                   {"", ""}},
-    [FOLIO_COMMAND_IMPORT] = {FOLIO_COMMAND_IMPORT, UI_TEXT_COMMAND_IMPORT, 0, {"", ""}},
+                                   {"", ""},
+                                   FOLIO_COMMAND_SCOPE_APP,
+                                   FOLIO_ARGUMENT_NONE},
+    [FOLIO_COMMAND_IMPORT] = {FOLIO_COMMAND_IMPORT,
+                              UI_TEXT_COMMAND_IMPORT,
+                              0,
+                              {"", ""},
+                              FOLIO_COMMAND_SCOPE_CATEGORY,
+                              FOLIO_ARGUMENT_NONE},
     [FOLIO_COMMAND_EXPORT_NOTE] = {FOLIO_COMMAND_EXPORT_NOTE,
                                    UI_TEXT_COMMAND_EXPORT_NOTE,
                                    0,
-                                   {"", ""}},
+                                   {"", ""},
+                                   FOLIO_COMMAND_SCOPE_NOTE,
+                                   FOLIO_ARGUMENT_NONE},
     [FOLIO_COMMAND_EXPORT_CATEGORY] = {FOLIO_COMMAND_EXPORT_CATEGORY,
                                        UI_TEXT_COMMAND_EXPORT_CATEGORY,
                                        0,
-                                       {"", ""}},
+                                       {"", ""},
+                                       FOLIO_COMMAND_SCOPE_CATEGORY,
+                                       FOLIO_ARGUMENT_NONE},
     [FOLIO_COMMAND_EXPORT_ALL] = {FOLIO_COMMAND_EXPORT_ALL,
                                   UI_TEXT_COMMAND_EXPORT_ALL,
                                   0,
-                                  {"", ""}},
+                                  {"", ""},
+                                  FOLIO_COMMAND_SCOPE_APP,
+                                  FOLIO_ARGUMENT_NONE},
 
-    [FOLIO_COMMAND_SAVE] = {FOLIO_COMMAND_SAVE, UI_TEXT_COMMAND_SAVE, 2, {"w", "write"}},
-    [FOLIO_COMMAND_QUIT] = {FOLIO_COMMAND_QUIT, UI_TEXT_COMMAND_QUIT, 2, {"q", "quit"}},
+    [FOLIO_COMMAND_SAVE] = {FOLIO_COMMAND_SAVE,
+                            UI_TEXT_COMMAND_SAVE,
+                            2,
+                            {"w", "write"},
+                            FOLIO_COMMAND_SCOPE_NOTE,
+                            FOLIO_ARGUMENT_NAME},
+    [FOLIO_COMMAND_QUIT] = {FOLIO_COMMAND_QUIT,
+                            UI_TEXT_COMMAND_QUIT,
+                            2,
+                            {"q", "quit"},
+                            FOLIO_COMMAND_SCOPE_QUIT,
+                            FOLIO_ARGUMENT_NONE},
     [FOLIO_COMMAND_SAVE_QUIT] = {FOLIO_COMMAND_SAVE_QUIT,
                                  UI_TEXT_COMMAND_SAVE_QUIT,
                                  2,
-                                 {"wq", "x"}},
+                                 {"wq", "x"},
+                                 FOLIO_COMMAND_SCOPE_QUIT,
+                                 FOLIO_ARGUMENT_NONE},
     [FOLIO_COMMAND_FORCE_QUIT] = {FOLIO_COMMAND_FORCE_QUIT,
                                   UI_TEXT_COMMAND_FORCE_QUIT,
                                   1,
-                                  {"q!", ""}},
-    [FOLIO_COMMAND_HELP] = {FOLIO_COMMAND_HELP, UI_TEXT_COMMAND_HELP, 2, {"help", "h"}},
-    [FOLIO_COMMAND_EDIT] = {FOLIO_COMMAND_EDIT, UI_TEXT_COMMAND_EDIT, 1, {"startinsert", ""}},
-    [FOLIO_COMMAND_VIEW] = {FOLIO_COMMAND_VIEW, UI_TEXT_COMMAND_VIEW, 0, {"", ""}},
-    [FOLIO_COMMAND_NEW] = {FOLIO_COMMAND_NEW, UI_TEXT_COMMAND_NEW, 1, {"enew", ""}},
-    [FOLIO_COMMAND_SAVE_AS] = {FOLIO_COMMAND_SAVE_AS, UI_TEXT_COMMAND_SAVE_AS, 1, {"saveas", ""}},
-    [FOLIO_COMMAND_RENAME] = {FOLIO_COMMAND_RENAME, UI_TEXT_COMMAND_RENAME, 1, {"rename", ""}},
+                                  {"q!", ""},
+                                  FOLIO_COMMAND_SCOPE_QUIT,
+                                  FOLIO_ARGUMENT_NONE},
+    [FOLIO_COMMAND_HELP] = {FOLIO_COMMAND_HELP,
+                            UI_TEXT_COMMAND_HELP,
+                            2,
+                            {"help", "h"},
+                            FOLIO_COMMAND_SCOPE_APP,
+                            FOLIO_ARGUMENT_NONE},
+    [FOLIO_COMMAND_EDIT] = {FOLIO_COMMAND_EDIT,
+                            UI_TEXT_COMMAND_EDIT,
+                            1,
+                            {"startinsert", ""},
+                            FOLIO_COMMAND_SCOPE_NOTE,
+                            FOLIO_ARGUMENT_NONE},
+    [FOLIO_COMMAND_VIEW] = {FOLIO_COMMAND_VIEW,
+                            UI_TEXT_COMMAND_VIEW,
+                            0,
+                            {"", ""},
+                            FOLIO_COMMAND_SCOPE_NOTE,
+                            FOLIO_ARGUMENT_NONE},
+    [FOLIO_COMMAND_NEW] = {FOLIO_COMMAND_NEW,
+                           UI_TEXT_COMMAND_NEW,
+                           1,
+                           {"enew", ""},
+                           FOLIO_COMMAND_SCOPE_NOTE,
+                           FOLIO_ARGUMENT_NONE},
+    [FOLIO_COMMAND_SAVE_AS] = {FOLIO_COMMAND_SAVE_AS,
+                               UI_TEXT_COMMAND_SAVE_AS,
+                               1,
+                               {"saveas", ""},
+                               FOLIO_COMMAND_SCOPE_NOTE,
+                               FOLIO_ARGUMENT_NAME},
+    [FOLIO_COMMAND_RENAME] = {FOLIO_COMMAND_RENAME,
+                              UI_TEXT_COMMAND_RENAME,
+                              1,
+                              {"rename", ""},
+                              FOLIO_COMMAND_SCOPE_NOTE,
+                              FOLIO_ARGUMENT_NAME},
     /* GUI 専用操作（ADR 0018）。`/` `?` `n` `N` と Ctrl+F が同じ ID を実行する（ADR 0023）。 */
-    [FOLIO_COMMAND_FIND] = {FOLIO_COMMAND_FIND, UI_TEXT_COMMAND_FIND, 0, {"", ""}},
+    [FOLIO_COMMAND_FIND] = {FOLIO_COMMAND_FIND,
+                            UI_TEXT_COMMAND_FIND,
+                            0,
+                            {"", ""},
+                            FOLIO_COMMAND_SCOPE_NOTE,
+                            FOLIO_ARGUMENT_NONE},
     /* 語を要る Ex の文法（ADR 0026 の決定 8）。パレットとメニューには出ない。 */
-    [FOLIO_COMMAND_SET] = {FOLIO_COMMAND_SET, UI_TEXT_COMMAND_SET, 2, {"set", "se"}},
+    [FOLIO_COMMAND_SET] = {FOLIO_COMMAND_SET,
+                           UI_TEXT_COMMAND_SET,
+                           2,
+                           {"set", "se"},
+                           FOLIO_COMMAND_SCOPE_APP,
+                           FOLIO_ARGUMENT_OPTION},
     [FOLIO_COMMAND_TOGGLE_FAVORITE] = {FOLIO_COMMAND_TOGGLE_FAVORITE,
                                        UI_TEXT_COMMAND_TOGGLE_FAVORITE,
                                        1,
-                                       {"favorite", ""}},
+                                       {"favorite", ""},
+                                       FOLIO_COMMAND_SCOPE_NOTE,
+                                       FOLIO_ARGUMENT_NONE},
     [FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY] = {FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY,
                                              UI_TEXT_COMMAND_TOGGLE_FAVORITES_ONLY,
                                              1,
-                                             {"favorites", ""}},
+                                             {"favorites", ""},
+                                             FOLIO_COMMAND_SCOPE_APP,
+                                             FOLIO_ARGUMENT_NONE},
     [FOLIO_COMMAND_TOGGLE_FAVORITES_FIRST] = {FOLIO_COMMAND_TOGGLE_FAVORITES_FIRST,
                                               UI_TEXT_COMMAND_TOGGLE_FAVORITES_FIRST,
                                               1,
-                                              {"favoritesfirst", ""}},
+                                              {"favoritesfirst", ""},
+                                              FOLIO_COMMAND_SCOPE_APP,
+                                              FOLIO_ARGUMENT_NONE},
     [FOLIO_COMMAND_TOGGLE_MINIMAP] = {FOLIO_COMMAND_TOGGLE_MINIMAP,
                                       UI_TEXT_COMMAND_TOGGLE_MINIMAP,
                                       0,
-                                      {"", ""}},
+                                      {"", ""},
+                                      FOLIO_COMMAND_SCOPE_APP,
+                                      FOLIO_ARGUMENT_NONE},
     [FOLIO_COMMAND_TOGGLE_OUTLINE] = {FOLIO_COMMAND_TOGGLE_OUTLINE,
                                       UI_TEXT_COMMAND_TOGGLE_OUTLINE,
                                       0,
-                                      {"", ""}},
+                                      {"", ""},
+                                      FOLIO_COMMAND_SCOPE_APP,
+                                      FOLIO_ARGUMENT_NONE},
     [FOLIO_COMMAND_TOGGLE_NOTE_HEADER] = {FOLIO_COMMAND_TOGGLE_NOTE_HEADER,
                                           UI_TEXT_COMMAND_TOGGLE_NOTE_HEADER,
                                           0,
-                                          {"", ""}},
+                                          {"", ""},
+                                          FOLIO_COMMAND_SCOPE_APP,
+                                          FOLIO_ARGUMENT_NONE},
     [FOLIO_COMMAND_COLLAPSE_ALL] = {FOLIO_COMMAND_COLLAPSE_ALL,
                                     UI_TEXT_COMMAND_COLLAPSE_ALL,
                                     0,
-                                    {"", ""}},
+                                    {"", ""},
+                                    FOLIO_COMMAND_SCOPE_APP,
+                                    FOLIO_ARGUMENT_NONE},
     [FOLIO_COMMAND_EXPAND_ALL] = {FOLIO_COMMAND_EXPAND_ALL,
                                   UI_TEXT_COMMAND_EXPAND_ALL,
                                   0,
-                                  {"", ""}},
+                                  {"", ""},
+                                  FOLIO_COMMAND_SCOPE_APP,
+                                  FOLIO_ARGUMENT_NONE},
     [FOLIO_COMMAND_REVEAL_NOTE] = {FOLIO_COMMAND_REVEAL_NOTE,
                                    UI_TEXT_COMMAND_REVEAL_NOTE,
                                    0,
-                                   {"", ""}},
+                                   {"", ""},
+                                   FOLIO_COMMAND_SCOPE_NOTE,
+                                   FOLIO_ARGUMENT_NONE},
     [FOLIO_COMMAND_REVEAL_CATEGORY] = {FOLIO_COMMAND_REVEAL_CATEGORY,
                                        UI_TEXT_COMMAND_REVEAL_CATEGORY,
                                        0,
-                                       {"", ""}},
+                                       {"", ""},
+                                       FOLIO_COMMAND_SCOPE_CATEGORY,
+                                       FOLIO_ARGUMENT_NONE},
     [FOLIO_COMMAND_TOGGLE_NUMBER] = {FOLIO_COMMAND_TOGGLE_NUMBER,
                                      UI_TEXT_COMMAND_TOGGLE_NUMBER,
                                      0,
-                                     {"", ""}},
+                                     {"", ""},
+                                     FOLIO_COMMAND_SCOPE_APP,
+                                     FOLIO_ARGUMENT_NONE},
     /* GUI 専用操作（ADR 0028 の決定 8(a)）。置換の欄を開くだけで、モードは変えない。 */
-    [FOLIO_COMMAND_REPLACE] = {FOLIO_COMMAND_REPLACE, UI_TEXT_COMMAND_REPLACE, 0, {"", ""}},
+    [FOLIO_COMMAND_REPLACE] = {FOLIO_COMMAND_REPLACE,
+                               UI_TEXT_COMMAND_REPLACE,
+                               0,
+                               {"", ""},
+                               FOLIO_COMMAND_SCOPE_NOTE,
+                               FOLIO_ARGUMENT_NONE},
     /* 区切りで引数を取る Ex の文法（決定 8(b)）。別名の照合ではなく parse の特例で解ける。 */
     [FOLIO_COMMAND_SUBSTITUTE] = {FOLIO_COMMAND_SUBSTITUTE,
                                   UI_TEXT_COMMAND_SUBSTITUTE,
                                   0,
-                                  {"", ""}},
+                                  {"", ""},
+                                  FOLIO_COMMAND_SCOPE_NOTE,
+                                  FOLIO_ARGUMENT_SUBSTITUTE},
     /* GUI 専用操作（ADR 0031 の決定 8(b)）。設定画面を開くだけで、モードは変えない。 */
-    [FOLIO_COMMAND_SETTINGS] = {FOLIO_COMMAND_SETTINGS, UI_TEXT_COMMAND_SETTINGS, 0, {"", ""}},
+    [FOLIO_COMMAND_SETTINGS] = {FOLIO_COMMAND_SETTINGS,
+                                UI_TEXT_COMMAND_SETTINGS,
+                                0,
+                                {"", ""},
+                                FOLIO_COMMAND_SCOPE_APP,
+                                FOLIO_ARGUMENT_NONE},
     /* 保存済みの本文（メモリ上）へ戻す。ディスクは読み直さない（ADR 0016 の補正 4）。 */
     [FOLIO_COMMAND_DISCARD_EDITS] = {FOLIO_COMMAND_DISCARD_EDITS,
                                      UI_TEXT_COMMAND_DISCARD_EDITS,
                                      2,
-                                     {"e!", "edit!"}},
+                                     {"e!", "edit!"},
+                                     FOLIO_COMMAND_SCOPE_NOTE,
+                                     FOLIO_ARGUMENT_NONE},
     /* 履歴の一覧を開く（ADR 0038 の決定 11）。無題・未選択は application が欄の 1 行で断る。 */
     [FOLIO_COMMAND_HISTORY] = {FOLIO_COMMAND_HISTORY,
                                UI_TEXT_COMMAND_HISTORY,
                                2,
-                               {"history", "hist"}},
+                               {"history", "hist"},
+                               FOLIO_COMMAND_SCOPE_NOTE,
+                               FOLIO_ARGUMENT_NONE},
     /* カテゴリを作る（ADR 0039 の決定 10）。引数があれば面を開かずに作る。 */
     [FOLIO_COMMAND_NEW_CATEGORY] = {FOLIO_COMMAND_NEW_CATEGORY,
                                     UI_TEXT_COMMAND_NEW_CATEGORY,
                                     2,
-                                    {"newcategory", "newcat"}},
+                                    {"newcategory", "newcat"},
+                                    FOLIO_COMMAND_SCOPE_CATEGORY,
+                                    FOLIO_ARGUMENT_NAME},
     [FOLIO_COMMAND_TRASH_NOTE] = {FOLIO_COMMAND_TRASH_NOTE,
                                   UI_TEXT_COMMAND_TRASH_NOTE,
                                   2,
-                                  {"trashnote", "trash"}},
+                                  {"trashnote", "trash"},
+                                  FOLIO_COMMAND_SCOPE_NOTE,
+                                  FOLIO_ARGUMENT_NONE},
     [FOLIO_COMMAND_DELETE_CATEGORY] = {FOLIO_COMMAND_DELETE_CATEGORY,
                                        UI_TEXT_COMMAND_DELETE_CATEGORY,
                                        2,
-                                       {"deletecategory", "delcat"}},
+                                       {"deletecategory", "delcat"},
+                                       FOLIO_COMMAND_SCOPE_CATEGORY,
+                                       FOLIO_ARGUMENT_NONE},
     [FOLIO_COMMAND_RENAME_CATEGORY] = {FOLIO_COMMAND_RENAME_CATEGORY,
                                        UI_TEXT_COMMAND_RENAME_CATEGORY,
                                        2,
-                                       {"renamecategory", "rencat"}},
+                                       {"renamecategory", "rencat"},
+                                       FOLIO_COMMAND_SCOPE_CATEGORY,
+                                       FOLIO_ARGUMENT_NAME},
     [FOLIO_COMMAND_LAYOUT_DRAWER] = {FOLIO_COMMAND_LAYOUT_DRAWER,
                                      UI_TEXT_COMMAND_LAYOUT_DRAWER,
                                      1,
-                                     {"listonly", ""}},
+                                     {"listonly", ""},
+                                     FOLIO_COMMAND_SCOPE_LAYOUT,
+                                     FOLIO_ARGUMENT_NONE},
     [FOLIO_COMMAND_LAYOUT_BOTH] = {FOLIO_COMMAND_LAYOUT_BOTH,
                                    UI_TEXT_COMMAND_LAYOUT_BOTH,
                                    1,
-                                   {"both", ""}},
+                                   {"both", ""},
+                                   FOLIO_COMMAND_SCOPE_LAYOUT,
+                                   FOLIO_ARGUMENT_NONE},
     [FOLIO_COMMAND_LAYOUT_NOTE] = {FOLIO_COMMAND_LAYOUT_NOTE,
                                    UI_TEXT_COMMAND_LAYOUT_NOTE,
                                    1,
-                                   {"noteonly", ""}},
+                                   {"noteonly", ""},
+                                   FOLIO_COMMAND_SCOPE_LAYOUT,
+                                   FOLIO_ARGUMENT_NONE},
     [FOLIO_COMMAND_TOGGLE_BOOKMARK] = {FOLIO_COMMAND_TOGGLE_BOOKMARK,
                                        UI_TEXT_COMMAND_TOGGLE_BOOKMARK,
                                        1,
-                                       {"bookmark", ""}},
+                                       {"bookmark", ""},
+                                       FOLIO_COMMAND_SCOPE_NOTE,
+                                       FOLIO_ARGUMENT_NONE},
     [FOLIO_COMMAND_BOOKMARKS] = {FOLIO_COMMAND_BOOKMARKS,
                                  UI_TEXT_COMMAND_BOOKMARKS,
                                  1,
-                                 {"bookmarks", ""}},
-    [FOLIO_COMMAND_GO_BACK] = {FOLIO_COMMAND_GO_BACK, UI_TEXT_COMMAND_GO_BACK, 1, {"back", ""}},
+                                 {"bookmarks", ""},
+                                 FOLIO_COMMAND_SCOPE_APP,
+                                 FOLIO_ARGUMENT_NONE},
+    [FOLIO_COMMAND_GO_BACK] = {FOLIO_COMMAND_GO_BACK,
+                               UI_TEXT_COMMAND_GO_BACK,
+                               1,
+                               {"back", ""},
+                               FOLIO_COMMAND_SCOPE_APP,
+                               FOLIO_ARGUMENT_NONE},
     [FOLIO_COMMAND_GO_FORWARD] = {FOLIO_COMMAND_GO_FORWARD,
                                   UI_TEXT_COMMAND_GO_FORWARD,
                                   1,
-                                  {"forward", ""}},
+                                  {"forward", ""},
+                                  FOLIO_COMMAND_SCOPE_APP,
+                                  FOLIO_ARGUMENT_NONE},
     [FOLIO_COMMAND_TOGGLE_FULLSCREEN] = {FOLIO_COMMAND_TOGGLE_FULLSCREEN,
                                          UI_TEXT_COMMAND_TOGGLE_FULLSCREEN,
                                          1,
-                                         {"fullscreen", ""}},
+                                         {"fullscreen", ""},
+                                         FOLIO_COMMAND_SCOPE_APP,
+                                         FOLIO_ARGUMENT_NONE},
+    [FOLIO_COMMAND_TOGGLE_TASK] = {FOLIO_COMMAND_TOGGLE_TASK,
+                                   UI_TEXT_COMMAND_TOGGLE_TASK,
+                                   1,
+                                   {"task", ""},
+                                   FOLIO_COMMAND_SCOPE_NOTE,
+                                   FOLIO_ARGUMENT_NONE},
+    [FOLIO_COMMAND_HOLD_TASK] = {FOLIO_COMMAND_HOLD_TASK,
+                                 UI_TEXT_COMMAND_HOLD_TASK,
+                                 1,
+                                 {"taskhold", ""},
+                                 FOLIO_COMMAND_SCOPE_NOTE,
+                                 FOLIO_ARGUMENT_NONE},
+    [FOLIO_COMMAND_TOGGLE_TASK_LIST] = {FOLIO_COMMAND_TOGGLE_TASK_LIST,
+                                        UI_TEXT_COMMAND_TOGGLE_TASK_LIST,
+                                        1,
+                                        {"tasklist", ""},
+                                        FOLIO_COMMAND_SCOPE_NOTE,
+                                        FOLIO_ARGUMENT_NONE},
 
 };
+/* 1 つの命令に 1 行。行の数が命令の数と違えばコンパイルが落ちる。途中の書き忘れ（空の行）は
+ * 単体試験が行の命令と添字を比べて見つける。 */
+static_assert(sizeof catalog / sizeof catalog[0] == folio_command_total,
+              "every command has a row in the catalog");
 
 /* 設定の語（ADR 0026 の決定 8）。効果を実装した語だけを並べる。 */
 static const struct
@@ -197,63 +369,7 @@ static const struct
 /* 引数の種類（ADR0020 / ADR0022 / ADR 0026）。閉じた集合なので増えたらここで落ちる。 */
 static enum folio_argument_kind argument_kind(enum folio_command command)
 {
-    switch (command)
-    {
-    case FOLIO_COMMAND_SAVE:
-    case FOLIO_COMMAND_SAVE_AS:
-    case FOLIO_COMMAND_RENAME:
-    case FOLIO_COMMAND_NEW_CATEGORY:
-    case FOLIO_COMMAND_RENAME_CATEGORY:
-        return FOLIO_ARGUMENT_NAME;
-    case FOLIO_COMMAND_SET:
-        return FOLIO_ARGUMENT_OPTION;
-    case FOLIO_COMMAND_SUBSTITUTE:
-        return FOLIO_ARGUMENT_SUBSTITUTE;
-    case FOLIO_COMMAND_IMPORT:
-    case FOLIO_COMMAND_EDIT_TAGS:
-    case FOLIO_COMMAND_FILTER_TAGS:
-    case FOLIO_COMMAND_MANAGE_TAGS:
-    case FOLIO_COMMAND_DISCOVER_NOTES:
-    case FOLIO_COMMAND_MOVE_NOTE:
-    case FOLIO_COMMAND_COLLAPSE_ALL:
-    case FOLIO_COMMAND_BOOKMARKS:
-    case FOLIO_COMMAND_GO_BACK:
-    case FOLIO_COMMAND_GO_FORWARD:
-    case FOLIO_COMMAND_TOGGLE_FULLSCREEN:
-    case FOLIO_COMMAND_EXPAND_ALL:
-    case FOLIO_COMMAND_REVEAL_NOTE:
-    case FOLIO_COMMAND_REVEAL_CATEGORY:
-    case FOLIO_COMMAND_EXPORT_NOTE:
-    case FOLIO_COMMAND_EXPORT_CATEGORY:
-    case FOLIO_COMMAND_EXPORT_ALL:
-    case FOLIO_COMMAND_QUIT:
-    case FOLIO_COMMAND_SAVE_QUIT:
-    case FOLIO_COMMAND_FORCE_QUIT:
-    case FOLIO_COMMAND_HELP:
-    case FOLIO_COMMAND_EDIT:
-    case FOLIO_COMMAND_VIEW:
-    case FOLIO_COMMAND_NEW:
-    case FOLIO_COMMAND_FIND:
-    case FOLIO_COMMAND_TOGGLE_FAVORITE:
-    case FOLIO_COMMAND_TOGGLE_BOOKMARK:
-    case FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY:
-    case FOLIO_COMMAND_TOGGLE_FAVORITES_FIRST:
-    case FOLIO_COMMAND_TOGGLE_MINIMAP:
-    case FOLIO_COMMAND_TOGGLE_OUTLINE:
-    case FOLIO_COMMAND_TOGGLE_NOTE_HEADER:
-    case FOLIO_COMMAND_TOGGLE_NUMBER:
-    case FOLIO_COMMAND_REPLACE:
-    case FOLIO_COMMAND_SETTINGS:
-    case FOLIO_COMMAND_LAYOUT_DRAWER:
-    case FOLIO_COMMAND_LAYOUT_BOTH:
-    case FOLIO_COMMAND_LAYOUT_NOTE:
-    case FOLIO_COMMAND_DISCARD_EDITS:
-    case FOLIO_COMMAND_HISTORY:
-    case FOLIO_COMMAND_TRASH_NOTE:
-    case FOLIO_COMMAND_DELETE_CATEGORY:
-        return FOLIO_ARGUMENT_NONE;
-    }
-    return FOLIO_ARGUMENT_NONE;
+    return catalog[command].argument;
 }
 
 bool folio_command_listed(enum folio_command command)
@@ -293,6 +409,9 @@ bool folio_command_listed(enum folio_command command)
     case FOLIO_COMMAND_FIND:
     case FOLIO_COMMAND_TOGGLE_FAVORITE:
     case FOLIO_COMMAND_TOGGLE_BOOKMARK:
+    case FOLIO_COMMAND_TOGGLE_TASK:
+    case FOLIO_COMMAND_HOLD_TASK:
+    case FOLIO_COMMAND_TOGGLE_TASK_LIST:
     case FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY:
     case FOLIO_COMMAND_TOGGLE_FAVORITES_FIRST:
     case FOLIO_COMMAND_TOGGLE_MINIMAP:
@@ -636,64 +755,7 @@ bool folio_command_matches(enum folio_command command, const char *_Nonnull text
 
 enum folio_command_scope folio_command_scope(enum folio_command command)
 {
-    switch (command)
-    {
-    case FOLIO_COMMAND_QUIT:
-    case FOLIO_COMMAND_SAVE_QUIT:
-    case FOLIO_COMMAND_FORCE_QUIT:
-        return FOLIO_COMMAND_SCOPE_QUIT;
-    case FOLIO_COMMAND_EXPORT_ALL:
-    case FOLIO_COMMAND_HELP:
-    case FOLIO_COMMAND_SET:
-    case FOLIO_COMMAND_SETTINGS:
-    case FOLIO_COMMAND_FILTER_TAGS:
-    case FOLIO_COMMAND_MANAGE_TAGS:
-    case FOLIO_COMMAND_DISCOVER_NOTES:
-    case FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY:
-    case FOLIO_COMMAND_TOGGLE_FAVORITES_FIRST:
-    case FOLIO_COMMAND_TOGGLE_MINIMAP:
-    case FOLIO_COMMAND_TOGGLE_OUTLINE:
-    case FOLIO_COMMAND_TOGGLE_NOTE_HEADER:
-    case FOLIO_COMMAND_TOGGLE_NUMBER:
-    case FOLIO_COMMAND_COLLAPSE_ALL:
-    case FOLIO_COMMAND_BOOKMARKS:
-    case FOLIO_COMMAND_GO_BACK:
-    case FOLIO_COMMAND_GO_FORWARD:
-    case FOLIO_COMMAND_TOGGLE_FULLSCREEN:
-    case FOLIO_COMMAND_EXPAND_ALL:
-        return FOLIO_COMMAND_SCOPE_APP;
-    case FOLIO_COMMAND_IMPORT:
-    case FOLIO_COMMAND_EXPORT_CATEGORY:
-    case FOLIO_COMMAND_NEW_CATEGORY:
-    case FOLIO_COMMAND_DELETE_CATEGORY:
-    case FOLIO_COMMAND_RENAME_CATEGORY:
-    case FOLIO_COMMAND_REVEAL_CATEGORY:
-        return FOLIO_COMMAND_SCOPE_CATEGORY;
-    case FOLIO_COMMAND_LAYOUT_DRAWER:
-    case FOLIO_COMMAND_LAYOUT_BOTH:
-    case FOLIO_COMMAND_LAYOUT_NOTE:
-        return FOLIO_COMMAND_SCOPE_LAYOUT;
-    case FOLIO_COMMAND_TOGGLE_FAVORITE:
-    case FOLIO_COMMAND_TOGGLE_BOOKMARK:
-    case FOLIO_COMMAND_EDIT_TAGS:
-    case FOLIO_COMMAND_EXPORT_NOTE:
-    case FOLIO_COMMAND_SAVE:
-    case FOLIO_COMMAND_EDIT:
-    case FOLIO_COMMAND_VIEW:
-    case FOLIO_COMMAND_NEW:
-    case FOLIO_COMMAND_SAVE_AS:
-    case FOLIO_COMMAND_RENAME:
-    case FOLIO_COMMAND_FIND:
-    case FOLIO_COMMAND_REPLACE:
-    case FOLIO_COMMAND_SUBSTITUTE:
-    case FOLIO_COMMAND_DISCARD_EDITS:
-    case FOLIO_COMMAND_HISTORY:
-    case FOLIO_COMMAND_TRASH_NOTE:
-    case FOLIO_COMMAND_MOVE_NOTE:
-    case FOLIO_COMMAND_REVEAL_NOTE:
-        return FOLIO_COMMAND_SCOPE_NOTE;
-    }
-    return FOLIO_COMMAND_SCOPE_NOTE;
+    return catalog[command].scope;
 }
 
 bool folio_command_destructive(enum folio_command command)

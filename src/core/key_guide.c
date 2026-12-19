@@ -159,6 +159,11 @@ static const struct key_guide rows[] = {
      .description = UI_TEXT_KEYS_DESC_EDIT_RIGHT,
      .source = KEY_GUIDE_TEXT,
      .text = UI_TEXT_KEYS_KEY_EDIT_RIGHT},
+    /* #1517 / ADR0137: the task on the caret's line, in a task list's note (both views). */
+    {.group = UI_TEXT_KEYS_GROUP_NOTE,
+     .description = UI_TEXT_COMMAND_TOGGLE_TASK,
+     .source = KEY_GUIDE_TEXT,
+     .text = UI_TEXT_KEY_TOGGLE_TASK},
     {.group = UI_TEXT_KEYS_GROUP_INDEX,
      .description = UI_TEXT_KEYS_DESC_INDEX_NEXT,
      .source = KEY_GUIDE_TEXT,

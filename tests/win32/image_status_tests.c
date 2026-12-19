@@ -47,6 +47,7 @@
 #include "storage_path.h"
 #include "storage_state.h"
 #include "tag_catalog.h"
+#include "test_clock.h"
 #include "test_window_file.h"
 #include "text_buffer.h"
 #include "tracked_ellipsis.h"
@@ -156,7 +157,8 @@ static bool bare_url_visual_case;
 static bool search_key_visual_case;
 static bool text_menu_case;
 static bool window_place_case;
-static bool fullscreen_case; /* #1504: F11 / Alt+Enter */
+static bool fullscreen_case;  /* #1504: F11 / Alt+Enter */
+static bool task_toggle_case; /* #1517: a task list's marks */
 static bool code_copy_keys_case_selected;
 static bool code_copy_scroll_case;
 static bool code_copy_scroll_96;
@@ -271,6 +273,10 @@ static const char outline_gallery[] =
     "## 残り\n\n残りの段落。\n\n一\n\n二\n\n三\n\n四\n\n五\n\n六\n\n七\n\n八\n\n九\n\n十\n\n"
     "十一\n\n十二\n\n十三\n\n十四\n\n十五\n\n十六\n\n十七\n\n十八\n\n十九\n\n二十\n\n# "
     "付録\n\n付録の段落。\n";
+/* #1517 / ADR0137: lines 6-8 are tasks in progress, on hold and done; line 10 is not a task. */
+static const char task_gallery[] =
+    "---\ntasks: true\n---\n# タスク\n\n- [ ] 進行中のタスク @2026-12-22\n- [-] 保留のタスク\n"
+    "- [x] 完了したタスク @done(2026-12-18)\n\nふつうの行\n";
 static const wchar_t search_original[] = L"猫 😀 aaaa 日本語";
 static const wchar_t search_edited[] = L"猫 😀 aaaa 日本語 🐾";
 static const char replace_current[] = "猫1 😀\n猫2 **saved**\n猫1 `old`";
@@ -334,16 +340,27 @@ static void seed_history(struct persistence_port disk)
     }
 }
 
-static const char *_Nonnull text_fixture_source(const char *_Nonnull fallback)
+/* The reading-view galleries that stand in for the code note. Null when none is chosen. */
+static const char *_Nullable gallery_source(void)
 {
-    if (search_case)
-        return search_current;
     if (definition_list_case)
         return definition_gallery;
     if (open_link_case)
         return open_link_gallery;
     if (outline_case)
         return outline_gallery;
+    if (task_toggle_case)
+        return task_gallery;
+    return nullptr;
+}
+
+static const char *_Nonnull text_fixture_source(const char *_Nonnull fallback)
+{
+    const char *_Nullable gallery = gallery_source();
+    if (search_case)
+        return search_current;
+    if (gallery != nullptr)
+        return gallery;
     if (bare_url_visual_case)
         return bare_url_gallery;
     if (code_copy_case)
@@ -703,13 +720,15 @@ static void create_fixture(struct native_fixture *_Nonnull fixture)
                                 .cancel = cancel_image,
                                 .asset = image_asset,
                                 .adopt = image_adopt};
+    struct clock_port calendar = test_clock_port();
     struct folio_ports ports = {.persistence = &disk,
                                 .appearance = &appearance,
                                 .regex = &regex,
                                 .web_link = &web,
                                 .clipboard = &clipboard,
                                 .transfer = &transfer,
-                                .images = &images};
+                                .images = &images,
+                                .calendar = &calendar};
     require(folio_state_create(&ports, &fixture->state) == FOLIO_STATE_READY, "application state");
     require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
             "Japanese status");
@@ -19943,10 +19962,324 @@ static void fullscreen_window(struct native_fixture *_Nonnull fixture)
     fullscreen_closes(fixture);
 }
 
+/* #1517 / ADR0137: the source the window saved (VIEW reads the saved body). */
+static bool task_saved_has(struct native_fixture *_Nonnull fixture, const char *_Nonnull text)
+{
+    return strstr(folio_state_pane_text(fixture->state), text) != nullptr;
+}
+
+/* The mark at `at` is a native link: the reader meets a part to press, named by its glyph
+ * (U+2610 in progress, U+25E7 on hold, U+2611 done). */
+static bool task_mark_linked(HWND _Nonnull body, LONG at)
+{
+    CHARRANGE kept = {0, 0};
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&kept);
+    SendMessageW(body, EM_SETSEL, (WPARAM)at, at + 1);
+    CHARFORMAT2W format = {.cbSize = sizeof format, .dwMask = CFM_LINK};
+    SendMessageW(body, EM_GETCHARFORMAT, SCF_SELECTION, (LPARAM)&format);
+    SendMessageW(body, EM_EXSETSEL, 0, (LPARAM)&kept);
+    return (format.dwEffects & CFE_LINK) != 0;
+}
+
+/* Clicking a mark: in progress -> done (with today's @done from the fixed clock) -> back. */
+static void task_click(struct native_fixture *_Nonnull fixture,
+                       struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    LONG open = footnote_find(body, L"\u2610", 0);
+    LONG held = footnote_find(body, L"\u25E7", 0);
+    LONG done = footnote_find(body, L"\u2611", 0);
+    require(open < held && held < done && task_mark_linked(body, open) &&
+                task_mark_linked(body, held) && task_mark_linked(body, done),
+            "the three marks are drawn apart and each is a part to press");
+    (void)footnote_click(window, body, open);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW &&
+                task_saved_has(fixture, "- [x] 進行中のタスク @2026-12-22 @done(2026-12-19)"),
+            "a click on the mark makes the task done, with today's date, and saves");
+    expect_notice(window, L"6 行目のタスクを完了にしました。");
+    body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    (void)footnote_click(window, body, footnote_find(body, L"\u2611", 0));
+    require(task_saved_has(fixture, "- [ ] 進行中のタスク @2026-12-22\n") &&
+                !task_saved_has(fixture, "@done(2026-12-19)"),
+            "a click on a done mark puts the task back in progress and takes @done away");
+    expect_notice(window, L"6 行目のタスクを進行中にしました。");
+}
+
+/* The mark's menu: in progress, on hold, done first. */
+static void task_menu(struct native_fixture *_Nonnull fixture, struct folio_window *_Nonnull window,
+                      HWND _Nonnull body)
+{
+    LONG held = footnote_find(body, L"\u25E7", 0);
+    SetFocus(body);
+    SendMessageW(body, EM_SETSEL, (WPARAM)held, held);
+    SendMessageW(body, WM_CONTEXTMENU, (WPARAM)body, -1);
+    pump(window);
+    struct accessible_view first = text_menu_row(window, 0);
+    struct accessible_view hold = text_menu_row(window, 1);
+    struct accessible_view done = text_menu_row(window, 2);
+    require(first.set_size == 7 && wcscmp((const wchar_t *)first.name, L"進行中にする") == 0 &&
+                wcscmp((const wchar_t *)hold.name, L"保留にする") == 0 &&
+                wcscmp((const wchar_t *)done.name, L"完了にする") == 0 && done.enabled,
+            "the mark's menu offers in progress, on hold and done");
+    struct accessible_request request = {
+        .item = {.kind = ACCESSIBLE_SURFACE_CHOICE,
+                 .slot = 2,
+                 .revision = folio_window_accessible_surface_revision(window)},
+        .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &request) == S_OK, "choose done");
+    pump(window);
+    require(task_saved_has(fixture, "- [x] 保留のタスク @done(2026-12-19)"),
+            "the menu makes the held task done");
+    expect_notice(window, L"7 行目のタスクを完了にしました。");
+}
+
+/* Ctrl+Enter in the reading view: the task on the caret's line; a line that is no task says so. */
+static void task_view_key(struct native_fixture *_Nonnull fixture,
+                          struct folio_window *_Nonnull window)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    LONG text = footnote_find(body, L"完了したタスク", 0);
+    SendMessageW(body, EM_SETSEL, (WPARAM)(text + 2), text + 2);
+    (void)footnote_key(window, body);
+    require(task_saved_has(fixture, "- [ ] 完了したタスク\n") &&
+                !task_saved_has(fixture, "@done(2026-12-18)"),
+            "Ctrl+Enter on a done task's text puts it back in progress");
+    expect_notice(window, L"8 行目のタスクを進行中にしました。");
+    body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    LONG plain = footnote_find(body, L"ふつうの行", 0);
+    SendMessageW(body, EM_SETSEL, (WPARAM)plain, plain);
+    (void)footnote_key(window, body);
+    expect_notice(window, L"この行はタスクではありません。");
+}
+
+static size_t task_editor_text(HWND _Nonnull body, wchar_t *_Nonnull out, size_t capacity)
+{
+    GETTEXTEX request = {
+        .cb = (DWORD)(capacity * sizeof out[0]), .flags = GT_DEFAULT, .codepage = 1200};
+    return (size_t)SendMessageW(body, EM_GETTEXTEX, (WPARAM)&request, (LPARAM)out);
+}
+
+/* Ctrl+Enter while editing: one replacement in the editor, nothing saved, one Undo. */
+static void task_edit_key(struct native_fixture *_Nonnull fixture,
+                          struct folio_window *_Nonnull window)
+{
+    action(window, ACCESSIBLE_EDIT);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    LONG held = footnote_find(body, L"保留のタスク", 0);
+    SendMessageW(body, EM_SETSEL, (WPARAM)held, held);
+    SetFocus(body);
+    native_key_input(window, VK_RETURN, FCONTROL);
+    wchar_t text[512];
+    require(task_editor_text(body, text, 512) > 0 &&
+                wcsstr(text, L"- [ ] 保留のタスク\r") != nullptr &&
+                folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT &&
+                task_saved_has(fixture, "- [x] 保留のタスク @done(2026-12-19)"),
+            "Ctrl+Enter in the editor changes the line there and saves nothing");
+    CHARRANGE caret = {0, 0};
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&caret);
+    require(caret.cpMin == held && caret.cpMax == held, "the caret stays where it was");
+    SendMessageW(body, EM_UNDO, 0, 0);
+    require(task_editor_text(body, text, 512) > 0 &&
+                wcsstr(text, L"- [x] 保留のタスク @done(2026-12-19)\r") != nullptr,
+            "one Undo takes the whole change back");
+    action(window, ACCESSIBLE_VIEW);
+}
+
+/* The note stops being a task list: its marks are no parts to press and `[-]` is plain text. */
+static void task_list_off(struct native_fixture *_Nonnull fixture,
+                          struct folio_window *_Nonnull window)
+{
+    invoke_operation(window, FOLIO_COMMAND_TOGGLE_TASK_LIST);
+    pump(window);
+    require(task_saved_has(fixture, "tasks: false"), "the list mark becomes tasks: false");
+    expect_notice(window, L"このノートをふつうのノートに戻しました。");
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    LONG open = footnote_find(body, L"\u2610", 0);
+    require(!task_mark_linked(body, open) && footnote_find(body, L"[-] 保留", 0) > open,
+            "an ordinary note draws its checks as before and [-] as text");
+    (void)footnote_click(window, body, open);
+    SendMessageW(body, EM_SETSEL, (WPARAM)open, open);
+    (void)footnote_key(window, body);
+    require(task_saved_has(fixture, "- [ ] 進行中のタスク @2026-12-22\n- [-] 保留のタスク\n"),
+            "neither a click nor Ctrl+Enter changes an ordinary note");
+    invoke_operation(window, FOLIO_COMMAND_TOGGLE_TASK_LIST);
+    pump(window);
+    require(task_saved_has(fixture, "tasks: true"), "and becomes a task list again");
+    expect_notice(window, L"このノートをタスクの一覧にしました。");
+}
+
+/* #1517 review: Ctrl+Enter held down (the repeat bit of WM_KEYDOWN). Returns whether the window
+ * took it; an untaken key goes on to the body as a real one would. */
+static bool task_held_key(struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    BYTE original[256], keyboard[256] = {0};
+    require(GetKeyboardState(original), "save the held key state");
+    keyboard[VK_CONTROL] = 0x80;
+    keyboard[VK_RETURN] = 0x80;
+    require(SetKeyboardState(keyboard), "Ctrl+Enter held");
+    MSG message = {
+        .hwnd = body, .message = WM_KEYDOWN, .wParam = VK_RETURN, .lParam = 1 | (1 << 30)};
+    bool translated = folio_window_translate(window, &message);
+    if (!translated)
+    {
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+    }
+    pump(window);
+    require(SetKeyboardState(original), "Ctrl+Enter released");
+    return translated;
+}
+
+static char task_saved[1024];
+
+static void task_keep_saved(struct native_fixture *_Nonnull fixture)
+{
+    const char *text = folio_state_pane_text(fixture->state);
+    size_t length = strlen(text);
+    require(length < sizeof task_saved, "the task note fits the copy");
+    memcpy(task_saved, text, length + 1);
+}
+
+static bool task_saved_same(struct native_fixture *_Nonnull fixture)
+{
+    return strcmp(folio_state_pane_text(fixture->state), task_saved) == 0;
+}
+
+/* The bottom line's text now (empty when none is shown). */
+static void task_notice_now(struct folio_window *_Nonnull window, wchar_t *_Nonnull out,
+                            size_t capacity)
+{
+    struct accessible_item item = {.kind = ACCESSIBLE_NOTICE};
+    struct accessible_view view;
+    out[0] = L'\0';
+    if (folio_window_accessible_read(window, &item, &view) != S_OK || view.offscreen)
+        return;
+    size_t at = 0;
+    for (; at + 1 < capacity && view.name[at] != L'\0'; ++at)
+        out[at] = view.name[at];
+    out[at] = L'\0';
+}
+
+/* Holding Ctrl+Enter changes the task once, in the reading view and in the editor. */
+static void task_held_keys(struct native_fixture *_Nonnull fixture,
+                           struct folio_window *_Nonnull window)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    LONG text = footnote_find(body, L"進行中のタスク", 0);
+    SendMessageW(body, EM_SETSEL, (WPARAM)(text + 2), text + 2);
+    (void)footnote_key(window, body);
+    require(task_saved_has(fixture, "- [x] 進行中のタスク @2026-12-22 @done(2026-12-19)"),
+            "one Ctrl+Enter makes the task done");
+    task_keep_saved(fixture);
+    body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    text = footnote_find(body, L"進行中のタスク", 0);
+    SendMessageW(body, EM_SETSEL, (WPARAM)(text + 2), text + 2);
+    SetFocus(body);
+    (void)task_held_key(window, body);
+    require(task_saved_same(fixture), "holding Ctrl+Enter in the reading view changes it once");
+    action(window, ACCESSIBLE_EDIT);
+    body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    text = footnote_find(body, L"進行中のタスク", 0);
+    SendMessageW(body, EM_SETSEL, (WPARAM)text, text);
+    SetFocus(body);
+    native_key_input(window, VK_RETURN, FCONTROL);
+    wchar_t once[512];
+    wchar_t held[512];
+    require(task_editor_text(body, once, 512) > 0 &&
+                wcsstr(once, L"- [ ] 進行中のタスク @2026-12-22\r") != nullptr,
+            "one Ctrl+Enter in the editor puts it back in progress");
+    require(task_held_key(window, body), "a held Ctrl+Enter in a task list is taken");
+    require(task_editor_text(body, held, 512) > 0 && wcscmp(once, held) == 0,
+            "holding Ctrl+Enter in the editor changes it once");
+    action(window, ACCESSIBLE_VIEW);
+}
+
+/* Ctrl+Enter answers only a note whose mark reads as on. Any other note keeps the key as before:
+ * no line is said, and while editing the key goes on to the editor. */
+static void task_quiet_keys(struct native_fixture *_Nonnull fixture,
+                            struct folio_window *_Nonnull window)
+{
+    action(window, ACCESSIBLE_EDIT);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    LONG mark = footnote_find(body, L"tasks: true", 0);
+    SendMessageW(body, EM_SETSEL, (WPARAM)mark, mark + 11);
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"tasks: maybe");
+    LONG text = footnote_find(body, L"進行中のタスク", 0);
+    SendMessageW(body, EM_SETSEL, (WPARAM)text, text);
+    wchar_t before[256];
+    wchar_t after[256];
+    task_notice_now(window, before, 256);
+    SetFocus(body);
+    require(!native_key_input(window, VK_RETURN, FCONTROL),
+            "an unreadable mark leaves Ctrl+Enter to the editor");
+    task_notice_now(window, after, 256);
+    require(wcscmp(before, after) == 0, "and says nothing");
+    SendMessageW(body, EM_UNDO, 0, 0);
+    action(window, ACCESSIBLE_VIEW);
+    require(task_saved_has(fixture, "tasks: maybe"), "the unreadable mark is saved");
+    task_keep_saved(fixture);
+    body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    text = footnote_find(body, L"進行中のタスク", 0);
+    SendMessageW(body, EM_SETSEL, (WPARAM)text, text);
+    task_notice_now(window, before, 256);
+    (void)footnote_key(window, body);
+    task_notice_now(window, after, 256);
+    require(task_saved_same(fixture) && wcscmp(before, after) == 0,
+            "the reading view's Ctrl+Enter says nothing on an unreadable mark");
+}
+
+/* A draft without a name, an ordinary note: Ctrl+Enter is the editor's. */
+static void task_draft_key(struct native_fixture *_Nonnull fixture,
+                           struct folio_window *_Nonnull window)
+{
+    (void)native_key_input(window, 'N', FCONTROL);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT, "a new draft");
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"- [ ] 下書き");
+    SendMessageW(body, EM_SETSEL, 2, 2);
+    wchar_t before[256];
+    wchar_t after[256];
+    task_notice_now(window, before, 256);
+    SetFocus(body);
+    require(!native_key_input(window, VK_RETURN, FCONTROL),
+            "a draft's Ctrl+Enter goes on to the editor");
+    task_notice_now(window, after, 256);
+    require(wcscmp(before, after) == 0, "and asks for no name");
+}
+
+static void task_toggle(struct native_fixture *_Nonnull fixture)
+{
+    require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
+            "task fixture language");
+    folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_NOTE);
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "task window");
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    require(SetWindowPos(root, nullptr, 20, 20, MulDiv(620, (int)GetDpiForWindow(root), 96),
+                         MulDiv(480, (int)GetDpiForWindow(root), 96),
+                         SWP_NOZORDER | SWP_NOACTIVATE),
+            "a task window");
+    pump(window);
+    task_click(fixture, window, folio_window_accessible_window(window, ACCESSIBLE_BODY));
+    task_list_off(fixture, window);
+    task_menu(fixture, window, folio_window_accessible_window(window, ACCESSIBLE_BODY));
+    task_view_key(fixture, window);
+    task_edit_key(fixture, window);
+    task_held_keys(fixture, window);
+    task_quiet_keys(fixture, window);
+    task_draft_key(fixture, window);
+    require(controlled.requests == 0, "a task's mark opens no link");
+    printf("task toggle: click, menu, keys, editor and list mark at %u checks\n", checks);
+    fflush(stdout);
+    folio_window_destroy(window);
+    folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_BOTH);
+}
+
 static bool window_or_footnote_case(void)
 {
     return window_place_case || footnote_jump_case || definition_list_case || outline_case ||
-           open_link_case || fullscreen_case;
+           open_link_case || fullscreen_case || task_toggle_case;
 }
 
 static void run_window_or_footnote(struct native_fixture *_Nonnull fixture)
@@ -19955,6 +20288,8 @@ static void run_window_or_footnote(struct native_fixture *_Nonnull fixture)
         window_place(fixture);
     else if (fullscreen_case)
         fullscreen_window(fixture);
+    else if (task_toggle_case)
+        task_toggle(fixture);
     else if (definition_list_case)
         definition_list(fixture);
     else if (outline_case)
@@ -24579,6 +24914,7 @@ static void select_clipboard_fixture(const char *_Nonnull selector)
     window_place_case = strcmp(selector, "--window-place") == 0;
     fullscreen_case = strcmp(selector, "--fullscreen") == 0;
     footnote_jump_case = strcmp(selector, "--footnote-jump") == 0;
+    task_toggle_case = strcmp(selector, "--task-toggle") == 0;
     definition_list_case = strcmp(selector, "--definition-list") == 0;
     outside_refresh_case = strcmp(selector, "--outside-refresh") == 0;
     request_prompt_case = strcmp(selector, "--request-prompt") == 0;
@@ -24589,7 +24925,7 @@ static void select_clipboard_fixture(const char *_Nonnull selector)
     bare_url_visual_case = strcmp(selector, "--bare-url-visual") == 0 || search_key_visual_case ||
                            text_menu_case || window_place_case || fullscreen_case ||
                            footnote_jump_case || definition_list_case || outline_case ||
-                           open_link_case;
+                           open_link_case || task_toggle_case;
     code_copy_visual_case = strcmp(selector, "--code-copy-visual") == 0 || bare_url_visual_case;
     code_copy_keys_case_selected = strcmp(selector, "--code-copy-keys") == 0;
     code_copy_scroll_96 = strcmp(selector, "--code-copy-scroll-96") == 0;

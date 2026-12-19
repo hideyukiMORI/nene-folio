@@ -1655,6 +1655,26 @@ void run_markdown_task_tests(void)
     expect_fragment("> [x]\ttext", "[x]\ttext", "\\u9745?");
     expect_fragment("- \\[x]\ttext", "[x]\ttext", "\\u9745?");
     expect_fragment("- `[x]\ttext`", "\\cf4 [x]\ttext}", "\\u9745?");
+
+    /* #1517 / ADR0137: in a task list the mark is a field to press, named for its source line, and
+     * `[-]` is the on-hold mark (U+25E7). Elsewhere nothing changes. */
+    static const char tasks[] = "---\ntasks: true\n---\n- [ ] open\n- [-] held\n- [x] done";
+    expect_fragment(tasks,
+                    "{\\field{\\*\\fldinst{HYPERLINK \"nenefolio-task:4\"}}"
+                    "{\\fldrslt{\\cf1\\ul0 \\u9744?}}}\\tab }open",
+                    "[-]");
+    expect_fragment(tasks, "\"nenefolio-task:5\"}}{\\fldrslt{\\cf1\\ul0 \\u9703?}}}\\tab }held",
+                    "");
+    expect_fragment(tasks, "\"nenefolio-task:6\"}}{\\fldrslt{\\cf1\\ul0 \\u9745?}}}\\tab }done",
+                    "");
+    expect_fragment("---\r\ntasks: true\r\n---\r\n\r\n- [x] a\r- [ ] b", "nenefolio-task:6\"", "");
+    expect_fragment("---\ntasks: true\n---\n- a\n\n  - [ ] nested", "nenefolio-task:6\"", "");
+    expect_fragment("- [-] held\n- [ ] open", "[-] held", "nenefolio-task");
+    expect_fragment("- [-] held", "[-] held", "\\u9703?");
+    expect_fragment("---\ntasks: false\n---\n- [ ] open", "\\u9744?\\tab }open", "nenefolio-task");
+    expect_fragment("---\ntasks: maybe\n---\n- [-] held", "[-] held", "nenefolio-task");
+    expect_fragment("---\ntasks: true\n---\n# [x] heading", "[x] heading", "nenefolio-task");
+    expect_fragment("---\ntasks: true\n---\n- `[x] code`", "[x] code", "nenefolio-task");
 }
 
 static void expect_inline_view(struct markdown_view view, const char *_Nonnull expected,

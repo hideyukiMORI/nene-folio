@@ -252,7 +252,7 @@ static void verify_listed(void)
                                   FOLIO_LANGUAGE_JA),
             "the palette finds the toggle by label");
     /* パレットの箱の高さはlisted数で決まり、Ex専用の2操作は数えない（補正9）。 */
-    require(folio_command_listed_count() == 47, "forty-seven operations are offered on a surface");
+    require(folio_command_listed_count() == 50, "fifty operations are offered on a surface");
     require(folio_command_listed_count() == folio_command_count() - 2,
             "exactly the two unlisted Ex grammars are left out");
     require(folio_command_alias_count(FOLIO_COMMAND_REPLACE) == 0 &&
@@ -467,16 +467,23 @@ static const enum folio_command catalog_order[] = {FOLIO_COMMAND_SAVE,
                                                    FOLIO_COMMAND_GO_FORWARD,
                                                    FOLIO_COMMAND_REVEAL_NOTE,
                                                    FOLIO_COMMAND_REVEAL_CATEGORY,
-                                                   FOLIO_COMMAND_TOGGLE_FULLSCREEN};
+                                                   FOLIO_COMMAND_TOGGLE_FULLSCREEN,
+                                                   FOLIO_COMMAND_TOGGLE_TASK,
+                                                   FOLIO_COMMAND_HOLD_TASK,
+                                                   FOLIO_COMMAND_TOGGLE_TASK_LIST};
 
 static void verify_catalog(void)
 {
-    require(folio_command_count() == 49, "only implemented commands are registered");
+    require(folio_command_count() == 52, "only implemented commands are registered");
     for (size_t index = 0; index < folio_command_count(); ++index)
     {
         enum folio_command command = folio_command_at(index);
         require(command == catalog_order[index], "catalog order is stable");
-        require(strlen(folio_command_label(command, FOLIO_LANGUAGE_JA)) > 0,
+        /* #1517 review: the rows are indexed by the command, and none is a blank row. */
+        require((size_t)command == index, "each command's row is at its own index");
+        require(strlen(folio_command_label(command, FOLIO_LANGUAGE_JA)) > 0 &&
+                    strlen(folio_command_label(command, FOLIO_LANGUAGE_EN)) > 0 &&
+                    strlen(folio_command_label(command, FOLIO_LANGUAGE_ZH_HANS)) > 0,
                 "palette label comes from catalog");
         for (size_t alias = 0; alias < folio_command_alias_count(command); ++alias)
         {
@@ -936,6 +943,9 @@ static const enum folio_command operation_commands[] = {FOLIO_COMMAND_SAVE_AS,
                                                         FOLIO_COMMAND_TOGGLE_FAVORITE,
                                                         FOLIO_COMMAND_TOGGLE_BOOKMARK,
                                                         FOLIO_COMMAND_BOOKMARKS,
+                                                        FOLIO_COMMAND_TOGGLE_TASK,
+                                                        FOLIO_COMMAND_HOLD_TASK,
+                                                        FOLIO_COMMAND_TOGGLE_TASK_LIST,
                                                         FOLIO_COMMAND_GO_BACK,
                                                         FOLIO_COMMAND_GO_FORWARD,
                                                         FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY,
@@ -954,10 +964,10 @@ static const enum folio_command operation_commands[] = {FOLIO_COMMAND_SAVE_AS,
 static void verify_menu_catalog(void)
 {
     const size_t counts[] = {
-        [FOLIO_MENU_OPERATIONS] = 26, [FOLIO_MENU_LAYOUT] = 3,   [FOLIO_MENU_CATEGORY] = 8,
-        [FOLIO_MENU_NOTE] = 5,        [FOLIO_MENU_EMPTY] = 1,    [FOLIO_MENU_TEXT_EDIT] = 5,
-        [FOLIO_MENU_TEXT_VIEW] = 4,   [FOLIO_MENU_TEXT_LINK] = 6};
-    require(folio_command_count() == 49, "stable command IDs and count");
+        [FOLIO_MENU_OPERATIONS] = 29, [FOLIO_MENU_LAYOUT] = 3,    [FOLIO_MENU_CATEGORY] = 8,
+        [FOLIO_MENU_NOTE] = 5,        [FOLIO_MENU_EMPTY] = 1,     [FOLIO_MENU_TEXT_EDIT] = 5,
+        [FOLIO_MENU_TEXT_VIEW] = 4,   [FOLIO_MENU_TEXT_LINK] = 6, [FOLIO_MENU_TEXT_TASK] = 7};
+    require(folio_command_count() == 52, "stable command IDs and count");
     for (size_t context = 0; context < sizeof counts / sizeof counts[0]; ++context)
     {
         require(folio_menu_action_count((enum folio_menu_context)context) == counts[context],
@@ -1038,8 +1048,39 @@ static void verify_fullscreen_shortcuts(void)
             "full screen needs no note and asks nothing");
 }
 
+/* #1517 / ADR0137: the task commands act on the open note's caret line, by their Ex names. The
+ * toggle key is the note body's own (Ctrl+Enter), so no table key reaches it from elsewhere. */
+static void verify_task_commands(void)
+{
+    expect_command(":task", FOLIO_COMMAND_TOGGLE_TASK, "the Ex name of the task toggle");
+    expect_command(":taskhold", FOLIO_COMMAND_HOLD_TASK, "the Ex name of holding a task");
+    expect_command(":tasklist", FOLIO_COMMAND_TOGGLE_TASK_LIST, "the Ex name of the task list");
+    const enum folio_command tasks[] = {FOLIO_COMMAND_TOGGLE_TASK, FOLIO_COMMAND_HOLD_TASK,
+                                        FOLIO_COMMAND_TOGGLE_TASK_LIST};
+    for (size_t at = 0; at < sizeof tasks / sizeof tasks[0]; ++at)
+    {
+        require(folio_command_scope(tasks[at]) == FOLIO_COMMAND_SCOPE_NOTE &&
+                    folio_command_listed(tasks[at]) && !folio_command_needs_input(tasks[at]) &&
+                    !folio_command_destructive(tasks[at]),
+                "task commands act on the open note and ask nothing");
+        for (size_t binding = 0; binding < folio_shortcut_count(); ++binding)
+            require(folio_shortcut_command(folio_shortcut_at(binding)) != tasks[at] ||
+                        folio_shortcut_action(folio_shortcut_at(binding)) !=
+                            FOLIO_SHORTCUT_ACTION_COMMAND,
+                    "no window-wide key runs a task command");
+    }
+    const struct folio_menu_action *in_progress = folio_menu_action_at(FOLIO_MENU_TEXT_TASK, 0);
+    const struct folio_menu_action *hold = folio_menu_action_at(FOLIO_MENU_TEXT_TASK, 1);
+    const struct folio_menu_action *done = folio_menu_action_at(FOLIO_MENU_TEXT_TASK, 2);
+    require(folio_menu_action_text_edit(in_progress) == FOLIO_TEXT_EDIT_TASK_IN_PROGRESS &&
+                folio_menu_action_text_edit(hold) == FOLIO_TEXT_EDIT_TASK_ON_HOLD &&
+                folio_menu_action_text_edit(done) == FOLIO_TEXT_EDIT_TASK_DONE,
+            "the mark's menu offers its three states first");
+}
+
 static void verify_menu_shortcuts(void)
 {
+    verify_task_commands();
     verify_note_shortcut(FOLIO_SHORTCUT_ACTION_TOGGLE_MODE, FOLIO_SHORTCUT_KEY_E);
     verify_note_shortcut(FOLIO_SHORTCUT_ACTION_OPERATIONS, FOLIO_SHORTCUT_KEY_M);
     verify_fullscreen_shortcuts();

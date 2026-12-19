@@ -18,6 +18,7 @@
 #include "pane_mode.h"
 #include "pane_zoom_command.h"
 #include "rtf_stream.h"
+#include "task_mark_target.h"
 #include "ui_pointer.h"
 #include "utf8_text.h"
 #include "view_motion.h"
@@ -891,6 +892,14 @@ static RECT caret_anchor(const struct note_pane *_Nonnull pane)
     return (RECT){top.x, top.y, top.x, below.y > top.y ? below.y : top.y};
 }
 
+/* #1517 / ADR0137: a task's mark in a task list is a link field (`nenefolio-task:<line>`). */
+static bool task_target(const struct utf8_text *_Nonnull target)
+{
+    size_t line = 0;
+    return task_mark_target_parse(utf8_text_bytes(target), utf8_text_length(target), &line) ==
+           TASK_MARK_TARGET_LINE;
+}
+
 /* #908: a code block's Copy action is a link field too (`nenefolio-code:N`, ADR0098). It is not
  * a link to open or copy, so the menu on it is the plain viewing one. */
 static bool web_target(const struct utf8_text *_Nonnull target)
@@ -900,7 +909,25 @@ static bool web_target(const struct utf8_text *_Nonnull target)
     return code_copy_target_parse(utf8_text_bytes(target), utf8_text_length(target), &slot) ==
                CODE_COPY_TARGET_OTHER &&
            footnote_target_parse(utf8_text_bytes(target), utf8_text_length(target), &slot) ==
-               FOOTNOTE_TARGET_OTHER;
+               FOOTNOTE_TARGET_OTHER &&
+           !task_target(target);
+}
+
+/* #900: on a link (the caret is there after a right click) the link's actions come first; on a
+ * task's mark (#1517), its three states. */
+static enum folio_menu_context viewing_menu(struct note_pane *_Nonnull pane)
+{
+    struct utf8_text *_Nullable target = nullptr;
+    enum folio_menu_context context = FOLIO_MENU_TEXT_VIEW;
+    if (note_pane_link_selection(pane, &target) == NOTE_PANE_LINK_READY)
+    {
+        if (web_target(target))
+            context = FOLIO_MENU_TEXT_LINK;
+        else if (task_target(target))
+            context = FOLIO_MENU_TEXT_TASK;
+    }
+    utf8_text_destroy(target);
+    return context;
 }
 
 static void open_text_menu(struct note_pane *_Nonnull pane, LPARAM position)
@@ -920,15 +947,9 @@ static void open_text_menu(struct note_pane *_Nonnull pane, LPARAM position)
     HWND parent = GetParent(pane->handle);
     MapWindowPoints(pane->handle, parent, (POINT *)&anchor, 2);
     bool viewing = (GetWindowLongPtrW(pane->handle, GWL_STYLE) & ES_READONLY) != 0;
-    struct menu_request request = {.context = viewing ? FOLIO_MENU_TEXT_VIEW : FOLIO_MENU_TEXT_EDIT,
+    struct menu_request request = {.context = viewing ? viewing_menu(pane) : FOLIO_MENU_TEXT_EDIT,
                                    .anchor = anchor,
                                    .keyboard = keyboard};
-    /* #900: on a link (the caret is there after a right click) the link's actions come first. */
-    struct utf8_text *_Nullable target = nullptr;
-    if (viewing && note_pane_link_selection(pane, &target) == NOTE_PANE_LINK_READY &&
-        web_target(target))
-        request.context = FOLIO_MENU_TEXT_LINK;
-    utf8_text_destroy(target);
     SendMessageW(parent, folio_message_open_menu, 0, (LPARAM)&request);
 }
 
@@ -1198,6 +1219,9 @@ bool note_pane_text_edit_available(const struct note_pane *_Nonnull pane, enum f
         return note_pane_link_available(pane);
     case FOLIO_TEXT_EDIT_EDIT_HERE:
     case FOLIO_TEXT_EDIT_COPY_MARKDOWN:
+    case FOLIO_TEXT_EDIT_TASK_IN_PROGRESS:
+    case FOLIO_TEXT_EDIT_TASK_ON_HOLD:
+    case FOLIO_TEXT_EDIT_TASK_DONE:
         return !pane_writable(pane); /* the reading view; the window asks the source map */
     }
     return false;
@@ -1233,7 +1257,10 @@ void note_pane_text_edit(struct note_pane *_Nonnull pane, enum folio_text_edit e
     case FOLIO_TEXT_EDIT_COPY_LINK:
     case FOLIO_TEXT_EDIT_EDIT_HERE:
     case FOLIO_TEXT_EDIT_COPY_MARKDOWN:
-        return; /* the window runs these through the link, source and clipboard paths */
+    case FOLIO_TEXT_EDIT_TASK_IN_PROGRESS:
+    case FOLIO_TEXT_EDIT_TASK_ON_HOLD:
+    case FOLIO_TEXT_EDIT_TASK_DONE:
+        return; /* the window runs these through the link, source, clipboard and task paths */
     }
 }
 
@@ -1603,6 +1630,29 @@ bool note_pane_text_open(HWND _Nonnull window)
     return pane != nullptr && pane->handle == window && text_open(pane);
 }
 
+/* #1517 / ADR0137: Ctrl+Enter while editing asks the window to change the task on the caret's
+ * line. The window answers 0 for a note that is not a task list, and the key stays RichEdit's. */
+static bool control_return(const struct note_pane *_Nonnull pane, const MSG *_Nonnull message)
+{
+    return message->message == WM_KEYDOWN && message->wParam == VK_RETURN && !pane->composing &&
+           GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_SHIFT) >= 0 && GetKeyState(VK_MENU) >= 0;
+}
+
+/* #1517 review: the repeat bit of a key held down. Ctrl+Enter acts once per press (#1417). */
+static bool held_down(const MSG *_Nonnull message)
+{
+    return (message->lParam & ((LPARAM)1 << 30)) != 0;
+}
+
+/* The window answers 1 when the key is a task list's (held down too, which changes nothing). */
+static bool task_key(const struct note_pane *_Nonnull pane, const MSG *_Nonnull message)
+{
+    if (!control_return(pane, message))
+        return false;
+    return SendMessageW(GetParent(pane->handle), folio_message_task_key, held_down(message) ? 1 : 0,
+                        0) != 0;
+}
+
 bool note_pane_translate(const struct note_pane *_Nonnull pane, const MSG *_Nonnull message,
                          enum pane_mode mode)
 {
@@ -1613,8 +1663,13 @@ bool note_pane_translate(const struct note_pane *_Nonnull pane, const MSG *_Nonn
     MSG translated = *message;
     if (TranslateAcceleratorW(pane->handle, pane->zoom_keys, &translated) != 0)
         return true;
+    /* Held down, the reading view's Ctrl+Enter (a link, a copy, a task) is not run again. */
+    if (mode == PANE_MODE_VIEW && control_return(pane, message) && held_down(message))
+        return true;
     if (mode == PANE_MODE_VIEW)
         return TranslateAcceleratorW(pane->handle, pane->link_keys, &translated) != 0;
+    if (mode == PANE_MODE_EDIT && task_key(pane, message))
+        return true;
     return mode == PANE_MODE_EDIT &&
            TranslateAcceleratorW(pane->handle, pane->navigation, &translated) != 0;
 }
