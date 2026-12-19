@@ -170,6 +170,7 @@ struct note_tag;
 struct replace_edit;
 struct markdown_images;
 struct markdown_media;
+struct task_counts;
 [[nodiscard]] const struct markdown_media *_Nullable folio_state_media(
     const struct folio_state *_Nonnull state);
 /* Explicit observation intent; the view query itself never performs I/O. */
@@ -939,10 +940,25 @@ folio_state_agenda_status(const struct folio_state *_Nonnull state);
     const struct folio_state *_Nonnull state);
 /* Grows by one with every collection (the window draws again when it changed). */
 [[nodiscard]] uint64_t folio_state_agenda_revision(const struct folio_state *_Nonnull state);
-/* The tasks in progress of the note at ref, when it is a task list in the collected agenda. False
- * before the first collection and for other notes; out is unchanged. */
+/* The tasks in progress of the note at ref, when it is a task list in the collected agenda. Before
+ * the first collection, the count kept for the note's names (#1530), when one is. False for other
+ * notes; out is unchanged. */
 [[nodiscard]] bool folio_state_note_open_tasks(const struct folio_state *_Nonnull state,
                                                struct note_ref ref, size_t *_Nonnull out);
+/* #1530 / ADR0137 decision 8: every task list's tasks in progress (the drawer's 「予定」 row). The
+ * collected agenda's; before the first collection, the sum of the kept counts of the notes the
+ * lists hold now (a kept note that is gone counts nothing). False when there is neither; out is
+ * unchanged. */
+[[nodiscard]] bool folio_state_open_tasks(const struct folio_state *_Nonnull state,
+                                          size_t *_Nonnull out);
+/* The counts kept in the per-machine file, read at the start (nullptr: none). The state owns them
+ * and shows them until the first collection; they are never the tasks themselves. */
+void folio_state_adopt_task_counts(struct folio_state *_Nonnull state,
+                                   struct task_counts *_Nullable counts);
+/* The counts to write, once, when a collection made them differ from the kept ones (nullptr
+ * otherwise). Borrowed until the state changes. */
+[[nodiscard]] const struct task_counts *_Nullable folio_state_take_due_task_counts(
+    struct folio_state *_Nonnull state);
 /* Where the agenda's entry index is in the lists now. NO_SUCH_CATEGORY / NO_SUCH_NOTE when it has
  * gone (or index is out of range); out is unchanged. */
 [[nodiscard]] enum folio_state_outcome

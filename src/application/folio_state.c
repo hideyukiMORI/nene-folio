@@ -61,6 +61,7 @@
 #include "tag_update.h"
 #include "tag_update_request.h"
 #include "task_agenda.h"
+#include "task_counts.h"
 #include "task_lines.h"
 #include "text_buffer.h"
 #include "transfer_port.h"
@@ -204,6 +205,11 @@ struct folio_state
     bool agenda_stale;
     bool agenda_failed;
     uint64_t agenda_revision;
+    /* #1530 / ADR0137 decision 8: the tasks in progress as kept in the per-machine file (read at
+     * the start, or made by the last collection). The drawer shows them until the first
+     * collection; due when a collection changed them and the window has not taken them to write. */
+    struct task_counts *_Nullable task_counts;
+    bool task_counts_due;
     /* trueならNAMEDかつcorpus_loaded。対象は現在文書の保存先で、state.bodyは保存済み正本。
      * 文書/保存先を変える前の共通同期で修復するため、別の本文・名前・添字を所有しない（#219）。 */
     bool copy_pending;
@@ -5624,6 +5630,24 @@ static void agenda_sources(const struct folio_state *_Nonnull state,
     }
 }
 
+/* #1530 / ADR0137 decision 8: the counts of a new agenda replace the kept ones, to be written,
+ * only when they differ. Counts that cannot be made (memory, or too many notes) are not kept, and
+ * the agenda stands. */
+static void keep_task_counts(struct folio_state *_Nonnull state)
+{
+    struct task_counts *_Nullable fresh = nullptr;
+    if (task_counts_from_agenda(state->agenda, &fresh) != TASK_COUNTS_READY || fresh == nullptr)
+        return;
+    if (state->task_counts != nullptr && task_counts_equal(state->task_counts, fresh))
+    {
+        task_counts_destroy(fresh);
+        return;
+    }
+    task_counts_destroy(state->task_counts);
+    state->task_counts = fresh;
+    state->task_counts_due = true;
+}
+
 /* Collects the agenda from the loaded copy. The last one stays until the new one is made. */
 static enum folio_state_outcome collect_agenda(struct folio_state *_Nonnull state)
 {
@@ -5645,6 +5669,7 @@ static enum folio_state_outcome collect_agenda(struct folio_state *_Nonnull stat
     state->agenda_stale = false;
     state->agenda_failed = false;
     state->agenda_revision += 1;
+    keep_task_counts(state);
     return FOLIO_STATE_READY;
 }
 
@@ -5698,12 +5723,55 @@ bool folio_state_note_open_tasks(const struct folio_state *_Nonnull state, struc
     size_t index = 0;
     bool held = ref.category < state->notes_count &&
                 ref.note < note_ledger_count(state->notes[ref.category]);
-    if (state->agenda == nullptr || !held ||
-        !task_agenda_find(state->agenda, category_ledger_name(state->categories, ref.category),
-                          note_ledger_name(state->notes[ref.category], ref.note), &index))
+    if (!held)
+        return false;
+    const char *_Nonnull category = category_ledger_name(state->categories, ref.category);
+    const char *_Nonnull note = note_ledger_name(state->notes[ref.category], ref.note);
+    if (state->agenda == nullptr)
+        return state->task_counts != nullptr &&
+               task_counts_find(state->task_counts, category, note, out);
+    if (!task_agenda_find(state->agenda, category, note, &index))
         return false;
     *out = task_agenda_note_at(state->agenda, index).open;
     return true;
+}
+
+bool folio_state_open_tasks(const struct folio_state *_Nonnull state, size_t *_Nonnull out)
+{
+    if (state->agenda != nullptr)
+    {
+        *out = task_agenda_open(state->agenda);
+        return true;
+    }
+    if (state->task_counts == nullptr)
+        return false;
+    size_t total = 0;
+    for (size_t at = 0; at < task_counts_count(state->task_counts); ++at)
+    {
+        struct task_count_entry entry = task_counts_at(state->task_counts, at);
+        struct note_ref ref = {0, 0};
+        if (named_target(state, entry.category, entry.note, &ref) == FOLIO_STATE_READY)
+            total += entry.open;
+    }
+    *out = total;
+    return true;
+}
+
+void folio_state_adopt_task_counts(struct folio_state *_Nonnull state,
+                                   struct task_counts *_Nullable counts)
+{
+    task_counts_destroy(state->task_counts);
+    state->task_counts = counts;
+    state->task_counts_due = false;
+}
+
+const struct task_counts *_Nullable folio_state_take_due_task_counts(
+    struct folio_state *_Nonnull state)
+{
+    if (!state->task_counts_due)
+        return nullptr;
+    state->task_counts_due = false;
+    return state->task_counts;
 }
 
 enum folio_state_outcome folio_state_agenda_target(const struct folio_state *_Nonnull state,
@@ -6868,6 +6936,7 @@ void folio_state_destroy(struct folio_state *_Nullable state)
     folio_state_close_tag_edit(state);
     note_corpus_destroy(state->corpus);
     task_agenda_destroy(state->agenda);
+    task_counts_destroy(state->task_counts);
     folio_settings_destroy(state->settings);
     /* 下見は次の下見か破棄まで残る。捨てる契機は数え上げない（ADR 0028 の決定 6）。 */
     replace_preview_destroy(state->preview);
