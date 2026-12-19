@@ -227,7 +227,7 @@ static const char *_Nullable task_glyph(enum markdown_task_kind task)
     case MARKDOWN_TASK_KIND_DONE:
         return "\\u9745?"; /* U+2611 BALLOT BOX WITH CHECK */
     case MARKDOWN_TASK_KIND_HOLD:
-        return "\\u8863?"; /* U+229F SQUARED MINUS */
+        return "\\u9703?"; /* U+25E7 SQUARE WITH LEFT HALF BLACK: as wide as the ballot boxes */
     }
     return nullptr;
 }

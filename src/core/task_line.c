@@ -7,6 +7,7 @@
 #include "markdown_inline_tokens.h"
 #include "markdown_span.h"
 #include "markdown_view.h"
+#include "text_buffer.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -172,23 +173,34 @@ static bool punctuation(char byte)
     return false;
 }
 
-/* Where reading goes on after the byte at `at`: past an escape, past a word that was read, or to
- * the next byte. `verbatim` marks the line's bytes that the reading view draws as code or as an
- * autolink (indexed from line.start's first byte, out->text.start); none of them is read. */
-static size_t step(const char *_Nonnull source, struct note_byte_span line,
-                   const bool *_Nonnull verbatim, struct task_line *_Nonnull out)
+/* The `@` word that starts at `at` of the first line, or an empty span at where reading goes on:
+ * past an escape, or to the next byte. `verbatim` marks the line's bytes that the reading view
+ * draws as code or as an autolink (indexed from line->text.start); none of them is read. */
+static struct note_byte_span word_at(const char *_Nonnull source, const bool *_Nonnull verbatim,
+                                     const struct task_line *_Nonnull line, size_t at)
 {
-    size_t at = line.start;
-    if (verbatim[at - out->text.start])
-        return at + 1;
-    if (source[at] == '\\' && at + 1 < line.end && punctuation(source[at + 1]))
-        return at + 2;
-    if (source[at] != '@' || !blank_before(source, out->text.start, at))
-        return at + 1;
-    struct note_byte_span word = {at, word_end(source, at, line.end)};
+    size_t start = line->text.start;
+    size_t end = line->text.end;
+    if (verbatim[at - start])
+        return (struct note_byte_span){at + 1, at + 1};
+    if (source[at] == '\\' && at + 1 < end && punctuation(source[at + 1]))
+        return (struct note_byte_span){at + 2, at + 2};
+    if (source[at] != '@' || !blank_before(source, start, at))
+        return (struct note_byte_span){at + 1, at + 1};
+    struct note_byte_span word = {at, word_end(source, at, end)};
     for (size_t inside = word.start; inside < word.end; ++inside)
-        if (verbatim[inside - out->text.start])
-            return at + 1;
+        if (verbatim[inside - start])
+            return (struct note_byte_span){at + 1, at + 1};
+    return word;
+}
+
+/* Where reading goes on after the byte at `at`: past a word that was read, or as word_at says. */
+static size_t step(const char *_Nonnull source, const bool *_Nonnull verbatim,
+                   struct task_line *_Nonnull out, size_t at)
+{
+    struct note_byte_span word = word_at(source, verbatim, out, at);
+    if (word.start == word.end)
+        return word.start;
     return take_word(source, word, out) ? word.end : at + 1;
 }
 
@@ -283,13 +295,70 @@ enum task_line_outcome task_line_read(const char *_Nonnull source, struct note_b
         !space_or_tab(source[item.start + 3]) || !state_of(source[item.start + 1], &line.state))
         return TASK_LINE_NOT_TASK;
     line.text = (struct note_byte_span){item.start + 4, end};
+    line.item_end = item.end;
     line.date_word = line.done_word = (struct note_byte_span){end, end};
     bool *_Nullable verbatim = nullptr;
     if (verbatim_bytes(source, line.text, item.end, &verbatim) != TASK_LINE_FOUND)
         return TASK_LINE_OUT_OF_MEMORY;
     for (size_t at = line.text.start; at < end;)
-        at = step(source, (struct note_byte_span){at, end}, verbatim, &line);
+        at = step(source, verbatim, &line, at);
     free(verbatim);
     *out = line;
+    return TASK_LINE_FOUND;
+}
+
+/* The width of the blank (a space, a tab or U+3000) that ends at `at`, never reaching before
+ * `floor`; 0 when there is none. */
+static size_t blank_width_before(const char *_Nonnull source, size_t floor, size_t at)
+{
+    if (at > floor && space_or_tab(source[at - 1]))
+        return 1;
+    return at - floor >= 3 && ideographic_space(source + at - 3) ? 3 : 0;
+}
+
+/* The width of the blank that starts at `at`, never reaching `end`. */
+static size_t blank_width_after(const char *_Nonnull source, size_t at, size_t end)
+{
+    if (at < end && space_or_tab(source[at]))
+        return 1;
+    return end - at >= 3 && ideographic_space(source + at) ? 3 : 0;
+}
+
+/* What a `@done(…)` word takes away with it: the blank before it, or the one after it when nothing
+ * is kept before it (the blank before that one belongs to the mark). `written` is where the bytes
+ * not yet copied or taken away start. */
+static struct note_byte_span done_cut(const char *_Nonnull source, size_t written,
+                                      struct note_byte_span word, size_t end)
+{
+    if (word.start == written)
+        return (struct note_byte_span){word.start,
+                                       word.end + blank_width_after(source, word.end, end)};
+    return (struct note_byte_span){word.start - blank_width_before(source, written, word.start),
+                                   word.end};
+}
+
+enum task_line_outcome task_line_strip_done(const char *_Nonnull source,
+                                            const struct task_line *_Nonnull line,
+                                            struct text_buffer *_Nonnull patch,
+                                            size_t *_Nonnull end)
+{
+    bool *_Nullable verbatim = nullptr;
+    if (verbatim_bytes(source, line->text, line->item_end, &verbatim) != TASK_LINE_FOUND)
+        return TASK_LINE_OUT_OF_MEMORY;
+    size_t written = line->text.start;
+    struct task_date day = {.kind = TASK_DATE_NONE};
+    for (size_t at = line->text.start; at < line->text.end;)
+    {
+        struct note_byte_span word = word_at(source, verbatim, line, at);
+        at = word.end;
+        if (word.start == word.end || !done_word(source, word.start, word.end - word.start, &day))
+            continue;
+        struct note_byte_span cut = done_cut(source, written, word, line->text.end);
+        text_buffer_append(patch, source + written, cut.start - written);
+        written = cut.end;
+        at = cut.end;
+    }
+    *end = written;
+    free(verbatim);
     return TASK_LINE_FOUND;
 }

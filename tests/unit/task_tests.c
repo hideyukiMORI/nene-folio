@@ -544,6 +544,25 @@ static void changes(void)
            "---\ntasks: true\n---\n- [ ] `@done(2026-12-01)` a\n");
 }
 
+/* #1517 review: back to in progress or on hold, every `@done(…)` of the line goes; done again adds
+ * today only when none is left, so a day written by hand stays. */
+static void every_done_word(void)
+{
+    change("---\ntasks: true\n---\n- [x] a @done(2026-12-01) @done(2026-12-02)\n", 0,
+           TASK_STATE_IN_PROGRESS, "---\ntasks: true\n---\n- [ ] a\n");
+    change("---\ntasks: true\n---\n- [ ] a\n", 0, TASK_STATE_DONE,
+           "---\ntasks: true\n---\n- [x] a @done(2026-12-19)\n");
+    change("---\ntasks: true\n---\n- [x] @done(2026-12-01) @done(2026-12-02) b\n", 0,
+           TASK_STATE_ON_HOLD, "---\ntasks: true\n---\n- [-] b\n");
+    change("---\ntasks: true\n---\n- [ ] a @done(2026-12-01) b\n", 0, TASK_STATE_ON_HOLD,
+           "---\ntasks: true\n---\n- [-] a b\n");
+    change("---\ntasks: true\n---\n- [x] a @done(2026-12-01) `@done(2026-12-02)` "
+           "@done(2026-12-03)\n",
+           0, TASK_STATE_IN_PROGRESS, "---\ntasks: true\n---\n- [ ] a `@done(2026-12-02)`\n");
+    change("---\ntasks: true\n---\n- [ ] a @done(2026-12-01)\n", 0, TASK_STATE_DONE,
+           "---\ntasks: true\n---\n- [x] a @done(2026-12-01)\n");
+}
+
 static void native_positions(void)
 {
     struct note_text *body = note("---\ntasks: true\n---\n- [ ] 日本 a😀\n");
@@ -759,6 +778,7 @@ void run_task_tests(void)
     many_lines(task_lines_max_count, TASK_LINES_READY);
     many_lines(task_lines_max_count + 1, TASK_LINES_LIMIT);
     changes();
+    every_done_word();
     native_positions();
     change_refusals();
     change_limit();

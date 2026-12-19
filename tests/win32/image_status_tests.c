@@ -19969,7 +19969,7 @@ static bool task_saved_has(struct native_fixture *_Nonnull fixture, const char *
 }
 
 /* The mark at `at` is a native link: the reader meets a part to press, named by its glyph
- * (U+2610 in progress, U+229F on hold, U+2611 done). */
+ * (U+2610 in progress, U+25E7 on hold, U+2611 done). */
 static bool task_mark_linked(HWND _Nonnull body, LONG at)
 {
     CHARRANGE kept = {0, 0};
@@ -19986,7 +19986,7 @@ static void task_click(struct native_fixture *_Nonnull fixture,
                        struct folio_window *_Nonnull window, HWND _Nonnull body)
 {
     LONG open = footnote_find(body, L"\u2610", 0);
-    LONG held = footnote_find(body, L"\u229F", 0);
+    LONG held = footnote_find(body, L"\u25E7", 0);
     LONG done = footnote_find(body, L"\u2611", 0);
     require(open < held && held < done && task_mark_linked(body, open) &&
                 task_mark_linked(body, held) && task_mark_linked(body, done),
@@ -20008,7 +20008,7 @@ static void task_click(struct native_fixture *_Nonnull fixture,
 static void task_menu(struct native_fixture *_Nonnull fixture, struct folio_window *_Nonnull window,
                       HWND _Nonnull body)
 {
-    LONG held = footnote_find(body, L"\u229F", 0);
+    LONG held = footnote_find(body, L"\u25E7", 0);
     SetFocus(body);
     SendMessageW(body, EM_SETSEL, (WPARAM)held, held);
     SendMessageW(body, WM_CONTEXTMENU, (WPARAM)body, -1);
@@ -20107,6 +20107,145 @@ static void task_list_off(struct native_fixture *_Nonnull fixture,
     expect_notice(window, L"このノートをタスクの一覧にしました。");
 }
 
+/* #1517 review: Ctrl+Enter held down (the repeat bit of WM_KEYDOWN). Returns whether the window
+ * took it; an untaken key goes on to the body as a real one would. */
+static bool task_held_key(struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    BYTE original[256], keyboard[256] = {0};
+    require(GetKeyboardState(original), "save the held key state");
+    keyboard[VK_CONTROL] = 0x80;
+    keyboard[VK_RETURN] = 0x80;
+    require(SetKeyboardState(keyboard), "Ctrl+Enter held");
+    MSG message = {
+        .hwnd = body, .message = WM_KEYDOWN, .wParam = VK_RETURN, .lParam = 1 | (1 << 30)};
+    bool translated = folio_window_translate(window, &message);
+    if (!translated)
+    {
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+    }
+    pump(window);
+    require(SetKeyboardState(original), "Ctrl+Enter released");
+    return translated;
+}
+
+static char task_saved[1024];
+
+static void task_keep_saved(struct native_fixture *_Nonnull fixture)
+{
+    const char *text = folio_state_pane_text(fixture->state);
+    size_t length = strlen(text);
+    require(length < sizeof task_saved, "the task note fits the copy");
+    memcpy(task_saved, text, length + 1);
+}
+
+static bool task_saved_same(struct native_fixture *_Nonnull fixture)
+{
+    return strcmp(folio_state_pane_text(fixture->state), task_saved) == 0;
+}
+
+/* The bottom line's text now (empty when none is shown). */
+static void task_notice_now(struct folio_window *_Nonnull window, wchar_t *_Nonnull out,
+                            size_t capacity)
+{
+    struct accessible_item item = {.kind = ACCESSIBLE_NOTICE};
+    struct accessible_view view;
+    out[0] = L'\0';
+    if (folio_window_accessible_read(window, &item, &view) != S_OK || view.offscreen)
+        return;
+    size_t at = 0;
+    for (; at + 1 < capacity && view.name[at] != L'\0'; ++at)
+        out[at] = view.name[at];
+    out[at] = L'\0';
+}
+
+/* Holding Ctrl+Enter changes the task once, in the reading view and in the editor. */
+static void task_held_keys(struct native_fixture *_Nonnull fixture,
+                           struct folio_window *_Nonnull window)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    LONG text = footnote_find(body, L"進行中のタスク", 0);
+    SendMessageW(body, EM_SETSEL, (WPARAM)(text + 2), text + 2);
+    (void)footnote_key(window, body);
+    require(task_saved_has(fixture, "- [x] 進行中のタスク @2026-12-22 @done(2026-12-19)"),
+            "one Ctrl+Enter makes the task done");
+    task_keep_saved(fixture);
+    body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    text = footnote_find(body, L"進行中のタスク", 0);
+    SendMessageW(body, EM_SETSEL, (WPARAM)(text + 2), text + 2);
+    SetFocus(body);
+    (void)task_held_key(window, body);
+    require(task_saved_same(fixture), "holding Ctrl+Enter in the reading view changes it once");
+    action(window, ACCESSIBLE_EDIT);
+    body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    text = footnote_find(body, L"進行中のタスク", 0);
+    SendMessageW(body, EM_SETSEL, (WPARAM)text, text);
+    SetFocus(body);
+    native_key_input(window, VK_RETURN, FCONTROL);
+    wchar_t once[512];
+    wchar_t held[512];
+    require(task_editor_text(body, once, 512) > 0 &&
+                wcsstr(once, L"- [ ] 進行中のタスク @2026-12-22\r") != nullptr,
+            "one Ctrl+Enter in the editor puts it back in progress");
+    require(task_held_key(window, body), "a held Ctrl+Enter in a task list is taken");
+    require(task_editor_text(body, held, 512) > 0 && wcscmp(once, held) == 0,
+            "holding Ctrl+Enter in the editor changes it once");
+    action(window, ACCESSIBLE_VIEW);
+}
+
+/* Ctrl+Enter answers only a note whose mark reads as on. Any other note keeps the key as before:
+ * no line is said, and while editing the key goes on to the editor. */
+static void task_quiet_keys(struct native_fixture *_Nonnull fixture,
+                            struct folio_window *_Nonnull window)
+{
+    action(window, ACCESSIBLE_EDIT);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    LONG mark = footnote_find(body, L"tasks: true", 0);
+    SendMessageW(body, EM_SETSEL, (WPARAM)mark, mark + 11);
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"tasks: maybe");
+    LONG text = footnote_find(body, L"進行中のタスク", 0);
+    SendMessageW(body, EM_SETSEL, (WPARAM)text, text);
+    wchar_t before[256];
+    wchar_t after[256];
+    task_notice_now(window, before, 256);
+    SetFocus(body);
+    require(!native_key_input(window, VK_RETURN, FCONTROL),
+            "an unreadable mark leaves Ctrl+Enter to the editor");
+    task_notice_now(window, after, 256);
+    require(wcscmp(before, after) == 0, "and says nothing");
+    SendMessageW(body, EM_UNDO, 0, 0);
+    action(window, ACCESSIBLE_VIEW);
+    require(task_saved_has(fixture, "tasks: maybe"), "the unreadable mark is saved");
+    task_keep_saved(fixture);
+    body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    text = footnote_find(body, L"進行中のタスク", 0);
+    SendMessageW(body, EM_SETSEL, (WPARAM)text, text);
+    task_notice_now(window, before, 256);
+    (void)footnote_key(window, body);
+    task_notice_now(window, after, 256);
+    require(task_saved_same(fixture) && wcscmp(before, after) == 0,
+            "the reading view's Ctrl+Enter says nothing on an unreadable mark");
+}
+
+/* A draft without a name, an ordinary note: Ctrl+Enter is the editor's. */
+static void task_draft_key(struct native_fixture *_Nonnull fixture,
+                           struct folio_window *_Nonnull window)
+{
+    (void)native_key_input(window, 'N', FCONTROL);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT, "a new draft");
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"- [ ] 下書き");
+    SendMessageW(body, EM_SETSEL, 2, 2);
+    wchar_t before[256];
+    wchar_t after[256];
+    task_notice_now(window, before, 256);
+    SetFocus(body);
+    require(!native_key_input(window, VK_RETURN, FCONTROL),
+            "a draft's Ctrl+Enter goes on to the editor");
+    task_notice_now(window, after, 256);
+    require(wcscmp(before, after) == 0, "and asks for no name");
+}
+
 static void task_toggle(struct native_fixture *_Nonnull fixture)
 {
     require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
@@ -20127,6 +20266,9 @@ static void task_toggle(struct native_fixture *_Nonnull fixture)
     task_menu(fixture, window, folio_window_accessible_window(window, ACCESSIBLE_BODY));
     task_view_key(fixture, window);
     task_edit_key(fixture, window);
+    task_held_keys(fixture, window);
+    task_quiet_keys(fixture, window);
+    task_draft_key(fixture, window);
     require(controlled.requests == 0, "a task's mark opens no link");
     printf("task toggle: click, menu, keys, editor and list mark at %u checks\n", checks);
     fflush(stdout);

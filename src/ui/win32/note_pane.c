@@ -1632,12 +1632,25 @@ bool note_pane_text_open(HWND _Nonnull window)
 
 /* #1517 / ADR0137: Ctrl+Enter while editing asks the window to change the task on the caret's
  * line. The window answers 0 for a note that is not a task list, and the key stays RichEdit's. */
+static bool control_return(const struct note_pane *_Nonnull pane, const MSG *_Nonnull message)
+{
+    return message->message == WM_KEYDOWN && message->wParam == VK_RETURN && !pane->composing &&
+           GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_SHIFT) >= 0 && GetKeyState(VK_MENU) >= 0;
+}
+
+/* #1517 review: the repeat bit of a key held down. Ctrl+Enter acts once per press (#1417). */
+static bool held_down(const MSG *_Nonnull message)
+{
+    return (message->lParam & ((LPARAM)1 << 30)) != 0;
+}
+
+/* The window answers 1 when the key is a task list's (held down too, which changes nothing). */
 static bool task_key(const struct note_pane *_Nonnull pane, const MSG *_Nonnull message)
 {
-    if (message->message != WM_KEYDOWN || message->wParam != VK_RETURN || pane->composing ||
-        GetKeyState(VK_CONTROL) >= 0 || GetKeyState(VK_SHIFT) < 0 || GetKeyState(VK_MENU) < 0)
+    if (!control_return(pane, message))
         return false;
-    return SendMessageW(GetParent(pane->handle), folio_message_task_key, 0, 0) != 0;
+    return SendMessageW(GetParent(pane->handle), folio_message_task_key, held_down(message) ? 1 : 0,
+                        0) != 0;
 }
 
 bool note_pane_translate(const struct note_pane *_Nonnull pane, const MSG *_Nonnull message,
@@ -1649,6 +1662,9 @@ bool note_pane_translate(const struct note_pane *_Nonnull pane, const MSG *_Nonn
     }
     MSG translated = *message;
     if (TranslateAcceleratorW(pane->handle, pane->zoom_keys, &translated) != 0)
+        return true;
+    /* Held down, the reading view's Ctrl+Enter (a link, a copy, a task) is not run again. */
+    if (mode == PANE_MODE_VIEW && control_return(pane, message) && held_down(message))
         return true;
     if (mode == PANE_MODE_VIEW)
         return TranslateAcceleratorW(pane->handle, pane->link_keys, &translated) != 0;

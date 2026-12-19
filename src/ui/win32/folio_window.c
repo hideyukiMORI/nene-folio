@@ -14347,29 +14347,36 @@ static enum folio_state_outcome run_task_change(struct folio_window *_Nonnull se
     return outcome;
 }
 
-/* Changes the task and says so in one line. A note that is not a task list is left alone, and
- * true is returned only when something answered (the key is used). */
-static bool change_task_at(struct folio_window *_Nonnull self, size_t line, enum task_action action,
-                           bool quiet_when_off)
+/* Changes the task and says so in one line, or says in one line why not. */
+static void change_task_at(struct folio_window *_Nonnull self, size_t line, enum task_action action)
 {
     if (self->pane == nullptr)
-        return false;
+        return;
     struct task_result result = {.edit = nullptr, .state = TASK_STATE_IN_PROGRESS};
     enum folio_state_outcome outcome = run_task_change(self, line, action, &result);
-    if (outcome == FOLIO_STATE_TASKS_OFF && quiet_when_off)
-        return false;
     if (outcome == FOLIO_STATE_READY)
         say_result(self, task_notice(result.state), line);
     else
         report_outcome(self, outcome);
-    return true;
+}
+
+/* #1517 review: Ctrl+Enter answers only a note whose mark reads as on (the editor's text while
+ * editing). Any other note, a draft without a name too, keeps the key as before, silently. */
+static bool task_list_on(struct folio_window *_Nonnull self)
+{
+    const char16_t *_Nonnull units = u"";
+    size_t count = 0;
+    enum note_tasks_mark mark = NOTE_TASKS_MARK_OFF;
+    return self->pane != nullptr && tag_editor_source(self, &units, &count) == FOLIO_STATE_READY &&
+           folio_state_tasks_mark(self->state, units, count, &mark) == FOLIO_STATE_READY &&
+           mark == NOTE_TASKS_MARK_ON;
 }
 
 static void change_caret_task(struct folio_window *_Nonnull self, enum task_action action)
 {
     if (!hide_command_surface(self) || self->pane == nullptr)
         return;
-    (void)change_task_at(self, bookmark_line(self), action, false);
+    change_task_at(self, bookmark_line(self), action);
 }
 
 static void execute_toggle_task(struct folio_window *_Nonnull self, const char *_Nonnull argument)
@@ -14410,13 +14417,17 @@ static void execute_toggle_task_list(struct folio_window *_Nonnull self,
         report_outcome(self, outcome);
 }
 
-/* #1517: Ctrl+Enter while editing. Only a task list's note uses the key. */
-static bool task_key(struct folio_window *_Nonnull self)
+/* #1517: Ctrl+Enter while editing. Only a task list's note uses the key; held down, it is used
+ * without changing the task again (one press, one change). */
+static bool task_key(struct folio_window *_Nonnull self, bool held)
 {
     if (self->pane == nullptr || self->command_surface != COMMAND_SURFACE_CLOSED ||
-        folio_state_pane_mode(self->state) != PANE_MODE_EDIT || session_busy(self))
+        folio_state_pane_mode(self->state) != PANE_MODE_EDIT || session_busy(self) ||
+        !task_list_on(self))
         return false;
-    return change_task_at(self, bookmark_line(self), TASK_ACTION_TOGGLE, true);
+    if (!held)
+        change_task_at(self, bookmark_line(self), TASK_ACTION_TOGGLE);
+    return true;
 }
 
 /* #1517: the line of the task's mark under the caret (the menu opened on it). */
@@ -14463,7 +14474,7 @@ static void menu_task(struct folio_window *_Nonnull self, enum task_action actio
 {
     size_t line = 0;
     if (selected_task_line(self, &line))
-        (void)change_task_at(self, line, action, false);
+        change_task_at(self, line, action);
 }
 
 /* 1 回の付け外し（#1469・ADR 0135 の決定 3）。面の選択へ入れた 1 件を、すぐ本文へ入れる
@@ -16615,7 +16626,10 @@ static void open_web_key(struct folio_window *_Nonnull self)
     struct utf8_text *_Nullable target = nullptr;
     enum note_pane_link_outcome outcome = note_pane_link_selection(self->pane, &target);
     if (outcome == NOTE_PANE_LINK_ABSENT)
-        (void)change_task_at(self, bookmark_line(self), TASK_ACTION_TOGGLE, true);
+    {
+        if (task_list_on(self))
+            change_task_at(self, bookmark_line(self), TASK_ACTION_TOGGLE);
+    }
     else
         open_web_target(self, outcome, target);
 }
@@ -20771,10 +20785,10 @@ static LRESULT on_child_request(struct folio_window *_Nonnull self, UINT message
         return 0;
     case folio_message_task_pressed:
         if (web_link_ready(self))
-            (void)change_task_at(self, (size_t)wparam, TASK_ACTION_TOGGLE, false);
+            change_task_at(self, (size_t)wparam, TASK_ACTION_TOGGLE);
         return 0;
     case folio_message_task_key:
-        return task_key(self) ? 1 : 0;
+        return task_key(self, wparam != 0) ? 1 : 0;
     case WM_COPYDATA: /* a second start hands over its link (#1071) */
         return on_copy_data(self, lparam);
     case folio_message_open_link:

@@ -342,6 +342,10 @@ static const struct
                                         FOLIO_ARGUMENT_NONE},
 
 };
+/* 1 つの命令に 1 行。行の数が命令の数と違えばコンパイルが落ちる。途中の書き忘れ（空の行）は
+ * 単体試験が行の命令と添字を比べて見つける。 */
+static_assert(sizeof catalog / sizeof catalog[0] == folio_command_total,
+              "every command has a row in the catalog");
 
 /* 設定の語（ADR 0026 の決定 8）。効果を実装した語だけを並べる。 */
 static const struct

@@ -11467,11 +11467,23 @@ static void verify_task_refusals(void)
                                          &edit) == FOLIO_STATE_TASKS_UNAVAILABLE &&
                 edit == nullptr,
             "a front matter that cannot be rewritten keeps its text");
+    const char16_t listed[] = u"---\rtasks: true\r---\r- [ ] one\r";
+    struct task_request draft = {.units = listed,
+                                 .count = sizeof listed / sizeof listed[0] - 1,
+                                 .line = 4,
+                                 .action = TASK_ACTION_TOGGLE};
     require(folio_state_new_note(state, 0, FOLIO_UNTITLED_DISCARD) == FOLIO_STATE_READY &&
                 folio_state_toggle_task_list(state, u"", 0, &edit) == FOLIO_STATE_NAME_REQUIRED &&
-                folio_state_change_task(state, &request, &result) == FOLIO_STATE_NAME_REQUIRED &&
+                folio_state_change_task(state, &draft, &result) == FOLIO_STATE_NAME_REQUIRED &&
                 edit == nullptr,
-            "a draft is named before a press saves it");
+            "a task list's draft is named before a press saves it");
+    /* #1517 review: the mark is read before the name, so an ordinary draft is just not a task
+     * list (the key stays the editor's), and an unreadable mark says so. */
+    draft = (struct task_request){
+        .units = u"- [ ] one\r", .count = 10, .line = 1, .action = TASK_ACTION_TOGGLE};
+    require(folio_state_change_task(state, &draft, &result) == FOLIO_STATE_TASKS_OFF &&
+                folio_state_change_task(state, &request, &result) == FOLIO_STATE_TASKS_UNREADABLE,
+            "an ordinary draft is no task list, before any name is asked");
     folio_state_destroy(state);
 }
 

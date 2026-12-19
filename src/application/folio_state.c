@@ -7662,14 +7662,15 @@ enum folio_state_outcome folio_state_change_task(struct folio_state *_Nonnull st
                                                  const struct task_request *_Nonnull request,
                                                  struct task_result *_Nonnull out)
 {
-    if (state->document == FOLIO_DOCUMENT_UNTITLED)
-        return FOLIO_STATE_NAME_REQUIRED;
     struct note_text *_Nullable current = nullptr;
     enum folio_state_outcome outcome = tag_source(state, request->units, request->count, &current);
     if (outcome != FOLIO_STATE_READY)
         return outcome;
     struct task_lines *_Nullable lines = nullptr;
+    /* The mark first (#1517 review): an ordinary draft is no task list before it is unnamed. */
     outcome = task_mark_outcome(note_metadata_tasks(note_text_metadata(current)));
+    if (outcome == FOLIO_STATE_READY && state->document == FOLIO_DOCUMENT_UNTITLED)
+        outcome = FOLIO_STATE_NAME_REQUIRED;
     if (outcome == FOLIO_STATE_READY)
         outcome = task_lines_outcome(task_lines_create(current, &lines));
     if (outcome == FOLIO_STATE_READY)

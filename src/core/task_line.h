@@ -4,6 +4,7 @@
 #include "task_date.h"
 #include "task_line_outcome.h"
 #include "task_state.h"
+#include "text_buffer.h"
 /* #1521 / ADR0137 decision 2: what the first line of one task item says, as byte offsets into the
  * note's immutable source (the same offsets as note_text_bytes). Like markdown_source_entry it is a
  * plain value read from one source; it is only meaningful with that source. */
@@ -16,6 +17,7 @@ struct task_line
     struct note_byte_span date_word; /* that `@…` word; empty at text.end without one */
     struct task_date done;           /* DAY from the first `@done(YYYY-MM-DD)`, or NONE */
     struct note_byte_span done_word; /* that word; empty at text.end without one */
+    size_t item_end;                 /* where the item read for this line ends */
 };
 /* `item` is a paragraph that opens a list item (markdown_source_entry.item to its end): from where
  * the item's text starts to the end of its last line. Only the first line is read for the mark,
@@ -27,4 +29,12 @@ struct task_line
 [[nodiscard]] enum task_line_outcome task_line_read(const char *_Nonnull source,
                                                     struct note_byte_span item,
                                                     struct task_line *_Nonnull out);
+/* #1517 review: appends the first line's text from line->text.start with every `@done(…)` word
+ * taken out, each with one blank next to it, up to where the last one taken out ended (*end); a
+ * `@done(…)` inside code or an autolink stays. Only OUT_OF_MEMORY (out unchanged) or FOUND.
+ * `line` was read from the same source. */
+[[nodiscard]] enum task_line_outcome task_line_strip_done(const char *_Nonnull source,
+                                                          const struct task_line *_Nonnull line,
+                                                          struct text_buffer *_Nonnull patch,
+                                                          size_t *_Nonnull end);
 #endif

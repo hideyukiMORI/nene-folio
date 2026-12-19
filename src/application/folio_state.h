@@ -750,7 +750,8 @@ folio_state_toggle_task_list(struct folio_state *_Nonnull state, const char16_t 
                              size_t count, struct replace_edit *_Nullable *_Nonnull out);
 /* ADR0137 decision 3: one native replacement that changes the task whose mark is on the request's
  * source line (its mark and its `@done(…)`, today from the clock port). Refused when the note is
- * not a task list, the line holds no task, or the note has too many. READY with an omitted edit
+ * not a task list (TASKS_OFF / TASKS_UNREADABLE, read before anything else), a task list's draft
+ * has no name yet, the line holds no task, or the note has too many. READY with an omitted edit
  * means the line already has the state. Applied like folio_state_toggle_task_list. Failure
  * preserves out. */
 [[nodiscard]] enum folio_state_outcome

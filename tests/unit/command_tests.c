@@ -479,7 +479,11 @@ static void verify_catalog(void)
     {
         enum folio_command command = folio_command_at(index);
         require(command == catalog_order[index], "catalog order is stable");
-        require(strlen(folio_command_label(command, FOLIO_LANGUAGE_JA)) > 0,
+        /* #1517 review: the rows are indexed by the command, and none is a blank row. */
+        require((size_t)command == index, "each command's row is at its own index");
+        require(strlen(folio_command_label(command, FOLIO_LANGUAGE_JA)) > 0 &&
+                    strlen(folio_command_label(command, FOLIO_LANGUAGE_EN)) > 0 &&
+                    strlen(folio_command_label(command, FOLIO_LANGUAGE_ZH_HANS)) > 0,
                 "palette label comes from catalog");
         for (size_t alias = 0; alias < folio_command_alias_count(command); ++alias)
         {
