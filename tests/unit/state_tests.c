@@ -177,6 +177,7 @@ struct persistence_adapter
     bool written_minimap;
     bool written_motion;
     bool written_note_header;
+    bool written_outline;
     struct caret_effects written_caret;
     bool written_number;                   /* 最後に書かれた設定の number */
     enum folio_theme_choice written_theme; /* 最後に書かれた設定の theme */
@@ -1061,6 +1062,7 @@ static enum persistence_outcome fake_write_settings(struct persistence_adapter *
     adapter->written_minimap = folio_settings_minimap(settings);
     adapter->written_motion = folio_settings_motion(settings);
     adapter->written_note_header = folio_settings_note_header(settings);
+    adapter->written_outline = folio_settings_outline(settings);
     adapter->written_caret = folio_settings_caret(settings);
     adapter->written_number = folio_settings_number(settings);
     adapter->written_theme = folio_settings_theme(settings);
@@ -5510,6 +5512,9 @@ static void verify_settings_unreadable(enum persistence_outcome read,
     require(folio_state_set_note_header(state, false) == FOLIO_STATE_SETTINGS_UNREADABLE &&
                 folio_state_note_header(state),
             "unreadable settings refuse note header changes");
+    require(folio_state_set_outline(state, true) == FOLIO_STATE_SETTINGS_UNREADABLE &&
+                !folio_state_outline(state),
+            "unreadable settings refuse opening the headings column");
     require(adapter.settings_writes == 0, "a file nobody could read is never overwritten");
     require(!folio_state_number(state), "the refused change left the value alone");
     require(folio_state_theme_choice(state) == FOLIO_THEME_CHOICE_SYSTEM,
@@ -6430,8 +6435,80 @@ static void verify_set_caret(void)
     folio_state_destroy(state);
 }
 
+/* #975 / #1512 / ADR0114: the headings column is one saved preference, closed by default and
+ * adopted only after it was written. */
+static void verify_set_outline(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    require(!folio_state_outline(state), "the headings column starts closed");
+    require(folio_state_set_outline(state, false) == FOLIO_STATE_READY &&
+                adapter.settings_writes == 0,
+            "an unchanged column is not written");
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_edit(state) == FOLIO_STATE_READY,
+            "editable note");
+    const char *pane = folio_state_pane_rtf(state);
+    const char *body = folio_state_pane_text(state);
+    require(folio_state_set_outline(state, true) == FOLIO_STATE_READY &&
+                folio_state_outline(state) && adapter.written_outline &&
+                adapter.written_note_header && adapter.written_minimap &&
+                adapter.settings_writes == 1 && folio_state_pane_rtf(state) == pane &&
+                folio_state_pane_text(state) == body &&
+                folio_state_pane_mode(state) == PANE_MODE_EDIT && adapter.note_writes == 0,
+            "opening commits once and touches neither the note nor the body");
+    require(folio_state_set_minimap(state, false) == FOLIO_STATE_READY &&
+                folio_state_outline(state) && adapter.written_outline && !adapter.written_minimap,
+            "another saved option keeps the column open");
+    require(folio_state_set_outline(state, false) == FOLIO_STATE_READY &&
+                !folio_state_outline(state) && !adapter.written_outline &&
+                !folio_state_minimap(state) && adapter.settings_writes == 3 &&
+                folio_state_pane_rtf(state) == pane && adapter.note_writes == 0,
+            "closing preserves the other settings and the body");
+    folio_state_destroy(state);
+}
+
+static void verify_outline_write_failure(enum persistence_outcome failure,
+                                         enum folio_state_outcome expected)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    adapter.settings_write_outcome = failure;
+    require(folio_state_set_outline(state, true) == expected && !folio_state_outline(state) &&
+                adapter.settings_writes == 1,
+            "failed storage keeps the column closed");
+    folio_state_destroy(state);
+}
+
+static void verify_outline_restart(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    adapter.settings_outcome = PERSISTENCE_LOADED;
+    adapter.settings_text =
+        "{\"version\":10,\"number\":true,\"theme\":\"dark\",\"language\":\"en\","
+        "\"minimap\":true,\"note_order\":\"manual\",\"motion\":true,\"note_header\":true,"
+        "\"caret_motion\":false,\"caret_motion_time\":120,\"caret_sparks\":false,"
+        "\"outline\":true}";
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_outline(state) && folio_state_number(state) && adapter.settings_writes == 0,
+            "restart opens the column that was left open, without writing");
+    folio_state_destroy(state);
+    adapter.settings_text =
+        "{\"version\":9,\"number\":true,\"theme\":\"dark\",\"language\":\"en\","
+        "\"minimap\":true,\"note_order\":\"manual\",\"motion\":true,\"note_header\":true,"
+        "\"caret_motion\":false,\"caret_motion_time\":120,\"caret_sparks\":false}";
+    state = ready_state(&adapter);
+    require(!folio_state_outline(state) && adapter.settings_writes == 0,
+            "a version nine file starts closed and is not rewritten at startup");
+    folio_state_destroy(state);
+}
+
 static void run_note_header_state_tests(void)
 {
+    verify_set_outline();
+    verify_outline_restart();
+    verify_outline_write_failure(PERSISTENCE_UNWRITABLE, FOLIO_STATE_SETTINGS_STORE_FAILED);
+    verify_outline_write_failure(PERSISTENCE_OUT_OF_MEMORY, FOLIO_STATE_OUT_OF_MEMORY);
     verify_set_caret();
     verify_set_note_header();
     verify_note_header_restart();
@@ -9053,17 +9130,6 @@ void run_layout_mode_state_tests(void)
                 "display adoption keeps the owned body and render value");
         require(memcmp(&before, &adapter, sizeof before) == 0,
                 "display adoption does not invoke persistence or mutate adapter observations");
-    }
-    /* #975 / ADR0114: the headings column is a display state of this run, closed at first. */
-    require(!folio_state_outline(state), "the headings column starts closed");
-    for (int round = 0; round < 2; ++round)
-    {
-        folio_state_set_outline(state, round == 0);
-        require(folio_state_outline(state) == (round == 0) &&
-                    folio_state_pane_mode(state) == PANE_MODE_EDIT &&
-                    folio_state_pane_text(state) == body && folio_state_pane_rtf(state) == rtf &&
-                    memcmp(&before, &adapter, sizeof before) == 0,
-                "opening and closing the headings column touch neither the note nor the ports");
     }
     folio_state_destroy(state);
 }
