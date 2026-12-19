@@ -5668,6 +5668,11 @@ void folio_state_request_agenda(struct folio_state *_Nonnull state)
         state->agenda_stale = true;
 }
 
+bool folio_state_agenda_outdated(const struct folio_state *_Nonnull state)
+{
+    return state->agenda != nullptr && state->agenda_failed;
+}
+
 enum folio_agenda_status folio_state_agenda_status(const struct folio_state *_Nonnull state)
 {
     if (state->agenda != nullptr)
@@ -5789,11 +5794,14 @@ static enum folio_state_outcome prepare_index_corpus(struct folio_state *_Nonnul
         stop_index_preparation(state, loaded);
         return loaded;
     }
-    if (state->corpus_loaded && state->tag_phase == TAG_MANAGEMENT_PREPARING)
+    /* #1518 review: the step that shows tag management's preview does not collect the agenda: it
+     * is collected in the next step, and its failure never turns the preview into a failure. */
+    bool previewed = state->corpus_loaded && state->tag_phase == TAG_MANAGEMENT_PREPARING;
+    if (previewed)
         state->tag_phase = TAG_MANAGEMENT_PREVIEW;
     if (state->corpus_loaded && state->catalog_status == TAG_CATALOG_PREPARING)
         return build_tag_catalog(state);
-    if (state->corpus_loaded)
+    if (state->corpus_loaded && !previewed)
         return refresh_agenda(state);
     return FOLIO_STATE_READY;
 }

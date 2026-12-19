@@ -1048,6 +1048,13 @@ static void open_count_text(size_t count, char16_t out[_Nonnull static 24])
     out[written] = u'\0';
 }
 
+/* #1518: whether the agenda is shown in the right area. Then its row is the drawer's one current
+ * place: the open note's row loses its selected face and its "selected" (review of #1518). */
+static bool agenda_shown(const struct drawer_window *_Nonnull self)
+{
+    return SendMessageW(GetParent(self->handle), folio_message_agenda_open, 0, 0) != 0;
+}
+
 /* #1518: the agenda's row. A task box, 「予定」 and, once the tasks are collected, the count of
  * tasks in progress at the right where a task list's count is. While the agenda is open in the
  * right area the row has the selected face, as the open note's row does. */
@@ -1055,7 +1062,7 @@ static void draw_agenda_row(const struct drawer_window *_Nonnull self, HDC devic
 {
     UINT dpi = GetDpiForWindow(self->handle);
     RECT row = agenda_rect(self);
-    bool open = SendMessageW(GetParent(self->handle), folio_message_agenda_open, 0, 0) != 0;
+    bool open = agenda_shown(self);
     if (open)
         fill_rect(device, row, self->palette.selected_background);
     else if (self->header_hover == DRAWER_HEADER_AGENDA ||
@@ -1266,12 +1273,16 @@ static void draw_note(const struct drawer_window *_Nonnull self, HDC device, str
 {
     UINT dpi = GetDpiForWindow(self->handle);
     int inset = scale(base_right_inset, dpi);
+    bool agenda = agenda_shown(self);
+    row.selected = row.selected && !agenda;
     if (row.selected)
     {
         RECT face = {0, row.top, width, row.top + row.height};
         fill_rect(device, face, self->palette.selected_background);
     }
-    if (row.cursor)
+    /* The cursor's square shows where the keys move in the list: only while the list has them
+     * when the agenda is the current place. */
+    if (row.cursor && (!agenda || index_focused(self)))
     {
         draw_cursor_mark(self, device, row, width - inset - toggle_room(dpi));
     }
@@ -2660,7 +2671,8 @@ static void accessible_row_view(struct drawer_window *_Nonnull self, struct draw
     }
     out->focusable = true;
     struct note_ref selected;
-    out->selected = row.kind == DRAWER_ROW_NOTE && folio_state_selection(self->state, &selected) &&
+    out->selected = row.kind == DRAWER_ROW_NOTE && !agenda_shown(self) &&
+                    folio_state_selection(self->state, &selected) &&
                     selected.category == row.category && selected.note == row.note;
 }
 

@@ -100,6 +100,21 @@ static void verify_groups(void)
             "and across a month's end");
 }
 
+static void verify_leap_year(void)
+{
+    int32_t leap = day_of(2028, 2, 27);
+    require(group(TASK_STATE_IN_PROGRESS,
+                  dated(TASK_DATE_DAY, day_of(2028, 3, 5), day_of(2028, 3, 5)),
+                  leap) == TASK_AGENDA_WEEK &&
+                group(TASK_STATE_IN_PROGRESS,
+                      dated(TASK_DATE_DAY, day_of(2028, 3, 6), day_of(2028, 3, 6)),
+                      leap) == TASK_AGENDA_LATER &&
+                group(TASK_STATE_IN_PROGRESS,
+                      dated(TASK_DATE_DAY, day_of(2028, 2, 29), day_of(2028, 2, 29)),
+                      leap) == TASK_AGENDA_WEEK,
+            "and across 2028-02-29: the 7th day after 2/27 is 3/5");
+}
+
 static struct task_agenda_entry entry(enum task_agenda_group in, struct task_date date, size_t note,
                                       size_t line)
 {
@@ -271,12 +286,15 @@ static void verify_edges(void)
     long_line[head + 300] = '\0';
     struct note_text *over = agenda_note(many);
     struct note_text *wide = agenda_note(long_line);
-    struct task_agenda_source sources[] = {{"A", "many", over}, {"A", "wide", wide}};
+    struct task_agenda_source sources[] = {
+        {"A", "many", over}, {"A", "wide", wide}, {"A", "gone", nullptr}};
     agenda = nullptr;
-    require(task_agenda_create(sources, 2, today, &agenda) == TASK_AGENDA_READY &&
-                task_agenda_note_count(agenda) == 2 && task_agenda_note_at(agenda, 0).open == 0 &&
-                task_agenda_count(agenda) == 1,
-            "a task list over the limit has no tasks in the agenda");
+    size_t found = 0;
+    require(task_agenda_create(sources, 3, today, &agenda) == TASK_AGENDA_READY &&
+                task_agenda_note_count(agenda) == 1 && task_agenda_count(agenda) == 1 &&
+                !task_agenda_find(agenda, "A", "many", &found) && task_agenda_unread(agenda) == 2,
+            "a task list over the limit is no task list with a count: it could not be read, as "
+            "a note without a body");
     const char *text = task_agenda_at(agenda, 0).text;
     require(strlen(text) == 198 &&
                 strlen(task_agenda_at(agenda, 0).place) <= bookmark_list_text_limit,
@@ -285,6 +303,39 @@ static void verify_edges(void)
     note_text_destroy(over);
     note_text_destroy(wide);
     free(many);
+}
+
+/* #1518 review: a chosen task is found again by its note, words and line, not by its row. */
+static void verify_locate(void)
+{
+    static const char twice[] = "---\ntasks: true\n---\n- [ ] same\n- [ ] other @2026-12-15\n"
+                                "- [ ] same\n";
+    struct note_text *first = agenda_note(twice);
+    struct note_text *second = agenda_note(second_list);
+    struct task_agenda_source sources[] = {{"Work", "plan", first}, {"Home", "todo", second}};
+    struct task_agenda *agenda = nullptr;
+    require(task_agenda_create(sources, 2, day_of(2026, 12, 19), &agenda) == TASK_AGENDA_READY,
+            "locate fixture");
+    size_t found = 99;
+    struct task_agenda_mark mark = {.category = "Work", .note = "plan", .line = 6, .text = "same"};
+    require(task_agenda_locate(agenda, &mark, &found) && task_agenda_at(agenda, found).line == 6,
+            "of two tasks with the same words, the one on the remembered line");
+    mark.line = 4;
+    require(task_agenda_locate(agenda, &mark, &found) && task_agenda_at(agenda, found).line == 4,
+            "and the other");
+    mark.line = 9;
+    require(task_agenda_locate(agenda, &mark, &found) && task_agenda_at(agenda, found).line == 6,
+            "a task that moved down is the nearest with its words");
+    found = 99;
+    mark.text = "gone";
+    require(!task_agenda_locate(agenda, &mark, &found) && found == 99,
+            "words no task has: none, and out is unchanged");
+    mark = (struct task_agenda_mark){.category = "Home", .note = "plan", .line = 4, .text = "same"};
+    require(!task_agenda_locate(agenda, &mark, &found) && found == 99,
+            "the same words in another note's names: none");
+    task_agenda_destroy(agenda);
+    note_text_destroy(first);
+    note_text_destroy(second);
 }
 
 static bool collect_with_failure(size_t nth)
@@ -393,9 +444,11 @@ static void verify_when(void)
 void run_task_agenda_tests(void)
 {
     verify_groups();
+    verify_leap_year();
     verify_order();
     verify_collect();
     verify_edges();
+    verify_locate();
     verify_allocation();
     verify_when();
 }

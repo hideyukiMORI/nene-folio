@@ -1288,6 +1288,14 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
     [UI_TEXT_AGENDA_RANGE] = {"{from}–{to}", "{from}–{to}", "{from}–{to}"},
     [UI_TEXT_AGENDA_DAY_TIME] = {"{from} {to}", "{from} {to}", "{from} {to}"},
     [UI_TEXT_AGENDA_ALL_DAY] = {"終日", "All day", "全天"},
+    [UI_TEXT_AGENDA_UNREAD] = {"読めなかったノートが {n} 件あります（そのタスクは出していません）",
+                               "Notes that could not be read: {n} (their tasks are not shown)",
+                               "有 {n} 篇笔记无法读取（不显示其中的任务）"},
+    [UI_TEXT_AGENDA_OUTDATED] =
+        {"集め直せなかったため、前に集めた一覧を出しています。予定を開き直すと、もう一度集めます。",
+         "The tasks could not be collected again: this is the earlier list. Open the agenda again "
+         "to retry.",
+         "无法重新收集任务，这里显示的是之前的列表。重新打开日程即可再试一次。"},
     [UI_TEXT_WEEKDAY_MONDAY] = {"月", "Mon", "周一"},
     [UI_TEXT_WEEKDAY_TUESDAY] = {"火", "Tue", "周二"},
     [UI_TEXT_WEEKDAY_WEDNESDAY] = {"水", "Wed", "周三"},

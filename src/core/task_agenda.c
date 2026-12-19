@@ -22,6 +22,7 @@ struct task_agenda
     size_t sizes[task_agenda_group_count];
     size_t open;
     size_t held;
+    size_t unread; /* notes whose body or tasks could not be read */
 };
 
 static bool dated(enum task_date_kind kind)
@@ -169,6 +170,13 @@ static bool task_list(const struct task_agenda_source *_Nonnull source)
            note_metadata_tasks(note_text_metadata(source->text)) == NOTE_TASKS_MARK_ON;
 }
 
+/* A task list note of the agenda: its tasks were read (lines is not null). */
+static bool collected(const struct task_agenda_source *_Nonnull source,
+                      const struct task_lines *_Nullable lines)
+{
+    return task_list(source) && lines != nullptr;
+}
+
 /* The start of the line the byte at `at` is on. */
 static size_t line_start(const char *_Nonnull source, size_t at)
 {
@@ -190,18 +198,19 @@ static enum task_agenda_outcome measure_source(const struct task_agenda_source *
                                                struct task_lines *_Nullable *_Nonnull lines,
                                                struct task_agenda *_Nonnull agenda)
 {
-    agenda->notes_count += 1;
-    agenda->used += strlen(source->category) + 1 + strlen(source->note) + 1;
     switch (task_lines_create(source->text, lines))
     {
     case TASK_LINES_READY:
         break;
     case TASK_LINES_LIMIT:
     case TASK_LINES_UNREADABLE:
-        return TASK_AGENDA_READY; /* a task list without tasks in the agenda */
+        agenda->unread += 1; /* its tasks are not known: it is no task list with a count */
+        return TASK_AGENDA_READY;
     case TASK_LINES_OUT_OF_MEMORY:
         return TASK_AGENDA_OUT_OF_MEMORY;
     }
+    agenda->notes_count += 1;
+    agenda->used += strlen(source->category) + 1 + strlen(source->note) + 1;
     const char *_Nonnull bytes = note_text_bytes(source->text);
     for (size_t index = 0; index < task_lines_count(*lines); ++index)
     {
@@ -220,6 +229,7 @@ static enum task_agenda_outcome measure(const struct task_agenda_source *_Nonnul
 {
     for (size_t index = 0; index < count; ++index)
     {
+        agenda->unread += sources[index].text == nullptr ? 1 : 0;
         if (!task_list(&sources[index]))
             continue;
         if (measure_source(&sources[index], &lines[index], agenda) != TASK_AGENDA_READY)
@@ -314,13 +324,11 @@ static void fill_entry(struct task_agenda *_Nonnull agenda, const struct note_te
 
 static void fill_source(struct task_agenda *_Nonnull agenda,
                         const struct task_agenda_source *_Nonnull source,
-                        const struct task_lines *_Nullable lines)
+                        const struct task_lines *_Nonnull lines)
 {
     const char *_Nonnull category = keep(agenda, source->category, strlen(source->category));
     agenda->notes[agenda->notes_count++] = (struct task_agenda_note){
         .category = category, .note = keep(agenda, source->note, strlen(source->note))};
-    if (lines == nullptr || source->text == nullptr)
-        return;
     for (size_t index = 0; index < task_lines_count(lines); ++index)
         fill_entry(agenda, source->text, lines, index);
     agenda->open += agenda->notes[agenda->notes_count - 1].open;
@@ -341,7 +349,7 @@ static enum task_agenda_outcome fill(struct task_agenda *_Nonnull agenda,
     agenda->notes_count = 0;
     agenda->used = 0;
     for (size_t index = 0; index < count; ++index)
-        if (task_list(&sources[index]))
+        if (collected(&sources[index], lines[index]))
             fill_source(agenda, &sources[index], lines[index]);
     sort(agenda);
     return TASK_AGENDA_READY;
@@ -433,6 +441,34 @@ bool task_agenda_find(const struct task_agenda *_Nonnull agenda, const char *_No
     return false;
 }
 
+static size_t distance(size_t left, size_t right)
+{
+    return left > right ? left - right : right - left;
+}
+
+bool task_agenda_locate(const struct task_agenda *_Nonnull agenda,
+                        const struct task_agenda_mark *_Nonnull mark, size_t *_Nonnull out)
+{
+    size_t note = 0;
+    if (!task_agenda_find(agenda, mark->category, mark->note, &note))
+        return false;
+    bool found = false;
+    size_t best = 0;
+    for (size_t index = 0; index < agenda->count; ++index)
+    {
+        const struct task_agenda_entry *_Nonnull entry = &agenda->entries[index];
+        if (entry->note != note || strcmp(entry->text, mark->text) != 0)
+            continue;
+        if (!found ||
+            distance(entry->line, mark->line) < distance(agenda->entries[best].line, mark->line))
+            best = index;
+        found = true;
+    }
+    if (found)
+        *out = best;
+    return found;
+}
+
 size_t task_agenda_open(const struct task_agenda *_Nonnull agenda)
 {
     return agenda->open;
@@ -441,6 +477,11 @@ size_t task_agenda_open(const struct task_agenda *_Nonnull agenda)
 size_t task_agenda_held(const struct task_agenda *_Nonnull agenda)
 {
     return agenda->held;
+}
+
+size_t task_agenda_unread(const struct task_agenda *_Nonnull agenda)
+{
+    return agenda->unread;
 }
 
 void task_agenda_destroy(struct task_agenda *_Nullable agenda)

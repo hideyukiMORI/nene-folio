@@ -927,6 +927,9 @@ static const char *_Nonnull const expected[] = {
     [UI_TEXT_AGENDA_RANGE] = "{from}–{to}",
     [UI_TEXT_AGENDA_DAY_TIME] = "{from} {to}",
     [UI_TEXT_AGENDA_ALL_DAY] = "終日",
+    [UI_TEXT_AGENDA_UNREAD] = "読めなかったノートが {n} 件あります（そのタスクは出していません）",
+    [UI_TEXT_AGENDA_OUTDATED] =
+        "集め直せなかったため、前に集めた一覧を出しています。予定を開き直すと、もう一度集めます。",
     [UI_TEXT_WEEKDAY_MONDAY] = "月",
     [UI_TEXT_WEEKDAY_TUESDAY] = "火",
     [UI_TEXT_WEEKDAY_WEDNESDAY] = "水",

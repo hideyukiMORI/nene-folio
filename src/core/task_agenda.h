@@ -2,6 +2,7 @@
 #define NENEFOLIO_TASK_AGENDA_H
 #include "task_agenda_entry.h"
 #include "task_agenda_group.h"
+#include "task_agenda_mark.h"
 #include "task_agenda_note.h"
 #include "task_agenda_outcome.h"
 #include "task_agenda_source.h"
@@ -32,8 +33,8 @@ constexpr size_t task_agenda_group_count = (size_t)TASK_AGENDA_ON_HOLD + 1;
                                       int32_t today);
 /* Collects the tasks of every source whose front matter says `tasks: true` (task_lines_create),
  * leaving the done ones out. A source without a body, and a task list whose tasks cannot be read
- * (task_lines_create's LIMIT or UNREADABLE), is a task list without tasks. sources holds count
- * notes (count may be 0). Failure preserves out. */
+ * (task_lines_create's LIMIT or UNREADABLE), is no task list note of the agenda and is counted by
+ * task_agenda_unread. sources holds count notes (count may be 0). Failure preserves out. */
 [[nodiscard]] enum task_agenda_outcome
 task_agenda_create(const struct task_agenda_source *_Nonnull sources, size_t count, int32_t today,
                    struct task_agenda *_Nullable *_Nonnull out);
@@ -55,8 +56,16 @@ task_agenda_create(const struct task_agenda_source *_Nonnull sources, size_t cou
 [[nodiscard]] bool task_agenda_find(const struct task_agenda *_Nonnull agenda,
                                     const char *_Nonnull category, const char *_Nonnull note,
                                     size_t *_Nonnull out);
+/* The entry of the task `mark` names: in the note of its names, a task with its words, the one
+ * whose line is nearest to its line (the first of two as near). False when the note has no such
+ * task (it was done, changed or removed); out is unchanged. */
+[[nodiscard]] bool task_agenda_locate(const struct task_agenda *_Nonnull agenda,
+                                      const struct task_agenda_mark *_Nonnull mark,
+                                      size_t *_Nonnull out);
 /* Every task list's tasks in progress, and on hold. */
 [[nodiscard]] size_t task_agenda_open(const struct task_agenda *_Nonnull agenda);
 [[nodiscard]] size_t task_agenda_held(const struct task_agenda *_Nonnull agenda);
+/* The notes left out because their body, or their tasks, could not be read (#1518 review). */
+[[nodiscard]] size_t task_agenda_unread(const struct task_agenda *_Nonnull agenda);
 void task_agenda_destroy(struct task_agenda *_Nullable agenda);
 #endif

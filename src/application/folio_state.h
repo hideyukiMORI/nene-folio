@@ -906,7 +906,9 @@ void folio_state_visit(struct folio_state *_Nonnull state, size_t line);
  * 何もしない。 */
 void folio_state_mark_visit(struct folio_state *_Nonnull state, size_t line);
 /* direction の側の隣の所の、いまの一覧での場所と行。無くなったノートの件は捨てて、その先を見る。
- * 移る先が無ければ false で out と line は変えない。いま居る所は動かさない。 */
+ * 移る先が無ければ false で out と line は変えない。いま居る所は動かさない。その先が予定の面なら
+ * （ノートではない）false で、その件は残す: 呼び手は folio_state_visit_peek
+ * で見て面を出す（#1518）。 */
 [[nodiscard]] bool folio_state_visit_target(struct folio_state *_Nonnull state,
                                             enum visit_direction direction,
                                             struct note_ref *_Nonnull out, size_t *_Nonnull line);
@@ -928,6 +930,8 @@ void folio_state_visit_agenda(struct folio_state *_Nonnull state);
  * Once collected it is collected again between inputs after every save, reload, rename, move,
  * delete and outside change. Asking again retries a failure, and collects again on a new day. */
 void folio_state_request_agenda(struct folio_state *_Nonnull state);
+/* #1518 review: whether the agenda shown is an earlier one, its collection again having failed. */
+[[nodiscard]] bool folio_state_agenda_outdated(const struct folio_state *_Nonnull state);
 [[nodiscard]] enum folio_agenda_status
 folio_state_agenda_status(const struct folio_state *_Nonnull state);
 /* The last collected agenda; absent until the first collection. Valid until the state changes. */

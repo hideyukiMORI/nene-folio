@@ -20385,6 +20385,154 @@ static void agenda_jumps(struct folio_window *_Nonnull window)
     require(!agenda_shown(window), "Esc closes it");
 }
 
+/* The name of the agenda's selected row, or empty. */
+static void agenda_selected(struct folio_window *_Nonnull window, wchar_t *_Nonnull out,
+                            size_t capacity)
+{
+    out[0] = L'\0';
+    for (size_t slot = 0; slot < 16; ++slot)
+    {
+        bool ok = false;
+        struct accessible_view row = agenda_read(window, ACCESSIBLE_SURFACE_CHOICE, slot, &ok);
+        if (ok && row.selected)
+        {
+            (void)wcsncpy_s(out, capacity, row.name, _TRUNCATE);
+            return;
+        }
+    }
+}
+
+static size_t agenda_note_index(const struct folio_state *_Nonnull state, const char *_Nonnull name)
+{
+    for (size_t note = 0; note < 16; ++note)
+        if (strcmp(folio_state_note_name(state, (struct note_ref){0, note}), name) == 0)
+            return note;
+    require(false, "the fixture's note is in the first category");
+    return 0;
+}
+
+static bool agenda_note_selected(struct folio_window *_Nonnull window,
+                                 const struct folio_state *_Nonnull state,
+                                 const char *_Nonnull name)
+{
+    struct accessible_item item =
+        index_row(state, ACCESSIBLE_NOTE, (struct note_ref){0, agenda_note_index(state, name)});
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &item, &view) == S_OK, "read the note's row");
+    return view.selected;
+}
+
+static bool agenda_row_selected(struct folio_window *_Nonnull window)
+{
+    struct accessible_item item = {.kind = ACCESSIBLE_AGENDA};
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &item, &view) == S_OK, "read the agenda's row");
+    return view.selected;
+}
+
+static void agenda_back(struct folio_window *_Nonnull window)
+{
+    struct accessible_request back = {.item = {.kind = ACCESSIBLE_GO_BACK},
+                                      .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &back) == S_OK, "go back");
+    pump(window);
+}
+
+static const char agenda_moved_gallery[] =
+    "---\ntasks: true\n---\n# タスク\n\n- [ ] 新しいタスク @2026-12-01\n"
+    "- [ ] 進行中のタスク @2026-12-22\n- [-] 保留のタスク\n"
+    "- [x] 完了したタスク @done(2026-12-18)\n\nふつうの行\n";
+
+/* #1518 review: the chosen task stays chosen when the rows move (collected again, 「戻る」), and
+ * while the agenda is shown the drawer's current place is its row only. */
+static void agenda_keeps_choice(struct native_fixture *_Nonnull fixture,
+                                struct folio_window *_Nonnull window)
+{
+    header_shortcut(window, 'T', FCONTROL);
+    agenda_collect(window, fixture->state);
+    (void)native_key_input_to(window, GetFocus(), VK_DOWN, 0);
+    pump(window);
+    wchar_t chosen[256];
+    agenda_selected(window, chosen, 256);
+    require(wcsstr(chosen, L"保留のタスク") != nullptr, "the task on hold is chosen");
+    require(agenda_row_selected(window) && !agenda_note_selected(window, fixture->state, "one"),
+            "while the agenda is shown, the drawer's current place is its row, not the note's");
+    (void)native_key_input_to(window, GetFocus(), VK_RETURN, 0);
+    pump(window);
+    require(!agenda_shown(window) && !agenda_row_selected(window) &&
+                agenda_note_selected(window, fixture->state, "one"),
+            "the note opened: its row is the current place again");
+    outside_write(fixture, "one", agenda_moved_gallery);
+    outside_return(window);
+    require(outside_shows(window, L"新しいタスク"), "the note was read again");
+    agenda_back(window);
+    require(agenda_shown(window), "「戻る」 shows the agenda");
+    agenda_collect(window, fixture->state);
+    agenda_selected(window, chosen, 256);
+    require(wcsstr(chosen, L"保留のタスク") != nullptr,
+            "collected again with a row above it, the same task is chosen");
+    (void)native_key_input_to(window, GetFocus(), VK_ESCAPE, 0);
+    pump(window);
+    require(!agenda_row_selected(window) && agenda_note_selected(window, fixture->state, "one"),
+            "closed: the note's row is the current place again");
+    outside_write(fixture, "one", task_gallery);
+    outside_return(window);
+}
+
+/* #1518 review: agenda → A → B, A vanishes outside: one 「戻る」 reaches the agenda. */
+static void agenda_back_over_gone(struct native_fixture *_Nonnull fixture,
+                                  struct folio_window *_Nonnull window)
+{
+    request_forget(fixture, L"gone.md", "gone");
+    outside_write(fixture, "gone", "---\ntasks: true\n---\n- [ ] 消えるタスク @2026-12-01\n");
+    outside_return(window);
+    header_shortcut(window, 'T', FCONTROL);
+    agenda_collect(window, fixture->state);
+    wchar_t chosen[256];
+    agenda_selected(window, chosen, 256);
+    require(wcsstr(chosen, L"消えるタスク") != nullptr, "the overdue task is chosen first");
+    (void)native_key_input_to(window, GetFocus(), VK_RETURN, 0);
+    pump(window);
+    require(outside_shows(window, L"消えるタスク"), "its note is open");
+    choose_note(window, fixture->state, agenda_note_index(fixture->state, "one"),
+                ACCESSIBLE_ACTION_SELECT);
+    require(outside_shows(window, L"進行中のタスク"), "then another note");
+    request_forget(fixture, L"gone.md", "gone");
+    outside_return(window);
+    agenda_back(window);
+    require(agenda_shown(window), "one 「戻る」 passes the vanished note and shows the agenda");
+    (void)native_key_input_to(window, GetFocus(), VK_ESCAPE, 0);
+    pump(window);
+}
+
+/* #1518 review: a note whose tasks could not be read is said under the count line. */
+static void agenda_unread_notice(struct native_fixture *_Nonnull fixture,
+                                 struct folio_window *_Nonnull window)
+{
+    static char many[32 + 1100 * 8];
+    size_t length = (size_t)snprintf(many, sizeof many, "---\ntasks: true\n---\n");
+    for (size_t at = 0; at < 1100; ++at)
+        length += (size_t)snprintf(many + length, sizeof many - length, "- [ ] a\n");
+    request_forget(fixture, L"many.md", "many");
+    outside_write(fixture, "many", many);
+    outside_return(window);
+    header_shortcut(window, 'T', FCONTROL);
+    agenda_collect(window, fixture->state);
+    struct accessible_item item = {.kind = ACCESSIBLE_SURFACE_STATUS,
+                                   .revision = folio_window_accessible_surface_revision(window)};
+    struct accessible_view view = {0};
+    HRESULT read = folio_window_accessible_read(window, &item, &view);
+    require(task_agenda_unread(folio_state_agenda(fixture->state)) == 1,
+            "the note over the limit is the one note not read");
+    require(read == S_OK && wcsstr(view.name, L"読めなかったノートが 1 件あります") != nullptr &&
+                !view.offscreen,
+            "the agenda says that one note could not be read");
+    (void)native_key_input_to(window, GetFocus(), VK_ESCAPE, 0);
+    pump(window);
+    request_forget(fixture, L"many.md", "many");
+    outside_return(window);
+}
+
 /* With no task list left, the agenda says how to make one; Ctrl+T opens it. */
 static void agenda_empty(struct native_fixture *_Nonnull fixture,
                          struct folio_window *_Nonnull window)
@@ -20398,12 +20546,11 @@ static void agenda_empty(struct native_fixture *_Nonnull fixture,
     size_t open = 0;
     require(!folio_state_note_open_tasks(fixture->state, (struct note_ref){0, 0}, &open),
             "the note has no count once it is no task list");
-    if (task_agenda_note_count(folio_state_agenda(fixture->state)) == 0)
-    {
-        RECT bounds = {0};
-        require(bookmark_status_reads(window, fixture->state, UI_TEXT_AGENDA_NO_LISTS, &bounds),
-                "the empty agenda says how to make a task list");
-    }
+    require(task_agenda_note_count(folio_state_agenda(fixture->state)) == 0,
+            "no task list is left in the fixture");
+    RECT bounds = {0};
+    require(bookmark_status_reads(window, fixture->state, UI_TEXT_AGENDA_NO_LISTS, &bounds),
+            "the empty agenda says how to make a task list");
     header_shortcut(window, 'T', FCONTROL);
     require(!agenda_shown(window), "Ctrl+T again closes it");
     invoke_operation(window, FOLIO_COMMAND_TOGGLE_TASK_LIST);
@@ -20427,6 +20574,9 @@ static void agenda_pane(struct native_fixture *_Nonnull fixture)
     pump(window);
     agenda_opens(fixture, window);
     agenda_jumps(window);
+    agenda_keeps_choice(fixture, window);
+    agenda_back_over_gone(fixture, window);
+    agenda_unread_notice(fixture, window);
     agenda_empty(fixture, window);
     printf("agenda: drawer row, collection, rows, jump, back and empty state at %u checks\n",
            checks);
