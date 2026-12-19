@@ -28,8 +28,8 @@ constexpr size_t task_lines_max_count = 1024;
  * gives the line the state: its mark becomes ` `, `-` or `x`; becoming done adds ` @done(today)`
  * after the last word of the line unless it has a `@done(…)` already, and leaving done removes
  * the line's `@done(…)` word with one blank (the one before it; the one after it when it is the
- * first word). Nothing outside the line, and no newline, changes. The text the lines were made from must be the editor's current text. Every result
- * but READY preserves out. */
+ * first word). Nothing outside the line, and no newline, changes. The text the lines were made from
+ * must be the editor's current text. Every result but READY preserves out. */
 [[nodiscard]] enum task_change_outcome
 task_lines_change(const struct task_lines *_Nonnull lines, size_t index, struct task_change change,
                   struct replace_edit *_Nullable *_Nonnull out);
