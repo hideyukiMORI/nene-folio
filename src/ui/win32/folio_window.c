@@ -360,6 +360,8 @@ struct folio_window
     bool fullscreen;
     bool fullscreen_band;
     bool fullscreen_pointer;
+    bool fullscreen_refitting; /* 置き直している最中（WM_WINDOWPOSCHANGED へ再入しない） */
+    bool reader_band;          /* 読み上げが帯の部品へ focus を置いた（キーボードの印は無い） */
     enum folio_layout_mode fullscreen_layout;
     WINDOWPLACEMENT fullscreen_placement;
     RECT fullscreen_bounds;
@@ -942,6 +944,7 @@ static void redraw_drawer(const struct folio_window *_Nonnull self);
 static void redraw_command_layer(const struct folio_window *_Nonnull self);
 static void rearrange_keeping_line(struct folio_window *_Nonnull self);
 static struct window_placement fullscreen_record(const struct folio_window *_Nonnull self);
+static struct window_fit_request window_fit_for(const struct window_placement *_Nonnull saved);
 /* The commands that show or hide a part around the body (the minimap, the headings column,
  * the note's top part). */
 static bool view_toggle_command(enum folio_command command)
@@ -14359,12 +14362,20 @@ static void place_window(const struct folio_window *_Nonnull self, RECT bounds)
                  bounds.bottom - bounds.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 }
 
-/* モニターの構成・倍率が変わったとき（決定 3）。いまいるモニターの全体へ置き直す。 */
+/* モニターの構成・倍率が変わったとき（決定 3）と、OS が窓を動かしたとき（スナップ・別のモニター
+ * への移動）。窓がいまいるモニターの全体と違う形なら、そのモニターの全体へ置き直す。置き直しが
+ * 起こす WM_WINDOWPOSCHANGED へは再入しない。 */
 static void refit_fullscreen(struct folio_window *_Nonnull self)
 {
     RECT screen;
-    if (self->fullscreen && !IsIconic(self->handle) && whole_screen(self, &screen))
-        place_window(self, screen);
+    RECT bounds;
+    if (!self->fullscreen || self->fullscreen_refitting || IsIconic(self->handle) ||
+        !whole_screen(self, &screen) || !GetWindowRect(self->handle, &bounds) ||
+        EqualRect(&bounds, &screen))
+        return;
+    self->fullscreen_refitting = true;
+    place_window(self, screen);
+    self->fullscreen_refitting = false;
 }
 
 /* 全画面のあいだ、OS の窓の命令のうち、形を変えるもの（最大化・大きさ・移動）は働かない。 */
@@ -14391,10 +14402,10 @@ static struct window_placement fullscreen_record(const struct folio_window *_Non
     return record;
 }
 
-/* キーボードの focus が上の帯の部品にある（F6・Tab で移った。押下では印が下りる）。 */
+/* キーボードの focus が上の帯の部品にある（F6・Tab・読み上げで移った。押下では出さない）。 */
 static bool band_focused(const struct folio_window *_Nonnull self)
 {
-    return self->focus_cues && GetFocus() == self->handle &&
+    return (self->focus_cues || self->reader_band) && GetFocus() == self->handle &&
            accessible_controls[self->keyboard_target].region == ACCESSIBLE_MAIN_HEADER;
 }
 
@@ -14433,7 +14444,9 @@ static void watch_fullscreen_pointer(struct folio_window *_Nonnull self)
         .width = client.right,
         .band_height = scale(base_common_header_height, GetDpiForWindow(self->handle)),
         .reach = fullscreen_reach,
-        .shown = self->fullscreen_band};
+        .shown = self->fullscreen_band,
+        .pressed = GetCapture() != nullptr || GetKeyState(VK_LBUTTON) < 0 ||
+                   GetKeyState(VK_RBUTTON) < 0 || GetKeyState(VK_MBUTTON) < 0};
     self->fullscreen_pointer = fullscreen_header_pointer(&request);
     sync_fullscreen_band(self);
 }
@@ -14477,6 +14490,31 @@ static RECT fullscreen_return_bounds(const struct folio_window *_Nonnull self)
     return bounds;
 }
 
+/* 覚えた配置がまだ使えるか。起動時の復元と同じ 1 つの判定（ADR 0108 の決定 4・window_fit）に
+ * 通す。入ったモニターが外されていれば使えない。 */
+static bool fullscreen_return_fits(const struct folio_window *_Nonnull self)
+{
+    struct window_placement record = fullscreen_record(self);
+    record.restore = true;
+    struct window_area place = {0};
+    return window_restore_place(window_fit_for(&record), &place);
+}
+
+/* 使えないときの行き先。起動時の初期値（大きさ）を、いまいるモニターの作業領域の中央へ。 */
+static RECT initial_bounds(const struct folio_window *_Nonnull self)
+{
+    UINT dpi = GetDpiForWindow(self->handle);
+    int width = scale(base_width, dpi);
+    int height = scale(base_height, dpi);
+    MONITORINFO monitor = {.cbSize = sizeof monitor};
+    RECT work = {0, 0, width, height};
+    if (GetMonitorInfoW(MonitorFromWindow(self->handle, MONITOR_DEFAULTTONEAREST), &monitor))
+        work = monitor.rcWork;
+    int left = work.left + (work.right - work.left - width) / 2;
+    int top = work.top + (work.bottom - work.top - height) / 2;
+    return (RECT){left, top, left + width, top + height};
+}
+
 /* 印を戻し、覚えた配置へ戻す（最大化から入ったなら最大化へ）。入ったときと表示が違えば、
  * いつもの切り替えの道を 1 回通して、いまの表示の窓の形にする（決定 4）。 */
 static void leave_fullscreen(struct folio_window *_Nonnull self)
@@ -14487,9 +14525,14 @@ static void leave_fullscreen(struct folio_window *_Nonnull self)
     self->fullscreen_pointer = false;
     SetPropW(self->handle, not_fullscreen_property, (HANDLE)(INT_PTR)1);
     decorate(self->handle, self->palette, false);
-    SetWindowPlacement(self->handle, &self->fullscreen_placement);
-    if (!IsZoomed(self->handle))
-        place_window(self, fullscreen_return_bounds(self));
+    if (fullscreen_return_fits(self))
+    {
+        SetWindowPlacement(self->handle, &self->fullscreen_placement);
+        if (!IsZoomed(self->handle))
+            place_window(self, fullscreen_return_bounds(self));
+    }
+    else
+        place_window(self, initial_bounds(self));
     enum folio_layout_mode now = folio_state_layout_mode(self->state);
     if (now != self->fullscreen_layout &&
         !change_layout_geometry(self, self->fullscreen_layout, now))
@@ -20823,6 +20866,7 @@ static LRESULT on_shell_message(struct folio_window *_Nonnull self, UINT message
         LRESULT result = DefWindowProcW(self->handle, message, wparam, lparam);
         if (self->modal_owner != nullptr)
             modal_owner_arrange(self->modal_owner);
+        refit_fullscreen(self); /* #1504: 全画面のまま OS に動かされた */
         return result;
     }
     case WM_MOUSEACTIVATE:
@@ -21137,6 +21181,16 @@ static bool shortcut_keydown(struct folio_window *_Nonnull self, WPARAM key)
     return false;
 }
 
+/* #891 / ADR0108: 記録した配置を使えるかを尋ねる形。起動時と、全画面から出るとき（#1504）。 */
+static struct window_fit_request window_fit_for(const struct window_placement *_Nonnull saved)
+{
+    return (struct window_fit_request){.saved = saved,
+                                       .minimum_width = base_min_width,
+                                       .minimum_height = base_min_height,
+                                       .header_height = base_common_header_height,
+                                       .grip_width = base_window_grip_width};
+}
+
 static bool create_main_window(struct folio_window *_Nonnull self, HINSTANCE instance)
 {
     UINT dpi = GetDpiForSystem();
@@ -21147,12 +21201,7 @@ static bool create_main_window(struct folio_window *_Nonnull self, HINSTANCE ins
     struct window_placement saved = storage_state_window(self->storage);
     struct window_area place = {CW_USEDEFAULT, CW_USEDEFAULT, scale(base_width, dpi),
                                 scale(base_height, dpi), dpi};
-    struct window_fit_request request = {.saved = &saved,
-                                         .minimum_width = base_min_width,
-                                         .minimum_height = base_min_height,
-                                         .header_height = base_common_header_height,
-                                         .grip_width = base_window_grip_width};
-    bool restored = window_restore_place(request, &place);
+    bool restored = window_restore_place(window_fit_for(&saved), &place);
     HWND handle = CreateWindowExW(0, class_name, L"NeNe Folio", style, place.x, place.y,
                                   place.width, place.height, nullptr, nullptr, instance, self);
     if (handle == nullptr || !refresh_window_icons(self, GetDpiForWindow(handle)))
@@ -24983,6 +25032,17 @@ static HRESULT accessible_favorite(struct folio_window *_Nonnull self,
     return result;
 }
 
+/* 読み上げ（UIA）の SetFocus。帯の部品へ来たら、キーボードの印が無くても全画面の帯を出す
+ * （#1504 / ADR 0136 の決定 6）。押下の focus（pointer_focus）とはここで分ける。 */
+static HRESULT reader_focus(struct folio_window *_Nonnull self, struct accessible_item item)
+{
+    HRESULT result = accessible_set_focus(self, item);
+    self->reader_band =
+        SUCCEEDED(result) && accessible_controls[item.kind].region == ACCESSIBLE_MAIN_HEADER;
+    sync_fullscreen_band(self);
+    return result;
+}
+
 static HRESULT accessible_dispatch(struct folio_window *_Nonnull self,
                                    const struct accessible_request *_Nonnull request, bool selected)
 {
@@ -24997,7 +25057,7 @@ static HRESULT accessible_dispatch(struct folio_window *_Nonnull self,
     switch (request->action)
     {
     case ACCESSIBLE_ACTION_FOCUS:
-        return accessible_set_focus(self, request->item);
+        return reader_focus(self, request->item);
     case ACCESSIBLE_ACTION_INVOKE:
     case ACCESSIBLE_ACTION_SELECT:
         return accessible_activate(self, request);
@@ -25358,6 +25418,7 @@ static void keyboard_activate(struct folio_window *_Nonnull self)
 
 static void pointer_focus(struct folio_window *_Nonnull self, POINT point)
 {
+    self->reader_band = false;
     ClientToScreen(self->handle, &point);
     struct accessible_item item = {.kind = ACCESSIBLE_WINDOW};
     if (folio_window_accessible_at(self, ACCESSIBLE_WINDOW, point, &item) == S_OK &&

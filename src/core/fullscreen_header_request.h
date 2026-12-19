@@ -12,5 +12,6 @@ struct fullscreen_header_request
     int band_height; /* the band's height while it is shown */
     int reach;       /* how far down from the top edge the pointer brings the band */
     bool shown;      /* the band is shown now (for any reason) */
+    bool pressed;    /* a mouse button is held or the mouse is captured (a drag) */
 };
 #endif

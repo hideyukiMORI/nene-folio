@@ -19597,6 +19597,10 @@ static bool fullscreen_timer_running(HWND root)
     return KillTimer(root, 88) != 0;
 }
 
+/* The band's checks do not depend on where the real pointer is: the window reads the pointer only
+ * on its full screen timer, and pump() drops every WM_TIMER. (Measured 2026-12-19: on the test
+ * desktop GetMessagePos is the machine's real pointer, so a dispatched timer would depend on it.)
+ */
 /* The body's top in the main window's client: the band above it is 44 DIP or nothing. */
 static int fullscreen_body_top(struct folio_window *_Nonnull window)
 {
@@ -19664,6 +19668,70 @@ static void fullscreen_enter_leave(struct folio_window *_Nonnull window, int sho
                 fullscreen_marked(root) && !fullscreen_timer_running(root),
             "leaving returns the place, the mark, and stops the timer");
     fullscreen_expect_band(window, shown_top, true, "the band is back in a normal window");
+}
+
+/* #1504 review: a screen reader putting the focus on a part of the hidden band shows the band
+ * (no keyboard cue is involved), and the focus leaving it hides it again. */
+static void fullscreen_reader_focus(struct folio_window *_Nonnull window, int shown_top)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SetFocus(body);
+    require(fullscreen_key(window, body, VK_F11, 0) && fullscreen_covers(root), "full screen");
+    fullscreen_expect_band(window, shown_top, false, "hidden before the reader moves");
+    struct accessible_request request = {.item = {.kind = ACCESSIBLE_CLOSE},
+                                         .action = ACCESSIBLE_ACTION_FOCUS};
+    require(folio_window_accessible_action(window, &request) == S_OK && GetFocus() == root,
+            "the reader puts the focus on the band's close button");
+    pump(window);
+    fullscreen_expect_band(window, shown_top, true, "the band shows for the reader's focus");
+    SetFocus(body);
+    SendMessageW(root, WM_NULL, 0, 0);
+    fullscreen_expect_band(window, shown_top, false, "and hides when the focus leaves it");
+    require(fullscreen_key(window, body, VK_F11, 0) && !fullscreen_covers(root), "leave");
+}
+
+/* #1504 review: the OS moving the window while it fills the screen (a snap, Win+Shift+arrow) is
+ * taken back to the whole of the screen the window is on. */
+static void fullscreen_os_moves(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SetFocus(body);
+    require(fullscreen_key(window, body, VK_F11, 0) && fullscreen_covers(root), "full screen");
+    RECT screen = fullscreen_monitor(root);
+    require(SetWindowPos(root, nullptr, screen.left, screen.top, (screen.right - screen.left) / 2,
+                         screen.bottom - screen.top, SWP_NOZORDER | SWP_NOACTIVATE),
+            "a snap to the left half");
+    pump(window);
+    require(fullscreen_covers(root), "the window fills the screen again");
+    require(fullscreen_key(window, body, VK_F11, 0) && !fullscreen_covers(root), "leave");
+}
+
+/* #1504 review: when the screen the window came from is gone, leaving goes to the initial place
+ * (the same check as at start, ADR 0108), not to the remembered corner. A place off every screen
+ * stands for the removed screen. */
+static void fullscreen_lost_screen(struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    require(SetWindowPos(root, nullptr, 30000, 70, 760, 560, SWP_NOZORDER | SWP_NOACTIVATE),
+            "a place on no screen");
+    pump(window);
+    SetFocus(body);
+    require(fullscreen_key(window, body, VK_F11, 0) && fullscreen_covers(root),
+            "the full screen is on the nearest screen");
+    require(fullscreen_key(window, body, VK_F11, 0) && !fullscreen_covers(root), "leave");
+    RECT bounds;
+    GetWindowRect(root, &bounds);
+    int dpi = (int)GetDpiForWindow(root);
+    require(MonitorFromWindow(root, MONITOR_DEFAULTTONULL) != nullptr && bounds.left != 30000 &&
+                bounds.right - bounds.left == MulDiv(960, dpi, 96) &&
+                bounds.bottom - bounds.top == MulDiv(640, dpi, 96),
+            "leaving puts the window at the initial place and size on a screen");
+    require(SetWindowPos(root, nullptr, 90, 70, 760, 560, SWP_NOZORDER | SWP_NOACTIVATE),
+            "the normal place again");
+    pump(window);
 }
 
 /* F6 to the band shows it; the focus going back to the text hides it again. */
@@ -19815,7 +19883,10 @@ static void fullscreen_window(struct native_fixture *_Nonnull fixture)
     pump(window);
     int shown_top = fullscreen_body_top(window);
     fullscreen_enter_leave(window, shown_top);
+    fullscreen_reader_focus(window, shown_top);
     fullscreen_band_focus(window, shown_top);
+    fullscreen_os_moves(window);
+    fullscreen_lost_screen(window);
     fullscreen_from_maximized(window);
     fullscreen_from_inputs(window);
     fullscreen_with_surface(window);
