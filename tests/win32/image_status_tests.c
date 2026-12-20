@@ -274,10 +274,12 @@ static const char outline_gallery[] =
     "## 残り\n\n残りの段落。\n\n一\n\n二\n\n三\n\n四\n\n五\n\n六\n\n七\n\n八\n\n九\n\n十\n\n"
     "十一\n\n十二\n\n十三\n\n十四\n\n十五\n\n十六\n\n十七\n\n十八\n\n十九\n\n二十\n\n# "
     "付録\n\n付録の段落。\n";
-/* #1517 / ADR0137: lines 6-8 are tasks in progress, on hold and done; line 10 is not a task. */
+/* #1517 / ADR0137: lines 6-8 are tasks in progress, on hold and done; line 10 is not a task
+ * and holds an ordinary link (#1539). */
 static const char task_gallery[] =
     "---\ntasks: true\n---\n# タスク\n\n- [ ] 進行中のタスク @2026-12-22\n- [-] 保留のタスク\n"
-    "- [x] 完了したタスク @done(2026-12-18)\n\nふつうの行\n";
+    "- [x] 完了したタスク @done(2026-12-18)\n\nふつうの行 "
+    "[リンク](https://example.com/)\n\n終わり\n";
 static const wchar_t search_original[] = L"猫 😀 aaaa 日本語";
 static const wchar_t search_edited[] = L"猫 😀 aaaa 日本語 🐾";
 static const char replace_current[] = "猫1 😀\n猫2 **saved**\n猫1 `old`";
@@ -20290,8 +20292,451 @@ static void task_draft_key(struct native_fixture *_Nonnull fixture,
     require(wcscmp(before, after) == 0, "and asks for no name");
 }
 
+/* #1539: the pixels of one place of the body (the advance of `count` characters over their
+ * line), copied out of one frame of the window. */
+enum
+{
+    mark_pixels_capacity = 160 * 160
+};
+
+struct mark_pixels
+{
+    RECT place;
+    LONG width;
+    LONG height;
+    DWORD pixels[mark_pixels_capacity];
+};
+
+static RECT mark_place(HWND _Nonnull body, LONG at, LONG count)
+{
+    POINTL left = {0}, right = {0}, below = {0};
+    SendMessageW(body, EM_POSFROMCHAR, (WPARAM)&left, at);
+    SendMessageW(body, EM_POSFROMCHAR, (WPARAM)&right, at + count);
+    LONG line = (LONG)SendMessageW(body, EM_EXLINEFROMCHAR, 0, at);
+    LONG next = (LONG)SendMessageW(body, EM_LINEINDEX, (WPARAM)(line + 1), 0);
+    require(next > at, "the place's line has a line after it");
+    SendMessageW(body, EM_POSFROMCHAR, (WPARAM)&below, next);
+    return (RECT){left.x, left.y, right.x, below.y};
+}
+
+/* The place's whole line is inside the body. A test that needs it fails when it is not. */
+static void mark_in_view(HWND _Nonnull body, RECT place, const char *_Nonnull message)
+{
+    RECT client;
+    GetClientRect(body, &client);
+    require(place.top >= 0 && place.bottom <= client.bottom && place.bottom > place.top &&
+                place.right > place.left,
+            message);
+}
+
+static void mark_copy(const struct code_copy_frame *_Nonnull frame, HWND _Nonnull body, RECT place,
+                      struct mark_pixels *_Nonnull out)
+{
+    out->place = place;
+    out->width = place.right - place.left;
+    out->height = place.bottom - place.top;
+    require(out->width > 0 && out->height > 0 &&
+                (size_t)out->width * (size_t)out->height <= mark_pixels_capacity &&
+                frame->bits != nullptr,
+            "the place fits the copy");
+    MapWindowPoints(body, frame->root, (POINT *)&place, 2);
+    require(place.left >= 0 && place.top >= 0 && place.right <= frame->client.right &&
+                place.bottom <= frame->client.bottom,
+            "the place is inside the window");
+    for (LONG y = 0; y < out->height; ++y)
+        for (LONG x = 0; x < out->width; ++x)
+            out->pixels[y * out->width + x] =
+                frame->bits[(size_t)(place.top + y) * (size_t)frame->client.right +
+                            (size_t)(place.left + x)] &
+                0xFFFFFF;
+}
+
+/* A rule under the glyph: below the first inked rows, after a row of only ground, another inked
+ * row. The ground is the place's top-left pixel (the line's ground above the glyph). */
+static bool mark_rule_below(const struct mark_pixels *_Nonnull cell)
+{
+    DWORD ground = cell->pixels[0];
+    bool inked = false;
+    bool gap = false;
+    for (LONG y = 0; y < cell->height; ++y)
+    {
+        bool any = false;
+        for (LONG x = 0; x < cell->width && !any; ++x)
+            any = cell->pixels[y * cell->width + x] != ground;
+        if (any && gap)
+            return true;
+        if (any)
+            inked = true;
+        else if (inked)
+            gap = true;
+    }
+    return false;
+}
+
+/* An underline: a row where nine tenths of the place have one colour other than the ground. */
+static bool mark_full_rule(const struct mark_pixels *_Nonnull cell)
+{
+    DWORD ground = cell->pixels[0];
+    for (LONG y = 0; y < cell->height; ++y)
+    {
+        DWORD first = cell->pixels[y * cell->width + cell->width / 2];
+        LONG same = 0;
+        for (LONG x = 0; x < cell->width; ++x)
+            same += cell->pixels[y * cell->width + x] == first;
+        if (first != ground && same * 10 >= cell->width * 9)
+            return true;
+    }
+    return false;
+}
+
+static bool mark_same(const struct mark_pixels *_Nonnull one,
+                      const struct mark_pixels *_Nonnull two)
+{
+    return EqualRect(&one->place, &two->place) &&
+           memcmp(one->pixels, two->pixels,
+                  (size_t)one->width * (size_t)one->height * sizeof one->pixels[0]) == 0;
+}
+
+static const IID mark_document_id = {
+    0x8CC497C0, 0xA1DF, 0x11CE, {0x80, 0x98, 0x00, 0xAA, 0x00, 0x47, 0xBE, 0x5D}};
+
+/* The range of the character at `at` in the body's TOM document (nullptr when it is not there). */
+static ITextRange *_Nullable mark_range(HWND _Nonnull body, LONG at)
+{
+    IRichEditOle *ole = nullptr;
+    SendMessageW(body, EM_GETOLEINTERFACE, 0, (LPARAM)&ole);
+    if (ole == nullptr)
+        return nullptr;
+    void *queried = nullptr;
+    HRESULT asked = ole->lpVtbl->QueryInterface(ole, &mark_document_id, &queried);
+    ole->lpVtbl->Release(ole);
+    if (FAILED(asked) || queried == nullptr)
+        return nullptr;
+    ITextDocument *document = queried;
+    ITextRange *range = nullptr;
+    if (FAILED(document->lpVtbl->Range(document, at, at + 1, &range)))
+        range = nullptr;
+    document->lpVtbl->Release(document);
+    return range;
+}
+
+/* The font RichEdit draws the range in (the face it bound the glyph to), in screen pixels. */
+static HFONT _Nonnull mark_font(HWND _Nonnull body, ITextRange *_Nonnull range)
+{
+    ITextFont *font = nullptr;
+    BSTR name = nullptr;
+    float points = 0;
+    if (SUCCEEDED(range->lpVtbl->GetFont(range, &font)) && font != nullptr)
+    {
+        if (FAILED(font->lpVtbl->GetName(font, &name)) ||
+            FAILED(font->lpVtbl->GetSize(font, &points)))
+            points = 0;
+        font->lpVtbl->Release(font);
+    }
+    require(name != nullptr && points > 0, "the mark's face and size");
+    int numerator = 0, denominator = 0;
+    SendMessageW(body, EM_GETZOOM, (WPARAM)&numerator, (LPARAM)&denominator);
+    if (numerator <= 0 || denominator <= 0)
+        numerator = denominator = 1;
+    int height = -MulDiv(MulDiv((int)(points * 20.0F + 0.5F), (int)GetDpiForWindow(body), 1440),
+                         numerator, denominator);
+    HFONT made = CreateFontW(height, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                             DEFAULT_PITCH, name);
+    SysFreeString(name);
+    require(made != nullptr, "the mark's font");
+    return made;
+}
+
+/* Where RichEdit draws a link's underline under the mark at `at`: the font's underline position
+ * and size (its metrics) under the mark's baseline, over the mark's advance. */
+static RECT mark_band(HWND _Nonnull body, LONG at)
+{
+    ITextRange *range = mark_range(body, at);
+    require(range != nullptr, "the mark's range");
+    if (range == nullptr)
+        return (RECT){0};
+    LONG left = 0, right = 0, baseline = 0, end = 0;
+    require(range->lpVtbl->GetPoint(range, tomStart | TA_BASELINE | TA_LEFT | tomClientCoord, &left,
+                                    &baseline) == S_OK &&
+                range->lpVtbl->GetPoint(range, tomEnd | TA_BASELINE | TA_LEFT | tomClientCoord,
+                                        &right, &end) == S_OK,
+            "the mark's baseline");
+    HFONT font = mark_font(body, range);
+    range->lpVtbl->Release(range);
+    HDC device = GetDC(body);
+    HGDIOBJ previous = SelectObject(device, font);
+    OUTLINETEXTMETRICW metrics = {.otmSize = sizeof metrics};
+    bool read = GetOutlineTextMetricsW(device, sizeof metrics, &metrics) != 0;
+    SelectObject(device, previous);
+    ReleaseDC(body, device);
+    DeleteObject(font);
+    require(read, "the mark's underline metrics");
+    LONG top = baseline - metrics.otmsUnderscorePosition;
+    LONG size = metrics.otmsUnderscoreSize > 0 ? (LONG)metrics.otmsUnderscoreSize : 1;
+    return (RECT){left, top, right, top + size};
+}
+
+/* The text colour of the frame's pixels (0xRRGGBB). */
+static DWORD task_ink;
+
+/* A row of the underline band where half the advance or more is the text colour. The glyph's own
+ * strokes cross the band at most at its sides, so they never fill half of a row. */
+static bool mark_band_inked(const struct code_copy_frame *_Nonnull frame, HWND _Nonnull body,
+                            LONG at)
+{
+    RECT band = mark_band(body, at);
+    struct mark_pixels cell;
+    mark_copy(frame, body, band, &cell);
+    for (LONG y = 0; y < cell.height; ++y)
+    {
+        LONG inked = 0;
+        for (LONG x = 0; x < cell.width; ++x)
+            inked += cell.pixels[y * cell.width + x] == task_ink;
+        if (inked * 2 >= cell.width)
+            return true;
+    }
+    return false;
+}
+
+/* The window's surface as it was painted (WM_PAINT), not printed (WM_PRINTCLIENT). */
+static struct code_copy_frame mark_surface_begin(HWND _Nonnull body)
+{
+    struct code_copy_frame frame = {.root = GetAncestor(body, GA_ROOT)};
+    GetClientRect(frame.root, &frame.client);
+    BITMAPINFO info = {.bmiHeader = {.biSize = sizeof(BITMAPINFOHEADER),
+                                     .biWidth = frame.client.right,
+                                     .biHeight = -frame.client.bottom,
+                                     .biPlanes = 1,
+                                     .biBitCount = 32,
+                                     .biCompression = BI_RGB}};
+    void *bits = nullptr;
+    frame.screen = GetDC(frame.root);
+    frame.memory = CreateCompatibleDC(frame.screen);
+    frame.bitmap = CreateDIBSection(frame.screen, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    require(frame.memory != nullptr && frame.bitmap != nullptr && bits != nullptr,
+            "surface capture");
+    frame.bits = bits;
+    frame.old = SelectObject(frame.memory, frame.bitmap);
+    require(BitBlt(frame.memory, 0, 0, frame.client.right, frame.client.bottom, frame.screen, 0, 0,
+                   SRCCOPY),
+            "copy the window's surface");
+    return frame;
+}
+
+static struct mark_pixels task_cells[3];
+static struct mark_pixels task_reference;
+
+/* The three marks (in progress, on hold, done) of the task gallery, in document order. */
+static void task_mark_places(HWND _Nonnull body, LONG marks[static 3])
+{
+    marks[0] = footnote_find(body, L"\u2610", 0);
+    marks[1] = footnote_find(body, L"\u25E7", 0);
+    marks[2] = footnote_find(body, L"\u2611", 0);
+}
+
+/* What a frame is checked for. */
+enum task_mark_view
+{
+    TASK_MARK_VIEW_WITH_LINK,  /* the ordinary link's line is in view too */
+    TASK_MARK_VIEW_MARKS_ONLY, /* only the marks (a scrolled, enlarged body) */
+};
+
+/* Every mark is in view and has no underline: no rule under its ink, and no row of the text
+ * colour in the band its font puts the underline in. The ordinary link keeps its underline. */
+static void task_marks_plain(const struct code_copy_frame *_Nonnull frame, HWND _Nonnull body,
+                             enum task_mark_view view, const char *_Nonnull message)
+{
+    LONG marks[3];
+    task_mark_places(body, marks);
+    for (size_t index = 0; index < 3; ++index)
+    {
+        RECT place = mark_place(body, marks[index], 1);
+        mark_in_view(body, place, "every mark is in view");
+        mark_copy(frame, body, place, &task_cells[index]);
+        require(!mark_rule_below(&task_cells[index]) && !mark_band_inked(frame, body, marks[index]),
+                message);
+    }
+    switch (view)
+    {
+    case TASK_MARK_VIEW_WITH_LINK:
+        break;
+    case TASK_MARK_VIEW_MARKS_ONLY:
+        return;
+    }
+    RECT link = mark_place(body, footnote_find(body, L"リンク", 0), 3);
+    mark_in_view(body, link, "the ordinary link's line is in view");
+    mark_copy(frame, body, link, &task_reference);
+    require(mark_full_rule(&task_reference),
+            "an ordinary link in the task list keeps its underline");
+}
+
+static void task_marks_printed(HWND _Nonnull body, enum task_mark_view view,
+                               const char *_Nonnull message)
+{
+    struct code_copy_frame frame = code_copy_frame_begin(body);
+    task_marks_plain(&frame, body, view, message);
+    code_copy_frame_end(&frame);
+}
+
+static void task_marks_painted(HWND _Nonnull body, enum task_mark_view view,
+                               const char *_Nonnull message)
+{
+    struct code_copy_frame frame = mark_surface_begin(body);
+    task_marks_plain(&frame, body, view, message);
+    code_copy_frame_end(&frame);
+}
+
+/* Only the first mark's line is painted again (a partial repaint); both paths stay plain. */
+static void task_mark_partial(struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    LONG marks[3];
+    task_mark_places(body, marks);
+    RECT line = mark_place(body, marks[0], 1);
+    RECT client;
+    GetClientRect(body, &client);
+    line.left = client.left;
+    line.right = client.right;
+    InvalidateRect(body, &line, FALSE);
+    UpdateWindow(body);
+    task_marks_painted(body, TASK_MARK_VIEW_WITH_LINK, "a mark repainted alone has no underline");
+    pump(window);
+}
+
+/* A selected mark is left as RichEdit draws it. */
+static void task_mark_selected(struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    LONG marks[3];
+    task_mark_places(body, marks);
+    SetFocus(body);
+    SendMessageW(body, EM_SETSEL, (WPARAM)marks[0], marks[0] + 1);
+    pump(window);
+    UpdateWindow(body);
+    struct code_copy_frame frame = mark_surface_begin(body);
+    mark_copy(&frame, body, mark_place(body, marks[0], 1), &task_cells[0]);
+    code_copy_frame_end(&frame);
+    require(mark_rule_below(&task_cells[0]), "a selected mark keeps RichEdit's look");
+    SendMessageW(body, EM_SETSEL, (WPARAM)marks[0], marks[0]);
+    pump(window);
+    UpdateWindow(body);
+    task_marks_painted(body, TASK_MARK_VIEW_WITH_LINK,
+                       "leaving the selection takes the underline away again");
+}
+
+/* In an ordinary note the in-progress and done marks are plain text: the task list draws them
+ * the same, pixel for pixel, in the same places. */
+static void task_mark_reference(struct native_fixture *_Nonnull fixture,
+                                struct folio_window *_Nonnull window)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    task_marks_printed(body, TASK_MARK_VIEW_WITH_LINK, "a mark of the task list has no underline");
+    struct mark_pixels listed[2] = {task_cells[0], task_cells[2]};
+    invoke_operation(window, FOLIO_COMMAND_TOGGLE_TASK_LIST);
+    pump(window);
+    body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    LONG open = footnote_find(body, L"\u2610", 0);
+    LONG done = footnote_find(body, L"\u2611", 0);
+    struct code_copy_frame frame = code_copy_frame_begin(body);
+    mark_copy(&frame, body, mark_place(body, open, 1), &task_cells[0]);
+    mark_copy(&frame, body, mark_place(body, done, 1), &task_cells[2]);
+    code_copy_frame_end(&frame);
+    require(mark_same(&listed[0], &task_cells[0]) && mark_same(&listed[1], &task_cells[2]),
+            "a task list draws its marks as an ordinary note does, ink and place");
+    invoke_operation(window, FOLIO_COMMAND_TOGGLE_TASK_LIST);
+    pump(window);
+    require(task_saved_has(fixture, "tasks: true"), "the note is a task list again");
+}
+
+/* Enlarged to 300% the note is longer than the body: it is scrolled so the first mark's line is
+ * at the top, and the marks drawn after the scroll have no underline either. */
+static void task_mark_scrolled(struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    zoom_wheel(window, 3600, 300);
+    LONG marks[3];
+    task_mark_places(body, marks);
+    RECT before = mark_place(body, marks[0], 1);
+    POINT scroll = {0, 0};
+    SendMessageW(body, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
+    scroll.y += before.top;
+    SendMessageW(body, EM_SETSCROLLPOS, 0, (LPARAM)&scroll);
+    pump(window);
+    UpdateWindow(body);
+    RECT after = mark_place(body, marks[0], 1);
+    require(before.top > 0 && after.top < before.top, "the enlarged body scrolled to the marks");
+    task_marks_painted(body, TASK_MARK_VIEW_MARKS_ONLY,
+                       "a mark scrolled into view has no underline");
+    task_marks_printed(body, TASK_MARK_VIEW_MARKS_ONLY, "a scrolled mark prints with no underline");
+    zoom_wheel(window, -3600, 50);
+    zoom_wheel(window, 600, 100);
+}
+
+static void task_mark_window(HWND _Nonnull root, int width, int height)
+{
+    require(SetWindowPos(root, nullptr, 20, 20, MulDiv(width, (int)GetDpiForWindow(root), 96),
+                         MulDiv(height, (int)GetDpiForWindow(root), 96),
+                         SWP_NOZORDER | SWP_NOACTIVATE),
+            "the task mark window's size");
+}
+
+/* Resized, enlarged to 150% and scrolled, the marks stay plain. */
+static void task_mark_resized(struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    task_mark_window(folio_window_accessible_window(window, ACCESSIBLE_WINDOW), 760, 600);
+    pump(window);
+    UpdateWindow(body);
+    task_marks_painted(body, TASK_MARK_VIEW_WITH_LINK,
+                       "a mark has no underline after the window is resized");
+    zoom_wheel(window, 5 * WHEEL_DELTA, 150);
+    UpdateWindow(body);
+    task_marks_printed(body, TASK_MARK_VIEW_WITH_LINK, "an enlarged mark has no underline");
+    task_marks_painted(body, TASK_MARK_VIEW_WITH_LINK, "an enlarged painted mark has no underline");
+    zoom_wheel(window, -5 * WHEEL_DELTA, 100);
+    task_mark_scrolled(window, body);
+}
+
+static void task_mark_underline_look(struct native_fixture *_Nonnull fixture,
+                                     enum folio_theme_choice theme)
+{
+    require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY &&
+                folio_state_refresh_theme(fixture->state) == FOLIO_STATE_READY &&
+                folio_state_set_theme(fixture->state, theme) == FOLIO_STATE_READY,
+            "task mark palette");
+    struct rgb_color text = folio_state_palette(fixture->state)->rtf.text;
+    task_ink = ((DWORD)text.red << 16) | ((DWORD)text.green << 8) | text.blue;
+    folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_NOTE);
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "task mark window");
+    task_mark_window(folio_window_accessible_window(window, ACCESSIBLE_WINDOW), 620, 480);
+    pump(window);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    UpdateWindow(body);
+    task_marks_painted(body, TASK_MARK_VIEW_WITH_LINK, "a painted mark has no underline");
+    task_mark_reference(fixture, window);
+    body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    UpdateWindow(body);
+    task_marks_painted(body, TASK_MARK_VIEW_WITH_LINK,
+                       "a mark has no underline after the body is poured again");
+    task_mark_partial(window, body);
+    task_mark_selected(window, body);
+    task_mark_resized(window, body);
+    folio_window_destroy(window);
+    folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_BOTH);
+}
+
+/* #1539 / ADR0137: a task's mark is a part to press with no underline, in both palettes. */
+static void task_mark_underline(struct native_fixture *_Nonnull fixture)
+{
+    task_mark_underline_look(fixture, FOLIO_THEME_CHOICE_LIGHT);
+    task_mark_underline_look(fixture, FOLIO_THEME_CHOICE_DARK);
+    require(folio_state_set_theme(fixture->state, FOLIO_THEME_CHOICE_SYSTEM) == FOLIO_STATE_READY,
+            "the task fixture follows the system palette again");
+}
+
 static void task_toggle(struct native_fixture *_Nonnull fixture)
 {
+    task_mark_underline(fixture);
     require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
             "task fixture language");
     folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_NOTE);
@@ -20475,7 +20920,8 @@ static void agenda_back(struct folio_window *_Nonnull window)
 static const char agenda_moved_gallery[] =
     "---\ntasks: true\n---\n# タスク\n\n- [ ] 新しいタスク @2026-12-01\n"
     "- [ ] 進行中のタスク @2026-12-22\n- [-] 保留のタスク\n"
-    "- [x] 完了したタスク @done(2026-12-18)\n\nふつうの行\n";
+    "- [x] 完了したタスク @done(2026-12-18)\n\nふつうの行 "
+    "[リンク](https://example.com/)\n\n終わり\n";
 
 /* #1518 review: the chosen task stays chosen when the rows move (collected again, 「戻る」), and
  * while the agenda is shown the drawer's current place is its row only. */

@@ -38,6 +38,11 @@ void note_pane_links_finish_input(struct note_pane_links *_Nullable links, UINT 
                                                size_t index);
 [[nodiscard]] size_t note_pane_links_action_slot(const struct note_pane_links *_Nonnull links,
                                                  size_t index);
+/* #1539: 下線を見せない押せる部分（いまはタスクの印・ADR0137）の見える区間（文書順・native位置）。
+ * どの宛先がそれに当たるかを決めるのは note_pane_links.c の 1 か所。index は quiet_count 未満。 */
+[[nodiscard]] size_t note_pane_links_quiet_count(const struct note_pane_links *_Nullable links);
+[[nodiscard]] CHARRANGE note_pane_links_quiet(const struct note_pane_links *_Nonnull links,
+                                              size_t index);
 /* #945: 脚注の番号の見える区間（native位置）。back が真なら脚注の側の番号、偽なら本文の側で
  * 文書順に最初のもの。その番号の区間が無ければ false。 */
 [[nodiscard]] bool note_pane_links_footnote(const struct note_pane_links *_Nullable links,
