@@ -2,8 +2,8 @@
  * 書式に関わらず自前の下線を引き、書式（\ul0・下線の型・TOM）では消せない。だからリンクの道は
  * そのままに（鍵・読み上げ・クリックは下のリンクが担う）、描いた後に下線の帯だけを地の色へ戻す。
  * 区間は note_pane_links の派生した文字位置から引き、位置は持たない。帯の位置と太さは、その
- * 区間に実際に使われている書体の計量（下線の位置・太さ）から描くたびに決める。選択の中の
- * 区間には触らない（RichEdit の描いたまま）。 */
+ * 区間に実際に使われている書体の計量（下線の位置・太さ）から決め、その行の下端で切る。
+ * 選択の中の区間と高コントラストの配色では触らない（RichEdit の描いたまま）。 */
 #ifndef NENEFOLIO_NOTE_PANE_QUIET_LINK_H
 #define NENEFOLIO_NOTE_PANE_QUIET_LINK_H
 
@@ -15,6 +15,7 @@
 
 struct note_pane_quiet_link;
 struct note_pane_links;
+struct theme_palette;
 
 [[nodiscard]] enum note_pane_outcome
 note_pane_quiet_link_create(HWND _Nonnull window,
@@ -22,6 +23,9 @@ note_pane_quiet_link_create(HWND _Nonnull window,
 void note_pane_quiet_link_destroy(struct note_pane_quiet_link *_Nullable quiet);
 /* 本文の地の色。帯をこの色へ戻す。 */
 void note_pane_quiet_link_ground(struct note_pane_quiet_link *_Nonnull quiet, COLORREF ground);
+/* 高コントラストでは働かない（RichEdit の描いたまま。コピーの札と同じ・ADR0098）。 */
+void note_pane_quiet_link_palette(struct note_pane_quiet_link *_Nonnull quiet,
+                                  const struct theme_palette *_Nonnull theme);
 /* 文書の投入後に区間の派生値を借りる。links が無ければ（編集）何もしない。links は次の attach
  * まで生きていること。 */
 void note_pane_quiet_link_attach(struct note_pane_quiet_link *_Nonnull quiet,

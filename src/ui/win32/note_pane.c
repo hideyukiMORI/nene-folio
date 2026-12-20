@@ -2934,6 +2934,8 @@ void note_pane_code_palette(struct note_pane *_Nonnull pane,
 {
     if (pane->code_button != nullptr)
         note_pane_code_button_palette(pane->code_button, theme);
+    if (pane->quiet_link != nullptr)
+        note_pane_quiet_link_palette(pane->quiet_link, theme);
     if (pane->caret != nullptr)
         note_pane_caret_palette(pane->caret, theme);
     if (pane->jump != nullptr)
