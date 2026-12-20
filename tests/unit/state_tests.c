@@ -11976,6 +11976,29 @@ static void verify_task_counts_dropped(void)
     folio_state_destroy(state);
 }
 
+/* Review of #1534: an empty kept file (every task done, or too many notes to keep) shows no count
+ * before the first collection; once collected, the agenda's count is shown, 0 as well. */
+static void verify_empty_task_counts_unshown(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    adapter.note_body = "# no tasks";
+    struct folio_state *state = ready_state(&adapter);
+    struct task_counts *empty = nullptr;
+    require(task_counts_parse("{\"version\":1,\"notes\":[]}", 24, &empty) == TASK_COUNTS_READY,
+            "the empty counts");
+    folio_state_adopt_task_counts(state, empty);
+    size_t count = 77;
+    require(!folio_state_open_tasks(state, &count) && count == 77,
+            "an empty kept file shows the row without a count");
+    folio_state_request_agenda(state);
+    drain_agenda(state);
+    require(folio_state_open_tasks(state, &count) && count == 0,
+            "once collected, the agenda's 0 is shown");
+    require(folio_state_take_due_task_counts(state) == nullptr,
+            "the same empty counts are not written again");
+    folio_state_destroy(state);
+}
+
 /* Review of #1534: before the first collection, a task list note Folio saves has its kept count
  * made again from the body it holds; no other note is read. */
 static void verify_task_counts_follow_saves(void)
@@ -12132,6 +12155,7 @@ void run_task_state_tests(void)
     verify_task_counts_written_again();
     verify_task_counts_dropped();
     verify_task_counts_follow_saves();
+    verify_empty_task_counts_unshown();
     agenda_allocation_sweep();
     finder = test_regex_port();
     verify_task_toggle_saves();

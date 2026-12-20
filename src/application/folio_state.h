@@ -952,7 +952,8 @@ folio_state_agenda_status(const struct folio_state *_Nonnull state);
 [[nodiscard]] bool folio_state_open_tasks(const struct folio_state *_Nonnull state,
                                           size_t *_Nonnull out);
 /* The counts kept in the per-machine file, read at the start (nullptr: none). The state owns them
- * and shows them until the first collection; they are never the tasks themselves. */
+ * and shows them until the first collection (empty ones as none); they are never the tasks
+ * themselves. */
 void folio_state_adopt_task_counts(struct folio_state *_Nonnull state,
                                    struct task_counts *_Nullable counts);
 /* The counts to write, once, when a collection or a save made them differ from the ones the file is

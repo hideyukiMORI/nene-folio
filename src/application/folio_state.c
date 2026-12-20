@@ -5650,6 +5650,8 @@ static void replace_task_counts(struct folio_state *_Nonnull state, enum task_co
         made = task_counts_create_empty(&fresh);
     if (made != TASK_COUNTS_READY || fresh == nullptr)
         return;
+    /* Empty counts are shown as none: an empty file may stand for counts dropped (#1534). */
+    shown = shown && task_counts_count(fresh) != 0;
     if (state->task_counts_stored && state->task_counts != nullptr &&
         task_counts_equal(state->task_counts, fresh))
     {
@@ -5815,7 +5817,7 @@ void folio_state_adopt_task_counts(struct folio_state *_Nonnull state,
 {
     task_counts_destroy(state->task_counts);
     state->task_counts = counts;
-    state->task_counts_shown = counts != nullptr;
+    state->task_counts_shown = counts != nullptr && task_counts_count(counts) != 0;
     state->task_counts_due = false;
     state->task_counts_stored = counts != nullptr;
 }
