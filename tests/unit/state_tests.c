@@ -11566,7 +11566,21 @@ static void verify_task_notices(void)
             "a held task put back says in progress");
     require(task_said(state, 6, TASK_ACTION_ON_HOLD, "6 行目のタスクを保留にしました。"),
             "a state the line already has is said the same way");
+    require(task_said(state, 4, TASK_ACTION_IN_PROGRESS, "4 行目のタスクを進行中に戻しました。"),
+            "a task already in progress says the same line as one put back");
+    require(task_said(state, 5, TASK_ACTION_DONE, "5 行目のタスクを完了にしました。"),
+            "a task already done says done");
     folio_state_destroy(state);
+    char spoken[256];
+    struct ui_text_request back = {
+        .id = task_notice_changed(TASK_STATE_IN_PROGRESS), .language = FOLIO_LANGUAGE_EN, .n = 5};
+    require(ui_text_format(&back, spoken, sizeof spoken) == UI_TEXT_FORMAT_READY &&
+                strcmp(spoken, "The task on line 5 is back in progress.") == 0,
+            "the line for a task put back reads the same in English");
+    back.language = FOLIO_LANGUAGE_ZH_HANS;
+    require(ui_text_format(&back, spoken, sizeof spoken) == UI_TEXT_FORMAT_READY &&
+                strcmp(spoken, "第 5 行的任务已恢复为进行中。") == 0,
+            "and in Chinese");
     require(task_notice_changed(TASK_STATE_DONE) == UI_TEXT_TASK_NOW_DONE &&
                 task_notice_changed(TASK_STATE_ON_HOLD) == UI_TEXT_TASK_NOW_ON_HOLD &&
                 task_notice_changed(TASK_STATE_IN_PROGRESS) == UI_TEXT_TASK_NOW_IN_PROGRESS,
