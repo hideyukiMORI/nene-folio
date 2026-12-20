@@ -33,6 +33,7 @@
 #include "tag_update.h"
 #include "task_counts.h"
 #include "task_notice.h"
+#include "task_tidy.h"
 #include "text_buffer.h"
 #include "ui_font.h"
 #include "ui_text_request.h"
@@ -115,7 +116,12 @@ struct persistence_adapter
     const char *_Nullable archived_category; /* 最後に履歴を求められたカテゴリ名 */
     const char *_Nullable archived_note;     /* 最後に履歴を求められたノート名 */
     enum persistence_outcome note_write_outcome;
-    size_t note_writes;  /* write_note が呼ばれた回数 */
+    size_t note_writes;        /* write_note が呼ばれた回数 */
+    size_t note_write_fail_at; /* #1544: only this write_note fails (from 1; 0: not used) */
+    size_t note_outside_at;    /* #1544: another app writes outside_note in category B after */
+    const char *_Nullable outside_note; /* this many published bodies (write or create) */
+    const char *_Nullable outside_body;
+    size_t published;
     size_t copy_fail_at; /* md公開後のcache確保だけを注入で失敗させる。0なら未使用。 */
     enum persistence_outcome create_outcome;
     size_t creates;
@@ -681,6 +687,21 @@ static void remember_published_note(struct persistence_adapter *_Nonnull adapter
         adapter->saved_count += 1;
 }
 
+/* #1544: another app's write, right after the product's nth one. */
+static void outside_write(struct persistence_adapter *_Nonnull adapter)
+{
+    adapter->published += 1;
+    if (adapter->published != adapter->note_outside_at)
+        return;
+    struct note_text *_Nullable body = nullptr;
+    require(adapter->outside_body != nullptr && adapter->outside_note != nullptr &&
+                note_text_create(adapter->outside_body, strlen(adapter->outside_body), &body) ==
+                    NOTE_TEXT_ACCEPTED,
+            "another app's body");
+    remember_published_note(adapter, "B", adapter->outside_note, body);
+    note_text_destroy(body);
+}
+
 static enum persistence_outcome fake_write_note(struct persistence_adapter *_Nonnull adapter,
                                                 const char *_Nonnull category,
                                                 const char *_Nonnull note,
@@ -694,10 +715,15 @@ static enum persistence_outcome fake_write_note(struct persistence_adapter *_Non
     {
         return adapter->note_write_outcome;
     }
+    if (adapter->note_writes == adapter->note_write_fail_at)
+    {
+        return PERSISTENCE_UNWRITABLE;
+    }
     size_t length = note_text_length(body);
     require(length + 1 < sizeof adapter->written_body, "written body fits the fake");
     memcpy(adapter->written_body, note_text_bytes(body), length + 1);
     remember_published_note(adapter, category, note, body);
+    outside_write(adapter);
     if (adapter->copy_fail_at > 0)
     {
         allocation_probe_fail_at(adapter->copy_fail_at);
@@ -805,6 +831,7 @@ static enum persistence_outcome fake_create_note(struct persistence_adapter *_No
     memcpy(adapter->written_body, note_text_bytes(body), note_text_length(body) + 1);
     folder_add(adapter, category, note);
     remember_published_note(adapter, category, note, body); /* the file now holds this */
+    outside_write(adapter);
     if (adapter->copy_fail_at > 0)
     {
         allocation_probe_fail_at(adapter->copy_fail_at);
@@ -4254,6 +4281,17 @@ static const char *_Nonnull const expected_failure_lines[] = {
         "履歴や索引だけ処理済みの場合があります。",
     [FOLIO_STATE_CATEGORY_NOT_SELECTED] = "カテゴリを選んでください。",
     [FOLIO_STATE_NO_ARCHIVE] = "このノートのアーカイブはありません。",
+    [FOLIO_STATE_TIDY_NONE] = "片付けられる完了のタスクはありません。",
+    [FOLIO_STATE_TIDY_CHANGED] =
+        "このノートかアーカイブの内容が変わったので、片付けていません。もう一度確認してください。",
+    [FOLIO_STATE_TIDY_UNFIT] = "片付けるとほかの行の表示が変わってしまう書き方なので、片付けていま"
+                               "せん。このノートとアーカイブの原文を確認してください。",
+    [FOLIO_STATE_TIDY_LEFT_BOTH] = "移すタスクが、このノートとアーカイブの両方に残りました。失われ"
+                                   "た行はありません。両方のノートを確認してください。",
+    [FOLIO_STATE_TIDY_UNDO_CHANGED] =
+        "片付けた後にこのノートかアーカイブが変わったので、元に戻していません。",
+    [FOLIO_STATE_ARCHIVE_NAME_TAKEN] = "アーカイブと同じ名前のノートがありますが、アーカイブの印（a"
+                                       "rchive: true）が無いので、片付けていません。",
     [FOLIO_STATE_TASKS_OFF] = "このノートはタスクの一覧ではありません。",
     [FOLIO_STATE_TASKS_UNREADABLE] =
         "前書きの tasks が true でも false でもないので、印を変えません。原文を確認してください。",
@@ -12908,6 +12946,470 @@ static void archive_allocation_sweep(void)
     require(nth > 1 && nth < 4096, "the archives' changes go on after each failed allocation");
 }
 
+/* #1544 / ADR0137 decision 6: putting the open task list's done tasks into its archive. */
+#define TIDY_HEAD "---\ntasks: true\n---\n"
+#define SHELF_HEAD "---\narchive: true\n---\n"
+#define TIDY_DONE "- [x] d @done(2026-12-01)\n  - c\n"
+static const char tidy_body[] = TIDY_HEAD "- [ ] a\n" TIDY_DONE "- [-] h\n- [x] e\n";
+static const char tidy_rest[] = TIDY_HEAD "- [ ] a\n- [-] h\n";
+static const char tidy_made[] = SHELF_HEAD "\n## 2026-12\n\n" TIDY_DONE "- [x] e\n";
+static const char tidy_shelf[] = SHELF_HEAD "\n## 2026-12\n\n- [x] old\n";
+static const char tidy_shelved[] = SHELF_HEAD "\n## 2026-12\n\n- [x] old\n" TIDY_DONE "- [x] e\n";
+static const char tidy_archive[] = "one アーカイブ";
+
+/* one is the task list. Its archive exists (archive_adapter's folders) or is to be made. */
+static struct persistence_adapter tidy_adapter(bool shelved)
+{
+    struct persistence_adapter adapter = shelved ? archive_adapter() : healthy_adapter();
+    adapter.note_body = tidy_body;
+    adapter.rare_body = tidy_shelf;
+    return adapter;
+}
+
+static struct folio_state *_Nonnull tidy_state(struct persistence_adapter *_Nonnull adapter)
+{
+    struct folio_state *state = ready_state(adapter);
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY,
+            "open the task list");
+    return state;
+}
+
+/* prepared, applied and what both files then hold. */
+static enum folio_state_outcome put_away(struct folio_state *_Nonnull state)
+{
+    require(folio_state_prepare_task_tidy(state, u"", 0) == FOLIO_STATE_READY &&
+                folio_state_task_tidy(state) != nullptr,
+            "the done tasks are shown");
+    return folio_state_apply_task_tidy(state, u"", 0);
+}
+
+static bool holds(const struct persistence_adapter *_Nonnull adapter, const char *_Nonnull note,
+                  const char *_Nonnull body)
+{
+    return same_text(fake_note_body(adapter, "B", note), body);
+}
+
+static void verify_tidy_adds(void)
+{
+    struct persistence_adapter adapter = tidy_adapter(true);
+    struct folio_state *state = tidy_state(&adapter);
+    require(folio_state_prepare_task_tidy(state, u"", 0) == FOLIO_STATE_READY, "prepare");
+    const struct task_tidy *tidy = folio_state_task_tidy(state);
+    require(tidy != nullptr && task_tidy_count(tidy) == 2 && task_tidy_rows(tidy) == 3 &&
+                adapter.note_writes == 0 && adapter.creates == 0,
+            "two tasks on three lines are shown, and nothing is written");
+    uint64_t stored = folio_state_store_revision(state);
+    adapter.calls[0] = '\0';
+    require(folio_state_apply_task_tidy(state, u"", 0) == FOLIO_STATE_READY &&
+                holds(&adapter, tidy_archive, tidy_shelved) && holds(&adapter, "one", tidy_rest),
+            "the archive has them and the note has not");
+    require(same_text(adapter.calls, "archive/write/archive/write") &&
+                same_text(adapter.written_note, "one") && adapter.creates == 0 &&
+                folio_state_store_revision(state) == stored + 2,
+            "each through the one saving path with its history, the archive first");
+    require(same_text(drawer_rows(state), "B/*>one/two/three/A/C/one/one アーカイブ/two/three") &&
+                same_text(folio_state_document_name(state), "one") &&
+                folio_state_task_tidy(state) == nullptr,
+            "the archive is no row, the note stays open and what was shown is used up");
+    require(folio_state_apply_task_tidy(state, u"", 0) == FOLIO_STATE_TIDY_CHANGED &&
+                adapter.note_writes == 2,
+            "applied twice, the second writes nothing");
+    require(folio_state_prepare_task_tidy(state, u"", 0) == FOLIO_STATE_TIDY_NONE &&
+                folio_state_task_tidy(state) == nullptr,
+            "nothing is left to put away");
+    folio_state_destroy(state);
+}
+
+static void verify_tidy_makes(void)
+{
+    struct persistence_adapter adapter = tidy_adapter(false);
+    struct folio_state *state = tidy_state(&adapter);
+    require(put_away(state) == FOLIO_STATE_READY && adapter.creates == 1 &&
+                holds(&adapter, tidy_archive, tidy_made) && holds(&adapter, "one", tidy_rest),
+            "the archive is made with the word of the display language");
+    require(same_text(drawer_rows(state), "B/*>one/two/three/A/C/one/two/three") &&
+                same_text(adapter.ledger_order, "one/two/three/one アーカイブ"),
+            "it is in the list and no row from the start");
+    struct note_ref found = at(9, 9);
+    require(folio_state_archive_of(state, at(0, 0), &found) == FOLIO_STATE_READY && found.note == 3,
+            "and it is the note's archive");
+    folio_state_destroy(state);
+    adapter = tidy_adapter(false);
+    adapter.ledger_write_outcome = PERSISTENCE_UNWRITABLE;
+    state = tidy_state(&adapter);
+    require(put_away(state) == FOLIO_STATE_LEDGER_STALE &&
+                holds(&adapter, tidy_archive, tidy_made) && holds(&adapter, "one", tidy_rest) &&
+                folio_state_can_undo_task_tidy(state),
+            "a list that cannot be written does not stop it half way");
+    folio_state_destroy(state);
+}
+
+/* Any display language's archive is used; a name without the mark is refused. */
+static void verify_tidy_names(void)
+{
+    struct persistence_adapter adapter = tidy_adapter(false);
+    folder_add(&adapter, "B", "one 归档");
+    adapter.rare_note = "one 归档";
+    struct folio_state *state = tidy_state(&adapter);
+    require(put_away(state) == FOLIO_STATE_READY && adapter.creates == 0 &&
+                holds(&adapter, "one 归档", tidy_shelved),
+            "an archive named in another language takes them, known before or not");
+    folio_state_destroy(state);
+    adapter = tidy_adapter(true);
+    adapter.rare_body = "by hand\n";
+    state = tidy_state(&adapter);
+    require(folio_state_prepare_task_tidy(state, u"", 0) == FOLIO_STATE_ARCHIVE_NAME_TAKEN &&
+                folio_state_task_tidy(state) == nullptr,
+            "a note of that name without the mark is refused before anything is shown");
+    adapter.rare_body = tidy_shelf;
+    require(folio_state_prepare_task_tidy(state, u"", 0) == FOLIO_STATE_READY, "marked, it is not");
+    adapter.rare_body = "by hand\n";
+    require(folio_state_apply_task_tidy(state, u"", 0) == FOLIO_STATE_ARCHIVE_NAME_TAKEN &&
+                adapter.note_writes == 0 && adapter.creates == 0,
+            "nor is anything written when the mark goes after that");
+    adapter.missing_note = tidy_archive;
+    require(folio_state_prepare_task_tidy(state, u"", 0) == FOLIO_STATE_NOTE_UNREADABLE,
+            "an archive that cannot be read is not passed over");
+    folio_state_destroy(state);
+}
+
+static void verify_tidy_sources(void)
+{
+    struct persistence_adapter adapter = tidy_adapter(false);
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_prepare_task_tidy(state, u"", 0) == FOLIO_STATE_NOTHING_SELECTED,
+            "a note is needed");
+    adapter.note_body = "- [x] a\n";
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_prepare_task_tidy(state, u"", 0) == FOLIO_STATE_TASKS_OFF,
+            "a task list is needed");
+    adapter.note_body = "---\ntasks: true\narchive: true\n---\n- [x] a\n";
+    require(folio_state_select_note(state, 0, 1, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_prepare_task_tidy(state, u"", 0) == FOLIO_STATE_TASKS_OFF,
+            "an archive is not put away");
+    adapter.note_body = TIDY_HEAD "-\n  1. [x] a\n\n    t\n";
+    require(folio_state_select_note(state, 0, 2, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_prepare_task_tidy(state, u"", 0) == FOLIO_STATE_TIDY_UNFIT,
+            "what stays would read differently: said before anything is shown");
+    require(adapter.note_writes == 0 && adapter.creates == 0, "and nothing is written");
+    folio_state_destroy(state);
+}
+
+/* Unsaved edits are saved by the ordinary path first; edits made after it was shown stop it. */
+static void verify_tidy_edits(void)
+{
+    static const char16_t edited[] = u"---\rtasks: true\r---\r- [x] n\r- [ ] a\r";
+    static const size_t count = sizeof edited / sizeof edited[0] - 1;
+    struct persistence_adapter adapter = tidy_adapter(false);
+    struct folio_state *state = tidy_state(&adapter);
+    require(folio_state_begin_edit(state) == FOLIO_STATE_READY &&
+                folio_state_prepare_task_tidy(state, edited, count) == FOLIO_STATE_READY &&
+                holds(&adapter, "one", TIDY_HEAD "- [x] n\n- [ ] a\n") && adapter.archives == 1,
+            "the edits are saved with their history");
+    require(folio_state_apply_task_tidy(state, edited, count - 1) == FOLIO_STATE_TIDY_CHANGED &&
+                adapter.note_writes == 1 && adapter.creates == 0,
+            "an edit after that stops it");
+    require(folio_state_prepare_task_tidy(state, edited, count) == FOLIO_STATE_READY &&
+                folio_state_apply_task_tidy(state, edited, count) == FOLIO_STATE_READY &&
+                holds(&adapter, "one", TIDY_HEAD "- [ ] a\n") &&
+                folio_state_pane_mode(state) == PANE_MODE_EDIT &&
+                folio_state_edit_rtf_length(state) > 0,
+            "shown again, it goes, and the note is still being edited");
+    require(folio_state_prepare_task_tidy(state, u"---\rtasks: true\r---\r- [x] z\r", 28) ==
+                    FOLIO_STATE_READY &&
+                folio_state_apply_task_tidy(state, u"---\rtasks: true\r---\r- [x] z\r", 28) ==
+                    FOLIO_STATE_READY,
+            "a second time, into the archive it made");
+    require(holds(&adapter, tidy_archive, SHELF_HEAD "\n## 2026-12\n\n- [x] n\n- [x] z\n"),
+            "after what it has");
+    adapter.note_write_outcome = PERSISTENCE_UNWRITABLE;
+    require(folio_state_prepare_task_tidy(state, edited, count) == FOLIO_STATE_NOTE_STORE_FAILED &&
+                folio_state_task_tidy(state) == nullptr,
+            "edits that cannot be saved are not put away");
+    folio_state_destroy(state);
+}
+
+/* A file changed by another app, before and after the tasks were shown. */
+static void verify_tidy_outside(void)
+{
+    struct persistence_adapter adapter = tidy_adapter(true);
+    struct folio_state *state = tidy_state(&adapter);
+    adapter.note_body = TIDY_HEAD "- [x] only\n";
+    require(folio_state_prepare_task_tidy(state, u"", 0) == FOLIO_STATE_READY &&
+                task_tidy_count(folio_state_task_tidy(state)) == 1,
+            "the file is read again before it is shown");
+    adapter.note_body = tidy_body;
+    require(folio_state_apply_task_tidy(state, u"", 0) == FOLIO_STATE_TIDY_CHANGED &&
+                adapter.note_writes == 0 && folio_state_task_tidy(state) == nullptr,
+            "and again before it is written");
+    require(folio_state_prepare_task_tidy(state, u"", 0) == FOLIO_STATE_READY &&
+                task_tidy_count(folio_state_task_tidy(state)) == 2,
+            "then the new number is shown");
+    adapter.rare_body = SHELF_HEAD "\n## 2026-12\n\n- [x] old\n- [x] other\n";
+    require(folio_state_apply_task_tidy(state, u"", 0) == FOLIO_STATE_READY &&
+                holds(&adapter, tidy_archive,
+                      SHELF_HEAD "\n## 2026-12\n\n- [x] old\n- [x] other\n" TIDY_DONE "- [x] e\n"),
+            "what another app added to the archive is kept");
+    folio_state_destroy(state);
+}
+
+/* Each write fails in turn: the lines are always in one of the notes. */
+static void verify_tidy_failures(bool shelved)
+{
+    const char *_Nonnull shelf = shelved ? tidy_shelf : SHELF_HEAD;
+    const char *_Nonnull both = shelved ? tidy_shelved : tidy_made;
+    size_t first = shelved ? 2 : 1; /* the write of the note; the archive is made by a create */
+    struct persistence_adapter adapter = tidy_adapter(shelved);
+    adapter.note_write_fail_at = shelved ? 1 : 0;
+    adapter.create_outcome = PERSISTENCE_UNWRITABLE;
+    struct folio_state *state = tidy_state(&adapter);
+    require(put_away(state) == FOLIO_STATE_NOTE_STORE_FAILED && holds(&adapter, "one", tidy_body) &&
+                !folio_state_can_undo_task_tidy(state) && adapter.note_writes == (shelved ? 1 : 0),
+            "the archive cannot be written: both are as they were");
+    folio_state_destroy(state);
+    adapter = tidy_adapter(shelved);
+    adapter.note_write_fail_at = first;
+    state = tidy_state(&adapter);
+    require(put_away(state) == FOLIO_STATE_NOTE_STORE_FAILED && holds(&adapter, "one", tidy_body) &&
+                holds(&adapter, tidy_archive, shelf) && !folio_state_can_undo_task_tidy(state),
+            "the note cannot be written: the archive is put back");
+    require(put_away(state) == FOLIO_STATE_READY && holds(&adapter, "one", tidy_rest) &&
+                holds(&adapter, tidy_archive, both),
+            "and once it can, it all goes");
+    folio_state_destroy(state);
+    adapter = tidy_adapter(shelved);
+    adapter.note_outside_at = 1;
+    adapter.outside_note = "one";
+    adapter.outside_body = TIDY_HEAD "- [x] theirs\n";
+    state = tidy_state(&adapter);
+    require(put_away(state) == FOLIO_STATE_TIDY_LEFT_BOTH &&
+                holds(&adapter, "one", adapter.outside_body) && holds(&adapter, tidy_archive, both),
+            "another app wrote the note between: its body stays, and the archive keeps the lines");
+    folio_state_destroy(state);
+    adapter = tidy_adapter(shelved);
+    adapter.note_write_fail_at = first;
+    adapter.note_outside_at = 1;
+    adapter.outside_note = tidy_archive;
+    adapter.outside_body = SHELF_HEAD "theirs\n";
+    state = tidy_state(&adapter);
+    require(put_away(state) == FOLIO_STATE_TIDY_LEFT_BOTH && holds(&adapter, "one", tidy_body) &&
+                holds(&adapter, tidy_archive, adapter.outside_body),
+            "the archive that cannot be put back is said, and not overwritten");
+    folio_state_destroy(state);
+}
+
+static void verify_tidy_history_fails(void)
+{
+    struct persistence_adapter adapter = tidy_adapter(true);
+    adapter.archive_outcome = PERSISTENCE_UNWRITABLE;
+    struct folio_state *state = tidy_state(&adapter);
+    require(put_away(state) == FOLIO_STATE_HISTORY_FAILED && adapter.note_writes == 0 &&
+                folio_state_task_tidy(state) == nullptr,
+            "without a history nothing is written");
+    folio_state_destroy(state);
+}
+
+static void verify_tidy_undo(bool shelved)
+{
+    struct persistence_adapter adapter = tidy_adapter(shelved);
+    struct folio_state *state = tidy_state(&adapter);
+    require(!folio_state_can_undo_task_tidy(state) &&
+                folio_state_undo_task_tidy(state, u"", 0) == FOLIO_STATE_TIDY_UNDO_CHANGED,
+            "nothing was put away yet");
+    require(put_away(state) == FOLIO_STATE_READY && folio_state_can_undo_task_tidy(state), "done");
+    adapter.calls[0] = '\0';
+    require(folio_state_undo_task_tidy(state, u"", 0) == FOLIO_STATE_READY &&
+                holds(&adapter, "one", tidy_body) &&
+                holds(&adapter, tidy_archive, shelved ? tidy_shelf : SHELF_HEAD) &&
+                same_text(adapter.calls, "archive/write/archive/write"),
+            "both are as before, with their histories; an archive just made is empty");
+    require(!folio_state_can_undo_task_tidy(state) &&
+                same_text(drawer_rows(state),
+                          shelved ? "B/*>one/two/three/A/C/one/one アーカイブ/two/three"
+                                  : "B/*>one/two/three/A/C/one/two/three"),
+            "once, and the archive is still no row");
+    require(put_away(state) == FOLIO_STATE_READY &&
+                holds(&adapter, tidy_archive, shelved ? tidy_shelved : tidy_made),
+            "it can be done again");
+    folio_state_destroy(state);
+}
+
+/* Nothing is written over what came after. */
+static void verify_tidy_undo_refused(void)
+{
+    struct persistence_adapter adapter = tidy_adapter(true);
+    struct folio_state *state = tidy_state(&adapter);
+    require(put_away(state) == FOLIO_STATE_READY, "put away");
+    adapter.note_outside_at = adapter.published + 1;
+    adapter.outside_note = tidy_archive;
+    adapter.outside_body = SHELF_HEAD "theirs\n";
+    outside_write(&adapter);
+    size_t writes = adapter.note_writes;
+    require(folio_state_undo_task_tidy(state, u"", 0) == FOLIO_STATE_TIDY_UNDO_CHANGED &&
+                adapter.note_writes == writes && !folio_state_can_undo_task_tidy(state),
+            "the archive has changed: refused before the first write");
+    folio_state_destroy(state);
+    adapter = tidy_adapter(true);
+    state = tidy_state(&adapter);
+    require(put_away(state) == FOLIO_STATE_READY, "put away");
+    adapter.note_outside_at = adapter.published + 1;
+    adapter.outside_note = "one";
+    adapter.outside_body = TIDY_HEAD "theirs\n";
+    outside_write(&adapter);
+    require(folio_state_undo_task_tidy(state, u"", 0) == FOLIO_STATE_TIDY_UNDO_CHANGED &&
+                adapter.note_writes == writes && holds(&adapter, "one", adapter.outside_body),
+            "the note has changed");
+    folio_state_destroy(state);
+    adapter = tidy_adapter(true);
+    state = tidy_state(&adapter);
+    require(put_away(state) == FOLIO_STATE_READY &&
+                folio_state_begin_edit(state) == FOLIO_STATE_READY &&
+                folio_state_undo_task_tidy(state, u"typed", 5) == FOLIO_STATE_TIDY_UNDO_CHANGED &&
+                folio_state_can_undo_task_tidy(state),
+            "unsaved edits are not lost, and once they are taken back it can be undone");
+    require(folio_state_store_note(state, u"typed", 5) == FOLIO_STATE_READY &&
+                !folio_state_can_undo_task_tidy(state),
+            "a save ends it");
+    folio_state_destroy(state);
+    adapter = tidy_adapter(true);
+    state = tidy_state(&adapter);
+    require(put_away(state) == FOLIO_STATE_READY &&
+                folio_state_select_note(state, 0, 2, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                !folio_state_can_undo_task_tidy(state),
+            "another note ends it, also when the first is opened again");
+    folio_state_destroy(state);
+}
+
+static void verify_tidy_undo_failures(void)
+{
+    struct persistence_adapter adapter = tidy_adapter(true);
+    adapter.note_write_fail_at = 3;
+    struct folio_state *state = tidy_state(&adapter);
+    require(put_away(state) == FOLIO_STATE_READY &&
+                folio_state_undo_task_tidy(state, u"", 0) == FOLIO_STATE_NOTE_STORE_FAILED &&
+                holds(&adapter, "one", tidy_rest) && holds(&adapter, tidy_archive, tidy_shelved) &&
+                folio_state_can_undo_task_tidy(state),
+            "the note cannot be written: nothing has changed, and it can be tried again");
+    require(folio_state_undo_task_tidy(state, u"", 0) == FOLIO_STATE_READY &&
+                holds(&adapter, "one", tidy_body) && holds(&adapter, tidy_archive, tidy_shelf),
+            "as it is");
+    folio_state_destroy(state);
+    adapter = tidy_adapter(true);
+    adapter.note_write_fail_at = 4;
+    state = tidy_state(&adapter);
+    require(put_away(state) == FOLIO_STATE_READY &&
+                folio_state_undo_task_tidy(state, u"", 0) == FOLIO_STATE_TIDY_LEFT_BOTH &&
+                holds(&adapter, "one", tidy_body) && holds(&adapter, tidy_archive, tidy_shelved) &&
+                !folio_state_can_undo_task_tidy(state),
+            "the archive cannot be written: the lines are in both");
+    folio_state_destroy(state);
+}
+
+/* The copy, the agenda and the search follow both notes. */
+static void verify_tidy_followers(void)
+{
+    struct persistence_adapter adapter = tidy_adapter(false);
+    struct folio_state *state = tidy_state(&adapter);
+    folio_state_request_agenda(state);
+    drain_agenda(state);
+    uint64_t revision = folio_state_agenda_revision(state);
+    size_t reads = adapter.note_reads;
+    require(folio_state_set_index_filter(state, u"[x] e", 5) == FOLIO_STATE_READY, "search");
+    drain_agenda(state);
+    require(same_text(drawer_rows(state), "B/*>one/two/three/A/one/two/three/C/one/two/three"),
+            "every list has a done task");
+    require(put_away(state) == FOLIO_STATE_READY &&
+                same_text(drawer_rows(state), ">B/two/three/A/one/two/three/C/one/two/three"),
+            "the search no longer finds the note, nor shows the archive");
+    reads = adapter.note_reads;
+    drain_agenda(state);
+    require(folio_state_agenda_revision(state) > revision && adapter.note_reads == reads,
+            "the agenda is collected again from the copy, without reading a file");
+    folio_state_destroy(state);
+}
+
+/* The lines that go are in the note or in the archive, whatever failed. True when in the note. */
+static bool tidy_lines_held(const struct persistence_adapter *_Nonnull adapter)
+{
+    const char *_Nonnull shelf = fake_note_body(adapter, "B", tidy_archive);
+    bool there = strstr(shelf, TIDY_DONE) != nullptr && strstr(shelf, "- [x] e\n") != nullptr;
+    bool here = holds(adapter, "one", tidy_body);
+    require(here || (there && holds(adapter, "one", tidy_rest)), "the lines are somewhere");
+    return here;
+}
+
+/* One step with its nth allocation failing. */
+static enum folio_state_outcome
+tidy_step(struct folio_state *_Nonnull state, size_t nth, bool *_Nonnull reached,
+          enum folio_state_outcome (*_Nonnull step)(struct folio_state *_Nonnull,
+                                                    const char16_t *_Nonnull, size_t))
+{
+    allocation_probe_fail_at(nth);
+    enum folio_state_outcome outcome = step(state, u"", 0);
+    *reached = allocation_probe_calls() >= nth || *reached;
+    allocation_probe_fail_at(0);
+    return outcome;
+}
+
+/* The nth allocation of putting away and of undoing it fails: the lines are never lost, and READY
+ * is said only when it was done. True once none failed. */
+static bool tidy_state_allocation(size_t nth, bool shelved)
+{
+    struct persistence_adapter adapter = tidy_adapter(shelved);
+    struct folio_state *state = tidy_state(&adapter);
+    folio_state_request_agenda(state);
+    drain_agenda(state);
+    bool reached = false;
+    if (tidy_step(state, nth, &reached, folio_state_prepare_task_tidy) != FOLIO_STATE_READY)
+        require(folio_state_task_tidy(state) == nullptr &&
+                    folio_state_prepare_task_tidy(state, u"", 0) == FOLIO_STATE_READY,
+                "not prepared, and then prepared again");
+    enum folio_state_outcome applied = tidy_step(state, nth, &reached, folio_state_apply_task_tidy);
+    bool here = tidy_lines_held(&adapter);
+    require(here == !folio_state_can_undo_task_tidy(state) &&
+                here == (applied != FOLIO_STATE_READY && applied != FOLIO_STATE_LEDGER_STALE),
+            "what is said is what was done");
+    if (!here)
+    {
+        enum folio_state_outcome undone =
+            tidy_step(state, nth, &reached, folio_state_undo_task_tidy);
+        here = tidy_lines_held(&adapter);
+        require(here == (undone == FOLIO_STATE_READY || undone == FOLIO_STATE_TIDY_LEFT_BOTH),
+                "and what was undone");
+    }
+    folio_state_destroy(state);
+    return !reached;
+}
+
+static void run_tidy_state_tests(void)
+{
+    verify_tidy_adds();
+    verify_tidy_makes();
+    verify_tidy_names();
+    verify_tidy_sources();
+    verify_tidy_edits();
+    verify_tidy_outside();
+    verify_tidy_failures(true);
+    verify_tidy_failures(false);
+    verify_tidy_history_fails();
+    verify_tidy_undo(true);
+    verify_tidy_undo(false);
+    verify_tidy_undo_refused();
+    verify_tidy_undo_failures();
+    verify_tidy_followers();
+    if (!core_allocations_probed())
+        return;
+    for (int shelved = 0; shelved < 2; ++shelved)
+    {
+        size_t nth = 1;
+        while (nth < 8192 && !tidy_state_allocation(nth, shelved == 1))
+            ++nth;
+        printf("putting done tasks away: %zu allocation failures\n", nth - 1);
+        require(nth > 1 && nth < 8192, "every allocation of putting away is failed once");
+    }
+}
+
 void run_archive_state_tests(void)
 {
     verify_archives_hidden();
@@ -12930,6 +13432,7 @@ void run_archive_state_tests(void)
     verify_archives_beside_dropped_counts();
     verify_archive_of();
     archive_allocation_sweep();
+    run_tidy_state_tests();
 }
 
 void run_task_state_tests(void)

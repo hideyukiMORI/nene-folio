@@ -1217,6 +1217,35 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
     [UI_TEXT_ARCHIVE_NAME_WORD] = {"アーカイブ", "Archive", "归档"},
     [UI_TEXT_FAILURE_NO_ARCHIVE] = {"このノートのアーカイブはありません。",
                                     "This note has no archive.", "此笔记没有归档。"},
+    [UI_TEXT_FAILURE_TIDY_NONE] = {"片付けられる完了のタスクはありません。",
+                                   "There are no done tasks to put away.",
+                                   "没有可以整理的已完成任务。"},
+    [UI_TEXT_FAILURE_TIDY_CHANGED] =
+        {"このノートかアーカイブの内容が変わったので、片付けていません。もう一度確認してください。",
+         "This note or its archive has changed, so nothing was moved. Please check again.",
+         "此笔记或其归档的内容已更改，因此未整理。请重新确认。"},
+    [UI_TEXT_FAILURE_TIDY_UNFIT] =
+        {"片付けるとほかの行の表示が変わってしまう書き方なので、片付けていません。このノートとアー"
+         "カイブの原文を確認してください。",
+         "Nothing was moved, because other lines would then be shown differently. Check the source "
+         "text of this note and its archive.",
+         "整理后其他行的显示会改变，因此未整理。请检查此笔记及其归档的原文。"},
+    [UI_TEXT_FAILURE_TIDY_LEFT_BOTH] =
+        {"移すタスクが、このノートとアーカイブの両方に残りました。失われた行はありません。両方のノ"
+         "ートを確認してください。",
+         "The tasks are now in both this note and its archive. No lines were lost. Please check "
+         "both notes.",
+         "要移动的任务同时留在此笔记和归档中。没有丢失任何行。请检查这两个笔记。"},
+    [UI_TEXT_FAILURE_TIDY_UNDO_CHANGED] =
+        {"片付けた後にこのノートかアーカイブが変わったので、元に戻していません。",
+         "This note or its archive has changed since, so the move was not undone.",
+         "整理后此笔记或其归档已更改，因此未撤销。"},
+    [UI_TEXT_FAILURE_ARCHIVE_NAME_TAKEN] =
+        {"アーカイブと同じ名前のノートがありますが、アーカイブの印（archive: "
+         "true）が無いので、片付けていません。",
+         "A note already has the archive's name but is not marked archive: true, so nothing was "
+         "moved.",
+         "已有与归档同名的笔记，但没有归档标记（archive: true），因此未整理。"},
     [UI_TEXT_FAILURE_TASKS_OFF] = {"このノートはタスクの一覧ではありません。",
                                    "This note is not a task list.", "此笔记不是任务列表。"},
     [UI_TEXT_FAILURE_TASKS_UNREADABLE] =

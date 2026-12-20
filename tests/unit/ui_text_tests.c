@@ -892,6 +892,20 @@ static const char *_Nonnull const expected[] = {
     [UI_TEXT_TASK_LIST_OFF] = "このノートをふつうのノートに戻しました。",
     [UI_TEXT_ARCHIVE_NAME_WORD] = "アーカイブ",
     [UI_TEXT_FAILURE_NO_ARCHIVE] = "このノートのアーカイブはありません。",
+    [UI_TEXT_FAILURE_TIDY_NONE] = "片付けられる完了のタスクはありません。",
+    [UI_TEXT_FAILURE_TIDY_CHANGED] =
+        "このノートかアーカイブの内容が変わったので、片付けていません。もう一度確認してください。",
+    [UI_TEXT_FAILURE_TIDY_UNFIT] =
+        "片付けるとほかの行の表示が変わってしまう書き方なので、片付けていま"
+        "せん。このノートとアーカイブの原文を確認してください。",
+    [UI_TEXT_FAILURE_TIDY_LEFT_BOTH] =
+        "移すタスクが、このノートとアーカイブの両方に残りました。失われ"
+        "た行はありません。両方のノートを確認してください。",
+    [UI_TEXT_FAILURE_TIDY_UNDO_CHANGED] =
+        "片付けた後にこのノートかアーカイブが変わったので、元に戻していません。",
+    [UI_TEXT_FAILURE_ARCHIVE_NAME_TAKEN] =
+        "アーカイブと同じ名前のノートがありますが、アーカイブの印（a"
+        "rchive: true）が無いので、片付けていません。",
     [UI_TEXT_FAILURE_TASKS_OFF] = "このノートはタスクの一覧ではありません。",
     [UI_TEXT_FAILURE_TASKS_UNREADABLE] =
         "前書きの tasks が true でも false でもないので、印を変えません。原文を確認してください。",
