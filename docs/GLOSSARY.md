@@ -68,6 +68,7 @@
 | 確保失敗の注入（allocation probe） | 測定ビルドでだけ中核の `malloc` / `calloc` / `realloc` をテストへ向け、n 回目の確保を失敗させる仕掛け | `tests/unit/allocation_probe.h` |
 | キャレット（caret） | 本文の挿入位置と選択範囲。索引のカーソルとは別で、RichEdit自身が唯一の所有者。Ctrl＋hjklも部品の移動機能を呼ぶ | `note_pane`（ui/win32）・`ITextSelection`・ADR0019 |
 | 別名保存（save as） | 現在の本文を新しいmdへ保存してそちらを開く。元のmd/履歴は保存済みの状態を保つ。閲覧では表示文字ではなくMarkdown原文を使う | `FOLIO_COMMAND_SAVE_AS`→`folio_state_store_new`・ADR0021 |
+| アーカイブのノート（archive） | 前書きに `archive: true` の印があるノート。左の欄には並べず、元のノート（同じカテゴリの、付ける語を除いた名前のノート）から開く。見分けは印で、名前の語（アーカイブ・Archive・归档）は元のノートとの対応にだけ使う。履歴の写しを作る `archive_note`（persistence_port）とは別 | `note_metadata_archived`・`archive_names`・`drawer_source_shown_note`（core）・`folio_state_archive_of`（application）・ADR0137の決定9 |
 | 名前変更（rename） | 現在のノートのmdと履歴ディレクトリを、同じカテゴリの新しい名前へ移すこと。台帳の位置は変わらない | `FOLIO_COMMAND_RENAME`→`folio_state_rename_note`・ADR0022 |
 | 改名の意図（rename intent） | NOTE / CATEGORY の閉じた種別・旧名・新名・完成後の専用台帳を持つ不透明な値。NOTEだけ親カテゴリを持ち、副作用の前に確保し、未完了なら application が 1 つだけ保持する | `struct rename_plan`（core）・ADR0041 の決定 1 |
 | 復旧記録（rename journal） | `data/.rename.json`。新規は種別付き版2だけを出力し、版1はNOTEへ正規化して読む。完成後の台帳と、本体・履歴のvolume64＋file128識別子を持つ。記録があるあいだ改名は未完了 | `struct rename_journal`（core）・ADR0041 の決定 2 |
