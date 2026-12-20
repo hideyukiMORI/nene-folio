@@ -20595,7 +20595,7 @@ static void agenda_empty(struct native_fixture *_Nonnull fixture,
 /* #1530 / ADR0137 decision 8: a start with the counts file of an earlier run shows its counts
  * before anything is collected (a kept note the lists do not hold shows nothing); the collection
  * replaces them and rewrites the file. The fixture starts again, as the next start would. */
-static void agenda_kept_counts(struct native_fixture *_Nonnull fixture)
+static struct folio_window *_Nonnull kept_counts_start(struct native_fixture *_Nonnull fixture)
 {
     destroy_fixture(fixture);
     *fixture = (struct native_fixture){0};
@@ -20613,6 +20613,12 @@ static void agenda_kept_counts(struct native_fixture *_Nonnull fixture)
                 FOLIO_WINDOW_CREATED,
             "the next start's window");
     pump(window);
+    return window;
+}
+
+static void agenda_kept_counts(struct native_fixture *_Nonnull fixture)
+{
+    struct folio_window *window = kept_counts_start(fixture);
     require(folio_state_agenda_status(fixture->state) == FOLIO_AGENDA_UNREQUESTED &&
                 folio_state_agenda(fixture->state) == nullptr &&
                 !folio_state_index_work_pending(fixture->state),
@@ -20644,6 +20650,56 @@ static void agenda_kept_counts(struct native_fixture *_Nonnull fixture)
     folio_window_destroy(window);
 }
 
+/* Review of #1534: before anything is collected, a save of a task list note gives its kept count
+ * again from the saved body: the drawer shows it, and the counts file is written once a save
+ * changed it (a save that leaves the counts as stored writes nothing). */
+static void agenda_kept_counts_follow_save(struct native_fixture *_Nonnull fixture)
+{
+    struct folio_window *window = kept_counts_start(fixture);
+    choose_note(window, fixture->state, agenda_note_index(fixture->state, "one"),
+                ACCESSIBLE_ACTION_SELECT);
+    pump(window);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW &&
+                task_saved_has(fixture, "- [ ] 進行中のタスク"),
+            "the task list note is open in the reading view");
+    agenda_drawer_reads(window, L"予定　進行中 4 件", "the kept count before the save");
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    (void)footnote_click(window, body, footnote_find(body, L"\u2610", 0));
+    require(task_saved_has(fixture, "- [x] 進行中のタスク"),
+            "the task in progress is done and saved");
+    require(folio_state_agenda(fixture->state) == nullptr &&
+                folio_state_agenda_status(fixture->state) == FOLIO_AGENDA_UNREQUESTED,
+            "nothing is collected");
+    agenda_drawer_reads(window, L"予定　進行中 0 件",
+                        "the drawer's row drops the saved note's kept count");
+    size_t open = 0;
+    require(
+        !folio_state_note_open_tasks(
+            fixture->state, (struct note_ref){0, agenda_note_index(fixture->state, "one")}, &open),
+        "the note's row shows no count");
+    size_t stores = 0;
+    const char *file = test_window_file_task_counts(&stores);
+    require(stores == 1 && strstr(file, "\"one\"") == nullptr && strstr(file, "gone") != nullptr,
+            "the save rewrote the counts file without the note");
+    body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    (void)footnote_click(window, body, footnote_find(body, L"\u2611", 0));
+    require(task_saved_has(fixture, "- [ ] 進行中のタスク"), "the task is in progress again");
+    agenda_drawer_reads(window, L"予定　進行中 1 件", "the note's count is back from its body");
+    file = test_window_file_task_counts(&stores);
+    require(stores == 2 && strstr(file, "\"one\"") != nullptr &&
+                strstr(file, "\"open\": 1") != nullptr,
+            "and written");
+    body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    LONG held = footnote_find(body, L"保留のタスク", 0);
+    SendMessageW(body, EM_SETSEL, (WPARAM)(held + 2), held + 2);
+    (void)footnote_key(window, body);
+    require(!task_saved_has(fixture, "- [-] 保留のタスク"),
+            "the task on hold is changed and saved");
+    (void)test_window_file_task_counts(&stores);
+    require(stores == 2, "a save that leaves the stored counts as they are writes nothing");
+    folio_window_destroy(window);
+}
+
 static void agenda_pane(struct native_fixture *_Nonnull fixture)
 {
     require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
@@ -20666,6 +20722,7 @@ static void agenda_pane(struct native_fixture *_Nonnull fixture)
     agenda_empty(fixture, window);
     folio_window_destroy(window);
     agenda_kept_counts(fixture);
+    agenda_kept_counts_follow_save(fixture);
     printf("agenda: drawer row, collection, rows, jump, back, empty state and kept counts at %u "
            "checks\n",
            checks);
