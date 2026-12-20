@@ -2,6 +2,7 @@
 #include "code_copy_target.h"
 #include "footnote_target.h"
 #include "note_pane_link_gesture.h"
+#include "task_mark_target.h"
 #include "utf8_text.h"
 #include "web_uri.h"
 #include <limits.h>
@@ -37,6 +38,14 @@ struct note_pane_links
     } *_Nullable footnotes;
     size_t footnote_count;
     size_t footnote_capacity;
+    /* #1539: parts to press drawn without RichEdit's link underline, in document order. */
+    struct quiet_run
+    {
+        LONG start;
+        LONG end;
+    } *_Nullable quiet;
+    size_t quiet_count;
+    size_t quiet_capacity;
     enum note_pane_link_gesture gesture;
     POINT down;
     CHARRANGE target;
@@ -96,6 +105,33 @@ static bool append_footnote(struct note_pane_links *_Nonnull links, struct footn
     return true;
 }
 
+static bool append_quiet(struct note_pane_links *_Nonnull links, LONG start, LONG end)
+{
+    if (links->quiet_count == links->quiet_capacity)
+    {
+        size_t capacity = links->quiet_capacity == 0 ? 8 : links->quiet_capacity * 2;
+        if (capacity < links->quiet_capacity || capacity > SIZE_MAX / sizeof *links->quiet)
+            return false;
+        struct quiet_run *_Nullable prepared = realloc(links->quiet, capacity * sizeof *prepared);
+        if (prepared == nullptr)
+            return false;
+        links->quiet = prepared;
+        links->quiet_capacity = capacity;
+    }
+    links->quiet[links->quiet_count++] = (struct quiet_run){start, end};
+    return true;
+}
+
+/* #1539 / ADR0137: the one place that says which link targets are drawn without an underline.
+ * A task's mark is a check, not a link to read (hide's choice 2026-12-20). The code block's Copy
+ * action keeps its own look (ADR0098). */
+static bool quiet_target(const struct utf8_text *_Nonnull target)
+{
+    size_t line = 0;
+    return task_mark_target_parse(utf8_text_bytes(target), utf8_text_length(target), &line) ==
+           TASK_MARK_TARGET_LINE;
+}
+
 /* #945: a footnote's number is body text (it stays visible and searchable); only its place is
  * kept, so the other end of the pair can be found. */
 static bool collect_footnote(struct note_pane_links *_Nonnull links,
@@ -129,7 +165,8 @@ static enum note_pane_link_outcome collect_action(struct note_pane_links *_Nonnu
     size_t slot = 0;
     enum code_copy_target_outcome parsed =
         code_copy_target_parse(utf8_text_bytes(target), utf8_text_length(target), &slot);
-    bool kept = collect_footnote(links, target, start, end);
+    bool kept = collect_footnote(links, target, start, end) &&
+                (!quiet_target(target) || append_quiet(links, start, end));
     utf8_text_destroy(target);
     if (!kept)
         return NOTE_PANE_LINK_OUT_OF_MEMORY;
@@ -228,6 +265,7 @@ void note_pane_links_destroy(struct note_pane_links *_Nullable links)
         free(links->hidden);
         free(links->actions);
         free(links->footnotes);
+        free(links->quiet);
     }
     free(links);
 }
@@ -260,6 +298,16 @@ CHARRANGE note_pane_links_action(const struct note_pane_links *_Nonnull links, s
 size_t note_pane_links_action_slot(const struct note_pane_links *_Nonnull links, size_t index)
 {
     return links->actions[index].slot;
+}
+
+size_t note_pane_links_quiet_count(const struct note_pane_links *_Nullable links)
+{
+    return links == nullptr ? 0 : links->quiet_count;
+}
+
+CHARRANGE note_pane_links_quiet(const struct note_pane_links *_Nonnull links, size_t index)
+{
+    return (CHARRANGE){links->quiet[index].start, links->quiet[index].end};
 }
 
 size_t note_pane_links_visible(const struct note_pane_links *_Nullable links, size_t native)
