@@ -1,6 +1,7 @@
 # PR の統合手順を 1 本にする（GIT-002 / GIT-003 / GIT-004・Issue #102）。
-# 字面検査 → Ready → CI 待ち → mergeable の確認 → squash merge → main の ff → 閉じた Issue の状態を JSON で返す。
+# 字面検査 → Ready → CI 待ち → mergeable の確認 → squash merge → main の ff → 統合した枝の作業木の整理 → 閉じた Issue の状態を JSON で返す。
 # 使うのは git と gh だけで、merge 以外の外部状態（ruleset・枝の保護）は変えない。
+# 統合の後、統合した枝の追加の作業木を、きれいで push 済みのときだけ強制なしで消す（#1538）。枝とコミットは消さない。
 # -WhatIf は字面検査・現在の check・mergeable の判定までを行い、ready / merge / pull はしない。
 [CmdletBinding()]
 param(
@@ -34,6 +35,7 @@ $script:IssueCloseWaitSeconds = 30
 # Ready を送った時刻（UTC）。これより前に始まった check-run は Draft 時代の結論（ADR 0037 の failure）なので判定から外す（#163）。
 $script:ReadyAt = $null
 $script:PreviousSuites = @()
+. (Join-Path $PSScriptRoot 'worktree-state.ps1')
 
 function Send-Ready {
     param([Parameter(Mandatory)][int]$Pr, [switch]$Undo)
@@ -214,7 +216,7 @@ function Test-MergeState {
 }
 
 # (a) 字面検査
-$pr = Invoke-Gh @('pr', 'view', "$Number", '--json', 'body,isDraft,headRefName,state,title') | ConvertFrom-Json
+$pr = Invoke-Gh @('pr', 'view', "$Number", '--json', 'body,isDraft,headRefName,state,title,isCrossRepository') | ConvertFrom-Json
 if ($pr.state -ne 'OPEN') { Stop-Merge "PR #$Number is $($pr.state), not OPEN" }
 $missing = Test-PullRequestBody -Body $pr.body
 if ($missing.Count -gt 0) { Stop-Merge "PR #$Number body lacks field lines: $($missing -join ' / ')" }
@@ -231,6 +233,7 @@ if ($WhatIf) {
     $steps.Add('check mergeable / mergeStateStatus (stop on BEHIND / DIRTY / CONFLICTING)')
     $steps.Add("gh pr merge $Number --squash --subject `"$Subject`"")
     $steps.Add('git pull --ff-only (only when the current checkout is main)')
+    $steps.Add("git worktree remove <path> for additional worktrees on $($pr.headRefName) (only when clean and at the merged head; no --force)")
     $steps.Add("gh issue view <N> --json state for #$($closedIssues -join ', #') (retry up to 30s)")
     [ordered]@{
         whatIf = $true
@@ -260,10 +263,10 @@ Wait-Check -Pr $Number | Out-Null
 $syncProblem = Test-MergeState -State (Get-MergeState -Pr $Number)
 if ($syncProblem) { Stop-Merge $syncProblem }
 
-# (e) squash merge。作業木の整理と枝の保持は別に行い、ここでは local / remote の枝を削除しない。
+# (e) squash merge。local / remote の枝は削除しない。
 $mergeOutput = & gh pr merge $Number --squash --subject $Subject 2>&1 | Out-String
 $mergeExit = $LASTEXITCODE
-$merged = Invoke-Gh @('pr', 'view', "$Number", '--json', 'state,mergeCommit') | ConvertFrom-Json
+$merged = Invoke-Gh @('pr', 'view', "$Number", '--json', 'state,mergeCommit,headRefOid') | ConvertFrom-Json
 if ($merged.state -ne 'MERGED') { Stop-Merge "gh pr merge $Number did not merge (exit $mergeExit): $($mergeOutput.Trim())" }
 if ($mergeExit -ne 0) { [Console]::Error.WriteLine("merge-pr: merged, but gh reported: $($mergeOutput.Trim())") }
 
@@ -276,7 +279,20 @@ if ($LASTEXITCODE -eq 0 -and $branch -eq 'main') {
     $mainSynced = $true
 }
 
-# (g) 閉じた Issue の状態
+# (g) 統合した枝の追加の作業木を消す（#1538）。消せないときは理由を出すだけで、統合の成功は変えない。
+# fork の PR は、同じ名前の手元の枝が別物でありうるので触らない。
+$worktrees = @()
+if (-not $pr.isCrossRepository) {
+    $additional = Get-AdditionalWorktree
+    if ($null -eq $additional) {
+        [Console]::Error.WriteLine('merge-pr: merged, but git worktree list failed; no worktree was removed')
+    } else {
+        $worktrees = @($additional | Where-Object { $_.branch -eq $pr.headRefName } |
+                ForEach-Object { Remove-MergedWorktree -Path $_.path -ExpectedHead $merged.headRefOid })
+    }
+}
+
+# (h) 閉じた Issue の状態
 $issues = foreach ($issue in $closedIssues) {
     $state = (Invoke-Gh @('issue', 'view', "$issue", '--json', 'state', '-q', '.state')).Trim()
     $waited = 0
@@ -292,5 +308,6 @@ $issues = foreach ($issue in $closedIssues) {
     merged = $true
     mergeCommit = $merged.mergeCommit.oid
     mainSynced = $mainSynced
+    worktrees = $worktrees
     closedIssues = @($issues)
 } | ConvertTo-Json -Depth 5

@@ -2,7 +2,9 @@
 param(
     [Parameter(Mandatory)][string]$Tool,
     [Parameter(Mandatory)][string]$Scenario,
-    [Parameter(Mandatory)][string]$Calls
+    [Parameter(Mandatory)][string]$Calls,
+    # Run the tool without arguments (tools/list-merged-worktrees.ps1).
+    [switch]$List
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -13,6 +15,8 @@ $global:MergeProbeFrame = 0
 $global:MergeProbeMerged = $false
 $global:MergeProbeDraft = $global:MergeProbeScenario.draft
 $global:MergeProbeSuiteReads = 0
+# Worktree scenarios run the real git against a fixture repository; only the network step is replaced (#1538).
+$global:MergeProbeGit = (Get-Command git -CommandType Application | Select-Object -First 1).Source
 
 function Write-MergeProbeCall {
     param([string]$Program, [string[]]$Arguments)
@@ -33,7 +37,8 @@ function gh {
             body = "目的: fixture`n使った正典経路: fixture`n規則 ID: GIT-004`n振る舞い・スキーマの変更: none`n検証: fixture`nWaivers: none`n残るリスク: fixture`nCloses #123"
             isDraft = $global:MergeProbeDraft
             headRefName = 'fix/123-fixture'
-            headRefOid = '1111111111111111111111111111111111111111'
+            headRefOid = $global:MergeProbeScenario.headRefOid
+            isCrossRepository = $global:MergeProbeScenario.crossRepository
             state = $state
             title = 'fix(tools): 確定した失敗で停止する (#123)'
             mergeable = 'MERGEABLE'
@@ -70,6 +75,11 @@ function gh {
         return 'merged fixture'
     }
     if ($Arguments[0] -eq 'issue' -and $Arguments[1] -eq 'view') { return 'CLOSED' }
+    if ($Arguments[0] -eq 'pr' -and $Arguments[1] -eq 'list') {
+        $pulls = $global:MergeProbeScenario.mergedPulls.PSObject.Properties[$Arguments[3]]
+        if ($null -eq $pulls) { return '[]' }
+        return ConvertTo-Json -InputObject @($pulls.Value) -Compress
+    }
     throw "Unexpected gh arguments: $($Arguments -join ' ')"
 }
 
@@ -77,8 +87,15 @@ function git {
     param([Parameter(ValueFromRemainingArguments)][string[]]$Arguments)
     Write-MergeProbeCall 'git' $Arguments
     $global:LASTEXITCODE = 0
-    if (($Arguments -join ' ') -eq 'rev-parse --abbrev-ref HEAD') { return 'main' }
     if (($Arguments -join ' ') -eq 'pull --ff-only') { return 'updated fixture main' }
+    if ($global:MergeProbeScenario.realGit) {
+        & $global:MergeProbeGit @Arguments 2>&1
+        return
+    }
+    if (($Arguments -join ' ') -eq 'rev-parse --abbrev-ref HEAD') { return 'main' }
+    if (($Arguments -join ' ') -eq 'worktree list --porcelain') {
+        return "worktree C:/fixture/main`nHEAD 3333333333333333333333333333333333333333`nbranch refs/heads/main`n"
+    }
     throw "Unexpected git arguments: $($Arguments -join ' ')"
 }
 
@@ -87,5 +104,9 @@ function Start-Sleep {
     Write-MergeProbeCall 'sleep' @("$Seconds")
 }
 
-& $Tool -Number 99 -Subject 'fix(tools): 確定した失敗で停止する (#123)'
+if ($List) {
+    & $Tool
+} else {
+    & $Tool -Number 99 -Subject 'fix(tools): 確定した失敗で停止する (#123)'
+}
 exit $LASTEXITCODE

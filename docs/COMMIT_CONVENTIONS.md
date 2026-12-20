@@ -48,7 +48,7 @@ Conventional Commits を、この正確な形で書く。
 
 PR には目的・変更の要約・使った正典経路・規則 ID・検証結果・waiver・残るリスク・`Closes #N` を書く（DEVELOPMENT_WORKFLOW 第 7 節）。
 1 つの PR に 1 つの作業単位。マージは squash のみ。マージ後はローカル `main` を綺麗に同期する。
-統合の手順は `tools/merge-pr.ps1 -Number N -Subject "…"` の 1 本で行う（字面検査 → Ready → CI 待ち → squash merge → main の ff）。
+統合の手順は `tools/merge-pr.ps1 -Number N -Subject "…"` の 1 本で行う（字面検査 → Ready → CI 待ち → squash merge → main の ff → 統合した枝の作業木の整理）。
 
 実装中とレビュー中は draft。head・タイトル・本文を確定してからReadyにし、最終headの必須CIでフルゲートを要求する。
 実行時点・結果の再利用はQLT-012に従い、Ready前のローカルフルゲートは一律必須にしない（[ADR0044](adr/0044-tests-at-completion-and-integration.md)）。
