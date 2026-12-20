@@ -43,10 +43,14 @@ struct storage_port
     enum storage_outcome (*_Nonnull clear_last_note)(struct storage_adapter *_Nonnull adapter);
     /* #1530 / ADR0137 decision 8: the per-machine file of the task counts last collected, beside
      * the last-note file. A missing, unreadable, malformed, too large or newer file leaves `out`
-     * alone (no counts); it never stops a start. The caller destroys what it gets. */
+     * alone (no counts); it never stops a start. The caller destroys what it gets. data is the
+     * absolute path of the notes the names are of: a file kept for another place is no counts
+     * (#1543). It is written and compared, never used as a path here. */
     void (*_Nonnull read_task_counts)(struct storage_adapter *_Nonnull adapter,
+                                      const char *_Nonnull data,
                                       struct task_counts *_Nullable *_Nonnull out);
     enum storage_outcome (*_Nonnull store_task_counts)(struct storage_adapter *_Nonnull adapter,
+                                                       const char *_Nonnull data,
                                                        const struct task_counts *_Nonnull counts);
 };
 #endif

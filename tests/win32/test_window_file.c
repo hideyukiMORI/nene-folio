@@ -68,24 +68,31 @@ static enum storage_outcome clear_last_note(struct storage_adapter *_Nonnull ada
     return STORAGE_READY;
 }
 
-static void read_task_counts(struct storage_adapter *_Nonnull adapter,
+/* The cases write the file as literal text, so its "data" is always this, not the fixture's path
+ * (storage_state_tests.c is where the path is compared). */
+static const char task_counts_data[] = "D";
+
+static void read_task_counts(struct storage_adapter *_Nonnull adapter, const char *_Nonnull data,
                              struct task_counts *_Nullable *_Nonnull out)
 {
     (void)adapter;
+    (void)data;
     struct task_counts *_Nullable read = nullptr;
-    if (task_counts_length != 0 &&
-        task_counts_parse(task_counts, task_counts_length, &read) == TASK_COUNTS_READY)
+    if (task_counts_length != 0 && task_counts_parse(task_counts, task_counts_length,
+                                                     task_counts_data, &read) == TASK_COUNTS_READY)
         *out = read;
 }
 
 static enum storage_outcome store_task_counts(struct storage_adapter *_Nonnull adapter,
+                                              const char *_Nonnull data,
                                               const struct task_counts *_Nonnull counts)
 {
     (void)adapter;
+    (void)data;
     struct json_writer *_Nullable writer = nullptr;
     if (json_writer_create(&writer) != JSON_WRITER_ACCEPTED)
         return STORAGE_OUT_OF_MEMORY;
-    task_counts_write(counts, writer);
+    task_counts_write(counts, task_counts_data, writer);
     enum storage_outcome result = STORAGE_OUT_OF_MEMORY;
     if (json_writer_finish(writer) == JSON_WRITER_ACCEPTED &&
         json_writer_length(writer) < sizeof task_counts)

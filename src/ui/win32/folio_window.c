@@ -11917,6 +11917,16 @@ static void record_last_note(struct folio_window *_Nonnull self)
         (void)storage_state_forget_last_note(self->storage);
 }
 
+/* #1543 / ADR0137 decision 9: what the last save (the closing's own too) or a failed write left
+ * unwritten: else the next start would hide a note that is no archive any more. Failing to write
+ * never keeps the window open. */
+static void record_task_counts(struct folio_window *_Nonnull self)
+{
+    const struct task_counts *_Nullable counts = folio_state_unwritten_task_counts(self->state);
+    if (counts != nullptr)
+        (void)storage_state_store_task_counts(self->storage, counts);
+}
+
 static void finish_quit(struct folio_window *_Nonnull self, enum folio_state_outcome outcome)
 {
     if (outcome != FOLIO_STATE_READY)
@@ -11926,6 +11936,7 @@ static void finish_quit(struct folio_window *_Nonnull self, enum folio_state_out
     }
     clear_session_reason(self);
     record_last_note(self);
+    record_task_counts(self);
     /* #891: the place this window had, for the next start. Failing to write it never keeps the
      * window open; the next start then uses the earlier record or the initial place. */
     struct window_placement closing = closing_placement(self);
@@ -26959,7 +26970,8 @@ static enum folio_state_outcome continue_index_and_agenda(struct folio_window *_
     if (agenda != folio_state_agenda_revision(self->state) ||
         collecting != folio_state_agenda_status(self->state))
         agenda_collected(self);
-    (void)store_due_task_counts(self); /* the drawer was drawn again with the collection */
+    if (store_due_task_counts(self)) /* the archives' rows also change without a collection */
+        redraw_drawer(self);
     return outcome;
 }
 
@@ -27055,6 +27067,8 @@ static void continue_discovery(struct folio_window *_Nonnull self)
     self->discovery_motion_wait = false;
     if (outcome != FOLIO_STATE_READY)
         self->command_failure = outcome;
+    if (store_due_task_counts(self)) /* the marks the finder read (#1543) */
+        redraw_drawer(self);
     if (outcome == FOLIO_STATE_READY && discovery_progress_only(&before, &after))
         discovery_progress_refresh(self, &before, &after);
     else

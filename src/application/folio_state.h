@@ -953,17 +953,22 @@ folio_state_agenda_status(const struct folio_state *_Nonnull state);
                                           size_t *_Nonnull out);
 /* The counts kept in the per-machine file, read at the start (nullptr: none). The state owns them
  * and shows them until the first collection (empty ones as none); they are never the tasks
- * themselves. The archives they name are left out of the drawer from here on, until a body says
- * otherwise (#1543 / decision 9): given before the first drawing, an archive is never a row. */
+ * themselves. The archives they name are left out of the drawer from here on, until a body that is
+ * read says otherwise (#1543 / decision 9: the open note's wins at once); given before the first
+ * drawing, an archive is never a row. */
 void folio_state_adopt_task_counts(struct folio_state *_Nonnull state,
                                    struct task_counts *_Nullable counts);
 /* The counts to write, once, when a collection or a save made them differ from the ones the file is
  * known to hold (nullptr otherwise). Borrowed until the state changes. */
 [[nodiscard]] const struct task_counts *_Nullable folio_state_take_due_task_counts(
     struct folio_state *_Nonnull state);
-/* The counts last taken are in the file now. Until this is said, the next collection, or a save
- * that makes them again, gives them to write even when they are the same (a failed write is tried
- * again then, never in a loop). */
+/* The counts and archives the file is not known to hold, taken before or not (nullptr: none): what
+ * closing writes, so the next start knows them. Borrowed until the state changes. */
+[[nodiscard]] const struct task_counts *_Nullable folio_state_unwritten_task_counts(
+    const struct folio_state *_Nonnull state);
+/* The counts last taken are in the file now. Until this is said, the next collection or save gives
+ * them to write even when they are the same (a failed write is tried again then, never in a
+ * loop). */
 void folio_state_task_counts_stored(struct folio_state *_Nonnull state);
 /* Where the agenda's entry index is in the lists now. NO_SUCH_CATEGORY / NO_SUCH_NOTE when it has
  * gone (or index is out of range); out is unchanged. */

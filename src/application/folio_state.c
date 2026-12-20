@@ -275,6 +275,9 @@ static enum folio_state_outcome refresh_copy(struct folio_state *_Nonnull state)
 /* #1530: a save or a read of the open note gives its kept task count again (defined with the
  * agenda). */
 static void recount_open_note(struct folio_state *_Nonnull state);
+static void mark_archive(struct folio_state *_Nonnull state, struct archive_name name,
+                         const struct note_text *_Nonnull body);
+static void remark_open_note(struct folio_state *_Nonnull state);
 /* #1543 / ADR0137 decision 9: the archives known so far (defined with the kept counts, which hold
  * them), and what follows a change of a name Folio makes itself. */
 static const struct archive_names *_Nullable known_archives(
@@ -1439,8 +1442,8 @@ static struct index_filter_entry filter_entry(const struct folio_state *_Nonnull
         .tags = available_tags(body),
         .category_name = folder,
         .favorite = note_ledger_favorite(state->notes[ref.category], ref.note),
-        .archived = archived_note(state, ref) ||
-                    (body != nullptr && note_metadata_archived(note_text_metadata(body)))};
+        .archived = body == nullptr ? archived_note(state, ref)
+                                    : note_metadata_archived(note_text_metadata(body))};
 }
 
 /* Shared by pending idle and call-local synchronous repair; no second iterator/matcher. */
@@ -2906,7 +2909,6 @@ static void renumber_selection(struct folio_state *_Nonnull state, struct note_r
         state->cursor_category = ref.category;
         state->cursor_note = ref.note;
     }
-    settle_cursor(state);
 }
 
 /* mdの移動前に、移動先の星を永続化する（ADR0090）。失敗時は同じ同期で戻す。 */
@@ -3061,6 +3063,8 @@ static enum folio_state_outcome transfer_note(struct folio_state *_Nonnull state
                               .note = moved},
         &(struct archive_name){.category = category_ledger_name(state->categories, to.category),
                                .note = moved});
+    /* Once the moved note is known as an archive, or not, under its new place. */
+    settle_cursor(state);
     folio_state_refresh_note_times(state);
     state->index_pending = true;
     state->pending_category = from.category;
@@ -3246,6 +3250,7 @@ enum folio_state_outcome folio_state_select_note(struct folio_state *_Nonnull st
         state->selected_category = category;
         state->selected_note = note;
         folio_state_refresh_note_times(state);
+        remark_open_note(state); /* every way to open a note comes here (#1543) */
         cursor_to_selection(state);
         folio_state_close_history(state);
         open_uneditable_in_view(state);
@@ -4099,6 +4104,7 @@ static enum folio_state_outcome import_body(struct folio_state *_Nonnull state,
         show_taken(state, category, published);
         return unpublished(FOLIO_STATE_READY, published);
     }
+    mark_archive(state, (struct archive_name){.category = folder, .note = name}, body);
     return published_index(synchronize_index(state));
 }
 
@@ -5832,39 +5838,51 @@ static void follow_archives_category(struct folio_state *_Nonnull state, const c
     replace_archives(state, made);
 }
 
-/* The open note's body as just saved or read says whether it is an archive. */
-static void remark_open_note(struct folio_state *_Nonnull state)
+/* The body of the note of this name, just read, saved or made, says whether it is an archive: it
+ * always wins over the kept names, which only speak for notes not read yet. */
+static void mark_archive(struct folio_state *_Nonnull state, struct archive_name name,
+                         const struct note_text *_Nonnull body)
 {
-    if (state->document != FOLIO_DOCUMENT_NAMED || state->body == nullptr)
-        return;
-    struct archive_name open =
-        name_at(state, located(state->selected_category, state->selected_note));
-    bool marked = note_metadata_archived(note_text_metadata(state->body));
-    if (marked == archived_name(state, open))
+    bool marked = note_metadata_archived(note_text_metadata(body));
+    if (marked == archived_name(state, name))
         return;
     struct archive_names *_Nullable made = changeable_archives(state);
     if (made != nullptr && !marked)
-        archive_names_remove(made, open);
-    replace_archives(state, marked ? with_archive(made, open) : made);
+        archive_names_remove(made, name);
+    replace_archives(state, marked ? with_archive(made, name) : made);
 }
 
-/* Every body is in the copy: the marks of all notes. A note whose body could not be read stays as
- * it was known. */
-static void collect_archives(struct folio_state *_Nonnull state,
-                             const struct task_agenda_source *_Nonnull sources, size_t count)
+static void remark_open_note(struct folio_state *_Nonnull state)
+{
+    if (state->document == FOLIO_DOCUMENT_NAMED && state->body != nullptr)
+        mark_archive(state, name_at(state, located(state->selected_category, state->selected_note)),
+                     state->body);
+}
+
+static const struct note_text *_Nullable corpus_text(const struct folio_state *_Nonnull state,
+                                                     struct archive_name name)
+{
+    return note_corpus_body(state->corpus, name.category, name.note);
+}
+
+/* The copy has just been completed, for the agenda, a search or the finder: the marks of all
+ * notes, at once. Not again from the same copy: a body read since then is newer than it. A note
+ * whose body could not be read stays as it was known. */
+static void collect_archives(struct folio_state *_Nonnull state)
 {
     struct archive_names *_Nullable made = nullptr;
     if (archive_names_create(&made) != ARCHIVE_NAMES_READY)
         return;
-    for (size_t at = 0; at < count; ++at)
-    {
-        struct archive_name name = {.category = sources[at].category, .note = sources[at].note};
-        bool marked = sources[at].text == nullptr
-                          ? archived_name(state, name)
-                          : note_metadata_archived(note_text_metadata(sources[at].text));
-        if (marked)
-            made = with_archive(made, name);
-    }
+    for (size_t category = 0; category < state->notes_count; ++category)
+        for (size_t note = 0; note < note_ledger_count(state->notes[category]); ++note)
+        {
+            struct archive_name name = name_at(state, located(category, note));
+            const struct note_text *_Nullable body = corpus_text(state, name);
+            bool marked = body == nullptr ? archived_name(state, name)
+                                          : note_metadata_archived(note_text_metadata(body));
+            if (marked)
+                made = with_archive(made, name);
+        }
     replace_archives(state, made);
 }
 
@@ -5908,6 +5926,8 @@ static void keep_task_counts(struct folio_state *_Nonnull state)
  * is read; with no counts kept (or dropped), nothing is made. */
 static void recount_open_note(struct folio_state *_Nonnull state)
 {
+    if (folio_state_unwritten_task_counts(state) != nullptr)
+        state->task_counts_due = true; /* a write that failed is tried again */
     remark_open_note(state);
     if (state->agenda != nullptr || state->task_counts == nullptr || !state->task_counts_shown ||
         state->document != FOLIO_DOCUMENT_NAMED)
@@ -5947,8 +5967,6 @@ static enum folio_state_outcome collect_agenda(struct folio_state *_Nonnull stat
     agenda_sources(state, sources);
     struct task_agenda *_Nullable fresh = nullptr;
     enum task_agenda_outcome made = task_agenda_create(sources, count, agenda_today(state), &fresh);
-    if (made == TASK_AGENDA_READY)
-        collect_archives(state, sources, count);
     free(sources);
     if (made != TASK_AGENDA_READY || fresh == nullptr)
         return FOLIO_STATE_OUT_OF_MEMORY;
@@ -6053,6 +6071,7 @@ void folio_state_adopt_task_counts(struct folio_state *_Nonnull state,
     state->task_counts_shown = counts != nullptr && task_counts_count(counts) != 0;
     state->task_counts_due = false;
     state->task_counts_stored = counts != nullptr;
+    remark_open_note(state);
 }
 
 const struct task_counts *_Nullable folio_state_take_due_task_counts(
@@ -6062,6 +6081,12 @@ const struct task_counts *_Nullable folio_state_take_due_task_counts(
         return nullptr;
     state->task_counts_due = false;
     return state->task_counts;
+}
+
+const struct task_counts *_Nullable folio_state_unwritten_task_counts(
+    const struct folio_state *_Nonnull state)
+{
+    return state->task_counts_stored ? nullptr : state->task_counts;
 }
 
 void folio_state_task_counts_stored(struct folio_state *_Nonnull state)
@@ -6144,9 +6169,14 @@ static enum folio_state_outcome prepare_corpus_entry(struct folio_state *_Nonnul
 static enum folio_state_outcome prepare_corpus_next(struct folio_state *_Nonnull state)
 {
     enum folio_state_outcome loaded = synchronize_filter(state);
-    if (loaded == FOLIO_STATE_READY && corpus_next_present(state))
-        loaded = prepare_corpus_entry(state);
-    return loaded;
+    if (loaded != FOLIO_STATE_READY)
+        return loaded;
+    bool complete = state->corpus_loaded;
+    if (corpus_next_present(state))
+        return prepare_corpus_entry(state);
+    if (!complete)
+        collect_archives(state);
+    return FOLIO_STATE_READY;
 }
 
 static enum folio_state_outcome prepare_index_corpus(struct folio_state *_Nonnull state)
@@ -6654,6 +6684,8 @@ enum folio_state_outcome folio_state_preview_bookmark(struct folio_state *_Nonnu
         return read == PERSISTENCE_OUT_OF_MEMORY ? FOLIO_STATE_OUT_OF_MEMORY
                                                  : FOLIO_STATE_NOTE_UNREADABLE;
     }
+    mark_archive(state, (struct archive_name){.category = entry.category, .note = entry.note},
+                 body);
     state->bookmark_body = body;
     state->bookmark_target = bookmark_place_resolve(note_text_bytes(body), note_text_length(body),
                                                     entry.line, entry.text);
@@ -9097,6 +9129,9 @@ static enum folio_state_outcome preview_discovery(struct folio_state *_Nonnull s
         state->discovery_preview = DISCOVERY_PREVIEW_UNREADABLE;
         return FOLIO_STATE_READY;
     }
+    mark_archive(state, name_at(state, ref), body);
+    if (state->discovery_results == nullptr)
+        return FOLIO_STATE_READY; /* an archive is no candidate: the names are matched again */
     enum note_excerpt_outcome excerpt = NOTE_EXCERPT_INVALID_RANGE;
     switch (state->discovery_mode)
     {

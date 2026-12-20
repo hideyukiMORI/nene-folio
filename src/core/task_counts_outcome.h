@@ -9,6 +9,7 @@ enum task_counts_outcome : unsigned char
                                   a count of 0 or above a note's task limit, a note twice in
                                   one list */
     TASK_COUNTS_NEWER_VERSION, /* a version above 1 (a later Folio wrote it) */
+    TASK_COUNTS_OTHER_DATA,    /* kept for the notes of another folder (#1543) */
     TASK_COUNTS_TOO_LARGE,     /* more bytes than task_counts_file_limit, or more notes than
                                   task_counts_limit (archives: archive_names_limit) */
     TASK_COUNTS_OUT_OF_MEMORY

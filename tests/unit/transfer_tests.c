@@ -1,6 +1,7 @@
 #include "allocation_probe.h"
 #include "appearance_port.h"
 #include "archive_assets.h"
+#include "archive_names.h"
 #include "folio_state.h"
 #include "note_archive.h"
 #include "note_text.h"
@@ -8,6 +9,7 @@
 #include "persistence_port.h"
 #include "regex_port.h"
 #include "storage_path.h"
+#include "task_counts.h"
 #include "transfer_port.h"
 #include "unit_tests.h"
 #include <stdint.h>
@@ -31,6 +33,7 @@ static size_t create_calls;
 static size_t ledger_calls;
 static bool retain_imports;
 static size_t retained_import_count;
+static const char *_Nonnull source_text = "# imported\r\n";
 static char retained_names[4][32];
 static char retained_bodies[4][64];
 
@@ -113,7 +116,7 @@ static enum persistence_outcome read_source(const struct storage_path *_Nonnull 
         result = PERSISTENCE_LOADED;
     if (result != PERSISTENCE_LOADED)
         return result;
-    return note_text_create("# imported\r\n", 12, out) == NOTE_TEXT_ACCEPTED
+    return note_text_create(source_text, strlen(source_text), out) == NOTE_TEXT_ACCEPTED
                ? PERSISTENCE_LOADED
                : PERSISTENCE_OUT_OF_MEMORY;
 }
@@ -361,6 +364,45 @@ static void verify_import(void)
     read_result = PERSISTENCE_LOADED;
     for (size_t index = 0; index < 4; ++index)
         storage_path_destroy(paths[index]);
+    folio_state_destroy(state);
+    test_adapter_destroy(adapter);
+}
+
+/* Review of #1543: an imported note is what its own body says, whatever name the kept file has. */
+static void verify_import_archives(void)
+{
+    struct persistence_adapter *adapter = adapter_for();
+    struct folio_state *state = state_for(adapter);
+    struct archive_names *names = nullptr;
+    struct task_counts *kept = nullptr;
+    require(archive_names_create(&names) == ARCHIVE_NAMES_READY &&
+                archive_names_add(names, (struct archive_name){.category = "A", .note = "plain"}) ==
+                    ARCHIVE_NAMES_READY &&
+                task_counts_with_archives(nullptr, names, &kept) == TASK_COUNTS_READY,
+            "an archive that is gone is still in the kept file");
+    archive_names_destroy(names);
+    folio_state_adopt_task_counts(state, kept);
+    size_t before = folio_state_note_count(state);
+    struct storage_path *paths[] = {accepted_path("D:/source/plain.md"),
+                                    accepted_path("D:/source/marked.md")};
+    struct note_import_request request = {.category = 0, .paths = paths, .count = 1};
+    read_result = PERSISTENCE_LOADED;
+    require(folio_state_import_notes(state, &request).added == 1 &&
+                folio_state_note_count(state) == before + 1,
+            "an ordinary note imported under that name is a row");
+    source_text = "---\narchive: true\n---\n# old\n";
+    request.paths = &paths[1];
+    require(folio_state_import_notes(state, &request).added == 1 &&
+                folio_state_note_count(state) == before + 1,
+            "one imported with the mark is none, at once");
+    source_text = "# imported\r\n";
+    const struct task_counts *due = folio_state_take_due_task_counts(state);
+    require(due != nullptr && archive_names_count(task_counts_archives(due)) == 1 &&
+                archive_names_contains(task_counts_archives(due),
+                                       (struct archive_name){.category = "A", .note = "marked"}),
+            "both are to be written");
+    storage_path_destroy(paths[0]);
+    storage_path_destroy(paths[1]);
     folio_state_destroy(state);
     test_adapter_destroy(adapter);
 }
@@ -772,6 +814,7 @@ void run_transfer_tests(void)
     verify_archive_byte_limit();
     verify_archive_allocation();
     verify_import();
+    verify_import_archives();
     verify_export();
     verify_import_failures();
     verify_import_batch_retries();

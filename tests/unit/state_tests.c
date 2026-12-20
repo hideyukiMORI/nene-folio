@@ -9692,7 +9692,7 @@ void run_index_bounded_warm_tests(void)
     memset(body, 'a', sizeof body - 1);
     body[sizeof body - 1] = '\0';
     struct persistence_adapter adapter = preparation_adapter();
-    adapter.notes_text = "{\"version\":1,\"notes\":[\"one\"]}";
+    adapter.notes_text = "{\"version\":1,\"data\":\"D\",\"notes\":[\"one\"]}";
     adapter.scanned_notes = notes;
     adapter.scanned_note_count = 1;
     adapter.note_body = body;
@@ -9923,7 +9923,7 @@ static void verify_matching_policy_boundary(void)
         memset(body, 'a', length);
         body[length] = '\0';
         struct persistence_adapter adapter = preparation_adapter();
-        adapter.notes_text = "{\"version\":1,\"notes\":[\"N\"]}";
+        adapter.notes_text = "{\"version\":1,\"data\":\"D\",\"notes\":[\"N\"]}";
         adapter.scanned_notes = notes;
         adapter.scanned_note_count = 1;
         adapter.note_body = body;
@@ -9957,7 +9957,7 @@ static void verify_matching_empty_category(void)
                               "{\"name\":\"A\",\"color\":\"#222222\",\"expanded\":true}]}";
     adapter.scanned_categories = categories;
     adapter.scanned_category_count = 2;
-    adapter.notes_text = "{\"version\":1,\"notes\":[\"N\"]}";
+    adapter.notes_text = "{\"version\":1,\"data\":\"D\",\"notes\":[\"N\"]}";
     adapter.scanned_notes = notes;
     adapter.scanned_note_count = 1;
     adapter.note_body = body;
@@ -11901,13 +11901,13 @@ static struct task_counts *_Nonnull kept_counts(const struct folio_state *_Nonnu
     char text[512];
     int length =
         snprintf(text, sizeof text,
-                 "{\"version\":1,\"notes\":[{\"category\":\"%s\",\"note\":\"%s\","
+                 "{\"version\":1,\"data\":\"D\",\"notes\":[{\"category\":\"%s\",\"note\":\"%s\","
                  "\"open\":5},{\"category\":\"%s\",\"note\":\"gone\",\"open\":7}],\"archives\":[]}",
                  folio_state_category_name(state, 0), folio_state_note_name(state, at(0, 0)),
                  folio_state_category_name(state, 0));
     struct task_counts *counts = nullptr;
     require(length > 0 && (size_t)length < sizeof text &&
-                task_counts_parse(text, (size_t)length, &counts) == TASK_COUNTS_READY,
+                task_counts_parse(text, (size_t)length, "D", &counts) == TASK_COUNTS_READY,
             "the kept counts");
     return counts;
 }
@@ -12046,8 +12046,8 @@ static void verify_empty_task_counts_unshown(void)
     adapter.note_body = "# no tasks";
     struct folio_state *state = ready_state(&adapter);
     struct task_counts *empty = nullptr;
-    require(task_counts_parse("{\"version\":1,\"notes\":[],\"archives\":[]}", 38, &empty) ==
-                TASK_COUNTS_READY,
+    require(task_counts_parse("{\"version\":1,\"data\":\"D\",\"notes\":[],\"archives\":[]}", 49,
+                              "D", &empty) == TASK_COUNTS_READY,
             "the empty counts");
     folio_state_adopt_task_counts(state, empty);
     size_t count = 77;
@@ -12255,6 +12255,8 @@ static struct persistence_adapter archive_adapter(void)
         "{\"version\": 1, \"notes\": [\"one\", \"one アーカイブ\", \"two\", \"three\"]}";
     adapter.scanned_notes = archive_folder;
     adapter.scanned_note_count = sizeof archive_folder / sizeof archive_folder[0];
+    adapter.rare_note = "one アーカイブ";
+    adapter.rare_body = archive_body;
     return adapter;
 }
 
@@ -12364,6 +12366,7 @@ static void verify_archive_categories(void)
                                        {.category = "C", .note = "one アーカイブ"},
                                        {.category = "C", .note = "two"},
                                        {.category = "C", .note = "three"}};
+    adapter.rare_note = nullptr; /* the opened one is an ordinary note */
     struct folio_state *state = ready_state(&adapter);
     folio_state_adopt_task_counts(state, kept_archives(all, 5));
     require(same_text(drawer_rows(state), "B/one/one アーカイブ/two/three/A/C"),
@@ -12392,6 +12395,10 @@ static void verify_archive_filters(void)
     struct persistence_adapter adapter = archive_adapter();
     adapter.notes_text = "{\"version\": 2, \"notes\": [\"one\", \"one アーカイブ\", \"two\", "
                          "\"three\"], \"favorites\": [\"one アーカイブ\", \"two\"]}";
+    adapter.saved_count = 1; /* C's is an ordinary note */
+    memcpy(adapter.saved_categories[0], "C", sizeof "C");
+    memcpy(adapter.saved_notes[0], "one アーカイブ", sizeof "one アーカイブ");
+    memcpy(adapter.saved_bodies[0], "# C", sizeof "# C");
     struct folio_state *state = ready_state(&adapter);
     const struct archive_name two[] = {{.category = "B", .note = "one アーカイブ"},
                                        {.category = "A", .note = "one アーカイブ"},
@@ -12429,8 +12436,7 @@ static size_t discovered(struct folio_state *_Nonnull state, enum discovery_mode
 static void verify_archive_discovery(void)
 {
     struct persistence_adapter adapter = archive_adapter();
-    adapter.rare_note = "one アーカイブ";
-    adapter.rare_body = archive_body;
+    adapter.rare_note = nullptr; /* no mark that could be read yet */
     struct folio_state *state = ready_state(&adapter);
     require(discovered(state, DISCOVERY_MODE_NAMES) == 3 && adapter.note_reads == 1,
             "without the kept file the names are all candidates (only the preview is read)");
@@ -12438,6 +12444,7 @@ static void verify_archive_discovery(void)
     folio_state_adopt_task_counts(state, kept_archives(&first_archive, 1));
     require(discovered(state, DISCOVERY_MODE_NAMES) == 2, "a kept archive is no candidate");
     folio_state_close_discovery(state);
+    adapter.rare_note = "one アーカイブ";
     require(discovered(state, DISCOVERY_MODE_BODY) == 0,
             "once the bodies are read, their marks say it: no archive is a candidate");
     folio_state_destroy(state);
@@ -12457,6 +12464,7 @@ static void verify_archive_follows(void)
 {
     struct persistence_adapter adapter = archive_adapter();
     folder_add(&adapter, "B", "six アーカイブ");
+    adapter.rare_note = "six アーカイブ";
     struct folio_state *state = ready_state(&adapter);
     require(same_text(folio_state_note_name(state, at(0, 4)), "six アーカイブ"), "the fifth note");
     const struct archive_name two[] = {{.category = "B", .note = "one アーカイブ"},
@@ -12531,13 +12539,206 @@ static void verify_archive_saves(void)
     folio_state_destroy(state);
 }
 
+/* Review of #1543: the body wins over the kept names whenever it is read, whatever opened it. A
+ * name kept by mistake never keeps hiding an ordinary note that was opened, and an unknown mark
+ * hides its note; the file is then to be written. */
+static void verify_archive_opened(void)
+{
+    struct persistence_adapter adapter = archive_adapter();
+    adapter.rare_note = nullptr; /* the mark was taken out by another app */
+    struct folio_state *state = archive_state(&adapter);
+    require(folio_state_select_note(state, 0, 1, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                same_text(drawer_rows(state),
+                          "B/one/*>one アーカイブ/two/three/A/C/one/one アーカイブ/two/three") &&
+                folio_state_note_count(state) == 12,
+            "an opened note without the mark is a row again, the open note's");
+    require(archive_names_count(due_archives(state)) == 0, "its name leaves the file");
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_select_note(state, 0, 1, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_take_due_task_counts(state) == nullptr,
+            "opening notes that are as they are known writes nothing");
+    folio_state_adopt_task_counts(state, kept_archives(&first_archive, 1));
+    require(same_text(drawer_rows(state),
+                      "B/one/*>one アーカイブ/two/three/A/C/one/one アーカイブ/two/three"),
+            "the body of a note that is open already wins over the file too");
+    folio_state_destroy(state);
+    adapter = archive_adapter();
+    state = ready_state(&adapter);
+    require(folio_state_select_note(state, 0, 1, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                same_text(drawer_rows(state), "B/one/two/three/A/C/one/one アーカイブ/two/three") &&
+                archive_names_contains(due_archives(state), first_archive),
+            "an opened archive the file does not know is no row any more");
+    folio_state_destroy(state);
+}
+
+/* A save that changes nothing returns early: no old name stays for it. */
+static void verify_archive_unchanged_save(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    const struct archive_name wrong = {.category = "B", .note = "two"};
+    struct folio_state *state = ready_state(&adapter);
+    folio_state_adopt_task_counts(state, kept_archives(&wrong, 1));
+    require(folio_state_select_note(state, 0, 1, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_edit(state) == FOLIO_STATE_READY &&
+                folio_state_end_edit(state, u"# Hello\r\n\r\nbody", 15) == FOLIO_STATE_READY &&
+                adapter.note_writes == 0,
+            "a save without a change");
+    require(same_text(drawer_rows(state), "B/one/*>two/three/A/C/one/two/three") &&
+                archive_names_count(due_archives(state)) == 0,
+            "leaves no ordinary note hidden");
+    folio_state_destroy(state);
+}
+
+/* The finder that reads the bodies settles the drawer and the file too, both ways. */
+static void verify_archive_finder_reads(void)
+{
+    struct persistence_adapter adapter = archive_adapter();
+    adapter.rare_body = "- [x] one @done(2026-12-18)\n";
+    struct folio_state *state = archive_state(&adapter);
+    require(discovered(state, DISCOVERY_MODE_BODY) == 3,
+            "a body without the mark is a candidate, whatever the kept file says");
+    require(folio_state_note_count(state) == 12 && archive_names_count(due_archives(state)) == 0,
+            "and a row, and leaves the file");
+    require(discovered(state, DISCOVERY_MODE_NAMES) == 3, "its name is a candidate too");
+    folio_state_close_discovery(state);
+    adapter.rare_body = archive_body;
+    require(discovered(state, DISCOVERY_MODE_BODY) == 0 && folio_state_note_count(state) == 9 &&
+                archive_names_count(due_archives(state)) == 3,
+            "the marks the finder read hide their notes");
+    require(discovered(state, DISCOVERY_MODE_NAMES) == 0, "from its names as well");
+    folio_state_destroy(state);
+}
+
+/* One body read to show a few lines of it says it as well: the finder's and a bookmark's. */
+static void verify_archive_previews(void)
+{
+    struct persistence_adapter adapter = archive_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    require(discovered(state, DISCOVERY_MODE_NAMES) == 0 && adapter.note_reads == 3 &&
+                folio_state_note_count(state) == 9,
+            "an archive found by its name leaves as its lines are read");
+    folio_state_destroy(state);
+    adapter = archive_adapter();
+    state = ready_state(&adapter);
+    bool now = false;
+    require(folio_state_select_note(state, 0, 2, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_toggle_bookmark(state, 1, &now) == FOLIO_STATE_READY && now,
+            "a bookmark");
+    const struct archive_name wrong = {.category = "B", .note = "two"};
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY,
+            "another note is open");
+    folio_state_adopt_task_counts(state, kept_archives(&wrong, 1));
+    require(folio_state_preview_bookmark(state, 0) == FOLIO_STATE_READY &&
+                folio_state_note_count(state) == 12 &&
+                archive_names_count(due_archives(state)) == 0,
+            "a bookmark's lines bring its note back");
+    folio_state_destroy(state);
+}
+
+/* A note that is made under a kept name is what its own body says. */
+static void verify_archive_made(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    const struct archive_name gone = {.category = "A", .note = "日報 アーカイブ"};
+    struct folio_state *state = ready_state(&adapter);
+    folio_state_adopt_task_counts(state, kept_archives(&gone, 1));
+    require(folio_state_new_note(state, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY,
+            "a new note");
+    struct note_name *name = accepted_note_name(gone.note);
+    struct note_destination destination = {.category = 1, .name = name};
+    require(folio_state_store_new(state, &destination, u"x", 1) == FOLIO_STATE_READY &&
+                folio_state_note_count(state) == 10 &&
+                archive_names_count(due_archives(state)) == 0,
+            "an ordinary note saved under the name of an archive that is gone is a row");
+    note_name_destroy(name);
+    static const char16_t marked[] = u"---\rarchive: true\r---\rx\r";
+    name = accepted_note_name("写し");
+    destination.name = name;
+    require(folio_state_new_note(state, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_store_new(state, &destination, marked,
+                                      sizeof marked / sizeof marked[0] - 1) == FOLIO_STATE_READY &&
+                folio_state_note_count(state) == 10 &&
+                archive_names_count(due_archives(state)) == 1,
+            "one saved with the mark is none");
+    note_name_destroy(name);
+    folio_state_destroy(state);
+}
+
+/* The notes of a category made outside join a copy that was complete: their marks are read too. */
+static void verify_archive_joins(void)
+{
+    struct persistence_adapter adapter = archive_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    folio_state_request_agenda(state);
+    drain_agenda(state);
+    require(folio_state_note_count(state) == 9, "three archives are known");
+    category_folder_add(&adapter, "D");
+    folder_add(&adapter, "D", "one アーカイブ");
+    bool changed = false;
+    require(folio_state_refresh_lists(state, &changed) == FOLIO_STATE_READY && changed,
+            "the lists are read again");
+    size_t before = folio_state_note_count(state);
+    folio_state_request_agenda(state);
+    drain_agenda(state);
+    require(folio_state_note_count(state) + 1 == before &&
+                archive_names_contains(
+                    due_archives(state),
+                    (struct archive_name){.category = "D", .note = "one アーカイブ"}),
+            "once its body is read, the new category's archive is no row");
+    folio_state_destroy(state);
+}
+
+/* A write that failed is tried again by the next save, also with no counts kept. */
+static void verify_archive_write_again(void)
+{
+    struct persistence_adapter adapter = archive_adapter();
+    struct folio_state *state = archive_state(&adapter);
+    struct note_name *name = accepted_note_name("二 アーカイブ");
+    require(folio_state_select_note(state, 0, 1, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_rename_note(state, name, u"", 0) == FOLIO_STATE_READY &&
+                folio_state_take_due_task_counts(state) != nullptr,
+            "a renamed archive is to be written; the write fails");
+    note_name_destroy(name);
+    require(folio_state_take_due_task_counts(state) == nullptr, "nothing is tried without a save");
+    static const char16_t edited[] = u"# Edited\r";
+    require(
+        folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+            folio_state_begin_edit(state) == FOLIO_STATE_READY &&
+            folio_state_end_edit(state, edited, sizeof edited / sizeof edited[0] - 1) ==
+                FOLIO_STATE_READY &&
+            archive_names_contains(due_archives(state),
+                                   (struct archive_name){.category = "B", .note = "二 アーカイブ"}),
+        "the next save gives the names again");
+    require(folio_state_begin_edit(state) == FOLIO_STATE_READY &&
+                folio_state_end_edit(state, u"# Again\r", 8) == FOLIO_STATE_READY &&
+                folio_state_take_due_task_counts(state) == nullptr,
+            "written, they are not given again");
+    folio_state_destroy(state);
+}
+
+/* The open archive moved into a collapsed category: its row is nowhere, so no row is painted. */
+static void verify_archive_into_collapsed(void)
+{
+    struct persistence_adapter adapter = archive_adapter();
+    adapter.notes_text = "{\"version\": 1, \"notes\": [\"one\", \"two\", \"three\"]}";
+    static const char *_Nonnull const three[] = {"one", "two", "three"};
+    adapter.scanned_notes = three;
+    adapter.scanned_note_count = 3;
+    folder_add(&adapter, "B", "one アーカイブ");
+    struct folio_state *state = archive_state(&adapter);
+    require(folio_state_select_note(state, 0, 3, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_move_note_to_category(state, at(0, 3), 1) == FOLIO_STATE_READY &&
+                same_text(folio_state_pane_title(state).category, "A") &&
+                same_text(drawer_rows(state), "B/one/two/three/A/C/one/two/three"),
+            "neither the category's row nor another is painted for it");
+    folio_state_destroy(state);
+}
+
 /* Once every body is read the marks are the truth: names kept by mistake are dropped, missing ones
  * are added, and a note that cannot be read stays as it was known. */
 static void verify_archives_collected(void)
 {
     struct persistence_adapter adapter = archive_adapter();
-    adapter.rare_note = "one アーカイブ";
-    adapter.rare_body = archive_body;
     adapter.missing_note = "three";
     struct folio_state *state = ready_state(&adapter);
     const struct archive_name known[] = {{.category = "B", .note = "two"},
@@ -12654,9 +12855,9 @@ static void verify_archive_of(void)
 static bool archive_allocation(size_t nth)
 {
     struct persistence_adapter adapter = archive_adapter();
-    adapter.rare_note = "one アーカイブ";
-    adapter.rare_body = archive_body;
-    struct folio_state *state = archive_state(&adapter);
+    const struct archive_name known[] = {first_archive, {.category = "B", .note = "two"}};
+    struct folio_state *state = ready_state(&adapter);
+    folio_state_adopt_task_counts(state, kept_archives(known, 2));
     require(folio_state_select_note(state, 0, 1, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY,
             "open the archive");
     struct note_name *name = accepted_note_name("七 アーカイブ");
@@ -12679,6 +12880,10 @@ static bool archive_allocation(size_t nth)
     reached = allocation_probe_calls() >= nth || reached;
     allocation_probe_fail_at(0);
     category_name_destroy(category);
+    allocation_probe_fail_at(nth); /* a name kept by mistake, as its note is opened */
+    (void)folio_state_select_note(state, 0, 2, FOLIO_UNTITLED_PROTECT);
+    reached = allocation_probe_calls() >= nth || reached;
+    allocation_probe_fail_at(0);
     adapter.rare_note = nullptr; /* a renamed fixture note has no body of its own */
     folio_state_request_agenda(state);
     allocation_probe_fail_at(nth);
@@ -12713,6 +12918,14 @@ void run_archive_state_tests(void)
     verify_archive_discovery();
     verify_archive_follows();
     verify_archive_saves();
+    verify_archive_opened();
+    verify_archive_unchanged_save();
+    verify_archive_finder_reads();
+    verify_archive_previews();
+    verify_archive_made();
+    verify_archive_joins();
+    verify_archive_write_again();
+    verify_archive_into_collapsed();
     verify_archives_collected();
     verify_archives_beside_dropped_counts();
     verify_archive_of();
@@ -13448,7 +13661,7 @@ static void verify_discovery_identity(void)
     struct persistence_adapter adapter = preparation_adapter();
     static const char *const names[] = {"one.md", "two", nullptr};
     adapter.scanned_notes = names;
-    adapter.notes_text = "{\"version\":1,\"notes\":[\"one.md\",\"two\"]}";
+    adapter.notes_text = "{\"version\":1,\"data\":\"D\",\"notes\":[\"one.md\",\"two\"]}";
     struct folio_state *state = ready_state(&adapter);
     struct note_identity *identity = nullptr;
     require(folio_state_capture_note(state, at(0, 0), &identity) == FOLIO_STATE_READY &&

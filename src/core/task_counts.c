@@ -252,7 +252,20 @@ read_list(struct json_reader *_Nonnull reader, const char *_Nonnull key,
     return token == JSON_TOKEN_ARRAY_END ? TASK_COUNTS_READY : TASK_COUNTS_MALFORMED;
 }
 
+/* "data": the path, after the version. */
+static enum task_counts_outcome read_data(struct json_reader *_Nonnull reader,
+                                          const char *_Nonnull data)
+{
+    if (!expect_key(reader, "data") || json_reader_next(reader) != JSON_TOKEN_STRING)
+        return TASK_COUNTS_MALFORMED;
+    size_t length = json_reader_text_length(reader);
+    return length == strlen(data) && memcmp(json_reader_text(reader), data, length) == 0
+               ? TASK_COUNTS_READY
+               : TASK_COUNTS_OTHER_DATA;
+}
+
 static enum task_counts_outcome read_document(struct json_reader *_Nonnull reader,
+                                              const char *_Nonnull data,
                                               struct task_counts *_Nonnull counts)
 {
     if (json_reader_next(reader) != JSON_TOKEN_OBJECT_BEGIN || !expect_key(reader, "version") ||
@@ -263,7 +276,9 @@ static enum task_counts_outcome read_document(struct json_reader *_Nonnull reade
         return TASK_COUNTS_NEWER_VERSION;
     if (version != task_counts_version)
         return TASK_COUNTS_MALFORMED;
-    enum task_counts_outcome outcome = read_list(reader, "notes", counts, read_note);
+    enum task_counts_outcome outcome = read_data(reader, data);
+    if (outcome == TASK_COUNTS_READY)
+        outcome = read_list(reader, "notes", counts, read_note);
     if (outcome == TASK_COUNTS_READY)
         outcome = read_list(reader, "archives", counts, read_archive);
     if (outcome != TASK_COUNTS_READY)
@@ -275,6 +290,7 @@ static enum task_counts_outcome read_document(struct json_reader *_Nonnull reade
 }
 
 enum task_counts_outcome task_counts_parse(const char *_Nonnull text, size_t length,
+                                           const char *_Nonnull data,
                                            struct task_counts *_Nullable *_Nonnull out)
 {
     if (length > task_counts_file_limit)
@@ -285,17 +301,19 @@ enum task_counts_outcome task_counts_parse(const char *_Nonnull text, size_t len
     struct task_counts *_Nullable counts = nullptr;
     enum task_counts_outcome outcome = empty(nullptr, &counts);
     if (outcome == TASK_COUNTS_READY)
-        outcome = read_document(reader, counts);
+        outcome = read_document(reader, data, counts);
     json_reader_destroy(reader);
     return complete(counts, outcome, out);
 }
 
-void task_counts_write(const struct task_counts *_Nonnull counts,
+void task_counts_write(const struct task_counts *_Nonnull counts, const char *_Nonnull data,
                        struct json_writer *_Nonnull writer)
 {
     json_writer_object_begin(writer);
     json_writer_key(writer, "version");
     json_writer_unsigned(writer, task_counts_version);
+    json_writer_key(writer, "data");
+    json_writer_string(writer, data);
     json_writer_key(writer, "notes");
     json_writer_array_begin(writer);
     for (size_t at = 0; at < counts->count; ++at)

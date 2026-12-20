@@ -164,7 +164,7 @@ static void verify_name_limits(void)
 static enum task_counts_outcome file_outcome(const char *_Nonnull text)
 {
     struct task_counts *counts = nullptr;
-    enum task_counts_outcome outcome = task_counts_parse(text, strlen(text), &counts);
+    enum task_counts_outcome outcome = task_counts_parse(text, strlen(text), "D", &counts);
     require((outcome == TASK_COUNTS_READY) == (counts != nullptr), "failure preserves out");
     task_counts_destroy(counts);
     return outcome;
@@ -174,10 +174,10 @@ static struct task_counts *_Nonnull written_again(const struct task_counts *_Non
 {
     struct json_writer *writer = nullptr;
     require(json_writer_create(&writer) == JSON_WRITER_ACCEPTED, "writer");
-    task_counts_write(counts, writer);
+    task_counts_write(counts, "D", writer);
     require(json_writer_finish(writer) == JSON_WRITER_ACCEPTED, "the file is written");
     struct task_counts *read = nullptr;
-    require(task_counts_parse(json_writer_text(writer), json_writer_length(writer), &read) ==
+    require(task_counts_parse(json_writer_text(writer), json_writer_length(writer), "D", &read) ==
                     TASK_COUNTS_READY &&
                 read != nullptr,
             "and read");
@@ -222,14 +222,14 @@ static void verify_file(void)
     archive_names_destroy(names);
 }
 
-#define ARCHIVES(list) "{\"version\":1,\"notes\":[],\"archives\":[" list "]}"
+#define ARCHIVES(list) "{\"version\":1,\"data\":\"D\",\"notes\":[],\"archives\":[" list "]}"
 
 static void verify_file_refused(void)
 {
     require(file_outcome(ARCHIVES("{\"category\":\"a\",\"note\":\"b\"}")) == TASK_COUNTS_READY,
             "one archive");
-    require(file_outcome("{\"version\":1,\"notes\":[]}") == TASK_COUNTS_MALFORMED &&
-                file_outcome("{\"version\":1,\"archives\":[],\"notes\":[]}") ==
+    require(file_outcome("{\"version\":1,\"data\":\"D\",\"notes\":[]}") == TASK_COUNTS_MALFORMED &&
+                file_outcome("{\"version\":1,\"data\":\"D\",\"archives\":[],\"notes\":[]}") ==
                     TASK_COUNTS_MALFORMED,
             "the list is always there, after the notes");
     require(file_outcome(ARCHIVES("{\"category\":\"a\"}")) == TASK_COUNTS_MALFORMED &&
@@ -249,7 +249,8 @@ static void verify_file_refused(void)
     size_t capacity = 96 + (archive_names_limit + 1) * 40;
     char *text = malloc(capacity);
     require(text != nullptr, "the long fixture");
-    size_t length = (size_t)snprintf(text, capacity, "{\"version\":1,\"notes\":[],\"archives\":[");
+    size_t length = (size_t)snprintf(text, capacity,
+                                     "{\"version\":1,\"data\":\"D\",\"notes\":[],\"archives\":[");
     for (size_t at = 0; at <= archive_names_limit; ++at)
         length +=
             (size_t)snprintf(text + length, capacity - length,
@@ -279,7 +280,7 @@ static bool survives(size_t nth)
     enum task_counts_outcome made = task_counts_with_archives(nullptr, names, &counts);
     allocation_probe_fail_at(0);
     allocation_probe_fail_at(nth);
-    enum task_counts_outcome parsed = task_counts_parse(text, sizeof text - 1, &read);
+    enum task_counts_outcome parsed = task_counts_parse(text, sizeof text - 1, "D", &read);
     allocation_probe_fail_at(0);
     require((added == ARCHIVE_NAMES_READY || added == ARCHIVE_NAMES_OUT_OF_MEMORY) &&
                 (copied == ARCHIVE_NAMES_READY || copied == ARCHIVE_NAMES_OUT_OF_MEMORY) &&
