@@ -218,7 +218,10 @@ static bool selected(const struct note_pane_quiet_link *_Nonnull quiet, CHARRANG
            selection.cpMax > run.cpMin;
 }
 
-static void paint_runs(struct note_pane_quiet_link *_Nonnull quiet, HDC _Nonnull device)
+/* 窓へ直接描くときは、帯を更新領域からも外す。続く WM_PAINT で RichEdit は帯へ描かない（#1549）。
+ */
+static void paint_runs(struct note_pane_quiet_link *_Nonnull quiet, HDC _Nonnull device,
+                       bool onto_window)
 {
     begin_pass(quiet);
     POINTL top = {0, 0};
@@ -233,8 +236,11 @@ static void paint_runs(struct note_pane_quiet_link *_Nonnull quiet, HDC _Nonnull
         if (run.cpMin > last)
             break;
         RECT band;
-        if (run.cpMax >= first && !selected(quiet, run) && underline_band(quiet, run, &band))
-            FillRect(device, &band, (HBRUSH)GetStockObject(DC_BRUSH));
+        if (run.cpMax < first || selected(quiet, run) || !underline_band(quiet, run, &band))
+            continue;
+        FillRect(device, &band, (HBRUSH)GetStockObject(DC_BRUSH));
+        if (onto_window)
+            ValidateRect(quiet->window, &band);
     }
     SetDCBrushColor(device, previous);
 }
@@ -252,7 +258,7 @@ void note_pane_quiet_link_paint(struct note_pane_quiet_link *_Nonnull quiet, HDC
         bool hidden = device == nullptr && HideCaret(quiet->window);
         quiet->document = document;
         quiet->device = target;
-        paint_runs(quiet, target);
+        paint_runs(quiet, target, device == nullptr);
         quiet->device = nullptr;
         quiet->document = nullptr;
         if (hidden)
