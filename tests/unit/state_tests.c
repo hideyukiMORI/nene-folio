@@ -9692,7 +9692,7 @@ void run_index_bounded_warm_tests(void)
     memset(body, 'a', sizeof body - 1);
     body[sizeof body - 1] = '\0';
     struct persistence_adapter adapter = preparation_adapter();
-    adapter.notes_text = "{\"version\":1,\"data\":\"D\",\"notes\":[\"one\"]}";
+    adapter.notes_text = "{\"version\":1,\"notes\":[\"one\"]}";
     adapter.scanned_notes = notes;
     adapter.scanned_note_count = 1;
     adapter.note_body = body;
@@ -9923,7 +9923,7 @@ static void verify_matching_policy_boundary(void)
         memset(body, 'a', length);
         body[length] = '\0';
         struct persistence_adapter adapter = preparation_adapter();
-        adapter.notes_text = "{\"version\":1,\"data\":\"D\",\"notes\":[\"N\"]}";
+        adapter.notes_text = "{\"version\":1,\"notes\":[\"N\"]}";
         adapter.scanned_notes = notes;
         adapter.scanned_note_count = 1;
         adapter.note_body = body;
@@ -9957,7 +9957,7 @@ static void verify_matching_empty_category(void)
                               "{\"name\":\"A\",\"color\":\"#222222\",\"expanded\":true}]}";
     adapter.scanned_categories = categories;
     adapter.scanned_category_count = 2;
-    adapter.notes_text = "{\"version\":1,\"data\":\"D\",\"notes\":[\"N\"]}";
+    adapter.notes_text = "{\"version\":1,\"notes\":[\"N\"]}";
     adapter.scanned_notes = notes;
     adapter.scanned_note_count = 1;
     adapter.note_body = body;
@@ -13661,7 +13661,7 @@ static void verify_discovery_identity(void)
     struct persistence_adapter adapter = preparation_adapter();
     static const char *const names[] = {"one.md", "two", nullptr};
     adapter.scanned_notes = names;
-    adapter.notes_text = "{\"version\":1,\"data\":\"D\",\"notes\":[\"one.md\",\"two\"]}";
+    adapter.notes_text = "{\"version\":1,\"notes\":[\"one.md\",\"two\"]}";
     struct folio_state *state = ready_state(&adapter);
     struct note_identity *identity = nullptr;
     require(folio_state_capture_note(state, at(0, 0), &identity) == FOLIO_STATE_READY &&
