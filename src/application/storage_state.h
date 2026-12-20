@@ -9,6 +9,7 @@ struct storage_state;
 struct storage_port;
 struct storage_path;
 struct open_request;
+struct task_counts;
 [[nodiscard]] enum storage_outcome
 storage_state_create(const struct storage_port *_Nonnull port,
                      struct storage_state *_Nullable *_Nonnull out);
@@ -56,5 +57,13 @@ storage_state_record_last_note(struct storage_state *_Nonnull state, const char 
 /* Closing with no saved note open: the next start opens none. */
 [[nodiscard]] enum storage_outcome
 storage_state_forget_last_note(struct storage_state *_Nonnull state);
+/* #1530 / ADR0137 decision 8: the task counts last collected on this machine. `out` is left alone
+ * when none are kept or the file cannot be read as them. The caller destroys what it gets. */
+void storage_state_read_task_counts(const struct storage_state *_Nonnull state,
+                                    struct task_counts *_Nullable *_Nonnull out);
+/* Replaces the kept counts. A failure is only reported: the counts are made again next time. */
+[[nodiscard]] enum storage_outcome
+storage_state_store_task_counts(struct storage_state *_Nonnull state,
+                                const struct task_counts *_Nonnull counts);
 void storage_state_destroy(struct storage_state *_Nullable state);
 #endif
