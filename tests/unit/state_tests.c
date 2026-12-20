@@ -30,8 +30,10 @@
 #include "rtf_palette.h"
 #include "tag_catalog.h"
 #include "tag_update.h"
+#include "task_notice.h"
 #include "text_buffer.h"
 #include "ui_font.h"
+#include "ui_text_request.h"
 #include "unit_tests.h"
 #include "web_link_port.h"
 
@@ -11531,6 +11533,64 @@ static void verify_task_list_toggle(void)
     folio_state_destroy(state);
 }
 
+/* #1527: the line a change says, in Japanese, for the state a press left on line `line`. */
+static bool task_said(struct folio_state *_Nonnull state, size_t line, enum task_action action,
+                      const char *_Nonnull expected)
+{
+    struct task_request request = task_at_line(line, action);
+    struct task_result result = {.edit = nullptr, .state = TASK_STATE_IN_PROGRESS};
+    if (folio_state_change_task(state, &request, &result) != FOLIO_STATE_READY)
+        return false;
+    replace_edit_destroy(result.edit);
+    char line_text[256];
+    struct ui_text_request said = {
+        .id = task_notice_changed(result.state), .language = FOLIO_LANGUAGE_JA, .n = line};
+    return ui_text_format(&said, line_text, sizeof line_text) == UI_TEXT_FORMAT_READY &&
+           strcmp(line_text, expected) == 0;
+}
+
+/* #1527 / ADR0137 decision 3 (hide's choice C): every change says the state the task now has, in
+ * words, and toggling the list mark says which way it went. An unreadable mark says nothing (it is
+ * refused before any line). */
+static void verify_task_notices(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = task_state(&adapter);
+    require(task_said(state, 4, TASK_ACTION_TOGGLE, "4 行目のタスクを完了にしました。"),
+            "a task made done says done");
+    require(task_said(state, 5, TASK_ACTION_TOGGLE, "5 行目のタスクを進行中に戻しました。"),
+            "a done task toggled says it is back in progress");
+    require(task_said(state, 4, TASK_ACTION_ON_HOLD, "4 行目のタスクを保留にしました。"),
+            "a task put on hold says on hold");
+    require(task_said(state, 6, TASK_ACTION_IN_PROGRESS, "6 行目のタスクを進行中に戻しました。"),
+            "a held task put back says in progress");
+    require(task_said(state, 6, TASK_ACTION_ON_HOLD, "6 行目のタスクを保留にしました。"),
+            "a state the line already has is said the same way");
+    require(task_said(state, 4, TASK_ACTION_IN_PROGRESS, "4 行目のタスクを進行中に戻しました。"),
+            "a task already in progress says the same line as one put back");
+    require(task_said(state, 5, TASK_ACTION_DONE, "5 行目のタスクを完了にしました。"),
+            "a task already done says done");
+    folio_state_destroy(state);
+    char spoken[256];
+    struct ui_text_request back = {
+        .id = task_notice_changed(TASK_STATE_IN_PROGRESS), .language = FOLIO_LANGUAGE_EN, .n = 5};
+    require(ui_text_format(&back, spoken, sizeof spoken) == UI_TEXT_FORMAT_READY &&
+                strcmp(spoken, "The task on line 5 is back in progress.") == 0,
+            "the line for a task put back reads the same in English");
+    back.language = FOLIO_LANGUAGE_ZH_HANS;
+    require(ui_text_format(&back, spoken, sizeof spoken) == UI_TEXT_FORMAT_READY &&
+                strcmp(spoken, "第 5 行的任务已恢复为进行中。") == 0,
+            "and in Chinese");
+    require(task_notice_changed(TASK_STATE_DONE) == UI_TEXT_TASK_NOW_DONE &&
+                task_notice_changed(TASK_STATE_ON_HOLD) == UI_TEXT_TASK_NOW_ON_HOLD &&
+                task_notice_changed(TASK_STATE_IN_PROGRESS) == UI_TEXT_TASK_NOW_IN_PROGRESS,
+            "each state has its own line");
+    require(task_notice_list(NOTE_TASKS_MARK_OFF) == UI_TEXT_TASK_LIST_ON &&
+                task_notice_list(NOTE_TASKS_MARK_ON) == UI_TEXT_TASK_LIST_OFF &&
+                task_notice_list(NOTE_TASKS_MARK_UNREADABLE) == UI_TEXT_EMPTY,
+            "the list mark says which way it went, and an unreadable one says nothing");
+}
+
 static bool task_change_allocation(size_t nth)
 {
     struct persistence_adapter adapter = healthy_adapter();
@@ -11947,6 +12007,7 @@ void run_task_state_tests(void)
     verify_task_save_failure();
     verify_task_refusals();
     verify_task_list_toggle();
+    verify_task_notices();
 }
 
 void run_tag_filter_allocation_tests(void)
