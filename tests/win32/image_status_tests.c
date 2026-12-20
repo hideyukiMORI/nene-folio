@@ -20012,7 +20012,7 @@ static void task_click(struct native_fixture *_Nonnull fixture,
     require(task_saved_has(fixture, "- [ ] 進行中のタスク @2026-12-22\n") &&
                 !task_saved_has(fixture, "@done(2026-12-19)"),
             "a click on a done mark puts the task back in progress and takes @done away");
-    expect_notice(window, L"6 行目のタスクを進行中にしました。");
+    expect_notice(window, L"6 行目のタスクを進行中に戻しました。");
 }
 
 /* The mark's menu: in progress, on hold, done first. */
@@ -20054,12 +20054,45 @@ static void task_view_key(struct native_fixture *_Nonnull fixture,
     require(task_saved_has(fixture, "- [ ] 完了したタスク\n") &&
                 !task_saved_has(fixture, "@done(2026-12-18)"),
             "Ctrl+Enter on a done task's text puts it back in progress");
-    expect_notice(window, L"8 行目のタスクを進行中にしました。");
+    expect_notice(window, L"8 行目のタスクを進行中に戻しました。");
     body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
     LONG plain = footnote_find(body, L"ふつうの行", 0);
     SendMessageW(body, EM_SETSEL, (WPARAM)plain, plain);
     (void)footnote_key(window, body);
     expect_notice(window, L"この行はタスクではありません。");
+}
+
+/* #1527 / ADR0137 decision 3 (hide's choice C): the operations menu's 「保留にする」 (the command
+ * `:taskhold` runs) on the caret's line, then the mark's menu back to in progress. Each change
+ * says the state in words in the line below the body: the window's status bar, whose text
+ * show_result_line also raises as the reader's notification. */
+static void task_said_in_words(struct native_fixture *_Nonnull fixture,
+                               struct folio_window *_Nonnull window)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    LONG text = footnote_find(body, L"進行中のタスク", 0);
+    SendMessageW(body, EM_SETSEL, (WPARAM)(text + 2), text + 2);
+    invoke_operation(window, FOLIO_COMMAND_HOLD_TASK);
+    pump(window);
+    require(task_saved_has(fixture, "- [-] 進行中のタスク @2026-12-22\n"),
+            "the menu's hold puts the caret's task on hold");
+    expect_notice(window, L"6 行目のタスクを保留にしました。");
+    body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    LONG held = footnote_find(body, L"\u25E7", 0);
+    SetFocus(body);
+    SendMessageW(body, EM_SETSEL, (WPARAM)held, held);
+    SendMessageW(body, WM_CONTEXTMENU, (WPARAM)body, -1);
+    pump(window);
+    struct accessible_request request = {
+        .item = {.kind = ACCESSIBLE_SURFACE_CHOICE,
+                 .slot = 0,
+                 .revision = folio_window_accessible_surface_revision(window)},
+        .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &request) == S_OK, "choose in progress");
+    pump(window);
+    require(task_saved_has(fixture, "- [ ] 進行中のタスク @2026-12-22\n"),
+            "the menu puts the held task back in progress");
+    expect_notice(window, L"6 行目のタスクを進行中に戻しました。");
 }
 
 static size_t task_editor_text(HWND _Nonnull body, wchar_t *_Nonnull out, size_t capacity)
@@ -20276,6 +20309,7 @@ static void task_toggle(struct native_fixture *_Nonnull fixture)
     task_list_off(fixture, window);
     task_menu(fixture, window, folio_window_accessible_window(window, ACCESSIBLE_BODY));
     task_view_key(fixture, window);
+    task_said_in_words(fixture, window);
     task_edit_key(fixture, window);
     task_held_keys(fixture, window);
     task_quiet_keys(fixture, window);

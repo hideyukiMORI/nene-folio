@@ -96,6 +96,7 @@
 #include "tag_update.h"
 #include "task_agenda_when.h"
 #include "task_mark_target.h"
+#include "task_notice.h"
 #include "text_draw_request.h"
 #include "text_wrap.h"
 #include "theme_candidates.h"
@@ -14432,22 +14433,12 @@ static enum folio_state_outcome apply_note_edit(struct folio_window *_Nonnull se
     return outcome;
 }
 
-static enum ui_text task_notice(enum task_state state)
-{
-    switch (state)
-    {
-    case TASK_STATE_IN_PROGRESS:
-        return UI_TEXT_TASK_NOW_IN_PROGRESS;
-    case TASK_STATE_ON_HOLD:
-        return UI_TEXT_TASK_NOW_ON_HOLD;
-    case TASK_STATE_DONE:
-        return UI_TEXT_TASK_NOW_DONE;
-    }
-    return UI_TEXT_TASK_NOW_DONE;
-}
-
+/* #1527 / ADR0137 decision 3: the line below the body, which the reader hears as well
+ * (show_result_line). The application chose the words (task_notice). */
 static void say_result(struct folio_window *_Nonnull self, enum ui_text id, size_t line)
 {
+    if (id == UI_TEXT_EMPTY)
+        return;
     struct ui_text_request said = {
         .id = id, .language = folio_state_language(self->state), .n = line};
     if (ui_text_format(&said, self->result_line, sizeof self->result_line) == UI_TEXT_FORMAT_READY)
@@ -14481,7 +14472,7 @@ static void change_task_at(struct folio_window *_Nonnull self, size_t line, enum
     struct task_result result = {.edit = nullptr, .state = TASK_STATE_IN_PROGRESS};
     enum folio_state_outcome outcome = run_task_change(self, line, action, &result);
     if (outcome == FOLIO_STATE_READY)
-        say_result(self, task_notice(result.state), line);
+        say_result(self, task_notice_changed(result.state), line);
     else
         report_outcome(self, outcome);
 }
@@ -14537,8 +14528,7 @@ static void execute_toggle_task_list(struct folio_window *_Nonnull self,
         outcome = apply_note_edit(self, edit);
     replace_edit_destroy(edit);
     if (outcome == FOLIO_STATE_READY)
-        say_result(self, mark == NOTE_TASKS_MARK_ON ? UI_TEXT_TASK_LIST_OFF : UI_TEXT_TASK_LIST_ON,
-                   0);
+        say_result(self, task_notice_list(mark), 0);
     else
         report_outcome(self, outcome);
 }
