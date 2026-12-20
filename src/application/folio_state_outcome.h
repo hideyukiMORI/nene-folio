@@ -155,7 +155,10 @@ enum folio_state_outcome : unsigned char
     /* 指した行（キャレットの行・押した印の行）にタスクが無い。何も変えていない */
     FOLIO_STATE_TASK_NOT_FOUND,
     /* タスクの行が 1 ノートの上限（task_lines_max_count）を超える。何も変えていない */
-    FOLIO_STATE_TASK_LIMIT
+    FOLIO_STATE_TASK_LIMIT,
+    /* #1543 / ADR0137 の決定 9: このノートのアーカイブ（同じカテゴリの、付ける語で終わる名前で、
+     * archive: true のノート）は、分かっている中に無い。何も変えていない */
+    FOLIO_STATE_NO_ARCHIVE
 };
 
 #endif

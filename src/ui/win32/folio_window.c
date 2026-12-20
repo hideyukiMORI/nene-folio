@@ -1561,6 +1561,8 @@ static bool agenda_row_name(const struct folio_window *_Nonnull self, size_t slo
 static bool agenda_status_text(const struct folio_window *_Nonnull self, char *_Nonnull out);
 static RECT agenda_status_rect(const struct folio_window *_Nonnull self);
 static void agenda_drawer_name(const struct folio_window *_Nonnull self, char *_Nonnull out);
+static enum folio_state_outcome switch_note(struct folio_window *_Nonnull self, size_t category,
+                                            size_t note);
 static bool agenda_visit(struct folio_window *_Nonnull self, enum visit_direction direction);
 static void agenda_collected(struct folio_window *_Nonnull self);
 static void execute_agenda(struct folio_window *_Nonnull self, const char *_Nonnull argument);
@@ -9774,6 +9776,7 @@ static const bool inline_outcomes[] = {
     [FOLIO_STATE_CATEGORY_HISTORY_NOT_RECYCLED] = false,
     [FOLIO_STATE_CATEGORY_REMOVE_FAILED] = false,
     [FOLIO_STATE_CATEGORY_NOT_SELECTED] = true,
+    [FOLIO_STATE_NO_ARCHIVE] = true,
     [FOLIO_STATE_TASKS_OFF] = true,
     [FOLIO_STATE_TASKS_UNREADABLE] = true,
     [FOLIO_STATE_TASKS_UNAVAILABLE] = true,
@@ -11914,6 +11917,16 @@ static void record_last_note(struct folio_window *_Nonnull self)
         (void)storage_state_forget_last_note(self->storage);
 }
 
+/* #1543 / ADR0137 decision 9: what the last save (the closing's own too) or a failed write left
+ * unwritten: else the next start would hide a note that is no archive any more. Failing to write
+ * never keeps the window open. */
+static void record_task_counts(struct folio_window *_Nonnull self)
+{
+    const struct task_counts *_Nullable counts = folio_state_unwritten_task_counts(self->state);
+    if (counts != nullptr)
+        (void)storage_state_store_task_counts(self->storage, counts);
+}
+
 static void finish_quit(struct folio_window *_Nonnull self, enum folio_state_outcome outcome)
 {
     if (outcome != FOLIO_STATE_READY)
@@ -11923,6 +11936,7 @@ static void finish_quit(struct folio_window *_Nonnull self, enum folio_state_out
     }
     clear_session_reason(self);
     record_last_note(self);
+    record_task_counts(self);
     /* #891: the place this window had, for the next start. Failing to write it never keeps the
      * window open; the next start then uses the earlier record or the initial place. */
     struct window_placement closing = closing_placement(self);
@@ -13609,6 +13623,37 @@ static void execute_reveal_note(struct folio_window *_Nonnull self, const char *
     reveal_note_at(self, target);
 }
 
+/* #1543 / ADR0137 decision 9: the note's archive opens as any note does (the open note is saved
+ * first, 「戻る」 comes back). It is no row, so the drawer paints none for it. */
+static void open_archive_at(struct folio_window *_Nonnull self, struct note_ref note)
+{
+    struct note_ref archive = {0};
+    enum folio_state_outcome outcome = folio_state_archive_of(self->state, note, &archive);
+    if (outcome == FOLIO_STATE_READY && !holds_document(self, archive))
+        outcome = switch_note(self, archive.category, archive.note);
+    if (outcome == FOLIO_STATE_READY)
+        focus_pane(self);
+    else if (outcome != FOLIO_STATE_CANCELLED)
+        report_outcome(self, outcome);
+}
+
+static void execute_open_archive(struct folio_window *_Nonnull self, const char *_Nonnull argument)
+{
+    (void)argument;
+    struct note_ref target = {0};
+    enum folio_state_outcome outcome = folio_state_command_availability(
+        self->state, FOLIO_COMMAND_OPEN_ARCHIVE, FOLIO_COMMAND_TARGET_CURRENT, target);
+    if (outcome == FOLIO_STATE_READY && !folio_state_selection(self->state, &target))
+        outcome = FOLIO_STATE_NOTHING_SELECTED;
+    if (outcome != FOLIO_STATE_READY)
+    {
+        report_outcome(self, outcome);
+        return;
+    }
+    if (hide_command_surface(self))
+        open_archive_at(self, target);
+}
+
 static void execute_reveal_category(struct folio_window *_Nonnull self,
                                     const char *_Nonnull argument)
 {
@@ -14960,6 +15005,7 @@ static void (*_Nonnull const command_runs[])(struct folio_window *_Nonnull self,
     [FOLIO_COMMAND_HOLD_TASK] = execute_hold_task,
     [FOLIO_COMMAND_TOGGLE_TASK_LIST] = execute_toggle_task_list,
     [FOLIO_COMMAND_AGENDA] = execute_agenda,
+    [FOLIO_COMMAND_OPEN_ARCHIVE] = execute_open_archive,
 };
 
 /* GUI・キー・Exで同じ操作と引数を実行する（ADR0020）。 */
@@ -21738,6 +21784,7 @@ static bool text_menu_context(enum folio_menu_context context)
     case FOLIO_MENU_LAYOUT:
     case FOLIO_MENU_CATEGORY:
     case FOLIO_MENU_NOTE:
+    case FOLIO_MENU_NOTE_ARCHIVED:
     case FOLIO_MENU_EMPTY:
         return false;
     case FOLIO_MENU_TEXT_EDIT:
@@ -24717,6 +24764,12 @@ static struct accessible_item accessible_cursor(const struct folio_window *_Nonn
                                         .ref = ref,
                                         .revision = folio_state_row_revision(self->state)};
     }
+    /* #1543: the cursor of an open archive is at its place in the list, which is no row: the
+     * keyboard is on the list itself. */
+    struct accessible_view view = {0};
+    if (item.kind == ACCESSIBLE_NOTE && self->drawer != nullptr &&
+        drawer_window_accessible_read(self->drawer, &item, &view) == accessibility_node_unavailable)
+        return (struct accessible_item){.kind = ACCESSIBLE_TREE};
     return item;
 }
 
@@ -25946,7 +25999,7 @@ static void settle_tag_strip(struct folio_window *_Nonnull self, uint64_t revisi
     }
 }
 
-/* #1530 / ADR0137 decision 8: counts a collection or a save changed replace the per-machine file.
+/* #1530 / ADR0137 decisions 8 and 9: counts and archives that changed replace the per-machine file.
  * A failed write is not said; the counts are given to write again by the next collection or save.
  * True when there were counts to write (the drawer's counts changed). */
 static bool store_due_task_counts(struct folio_window *_Nonnull self)
@@ -25978,9 +26031,11 @@ static bool settle_save_state(struct folio_window *_Nonnull self)
         GetClientRect(self->handle, &client);
         RECT status = pane_notice_rect(self, client);
         InvalidateRect(self->handle, &status, FALSE);
-        if (store_due_task_counts(self))
-            redraw_drawer(self); /* a save before the first collection made a kept count again */
     }
+    /* A save before the first collection made a kept count again, or an archive was marked,
+     * renamed, moved or deleted (#1543), which is no save of a body. */
+    if (store_due_task_counts(self))
+        redraw_drawer(self);
     settle_tag_strip(self, revision);
     self->store_revision = revision;
     self->body_touched = false;
@@ -26915,7 +26970,8 @@ static enum folio_state_outcome continue_index_and_agenda(struct folio_window *_
     if (agenda != folio_state_agenda_revision(self->state) ||
         collecting != folio_state_agenda_status(self->state))
         agenda_collected(self);
-    (void)store_due_task_counts(self); /* the drawer was drawn again with the collection */
+    if (store_due_task_counts(self)) /* the archives' rows also change without a collection */
+        redraw_drawer(self);
     return outcome;
 }
 
@@ -27011,6 +27067,8 @@ static void continue_discovery(struct folio_window *_Nonnull self)
     self->discovery_motion_wait = false;
     if (outcome != FOLIO_STATE_READY)
         self->command_failure = outcome;
+    if (store_due_task_counts(self)) /* the marks the finder read (#1543) */
+        redraw_drawer(self);
     if (outcome == FOLIO_STATE_READY && discovery_progress_only(&before, &after))
         discovery_progress_refresh(self, &before, &after);
     else
@@ -27160,7 +27218,7 @@ static enum folio_state_outcome menu_availability(const struct folio_window *_No
     enum folio_command_target kind = FOLIO_COMMAND_TARGET_CURRENT;
     if (self->menu.context == FOLIO_MENU_CATEGORY)
         kind = FOLIO_COMMAND_TARGET_CATEGORY;
-    if (self->menu.context == FOLIO_MENU_NOTE)
+    if (self->menu.context == FOLIO_MENU_NOTE || self->menu.context == FOLIO_MENU_NOTE_ARCHIVED)
         kind = FOLIO_COMMAND_TARGET_NOTE;
     return folio_state_command_availability(self->state, folio_menu_action_command(action), kind,
                                             self->menu.target);
@@ -27833,6 +27891,8 @@ static void menu_run_note(struct folio_window *_Nonnull self, enum folio_command
         show_move_surface(self, target);
     if (command == FOLIO_COMMAND_REVEAL_NOTE)
         reveal_note_at(self, target);
+    if (command == FOLIO_COMMAND_OPEN_ARCHIVE)
+        open_archive_at(self, target);
 }
 
 static void menu_run_target(struct folio_window *_Nonnull self, enum folio_command command,

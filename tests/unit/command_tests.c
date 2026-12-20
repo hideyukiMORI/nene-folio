@@ -252,7 +252,7 @@ static void verify_listed(void)
                                   FOLIO_LANGUAGE_JA),
             "the palette finds the toggle by label");
     /* パレットの箱の高さはlisted数で決まり、Ex専用の2操作は数えない（補正9）。 */
-    require(folio_command_listed_count() == 51, "fifty-one operations are offered on a surface");
+    require(folio_command_listed_count() == 52, "fifty-two operations are offered on a surface");
     require(folio_command_listed_count() == folio_command_count() - 2,
             "exactly the two unlisted Ex grammars are left out");
     require(folio_command_alias_count(FOLIO_COMMAND_REPLACE) == 0 &&
@@ -471,11 +471,12 @@ static const enum folio_command catalog_order[] = {FOLIO_COMMAND_SAVE,
                                                    FOLIO_COMMAND_TOGGLE_TASK,
                                                    FOLIO_COMMAND_HOLD_TASK,
                                                    FOLIO_COMMAND_TOGGLE_TASK_LIST,
-                                                   FOLIO_COMMAND_AGENDA};
+                                                   FOLIO_COMMAND_AGENDA,
+                                                   FOLIO_COMMAND_OPEN_ARCHIVE};
 
 static void verify_catalog(void)
 {
-    require(folio_command_count() == 53, "only implemented commands are registered");
+    require(folio_command_count() == 54, "only implemented commands are registered");
     for (size_t index = 0; index < folio_command_count(); ++index)
     {
         enum folio_command command = folio_command_at(index);
@@ -966,10 +967,11 @@ static const enum folio_command operation_commands[] = {FOLIO_COMMAND_SAVE_AS,
 static void verify_menu_catalog(void)
 {
     const size_t counts[] = {
-        [FOLIO_MENU_OPERATIONS] = 30, [FOLIO_MENU_LAYOUT] = 3,    [FOLIO_MENU_CATEGORY] = 8,
-        [FOLIO_MENU_NOTE] = 5,        [FOLIO_MENU_EMPTY] = 1,     [FOLIO_MENU_TEXT_EDIT] = 5,
-        [FOLIO_MENU_TEXT_VIEW] = 4,   [FOLIO_MENU_TEXT_LINK] = 6, [FOLIO_MENU_TEXT_TASK] = 7};
-    require(folio_command_count() == 53, "stable command IDs and count");
+        [FOLIO_MENU_OPERATIONS] = 30, [FOLIO_MENU_LAYOUT] = 3,        [FOLIO_MENU_CATEGORY] = 8,
+        [FOLIO_MENU_NOTE] = 5,        [FOLIO_MENU_NOTE_ARCHIVED] = 6, [FOLIO_MENU_EMPTY] = 1,
+        [FOLIO_MENU_TEXT_EDIT] = 5,   [FOLIO_MENU_TEXT_VIEW] = 4,     [FOLIO_MENU_TEXT_LINK] = 6,
+        [FOLIO_MENU_TEXT_TASK] = 7};
+    require(folio_command_count() == 54, "stable command IDs and count");
     for (size_t context = 0; context < sizeof counts / sizeof counts[0]; ++context)
     {
         require(folio_menu_action_count((enum folio_menu_context)context) == counts[context],
@@ -1108,8 +1110,39 @@ static void verify_agenda_command(void)
         "the menu and the key guide show Ctrl+T");
 }
 
+/* #1543 / ADR0137 decision 9: the note's menu, and the same with the archive under the move. */
+static void verify_archive_command(void)
+{
+    expect_command(":archive", FOLIO_COMMAND_OPEN_ARCHIVE, "the Ex name of opening the archive");
+    require(folio_command_scope(FOLIO_COMMAND_OPEN_ARCHIVE) == FOLIO_COMMAND_SCOPE_NOTE &&
+                folio_command_listed(FOLIO_COMMAND_OPEN_ARCHIVE) &&
+                !folio_command_needs_input(FOLIO_COMMAND_OPEN_ARCHIVE) &&
+                !folio_command_destructive(FOLIO_COMMAND_OPEN_ARCHIVE),
+            "it acts on a note and asks nothing");
+    const struct folio_menu_action *open = folio_menu_action_at(FOLIO_MENU_NOTE_ARCHIVED, 3);
+    char caption[64];
+    require(folio_menu_action_command(open) == FOLIO_COMMAND_OPEN_ARCHIVE &&
+                folio_menu_action_access_key(open) == 'A' &&
+                folio_menu_action_group(open) == FOLIO_MENU_GROUP_FIRST &&
+                folio_menu_action_caption(open, FOLIO_LANGUAGE_JA, caption, sizeof caption) ==
+                    UI_TEXT_FORMAT_READY &&
+                same_text(caption, "アーカイブを開く"),
+            "the archive is under the move, by A");
+    for (size_t at = 0; at < folio_menu_action_count(FOLIO_MENU_NOTE); ++at)
+    {
+        const struct folio_menu_action *plain = folio_menu_action_at(FOLIO_MENU_NOTE, at);
+        const struct folio_menu_action *same =
+            folio_menu_action_at(FOLIO_MENU_NOTE_ARCHIVED, at < 3 ? at : at + 1);
+        require(folio_menu_action_command(plain) == folio_menu_action_command(same) &&
+                    folio_menu_action_group(plain) == folio_menu_action_group(same) &&
+                    folio_menu_action_access_key(plain) == folio_menu_action_access_key(same),
+                "the rest of the two menus is one");
+    }
+}
+
 static void verify_menu_shortcuts(void)
 {
+    verify_archive_command();
     verify_task_commands();
     verify_agenda_command();
     verify_note_shortcut(FOLIO_SHORTCUT_ACTION_TOGGLE_MODE, FOLIO_SHORTCUT_KEY_E);

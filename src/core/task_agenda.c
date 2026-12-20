@@ -166,8 +166,10 @@ static void sort(struct task_agenda *_Nonnull agenda)
 
 static bool task_list(const struct task_agenda_source *_Nonnull source)
 {
-    return source->text != nullptr &&
-           note_metadata_tasks(note_text_metadata(source->text)) == NOTE_TASKS_MARK_ON;
+    if (source->text == nullptr)
+        return false;
+    const struct note_metadata *_Nonnull metadata = note_text_metadata(source->text);
+    return note_metadata_tasks(metadata) == NOTE_TASKS_MARK_ON && !note_metadata_archived(metadata);
 }
 
 /* A task list note of the agenda: its tasks were read (lines is not null). */

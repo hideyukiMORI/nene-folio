@@ -427,8 +427,8 @@ static enum storage_outcome clear_last_note(struct storage_adapter *_Nonnull ada
 
 /* #1530 / ADR0137 decision 8: any failure leaves `out` alone; the file is never required. A
  * file larger than the form's limit is not read into memory. The names are only compared with the
- * lists' names, never made into a path. */
-static void read_task_counts(struct storage_adapter *_Nonnull adapter,
+ * lists' names, never made into a path, and data only with the file's own (#1543). */
+static void read_task_counts(struct storage_adapter *_Nonnull adapter, const char *_Nonnull data,
                              struct task_counts *_Nullable *_Nonnull out)
 {
     WIN32_FILE_ATTRIBUTE_DATA found = {0};
@@ -439,13 +439,14 @@ static void read_task_counts(struct storage_adapter *_Nonnull adapter,
     if (file_bytes_read(adapter->counts_file, &bytes) != PERSISTENCE_LOADED)
         return;
     struct task_counts *_Nullable read = nullptr;
-    if (task_counts_parse(file_bytes_data(bytes), file_bytes_length(bytes), &read) ==
+    if (task_counts_parse(file_bytes_data(bytes), file_bytes_length(bytes), data, &read) ==
         TASK_COUNTS_READY)
         *out = read;
     file_bytes_destroy(bytes);
 }
 
 static enum storage_outcome store_task_counts(struct storage_adapter *_Nonnull adapter,
+                                              const char *_Nonnull data,
                                               const struct task_counts *_Nonnull counts)
 {
     if (prepare_directory(adapter->config_directory, STORAGE_CHECK_CHOICE) != STORAGE_READY)
@@ -453,7 +454,7 @@ static enum storage_outcome store_task_counts(struct storage_adapter *_Nonnull a
     struct json_writer *_Nullable writer = nullptr;
     if (json_writer_create(&writer) != JSON_WRITER_ACCEPTED)
         return STORAGE_OUT_OF_MEMORY;
-    task_counts_write(counts, writer);
+    task_counts_write(counts, data, writer);
     enum storage_outcome result = STORAGE_OUT_OF_MEMORY;
     if (json_writer_finish(writer) == JSON_WRITER_ACCEPTED)
         result = file_bytes_store(adapter->counts_file, json_writer_text(writer),

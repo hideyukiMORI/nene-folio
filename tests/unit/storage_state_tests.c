@@ -117,16 +117,17 @@ static enum storage_outcome clear_last_note(struct storage_adapter *_Nonnull fak
     return fake->last_result;
 }
 
-static void read_task_counts(struct storage_adapter *_Nonnull fake,
+static void read_task_counts(struct storage_adapter *_Nonnull fake, const char *_Nonnull data,
                              struct task_counts *_Nullable *_Nonnull out)
 {
     struct task_counts *_Nullable read = nullptr;
     if (fake->counts_length != 0 &&
-        task_counts_parse(fake->counts_text, fake->counts_length, &read) == TASK_COUNTS_READY)
+        task_counts_parse(fake->counts_text, fake->counts_length, data, &read) == TASK_COUNTS_READY)
         *out = read;
 }
 
 static enum storage_outcome store_task_counts(struct storage_adapter *_Nonnull fake,
+                                              const char *_Nonnull data,
                                               const struct task_counts *_Nonnull counts)
 {
     fake->counts_stores += 1;
@@ -134,7 +135,7 @@ static enum storage_outcome store_task_counts(struct storage_adapter *_Nonnull f
         return fake->counts_result;
     struct json_writer *_Nullable writer = nullptr;
     require(json_writer_create(&writer) == JSON_WRITER_ACCEPTED, "counts writer");
-    task_counts_write(counts, writer);
+    task_counts_write(counts, data, writer);
     require(json_writer_finish(writer) == JSON_WRITER_ACCEPTED &&
                 json_writer_length(writer) < sizeof fake->counts_text,
             "the counts fit the fake file");
@@ -423,8 +424,9 @@ static void verify_task_counts_file(void)
     storage_state_read_task_counts(state, &kept);
     require(kept == nullptr, "no file: no counts");
     static const char text[] =
-        "{\"version\":1,\"notes\":[{\"category\":\"work\",\"note\":\"todo\",\"open\":3}]}";
-    require(task_counts_parse(text, sizeof text - 1, &kept) == TASK_COUNTS_READY, "counts");
+        "{\"version\":1,\"data\":\"D\",\"notes\":[{\"category\":\"work\",\"note\":\"todo\","
+        "\"open\":3}],\"archives\":[]}";
+    require(task_counts_parse(text, sizeof text - 1, "D", &kept) == TASK_COUNTS_READY, "counts");
     require(storage_state_store_task_counts(state, kept) == STORAGE_READY &&
                 fake.counts_stores == 1 && fake.counts_length > 0,
             "the counts are written through the port");
@@ -439,7 +441,8 @@ static void verify_task_counts_file(void)
     kept = nullptr;
     fake.counts_result = STORAGE_SETTINGS_STORE_FAILED;
     struct task_counts *other = nullptr;
-    require(task_counts_parse("{\"version\":1,\"notes\":[]}", 24, &other) == TASK_COUNTS_READY &&
+    require(task_counts_parse("{\"version\":1,\"data\":\"D\",\"notes\":[],\"archives\":[]}", 49,
+                              "D", &other) == TASK_COUNTS_READY &&
                 storage_state_store_task_counts(state, other) == STORAGE_SETTINGS_STORE_FAILED &&
                 fake.counts_length == written,
             "a failed write is reported and leaves the file");
@@ -450,6 +453,48 @@ static void verify_task_counts_file(void)
     require(kept == nullptr, "a broken file is no counts");
     storage_state_destroy(state);
     storage_path_destroy(path);
+}
+
+/* Review of #1543: what was kept for another place of the notes is none of this one's: the names
+ * could be of ordinary notes here. The next write replaces it. */
+static void verify_task_counts_of_other_data(void)
+{
+    struct storage_path *paths[] = {path_for("C:/notes"), path_for("D:/other")};
+    struct storage_adapter fake = {.read_result = STORAGE_ABSENT,
+                                   .check_result = STORAGE_READY,
+                                   .store_result = STORAGE_READY,
+                                   .window = window_placement_default(),
+                                   .counts_result = STORAGE_READY};
+    struct storage_state *states[2] = {nullptr, nullptr};
+    for (size_t at = 0; at < 2; ++at)
+    {
+        struct storage_port port = make_port(&fake, paths[at], STORAGE_PORTABLE);
+        require(storage_state_create(&port, &states[at]) == STORAGE_READY, "state");
+    }
+    struct task_counts *none = nullptr;
+    require(task_counts_with_archives(nullptr, nullptr, &none) == TASK_COUNTS_READY &&
+                storage_state_store_task_counts(states[0], none) == STORAGE_READY,
+            "the first place's file");
+    struct task_counts *read = nullptr;
+    storage_state_read_task_counts(states[1], &read);
+    require(read == nullptr, "is none of the other place");
+    storage_state_read_task_counts(states[0], &read);
+    require(read != nullptr, "and is the first's");
+    task_counts_destroy(read);
+    read = nullptr;
+    require(storage_state_store_task_counts(states[1], none) == STORAGE_READY,
+            "the other place writes its own");
+    storage_state_read_task_counts(states[0], &read);
+    require(read == nullptr, "in its place");
+    storage_state_read_task_counts(states[1], &read);
+    require(read != nullptr, "and reads it");
+    task_counts_destroy(read);
+    task_counts_destroy(none);
+    for (size_t at = 0; at < 2; ++at)
+    {
+        storage_state_destroy(states[at]);
+        storage_path_destroy(paths[at]);
+    }
 }
 
 static void verify_window(void)
@@ -502,6 +547,7 @@ void run_storage_state_tests(void)
     verify_window();
     verify_last_note();
     verify_task_counts_file();
+    verify_task_counts_of_other_data();
     verify_initial();
     verify_runtime();
     verify_first_choice();

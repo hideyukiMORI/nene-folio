@@ -458,7 +458,7 @@ static struct task_agenda *_Nonnull counts_agenda(struct note_text *_Nonnull fir
 static enum task_counts_outcome counts_parse(const char *_Nonnull text)
 {
     struct task_counts *counts = nullptr;
-    enum task_counts_outcome outcome = task_counts_parse(text, strlen(text), &counts);
+    enum task_counts_outcome outcome = task_counts_parse(text, strlen(text), "D", &counts);
     require((outcome == TASK_COUNTS_READY) == (counts != nullptr), "failure preserves out");
     task_counts_destroy(counts);
     return outcome;
@@ -483,7 +483,7 @@ static void verify_counts_round_trip(void)
             "a note is found by both names; out is unchanged otherwise");
     struct json_writer *writer = nullptr;
     require(json_writer_create(&writer) == JSON_WRITER_ACCEPTED, "writer");
-    task_counts_write(counts, writer);
+    task_counts_write(counts, "D", writer);
     require(json_writer_finish(writer) == JSON_WRITER_ACCEPTED, "the counts are written");
     const char *written = json_writer_text(writer);
     const char *plan = strstr(written, "\"plan\"");
@@ -494,21 +494,23 @@ static void verify_counts_round_trip(void)
                 strstr(written, "\"open\": 2") != nullptr,
             "in the version 1 form, in the lists' order");
     struct task_counts *read = nullptr;
-    require(task_counts_parse(json_writer_text(writer), json_writer_length(writer), &read) ==
+    require(task_counts_parse(json_writer_text(writer), json_writer_length(writer), "D", &read) ==
                     TASK_COUNTS_READY &&
                 task_counts_equal(counts, read),
             "and read back the same");
     json_writer_destroy(writer);
     struct task_counts *other = nullptr;
     static const char changed[] =
-        "{\"version\":1,\"notes\":[{\"category\":\"Work\",\"note\":\"plan\",\"open\":3},"
-        "{\"category\":\"Home\",\"note\":\"todo\",\"open\":2}]}";
-    require(task_counts_parse(changed, sizeof changed - 1, &other) == TASK_COUNTS_READY &&
+        "{\"version\":1,\"data\":\"D\",\"notes\":[{\"category\":\"Work\",\"note\":\"plan\","
+        "\"open\":3},"
+        "{\"category\":\"Home\",\"note\":\"todo\",\"open\":2}],\"archives\":[]}";
+    require(task_counts_parse(changed, sizeof changed - 1, "D", &other) == TASK_COUNTS_READY &&
                 !task_counts_equal(counts, other),
             "a changed count is not equal");
     task_counts_destroy(other);
     other = nullptr;
-    require(task_counts_parse("{\"version\":1,\"notes\":[]}", 24, &other) == TASK_COUNTS_READY &&
+    require(task_counts_parse("{\"version\":1,\"data\":\"D\",\"notes\":[],\"archives\":[]}", 49,
+                              "D", &other) == TASK_COUNTS_READY &&
                 task_counts_count(other) == 0 && !task_counts_equal(counts, other),
             "no notes is counts too, and not equal");
     task_counts_destroy(other);
@@ -519,48 +521,75 @@ static void verify_counts_round_trip(void)
     note_text_destroy(second);
 }
 
+/* Review of #1543: a file kept for other notes, or that does not say whose it is, is no counts. */
+static void verify_counts_of_other_data(void)
+{
+    require(counts_parse("{\"version\":1,\"data\":\"d\",\"notes\":[],\"archives\":[]}") ==
+                    TASK_COUNTS_OTHER_DATA &&
+                counts_parse("{\"version\":1,\"data\":\"D2\",\"notes\":[],\"archives\":[]}") ==
+                    TASK_COUNTS_OTHER_DATA,
+            "the notes of another folder: compared byte for byte");
+    require(counts_parse("{\"version\":1,\"notes\":[],\"archives\":[]}") == TASK_COUNTS_MALFORMED &&
+                counts_parse("{\"version\":1,\"data\":1,\"notes\":[],\"archives\":[]}") ==
+                    TASK_COUNTS_MALFORMED,
+            "a file that does not say whose the names are");
+}
+
 /* A file that is not the form is no counts, with its own outcome. */
 static void verify_counts_refused(void)
 {
     require(counts_parse("") == TASK_COUNTS_MALFORMED &&
                 counts_parse("[]") == TASK_COUNTS_MALFORMED,
             "not the form");
-    require(counts_parse("{\"version\":2,\"notes\":[]}") == TASK_COUNTS_NEWER_VERSION,
+    require(counts_parse("{\"version\":2,\"notes\":[],\"archives\":[]}") ==
+                TASK_COUNTS_NEWER_VERSION,
             "a later version");
-    require(counts_parse("{\"version\":0,\"notes\":[]}") == TASK_COUNTS_MALFORMED, "version 0");
+    require(counts_parse("{\"version\":0,\"notes\":[],\"archives\":[]}") == TASK_COUNTS_MALFORMED,
+            "version 0");
     require(counts_parse("{\"notes\":[],\"version\":1}") == TASK_COUNTS_MALFORMED,
             "the keys in another order");
-    require(counts_parse("{\"version\":1,\"notes\":[{\"category\":\"a\",\"note\":\"b\","
-                         "\"open\":0}]}") == TASK_COUNTS_MALFORMED,
-            "a count of 0 is never written");
-    require(counts_parse("{\"version\":1,\"notes\":[{\"category\":\"a\",\"note\":\"b\","
-                         "\"open\":1025}]}") == TASK_COUNTS_MALFORMED,
-            "more than a note's task limit");
-    require(counts_parse("{\"version\":1,\"notes\":[{\"category\":\"\",\"note\":\"b\","
-                         "\"open\":1}]}") == TASK_COUNTS_MALFORMED,
-            "an empty name");
-    require(counts_parse("{\"version\":1,\"notes\":[{\"category\":\"a\\u0000\",\"note\":\"b\","
-                         "\"open\":1}]}") == TASK_COUNTS_MALFORMED,
-            "a name holding NUL");
-    require(counts_parse("{\"version\":1,\"notes\":[{\"category\":\"a\",\"note\":\"b\",\"open\":1},"
-                         "{\"category\":\"a\",\"note\":\"b\",\"open\":2}]}") ==
+    require(
+        counts_parse("{\"version\":1,\"data\":\"D\",\"notes\":[{\"category\":\"a\",\"note\":\"b\","
+                     "\"open\":0}],\"archives\":[]}") == TASK_COUNTS_MALFORMED,
+        "a count of 0 is never written");
+    require(
+        counts_parse("{\"version\":1,\"data\":\"D\",\"notes\":[{\"category\":\"a\",\"note\":\"b\","
+                     "\"open\":1025}],\"archives\":[]}") == TASK_COUNTS_MALFORMED,
+        "more than a note's task limit");
+    require(
+        counts_parse("{\"version\":1,\"data\":\"D\",\"notes\":[{\"category\":\"\",\"note\":\"b\","
+                     "\"open\":1}],\"archives\":[]}") == TASK_COUNTS_MALFORMED,
+        "an empty name");
+    require(
+        counts_parse(
+            "{\"version\":1,\"data\":\"D\",\"notes\":[{\"category\":\"a\\u0000\",\"note\":\"b\","
+            "\"open\":1}],\"archives\":[]}") == TASK_COUNTS_MALFORMED,
+        "a name holding NUL");
+    require(counts_parse("{\"version\":1,\"data\":\"D\",\"notes\":[{\"category\":\"a\",\"note\":"
+                         "\"b\",\"open\":1},"
+                         "{\"category\":\"a\",\"note\":\"b\",\"open\":2}],\"archives\":[]}") ==
                 TASK_COUNTS_MALFORMED,
             "a note twice");
-    require(counts_parse("{\"version\":1,\"notes\":[{\"category\":\"a\",\"note\":\"b\",\"open\":1}]"
-                         "} x") == TASK_COUNTS_MALFORMED,
+    require(counts_parse("{\"version\":1,\"data\":\"D\",\"notes\":[{\"category\":\"a\",\"note\":"
+                         "\"b\",\"open\":1}],"
+                         "\"archives\":[]} x") == TASK_COUNTS_MALFORMED,
             "anything after the document");
     char name[task_counts_name_limit + 2];
     memset(name, 'n', sizeof name - 1);
     name[sizeof name - 1] = '\0';
     char text[task_counts_name_limit + 96];
     require(snprintf(text, sizeof text,
-                     "{\"version\":1,\"notes\":[{\"category\":\"a\",\"note\":\"%s\",\"open\":1}]}",
+                     "{\"version\":1,\"data\":\"D\",\"notes\":[{\"category\":\"a\",\"note\":\"%s\","
+                     "\"open\":1}],"
+                     "\"archives\":[]}",
                      name) > 0 &&
                 counts_parse(text) == TASK_COUNTS_MALFORMED,
             "a name longer than the limit");
     name[task_counts_name_limit] = '\0';
     require(snprintf(text, sizeof text,
-                     "{\"version\":1,\"notes\":[{\"category\":\"a\",\"note\":\"%s\",\"open\":1}]}",
+                     "{\"version\":1,\"data\":\"D\",\"notes\":[{\"category\":\"a\",\"note\":\"%s\","
+                     "\"open\":1}],"
+                     "\"archives\":[]}",
                      name) > 0 &&
                 counts_parse(text) == TASK_COUNTS_READY,
             "a name at the limit");
@@ -570,18 +599,19 @@ static void verify_counts_refused(void)
 static void verify_counts_too_large(void)
 {
     struct task_counts *counts = nullptr;
-    require(task_counts_parse("{}", task_counts_file_limit + 1, &counts) == TASK_COUNTS_TOO_LARGE &&
+    require(task_counts_parse("{}", task_counts_file_limit + 1, "D", &counts) ==
+                    TASK_COUNTS_TOO_LARGE &&
                 counts == nullptr,
             "a file past the byte limit is not read");
     size_t capacity = 64 + (task_counts_limit + 1) * 48;
     char *text = malloc(capacity);
     require(text != nullptr, "the long fixture");
-    size_t length = (size_t)snprintf(text, capacity, "{\"version\":1,\"notes\":[");
+    size_t length = (size_t)snprintf(text, capacity, "{\"version\":1,\"data\":\"D\",\"notes\":[");
     for (size_t at = 0; at <= task_counts_limit; ++at)
         length += (size_t)snprintf(text + length, capacity - length,
                                    "%s{\"category\":\"c\",\"note\":\"n%zu\",\"open\":1}",
                                    at == 0 ? "" : ",", at);
-    length += (size_t)snprintf(text + length, capacity - length, "]}");
+    length += (size_t)snprintf(text + length, capacity - length, "],\"archives\":[]}");
     require(counts_parse(text) == TASK_COUNTS_TOO_LARGE, "more notes than the limit");
     free(text);
 }
@@ -589,7 +619,7 @@ static void verify_counts_too_large(void)
 static struct task_counts *_Nonnull counts_of(const char *_Nonnull text)
 {
     struct task_counts *counts = nullptr;
-    require(task_counts_parse(text, strlen(text), &counts) == TASK_COUNTS_READY &&
+    require(task_counts_parse(text, strlen(text), "D", &counts) == TASK_COUNTS_READY &&
                 counts != nullptr,
             "the counts fixture");
     return counts;
@@ -614,8 +644,9 @@ static struct task_counts *_Nonnull counts_with(const struct task_counts *_Nonnu
 static void verify_counts_with_note(void)
 {
     struct task_counts *base =
-        counts_of("{\"version\":1,\"notes\":[{\"category\":\"Work\",\"note\":\"plan\",\"open\":4},"
-                  "{\"category\":\"Home\",\"note\":\"todo\",\"open\":2}]}");
+        counts_of("{\"version\":1,\"data\":\"D\",\"notes\":[{\"category\":\"Work\",\"note\":"
+                  "\"plan\",\"open\":4},"
+                  "{\"category\":\"Home\",\"note\":\"todo\",\"open\":2}],\"archives\":[]}");
     size_t open = 0;
     struct task_counts *made = counts_with(base, "Work", "plan", 1);
     require(task_counts_count(made) == 2 && strcmp(task_counts_at(made, 0).note, "plan") == 0 &&
@@ -649,12 +680,12 @@ static void verify_counts_with_note(void)
     size_t capacity = 64 + task_counts_limit * 48;
     char *text = malloc(capacity);
     require(text != nullptr, "the long fixture");
-    size_t length = (size_t)snprintf(text, capacity, "{\"version\":1,\"notes\":[");
+    size_t length = (size_t)snprintf(text, capacity, "{\"version\":1,\"data\":\"D\",\"notes\":[");
     for (size_t at = 0; at < task_counts_limit; ++at)
         length += (size_t)snprintf(text + length, capacity - length,
                                    "%s{\"category\":\"c\",\"note\":\"n%zu\",\"open\":1}",
                                    at == 0 ? "" : ",", at);
-    (void)snprintf(text + length, capacity - length, "]}");
+    (void)snprintf(text + length, capacity - length, "],\"archives\":[]}");
     struct task_counts *full = counts_of(text);
     free(text);
     made = full;
@@ -667,8 +698,8 @@ static void verify_counts_with_note(void)
     require(task_counts_count(made) == task_counts_limit, "a kept note is replaced at the limit");
     task_counts_destroy(made);
     task_counts_destroy(full);
-    require(task_counts_create_empty(&made) == TASK_COUNTS_READY && made != nullptr &&
-                task_counts_count(made) == 0,
+    require(task_counts_with_archives(nullptr, nullptr, &made) == TASK_COUNTS_READY &&
+                made != nullptr && task_counts_count(made) == 0,
             "the empty counts");
     task_counts_destroy(made);
 }
@@ -679,14 +710,15 @@ static bool counts_with_failure(size_t nth)
     struct note_text *second = agenda_note(second_list);
     struct task_agenda *agenda = counts_agenda(first, second);
     static const char text[] =
-        "{\"version\":1,\"notes\":[{\"category\":\"Work\",\"note\":\"plan\",\"open\":4}]}";
+        "{\"version\":1,\"data\":\"D\",\"notes\":[{\"category\":\"Work\",\"note\":\"plan\","
+        "\"open\":4}],\"archives\":[]}";
     struct task_counts *made = nullptr;
     struct task_counts *read = nullptr;
     allocation_probe_fail_at(nth);
     enum task_counts_outcome from = task_counts_from_agenda(agenda, &made);
     allocation_probe_fail_at(0);
     allocation_probe_fail_at(nth);
-    enum task_counts_outcome parsed = task_counts_parse(text, sizeof text - 1, &read);
+    enum task_counts_outcome parsed = task_counts_parse(text, sizeof text - 1, "D", &read);
     allocation_probe_fail_at(0);
     struct task_counts *changed = nullptr;
     struct task_counts *none = nullptr;
@@ -700,7 +732,7 @@ static bool counts_with_failure(size_t nth)
             &changed);
         allocation_probe_fail_at(0);
         allocation_probe_fail_at(nth);
-        empty = task_counts_create_empty(&none);
+        empty = task_counts_with_archives(nullptr, nullptr, &none);
         allocation_probe_fail_at(0);
     }
     require((with == TASK_COUNTS_READY) == (changed != nullptr) &&
@@ -747,6 +779,7 @@ void run_task_agenda_tests(void)
     verify_when();
     verify_counts_round_trip();
     verify_counts_refused();
+    verify_counts_of_other_data();
     verify_counts_too_large();
     verify_counts_with_note();
     verify_counts_allocation();
