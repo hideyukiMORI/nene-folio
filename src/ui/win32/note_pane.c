@@ -1310,11 +1310,21 @@ static bool paint_background(const struct note_pane *_Nonnull pane, UINT message
     return message == WM_ERASEBKGND;
 }
 
+/* #1539: 下線を見せない押せる部分。窓へ描くときは、RichEdit が描く前に下線の帯を地の色で描いて
+ * 更新領域から外す（#1549。描いた後に消すと、消すまでの間の下線が画面と窓の写しに出る）。
+ * 渡された DC への印刷と、WM_PAINT を経ずに描き得る入力では、RichEdit の後に帯を戻す。 */
+static void quiet_before(struct note_pane *_Nonnull pane, UINT message)
+{
+    if (message == WM_PAINT && pane->quiet_link != nullptr)
+        note_pane_quiet_link_paint(pane->quiet_link, nullptr);
+}
+
 /* コピー操作のボタンの装飾（ADR0098 第3版）。nativeが描く前に札の矩形を更新領域から外し、
  * 描いた後に重ねる。済みの表示を戻すタイマーは RichEdit へ渡さない。 */
 static bool decorate_before(struct note_pane *_Nonnull pane, UINT message, WPARAM wparam,
                             LPARAM lparam)
 {
+    quiet_before(pane, message);
     if (pane->code_button == nullptr)
         return false;
     if (message == WM_LBUTTONDOWN)
@@ -1353,14 +1363,11 @@ static void jump_before(struct note_pane *_Nonnull pane, UINT message)
     }
 }
 
-/* #1539: 下線を見せない押せる部分。RichEdit が描いた後に下線の帯だけを地の色へ戻す。 */
 static void quiet_after(struct note_pane *_Nonnull pane, UINT message, WPARAM wparam)
 {
     if (pane->quiet_link == nullptr)
         return;
-    if (message == WM_PAINT)
-        note_pane_quiet_link_paint(pane->quiet_link, nullptr);
-    else if (message == WM_PRINTCLIENT)
+    if (message == WM_PRINTCLIENT)
         note_pane_quiet_link_paint(pane->quiet_link, (HDC)wparam);
     else
         note_pane_quiet_link_input(pane->quiet_link, message, wparam);

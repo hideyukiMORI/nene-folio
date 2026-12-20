@@ -20587,6 +20587,115 @@ static void task_marks_painted(HWND _Nonnull body, enum task_mark_view view,
     code_copy_frame_end(&frame);
 }
 
+/* #1549: what RichEdit itself leaves on the window's surface when its WM_PAINT returns, before
+ * the pane does anything more. The screen and a capture of the window can show that moment. */
+static WNDPROC mark_native_procedure;
+static bool mark_watching;
+static unsigned mark_paints;
+static unsigned mark_exposed;
+
+static bool mark_whole(HWND _Nonnull body, LONG at)
+{
+    RECT band = mark_band(body, at);
+    RECT client;
+    GetClientRect(body, &client);
+    return band.left >= 0 && band.top >= 0 && band.right <= client.right &&
+           band.bottom <= client.bottom;
+}
+
+static void mark_look(HWND _Nonnull body)
+{
+    static const wchar_t *const glyphs[] = {L"\u2610", L"\u25E7", L"\u2611"};
+    struct code_copy_frame frame = mark_surface_begin(body);
+    for (size_t index = 0; index < 3; ++index)
+    {
+        FINDTEXTW wanted = {.chrg = {0, -1}, .lpstrText = glyphs[index]};
+        LONG at = (LONG)SendMessageW(body, EM_FINDTEXTW, FR_DOWN, (LPARAM)&wanted);
+        if (at < 0 || !mark_whole(body, at))
+            continue;
+        mark_paints += 1;
+        mark_exposed += mark_band_inked(&frame, body, at);
+    }
+    code_copy_frame_end(&frame);
+}
+
+static LRESULT CALLBACK mark_native_observe(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+    LRESULT result = CallWindowProcW(mark_native_procedure, window, message, wparam, lparam);
+    if (message == WM_PAINT && mark_watching)
+    {
+        mark_watching = false;
+        mark_look(window);
+        mark_watching = true;
+    }
+    return result;
+}
+
+/* The class's procedure, so the observer sits under the pane's own (which subclasses the window
+ * it makes). Only a window made in between has it; `restore` puts the class back. */
+static void mark_native_class(WNDPROC _Nonnull procedure)
+{
+    require(LoadLibraryW(L"Msftedit.dll") != nullptr, "the RichEdit library");
+    HWND probe = CreateWindowExW(0, L"RICHEDIT50W", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr,
+                                 GetModuleHandleW(nullptr), nullptr);
+    require(probe != nullptr, "a window of the RichEdit class");
+    WNDPROC previous = (WNDPROC)SetClassLongPtrW(probe, GCLP_WNDPROC, (LONG_PTR)procedure);
+    require(previous != nullptr, "the RichEdit class's procedure");
+    if (procedure == mark_native_observe)
+        mark_native_procedure = previous;
+    DestroyWindow(probe);
+}
+
+static void mark_watch_begin(void)
+{
+    mark_paints = 0;
+    mark_exposed = 0;
+    mark_watching = true;
+}
+
+static void mark_watch_end(const char *_Nonnull message)
+{
+    mark_watching = false;
+    require(mark_paints != 0, "RichEdit painted the marks");
+    require(mark_exposed == 0, message);
+}
+
+static void task_mark_window(HWND _Nonnull root, int width, int height)
+{
+    require(SetWindowPos(root, nullptr, 20, 20, MulDiv(width, (int)GetDpiForWindow(root), 96),
+                         MulDiv(height, (int)GetDpiForWindow(root), 96),
+                         SWP_NOZORDER | SWP_NOACTIVATE),
+            "the task mark window's size");
+}
+
+/* A whole repaint, a repaint after the window is resized, and one after a scroll. */
+static void task_mark_unexposed(struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    mark_watch_begin();
+    InvalidateRect(body, nullptr, TRUE);
+    UpdateWindow(body);
+    mark_watch_end("a whole repaint never shows a mark's underline on the surface");
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    mark_watch_begin();
+    task_mark_window(root, 700, 540);
+    pump(window);
+    UpdateWindow(body);
+    mark_watch_end("a resized body never shows a mark's underline on the surface");
+    task_mark_window(root, 620, 480);
+    pump(window);
+    zoom_wheel(window, 5 * WHEEL_DELTA, 150);
+    POINT scroll = {0, 20};
+    mark_watch_begin();
+    SendMessageW(body, EM_SETSCROLLPOS, 0, (LPARAM)&scroll);
+    InvalidateRect(body, nullptr, TRUE);
+    UpdateWindow(body);
+    mark_watch_end("an enlarged, scrolled body never shows a mark's underline on the surface");
+    scroll.y = 0;
+    SendMessageW(body, EM_SETSCROLLPOS, 0, (LPARAM)&scroll);
+    zoom_wheel(window, -5 * WHEEL_DELTA, 100);
+    pump(window);
+}
+
 /* Only the first mark's line is painted again (a partial repaint); both paths stay plain. */
 static void task_mark_partial(struct folio_window *_Nonnull window, HWND _Nonnull body)
 {
@@ -20670,14 +20779,6 @@ static void task_mark_scrolled(struct folio_window *_Nonnull window, HWND _Nonnu
     zoom_wheel(window, 600, 100);
 }
 
-static void task_mark_window(HWND _Nonnull root, int width, int height)
-{
-    require(SetWindowPos(root, nullptr, 20, 20, MulDiv(width, (int)GetDpiForWindow(root), 96),
-                         MulDiv(height, (int)GetDpiForWindow(root), 96),
-                         SWP_NOZORDER | SWP_NOACTIVATE),
-            "the task mark window's size");
-}
-
 /* Resized, enlarged to 150% and scrolled, the marks stay plain. */
 static void task_mark_resized(struct folio_window *_Nonnull window, HWND _Nonnull body)
 {
@@ -20705,17 +20806,24 @@ static void task_mark_underline_look(struct native_fixture *_Nonnull fixture,
     task_ink = ((DWORD)text.red << 16) | ((DWORD)text.green << 8) | text.blue;
     folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_NOTE);
     struct folio_window *window = nullptr;
+    mark_native_class(mark_native_observe);
     require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
                 FOLIO_WINDOW_CREATED,
             "task mark window");
+    mark_native_class(mark_native_procedure);
+    mark_watch_begin();
     task_mark_window(folio_window_accessible_window(window, ACCESSIBLE_WINDOW), 620, 480);
     pump(window);
     HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
     UpdateWindow(body);
+    mark_watch_end("the first paints never show a mark's underline on the surface");
     task_marks_painted(body, TASK_MARK_VIEW_WITH_LINK, "a painted mark has no underline");
+    mark_watch_begin();
     task_mark_reference(fixture, window);
     body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
     UpdateWindow(body);
+    mark_watch_end("a body poured again never shows a mark's underline on the surface");
+    task_mark_unexposed(window, body);
     task_marks_painted(body, TASK_MARK_VIEW_WITH_LINK,
                        "a mark has no underline after the body is poured again");
     task_mark_partial(window, body);
