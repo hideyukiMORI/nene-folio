@@ -1,5 +1,6 @@
 #include "task_counts.h"
 
+#include "archive_names.h"
 #include "json_reader.h"
 #include "json_writer.h"
 #include "task_agenda.h"
@@ -12,22 +13,44 @@
 constexpr uint32_t task_counts_version = 1;
 
 /* The notes in the order they were made (the agenda's: the lists' order). Each entry's two names
- * are one block (one allocation). */
+ * are one block (one allocation). archives is there in all counts that were made. */
 struct task_counts
 {
     char *_Nullable *_Nullable blocks;
     struct task_count_entry *_Nullable entries;
     size_t count;
+    struct archive_names *_Nullable archives;
 };
 
-static enum task_counts_outcome empty(struct task_counts *_Nullable *_Nonnull out)
+/* For a name of the kept form. */
+static enum task_counts_outcome from_archive_names(enum archive_names_outcome outcome)
+{
+    switch (outcome)
+    {
+    case ARCHIVE_NAMES_READY:
+        return TASK_COUNTS_READY;
+    case ARCHIVE_NAMES_KEPT:
+    case ARCHIVE_NAMES_INVALID_NAME:
+        return TASK_COUNTS_MALFORMED;
+    case ARCHIVE_NAMES_FULL:
+        return TASK_COUNTS_TOO_LARGE;
+    case ARCHIVE_NAMES_OUT_OF_MEMORY:
+        return TASK_COUNTS_OUT_OF_MEMORY;
+    }
+    return TASK_COUNTS_MALFORMED;
+}
+
+/* No notes, with a copy of archives. */
+static enum task_counts_outcome empty(const struct archive_names *_Nullable archives,
+                                      struct task_counts *_Nullable *_Nonnull out)
 {
     struct task_counts *_Nullable counts = calloc(1, sizeof *counts);
     if (counts == nullptr)
         return TASK_COUNTS_OUT_OF_MEMORY;
     counts->blocks = calloc(task_counts_limit, sizeof *counts->blocks);
     counts->entries = calloc(task_counts_limit, sizeof *counts->entries);
-    if (counts->blocks == nullptr || counts->entries == nullptr)
+    if (counts->blocks == nullptr || counts->entries == nullptr ||
+        archive_names_copy(archives, &counts->archives) != ARCHIVE_NAMES_READY)
     {
         task_counts_destroy(counts);
         return TASK_COUNTS_OUT_OF_MEMORY;
@@ -107,7 +130,7 @@ enum task_counts_outcome task_counts_from_agenda(const struct task_agenda *_Nonn
                                                  struct task_counts *_Nullable *_Nonnull out)
 {
     struct task_counts *_Nullable counts = nullptr;
-    enum task_counts_outcome outcome = empty(&counts);
+    enum task_counts_outcome outcome = empty(nullptr, &counts);
     for (size_t at = 0; outcome == TASK_COUNTS_READY && at < task_agenda_note_count(agenda); ++at)
     {
         struct task_agenda_note note = task_agenda_note_at(agenda, at);
@@ -120,9 +143,16 @@ enum task_counts_outcome task_counts_from_agenda(const struct task_agenda *_Nonn
     return complete(counts, outcome, out);
 }
 
-enum task_counts_outcome task_counts_create_empty(struct task_counts *_Nullable *_Nonnull out)
+enum task_counts_outcome task_counts_with_archives(const struct task_counts *_Nullable counts,
+                                                   const struct archive_names *_Nullable archives,
+                                                   struct task_counts *_Nullable *_Nonnull out)
 {
-    return empty(out);
+    struct task_counts *_Nullable made = nullptr;
+    enum task_counts_outcome outcome = empty(archives, &made);
+    size_t count = counts == nullptr ? 0 : counts->count;
+    for (size_t at = 0; outcome == TASK_COUNTS_READY && at < count; ++at)
+        outcome = append(made, &counts->entries[at]);
+    return complete(made, outcome, out);
 }
 
 /* One kept note into made: changed in its place when it has the same names (left out at 0). */
@@ -144,7 +174,7 @@ enum task_counts_outcome task_counts_with_note(const struct task_counts *_Nonnul
                                                struct task_counts *_Nullable *_Nonnull out)
 {
     struct task_counts *_Nullable made = nullptr;
-    enum task_counts_outcome outcome = empty(&made);
+    enum task_counts_outcome outcome = empty(counts->archives, &made);
     bool placed = false;
     for (size_t at = 0; outcome == TASK_COUNTS_READY && at < counts->count; ++at)
         outcome = copy_changed(made, &counts->entries[at], changed, &placed);
@@ -187,17 +217,39 @@ static enum task_counts_outcome read_note(struct json_reader *_Nonnull reader,
                   &(struct task_count_entry){.category = category, .note = note, .open = open});
 }
 
-static enum task_counts_outcome read_element(struct json_reader *_Nonnull reader,
-                                             struct task_counts *_Nonnull counts,
-                                             bool *_Nonnull done)
+/* One archive's object, after its OBJECT_BEGIN. */
+static enum task_counts_outcome read_archive(struct json_reader *_Nonnull reader,
+                                             struct task_counts *_Nonnull counts)
 {
+    char category[task_counts_name_limit + 1];
+    char note[task_counts_name_limit + 1];
+    if (!read_name(reader, "category", category) || !read_name(reader, "note", note) ||
+        json_reader_next(reader) != JSON_TOKEN_OBJECT_END)
+        return TASK_COUNTS_MALFORMED;
+    return from_archive_names(archive_names_add(
+        counts->archives, (struct archive_name){.category = category, .note = note}));
+}
+
+/* "key": [objects], each read by read. */
+static enum task_counts_outcome
+read_list(struct json_reader *_Nonnull reader, const char *_Nonnull key,
+          struct task_counts *_Nonnull counts,
+          enum task_counts_outcome (*_Nonnull read)(struct json_reader *_Nonnull reader,
+                                                    struct task_counts *_Nonnull counts))
+{
+    if (!expect_key(reader, key) || json_reader_next(reader) != JSON_TOKEN_ARRAY_BEGIN)
+        return TASK_COUNTS_MALFORMED;
     enum json_token token = json_reader_next(reader);
-    *done = token == JSON_TOKEN_ARRAY_END;
-    if (*done)
-        return TASK_COUNTS_READY;
+    while (token == JSON_TOKEN_OBJECT_BEGIN)
+    {
+        enum task_counts_outcome outcome = read(reader, counts);
+        if (outcome != TASK_COUNTS_READY)
+            return outcome;
+        token = json_reader_next(reader);
+    }
     if (token == JSON_TOKEN_OUT_OF_MEMORY)
         return TASK_COUNTS_OUT_OF_MEMORY;
-    return token == JSON_TOKEN_OBJECT_BEGIN ? read_note(reader, counts) : TASK_COUNTS_MALFORMED;
+    return token == JSON_TOKEN_ARRAY_END ? TASK_COUNTS_READY : TASK_COUNTS_MALFORMED;
 }
 
 static enum task_counts_outcome read_document(struct json_reader *_Nonnull reader,
@@ -209,12 +261,11 @@ static enum task_counts_outcome read_document(struct json_reader *_Nonnull reade
     uint32_t version = json_reader_unsigned(reader);
     if (version > task_counts_version)
         return TASK_COUNTS_NEWER_VERSION;
-    if (version != task_counts_version || !expect_key(reader, "notes") ||
-        json_reader_next(reader) != JSON_TOKEN_ARRAY_BEGIN)
+    if (version != task_counts_version)
         return TASK_COUNTS_MALFORMED;
-    enum task_counts_outcome outcome = TASK_COUNTS_READY;
-    for (bool done = false; outcome == TASK_COUNTS_READY && !done;)
-        outcome = read_element(reader, counts, &done);
+    enum task_counts_outcome outcome = read_list(reader, "notes", counts, read_note);
+    if (outcome == TASK_COUNTS_READY)
+        outcome = read_list(reader, "archives", counts, read_archive);
     if (outcome != TASK_COUNTS_READY)
         return outcome;
     return json_reader_next(reader) == JSON_TOKEN_OBJECT_END &&
@@ -232,7 +283,7 @@ enum task_counts_outcome task_counts_parse(const char *_Nonnull text, size_t len
     if (json_reader_create(text, length, &reader) != JSON_READER_CREATED || reader == nullptr)
         return TASK_COUNTS_OUT_OF_MEMORY;
     struct task_counts *_Nullable counts = nullptr;
-    enum task_counts_outcome outcome = empty(&counts);
+    enum task_counts_outcome outcome = empty(nullptr, &counts);
     if (outcome == TASK_COUNTS_READY)
         outcome = read_document(reader, counts);
     json_reader_destroy(reader);
@@ -259,6 +310,19 @@ void task_counts_write(const struct task_counts *_Nonnull counts,
         json_writer_object_end(writer);
     }
     json_writer_array_end(writer);
+    json_writer_key(writer, "archives");
+    json_writer_array_begin(writer);
+    for (size_t at = 0; at < archive_names_count(counts->archives); ++at)
+    {
+        struct archive_name archive = archive_names_at(counts->archives, at);
+        json_writer_object_begin(writer);
+        json_writer_key(writer, "category");
+        json_writer_string(writer, archive.category);
+        json_writer_key(writer, "note");
+        json_writer_string(writer, archive.note);
+        json_writer_object_end(writer);
+    }
+    json_writer_array_end(writer);
     json_writer_object_end(writer);
 }
 
@@ -272,10 +336,15 @@ struct task_count_entry task_counts_at(const struct task_counts *_Nonnull counts
     return counts->entries[index];
 }
 
+const struct archive_names *_Nonnull task_counts_archives(const struct task_counts *_Nonnull counts)
+{
+    return counts->archives;
+}
+
 bool task_counts_equal(const struct task_counts *_Nonnull left,
                        const struct task_counts *_Nonnull right)
 {
-    if (left->count != right->count)
+    if (left->count != right->count || !archive_names_equal(left->archives, right->archives))
         return false;
     for (size_t at = 0; at < left->count; ++at)
     {
@@ -297,5 +366,6 @@ void task_counts_destroy(struct task_counts *_Nullable counts)
             free(counts->blocks[at]);
     free(counts->blocks);
     free(counts->entries);
+    archive_names_destroy(counts->archives);
     free(counts);
 }

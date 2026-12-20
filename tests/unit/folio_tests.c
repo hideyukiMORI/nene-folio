@@ -605,6 +605,7 @@ static bool run_tag_target_tests(const char *_Nonnull argument)
     {
         run_task_tests();
         run_task_agenda_tests();
+        run_archive_tests();
         run_task_state_tests();
         printf("task list mark, task lines, the agenda and state changes passed\n");
         return true;
@@ -694,6 +695,7 @@ static void run_part_tests(void)
     run_line_index_tests();
     run_task_tests();
     run_task_agenda_tests();
+    run_archive_tests();
     run_task_state_tests();
 }
 

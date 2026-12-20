@@ -422,8 +422,8 @@ static void verify_task_counts_file(void)
     struct task_counts *kept = nullptr;
     storage_state_read_task_counts(state, &kept);
     require(kept == nullptr, "no file: no counts");
-    static const char text[] =
-        "{\"version\":1,\"notes\":[{\"category\":\"work\",\"note\":\"todo\",\"open\":3}]}";
+    static const char text[] = "{\"version\":1,\"notes\":[{\"category\":\"work\",\"note\":\"todo\","
+                               "\"open\":3}],\"archives\":[]}";
     require(task_counts_parse(text, sizeof text - 1, &kept) == TASK_COUNTS_READY, "counts");
     require(storage_state_store_task_counts(state, kept) == STORAGE_READY &&
                 fake.counts_stores == 1 && fake.counts_length > 0,
@@ -439,7 +439,8 @@ static void verify_task_counts_file(void)
     kept = nullptr;
     fake.counts_result = STORAGE_SETTINGS_STORE_FAILED;
     struct task_counts *other = nullptr;
-    require(task_counts_parse("{\"version\":1,\"notes\":[]}", 24, &other) == TASK_COUNTS_READY &&
+    require(task_counts_parse("{\"version\":1,\"notes\":[],\"archives\":[]}", 38, &other) ==
+                    TASK_COUNTS_READY &&
                 storage_state_store_task_counts(state, other) == STORAGE_SETTINGS_STORE_FAILED &&
                 fake.counts_length == written,
             "a failed write is reported and leaves the file");

@@ -5647,7 +5647,7 @@ static void replace_task_counts(struct folio_state *_Nonnull state, enum task_co
 {
     bool shown = made == TASK_COUNTS_READY;
     if (made == TASK_COUNTS_TOO_LARGE)
-        made = task_counts_create_empty(&fresh);
+        made = task_counts_with_archives(nullptr, nullptr, &fresh);
     if (made != TASK_COUNTS_READY || fresh == nullptr)
         return;
     /* Empty counts are shown as none: an empty file may stand for counts dropped (#1534). */

@@ -50,6 +50,8 @@ struct note_metadata
     } tasks;
     size_t tasks_value;
     size_t tasks_value_end;
+    /* #1543 / ADR0137 decision 9: the `archive` key says true. */
+    bool archived;
     /* Construction-only key spans and block state; no parse borrow escapes its owning note_text. */
     struct
     {
@@ -66,6 +68,7 @@ struct note_metadata
     size_t indent;
     bool collect_tags;
     bool collect_tasks;
+    bool collect_archive;
     bool allocation_failed;
 };
 
@@ -260,14 +263,19 @@ static bool spelled(const struct metadata_scalar *_Nonnull scalar,
 }
 
 /* The YAML 1.2 core schema booleans; a quoted "true" is a string, not the mark. */
+static bool says_true(const struct metadata_scalar *_Nonnull scalar)
+{
+    static const char *const yes[boolean_spellings] = {"true", "True", "TRUE"};
+    return !metadata_scalar_is_string(scalar) && spelled(scalar, yes);
+}
+
 static void remember_tasks(struct note_metadata *_Nonnull metadata,
                            const struct metadata_scalar *_Nonnull scalar, size_t token)
 {
-    static const char *const yes[boolean_spellings] = {"true", "True", "TRUE"};
     static const char *const no[boolean_spellings] = {"false", "False", "FALSE"};
     if (metadata_scalar_is_string(scalar))
         return;
-    if (spelled(scalar, yes))
+    if (says_true(scalar))
         metadata->tasks = TASKS_ON;
     else if (spelled(scalar, no))
         metadata->tasks = TASKS_OFF;
@@ -290,6 +298,8 @@ static bool scalar(struct note_metadata *_Nonnull metadata, struct markdown_line
     /* Only the one-line value of the key itself; items of a sequence are not the mark. */
     if (metadata->collect_tasks && !flow && metadata->block == BLOCK_NONE)
         remember_tasks(metadata, value, line_start + *at);
+    if (metadata->collect_archive && !flow && metadata->block == BLOCK_NONE)
+        metadata->archived = says_true(value);
     bool accepted =
         !metadata->collect_tags || remember_tag(metadata, value, line_start + *at, line_start);
     if (accepted && metadata->collect_tags)
@@ -402,6 +412,7 @@ static bool mapping(struct note_metadata *_Nonnull metadata, struct markdown_lin
     metadata->collect_tasks = key == 5 && memcmp(line.bytes, "tasks", 5) == 0;
     if (metadata->collect_tasks)
         metadata->tasks = TASKS_UNREADABLE;
+    metadata->collect_archive = key == 7 && memcmp(line.bytes, "archive", 7) == 0;
     at = separation(line, at);
     if (metadata->collect_tags)
     {
@@ -858,6 +869,11 @@ enum note_tasks_mark note_metadata_tasks(const struct note_metadata *_Nonnull me
         return NOTE_TASKS_MARK_UNREADABLE;
     }
     return NOTE_TASKS_MARK_UNREADABLE;
+}
+
+bool note_metadata_archived(const struct note_metadata *_Nonnull metadata)
+{
+    return metadata->archived && note_metadata_available(metadata);
 }
 
 static enum note_tasks_edit_outcome tasks_outcome(enum note_tag_edit_outcome outcome)

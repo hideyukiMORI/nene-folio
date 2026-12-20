@@ -11900,7 +11900,7 @@ static struct task_counts *_Nonnull kept_counts(const struct folio_state *_Nonnu
     int length =
         snprintf(text, sizeof text,
                  "{\"version\":1,\"notes\":[{\"category\":\"%s\",\"note\":\"%s\","
-                 "\"open\":5},{\"category\":\"%s\",\"note\":\"gone\",\"open\":7}]}",
+                 "\"open\":5},{\"category\":\"%s\",\"note\":\"gone\",\"open\":7}],\"archives\":[]}",
                  folio_state_category_name(state, 0), folio_state_note_name(state, at(0, 0)),
                  folio_state_category_name(state, 0));
     struct task_counts *counts = nullptr;
@@ -12044,7 +12044,8 @@ static void verify_empty_task_counts_unshown(void)
     adapter.note_body = "# no tasks";
     struct folio_state *state = ready_state(&adapter);
     struct task_counts *empty = nullptr;
-    require(task_counts_parse("{\"version\":1,\"notes\":[]}", 24, &empty) == TASK_COUNTS_READY,
+    require(task_counts_parse("{\"version\":1,\"notes\":[],\"archives\":[]}", 38, &empty) ==
+                TASK_COUNTS_READY,
             "the empty counts");
     folio_state_adopt_task_counts(state, empty);
     size_t count = 77;

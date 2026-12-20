@@ -20602,12 +20602,13 @@ static struct folio_window *_Nonnull kept_counts_start(struct native_fixture *_N
     create_fixture(fixture); /* its window file starts without the counts file */
     char kept[512];
     const char *category = folio_state_category_name(fixture->state, 0);
-    require(snprintf(kept, sizeof kept,
-                     "{\"version\":1,\"notes\":[{\"category\":\"%s\",\"note\":\"one\","
-                     "\"open\":4},{\"category\":\"%s\",\"note\":\"gone\",\"open\":9}]}",
-                     category, category) > 0 &&
-                test_window_file_set_task_counts(kept),
-            "the counts file of an earlier run");
+    require(
+        snprintf(kept, sizeof kept,
+                 "{\"version\":1,\"notes\":[{\"category\":\"%s\",\"note\":\"one\","
+                 "\"open\":4},{\"category\":\"%s\",\"note\":\"gone\",\"open\":9}],\"archives\":[]}",
+                 category, category) > 0 &&
+            test_window_file_set_task_counts(kept),
+        "the counts file of an earlier run");
     struct folio_window *window = nullptr;
     require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
                 FOLIO_WINDOW_CREATED,

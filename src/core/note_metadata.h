@@ -44,6 +44,10 @@ note_metadata_rewrite(const struct note_metadata *_Nonnull metadata,
  * other status reads as UNREADABLE. */
 [[nodiscard]] enum note_tasks_mark
 note_metadata_tasks(const struct note_metadata *_Nonnull metadata);
+/* #1543 / ADR0137 decision 9: the `archive` mark, read by the same parser and the same booleans as
+ * `tasks`. Only `true` of a NONE or SUPPORTED metadata hides a note: anything that cannot be read
+ * leaves it shown. An archive is never collected as a task list, whatever its `tasks` says. */
+[[nodiscard]] bool note_metadata_archived(const struct note_metadata *_Nonnull metadata);
 /* One native editor replacement that makes the note a task list, the same way as edit: an existing
  * `false` token becomes `true`, a supported header without the key gets `tasks: true` before its
  * closing line, and a note without a header gets one at its start. Every non-READY preserves out.
