@@ -346,6 +346,12 @@ static const struct
                               {"agenda", ""},
                               FOLIO_COMMAND_SCOPE_APP,
                               FOLIO_ARGUMENT_NONE},
+    [FOLIO_COMMAND_OPEN_ARCHIVE] = {FOLIO_COMMAND_OPEN_ARCHIVE,
+                                    UI_TEXT_COMMAND_OPEN_ARCHIVE,
+                                    1,
+                                    {"archive", ""},
+                                    FOLIO_COMMAND_SCOPE_NOTE,
+                                    FOLIO_ARGUMENT_NONE},
 
 };
 /* 1 つの命令に 1 行。行の数が命令の数と違えばコンパイルが落ちる。途中の書き忘れ（空の行）は
@@ -378,64 +384,16 @@ static enum folio_argument_kind argument_kind(enum folio_command command)
     return catalog[command].argument;
 }
 
+/* 一覧に出さないのは、打った引数が無いと動けない操作だけ（名前は面が尋ねる）。 */
 bool folio_command_listed(enum folio_command command)
 {
-    switch (command)
+    switch (argument_kind(command))
     {
-    case FOLIO_COMMAND_SET:
-    case FOLIO_COMMAND_SUBSTITUTE:
+    case FOLIO_ARGUMENT_OPTION:
+    case FOLIO_ARGUMENT_SUBSTITUTE:
         return false;
-    case FOLIO_COMMAND_SAVE:
-    case FOLIO_COMMAND_EDIT_TAGS:
-    case FOLIO_COMMAND_FILTER_TAGS:
-    case FOLIO_COMMAND_MANAGE_TAGS:
-    case FOLIO_COMMAND_DISCOVER_NOTES:
-    case FOLIO_COMMAND_MOVE_NOTE:
-    case FOLIO_COMMAND_COLLAPSE_ALL:
-    case FOLIO_COMMAND_BOOKMARKS:
-    case FOLIO_COMMAND_AGENDA:
-    case FOLIO_COMMAND_GO_BACK:
-    case FOLIO_COMMAND_GO_FORWARD:
-    case FOLIO_COMMAND_TOGGLE_FULLSCREEN:
-    case FOLIO_COMMAND_EXPAND_ALL:
-    case FOLIO_COMMAND_REVEAL_NOTE:
-    case FOLIO_COMMAND_REVEAL_CATEGORY:
-    case FOLIO_COMMAND_IMPORT:
-    case FOLIO_COMMAND_EXPORT_NOTE:
-    case FOLIO_COMMAND_EXPORT_CATEGORY:
-    case FOLIO_COMMAND_EXPORT_ALL:
-    case FOLIO_COMMAND_QUIT:
-    case FOLIO_COMMAND_SAVE_QUIT:
-    case FOLIO_COMMAND_FORCE_QUIT:
-    case FOLIO_COMMAND_HELP:
-    case FOLIO_COMMAND_EDIT:
-    case FOLIO_COMMAND_VIEW:
-    case FOLIO_COMMAND_NEW:
-    case FOLIO_COMMAND_SAVE_AS:
-    case FOLIO_COMMAND_RENAME:
-    case FOLIO_COMMAND_FIND:
-    case FOLIO_COMMAND_TOGGLE_FAVORITE:
-    case FOLIO_COMMAND_TOGGLE_BOOKMARK:
-    case FOLIO_COMMAND_TOGGLE_TASK:
-    case FOLIO_COMMAND_HOLD_TASK:
-    case FOLIO_COMMAND_TOGGLE_TASK_LIST:
-    case FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY:
-    case FOLIO_COMMAND_TOGGLE_FAVORITES_FIRST:
-    case FOLIO_COMMAND_TOGGLE_MINIMAP:
-    case FOLIO_COMMAND_TOGGLE_OUTLINE:
-    case FOLIO_COMMAND_TOGGLE_NOTE_HEADER:
-    case FOLIO_COMMAND_TOGGLE_NUMBER:
-    case FOLIO_COMMAND_REPLACE:
-    case FOLIO_COMMAND_SETTINGS:
-    case FOLIO_COMMAND_LAYOUT_DRAWER:
-    case FOLIO_COMMAND_LAYOUT_BOTH:
-    case FOLIO_COMMAND_LAYOUT_NOTE:
-    case FOLIO_COMMAND_DISCARD_EDITS:
-    case FOLIO_COMMAND_HISTORY:
-    case FOLIO_COMMAND_NEW_CATEGORY:
-    case FOLIO_COMMAND_TRASH_NOTE:
-    case FOLIO_COMMAND_DELETE_CATEGORY:
-    case FOLIO_COMMAND_RENAME_CATEGORY:
+    case FOLIO_ARGUMENT_NONE:
+    case FOLIO_ARGUMENT_NAME:
         return true;
     }
     return true;

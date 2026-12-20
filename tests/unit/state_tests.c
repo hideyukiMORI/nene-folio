@@ -12622,6 +12622,23 @@ static void verify_archive_of(void)
                     found.category == 0 && same_text(folio_state_note_name(state, found), wanted),
                 "the word of any language is found, whatever the display language");
     }
+    const enum folio_command open = FOLIO_COMMAND_OPEN_ARCHIVE;
+    require(folio_state_command_availability(state, open, FOLIO_COMMAND_TARGET_NOTE, at(0, 0)) ==
+                    FOLIO_STATE_READY &&
+                folio_state_command_availability(state, open, FOLIO_COMMAND_TARGET_NOTE,
+                                                 at(2, 0)) == FOLIO_STATE_NO_ARCHIVE &&
+                folio_state_command_availability(state, open, FOLIO_COMMAND_TARGET_NOTE,
+                                                 at(0, 99)) == FOLIO_STATE_NO_SUCH_NOTE &&
+                folio_state_command_availability(state, open, FOLIO_COMMAND_TARGET_CURRENT,
+                                                 at(0, 0)) == FOLIO_STATE_NOTHING_SELECTED,
+            "the command needs a note that has an archive");
+    require(folio_state_select_note(state, 0, 2, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_command_availability(state, open, FOLIO_COMMAND_TARGET_CURRENT,
+                                                 at(2, 0)) == FOLIO_STATE_READY &&
+                folio_state_select_note(state, 0, 1, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_command_availability(state, open, FOLIO_COMMAND_TARGET_CURRENT,
+                                                 at(0, 0)) == FOLIO_STATE_NO_ARCHIVE,
+            "for the open note, whatever the target says");
     found = at(9, 9);
     require(folio_state_archive_of(state, at(2, 0), &found) == FOLIO_STATE_NO_ARCHIVE &&
                 folio_state_archive_of(state, at(0, 1), &found) == FOLIO_STATE_NO_ARCHIVE &&

@@ -1244,6 +1244,7 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
     [UI_TEXT_TOOLTIP_GO_FORWARD] = {"{name} {n} 行目へ進む ({from})",
                                     "Forward to {name}, line {n} ({from})",
                                     "前进到 {name} 第 {n} 行 ({from})"},
+    [UI_TEXT_COMMAND_OPEN_ARCHIVE] = {"アーカイブを開く", "Open the archive", "打开归档"},
     [UI_TEXT_COMMAND_AGENDA] = {"予定を開く", "Open the agenda", "打开日程"},
     [UI_TEXT_KEY_AGENDA] = {"Ctrl+T", "Ctrl+T", "Ctrl+T"},
     [UI_TEXT_AGENDA_TITLE] = {"予定", "Agenda", "日程"},

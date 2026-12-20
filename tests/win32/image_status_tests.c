@@ -159,6 +159,7 @@ static bool text_menu_case;
 static bool window_place_case;
 static bool fullscreen_case;  /* #1504: F11 / Alt+Enter */
 static bool task_toggle_case; /* #1517: a task list's marks */
+static bool archive_case;     /* #1543: the archives kept out of the drawer (the same note) */
 static bool agenda_case;      /* #1518: the agenda of every task list (with the same note) */
 static bool code_copy_keys_case_selected;
 static bool code_copy_scroll_case;
@@ -20730,10 +20731,221 @@ static void agenda_pane(struct native_fixture *_Nonnull fixture)
     fflush(stdout);
 }
 
+/* #1543 / ADR0137 decision 9: a start with the kept archives has none of them in the drawer, with
+ * no note read; the note's own menu opens its archive. The fixture starts again, as the next start
+ * would, and the case's notes are taken out again at the end. */
+static const char archive_kept[] = "{\"version\":1,\"notes\":[],\"archives\":[{\"category\":"
+                                   "\"schedule\",\"note\":\"one アーカイブ\"}]}";
+
+static struct accessible_view archive_row(struct folio_window *_Nonnull window,
+                                          const struct folio_state *_Nonnull state, size_t note,
+                                          HRESULT *_Nonnull read)
+{
+    struct accessible_item item = index_row(state, ACCESSIBLE_NOTE, (struct note_ref){0, note});
+    struct accessible_view view = {0};
+    *read = folio_window_accessible_read(window, &item, &view);
+    return view;
+}
+
+/* How many rows are painted as the open note's. */
+static size_t archive_painted_rows(struct folio_window *_Nonnull window,
+                                   const struct folio_state *_Nonnull state)
+{
+    size_t painted = 0;
+    size_t rows = 0;
+    for (size_t note = 0; folio_state_command_availability(
+                              state, FOLIO_COMMAND_REVEAL_NOTE, FOLIO_COMMAND_TARGET_NOTE,
+                              (struct note_ref){0, note}) == FOLIO_STATE_READY;
+         ++note)
+    {
+        HRESULT read = S_OK;
+        struct accessible_view row = archive_row(window, state, note, &read);
+        rows += read == S_OK ? 1 : 0;
+        painted += read == S_OK && row.selected ? 1 : 0;
+    }
+    require(rows > 1, "the drawer has its other rows");
+    return painted;
+}
+
+/* A real right click on the note's row opens its menu; the number of its items. */
+static size_t archive_menu(struct folio_window *_Nonnull window,
+                           const struct folio_state *_Nonnull state, const char *_Nonnull note)
+{
+    HRESULT read = S_OK;
+    struct accessible_view row = archive_row(window, state, agenda_note_index(state, note), &read);
+    require(read == S_OK && !row.offscreen, "the row to click is shown");
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    POINT point = {row.bounds.left + 8, (row.bounds.top + row.bounds.bottom) / 2};
+    MapWindowPoints(nullptr, drawer, &point, 1);
+    SendMessageW(drawer, WM_RBUTTONUP, 0, MAKELPARAM(point.x, point.y));
+    pump(window);
+    require(IsWindowVisible(folio_window_accessible_window(window, ACCESSIBLE_SURFACE)),
+            "the note's menu is open");
+    size_t items = 0;
+    struct accessible_view view = {0};
+    for (; items < 16; ++items)
+    {
+        struct accessible_item item = {.kind = ACCESSIBLE_SURFACE_CHOICE,
+                                       .slot = items,
+                                       .revision =
+                                           folio_window_accessible_surface_revision(window)};
+        if (folio_window_accessible_read(window, &item, &view) != S_OK)
+            break;
+    }
+    return items;
+}
+
+static void archive_expect_open(struct native_fixture *_Nonnull fixture,
+                                struct folio_window *_Nonnull window, const char *_Nonnull reason)
+{
+    expect_place(fixture, "one アーカイブ", reason);
+    require(archive_painted_rows(window, fixture->state) == 0,
+            "while the archive is open no row of the drawer is painted");
+}
+
+static void archive_menu_opens(struct native_fixture *_Nonnull fixture,
+                               struct folio_window *_Nonnull window)
+{
+    choose_note(window, fixture->state, agenda_note_index(fixture->state, "beside"),
+                ACCESSIBLE_ACTION_SELECT);
+    expect_place(fixture, "beside", "another note is open");
+    require(archive_painted_rows(window, fixture->state) == 1, "its row is painted");
+    require(archive_menu(window, fixture->state, "beside") == 5,
+            "the menu of a note without an archive has the five items of before");
+    (void)native_key_input_to(window, GetFocus(), VK_ESCAPE, 0);
+    pump(window);
+    require(archive_menu(window, fixture->state, "one") == 6, "with an archive it has one more");
+    struct accessible_view item = tags_view(window, ACCESSIBLE_SURFACE_CHOICE, 3);
+    require(item.enabled && wcsstr(item.name, L"アーカイブを開く") != nullptr,
+            "under the move: open the archive");
+    HWND menu = GetFocus();
+    (void)native_key_input_to(window, menu, 'A', 0);
+    SendMessageW(menu, WM_KEYUP, 'A', 0); /* the menu runs its item as the key is let go */
+    pump(window);
+    archive_expect_open(fixture, window, "A opens the archive of the clicked row's note");
+    require(outside_shows(window, L"済んだタスク") &&
+                GetFocus() == folio_window_accessible_window(window, ACCESSIBLE_BODY),
+            "its text is shown and has the keyboard");
+    invoke_part(window, ACCESSIBLE_GO_BACK);
+    pump(window);
+    expect_place(fixture, "beside", "「戻る」 goes back to the note that was open");
+    require(archive_painted_rows(window, fixture->state) == 1, "whose row is painted again");
+    invoke_part(window, ACCESSIBLE_GO_FORWARD);
+    pump(window);
+    archive_expect_open(fixture, window, "「進む」 opens the archive again");
+}
+
+/* The keyboard on the drawer while the archive is open is on the list itself, not on a row that is
+ * not there; the arrows go on from the archive's place. */
+static void archive_keyboard(struct native_fixture *_Nonnull fixture,
+                             struct folio_window *_Nonnull window)
+{
+    struct accessible_request focus = {.item = {.kind = ACCESSIBLE_TREE},
+                                       .action = ACCESSIBLE_ACTION_FOCUS};
+    require(folio_window_accessible_action(window, &focus) == S_OK, "the keyboard to the drawer");
+    struct accessible_item at = {0};
+    require(folio_window_accessible_focus(window, ACCESSIBLE_WINDOW, &at) == S_OK &&
+                at.kind == ACCESSIBLE_TREE,
+            "the list has the focus, no row");
+    submit_ex(window, L":archive");
+    struct accessible_view told = tags_view(window, ACCESSIBLE_SURFACE_STATUS, 0);
+    require(wcscmp(told.name, L"このノートのアーカイブはありません。") == 0,
+            "an archive has no archive: the line says it");
+    (void)native_key_input_to(window, GetFocus(), VK_ESCAPE, 0);
+    pump(window);
+    choose_note(window, fixture->state, agenda_note_index(fixture->state, "one"),
+                ACCESSIBLE_ACTION_SELECT);
+    submit_ex(window, L":archive");
+    archive_expect_open(fixture, window, "`:archive` opens the open note's archive");
+}
+
+/* A renamed archive never comes into the drawer, and the kept file has its new name at once. */
+static void archive_renamed(struct native_fixture *_Nonnull fixture,
+                            struct folio_window *_Nonnull window)
+{
+    size_t stores = 0;
+    (void)test_window_file_task_counts(&stores);
+    require(stores == 0, "opening archives writes nothing");
+    submit_ex(window, L":rename 二 アーカイブ");
+    expect_place(fixture, "二 アーカイブ", "the archive is renamed");
+    require(archive_painted_rows(window, fixture->state) == 0, "and still no row is painted");
+    HRESULT read = S_OK;
+    (void)archive_row(window, fixture->state, agenda_note_index(fixture->state, "二 アーカイブ"),
+                      &read);
+    require(read != S_OK, "it is no row under its new name");
+    const char *file = test_window_file_task_counts(&stores);
+    require(stores == 1 && strstr(file, "二 アーカイブ") != nullptr &&
+                strstr(file, "one アーカイブ") == nullptr,
+            "the kept file was written once, with the new name");
+    require(archive_menu(window, fixture->state, "one") == 5,
+            "the note has no archive of its name any more");
+    (void)native_key_input_to(window, GetFocus(), VK_ESCAPE, 0);
+    pump(window);
+}
+
+static void archive_forget(struct native_fixture *_Nonnull fixture)
+{
+    request_forget(fixture, L"one アーカイブ.md", "one アーカイブ");
+    request_forget(fixture, L"二 アーカイブ.md", "二 アーカイブ");
+    request_forget(fixture, L"beside.md", "beside");
+}
+
+static void archive_pane(struct native_fixture *_Nonnull fixture)
+{
+    archive_forget(fixture);
+    outside_write(fixture, "one アーカイブ",
+                  "---\narchive: true\n---\n# one アーカイブ\n\n"
+                  "- [x] 済んだタスク @done(2026-12-18)\n");
+    outside_write(fixture, "beside", "ほかのノート\n");
+    destroy_fixture(fixture);
+    *fixture = (struct native_fixture){0};
+    create_fixture(fixture);
+    require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY &&
+                test_window_file_set_task_counts(archive_kept),
+            "the kept file of an earlier run");
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "the next start's window");
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    require(SetWindowPos(root, nullptr, 20, 20, MulDiv(900, (int)GetDpiForWindow(root), 96),
+                         MulDiv(600, (int)GetDpiForWindow(root), 96),
+                         SWP_NOZORDER | SWP_NOACTIVATE),
+            "a window with the drawer");
+    pump(window);
+    HRESULT archive = S_OK;
+    (void)archive_row(window, fixture->state, agenda_note_index(fixture->state, "one アーカイブ"),
+                      &archive);
+    HRESULT original = E_FAIL;
+    (void)archive_row(window, fixture->state, agenda_note_index(fixture->state, "one"), &original);
+    require(archive != S_OK && original == S_OK && !folio_state_index_work_pending(fixture->state),
+            "from the start the archive is no row, its note is; nothing is collected for it");
+    archive_menu_opens(fixture, window);
+    archive_keyboard(fixture, window);
+    archive_renamed(fixture, window);
+    folio_window_destroy(window);
+    archive_forget(fixture);
+    printf("archive: hidden from the start, the note's menu, back and forward, Ex, focus and a "
+           "rename at %u checks\n",
+           checks);
+    fflush(stdout);
+}
+
 static bool window_or_footnote_case(void)
 {
     return window_place_case || footnote_jump_case || definition_list_case || outline_case ||
            open_link_case || fullscreen_case || task_toggle_case;
+}
+
+/* The cases that open the fixture's task list note. */
+static void run_task_list(struct native_fixture *_Nonnull fixture)
+{
+    if (agenda_case)
+        agenda_pane(fixture);
+    else if (archive_case)
+        archive_pane(fixture);
+    else
+        task_toggle(fixture);
 }
 
 static void run_window_or_footnote(struct native_fixture *_Nonnull fixture)
@@ -20742,10 +20954,8 @@ static void run_window_or_footnote(struct native_fixture *_Nonnull fixture)
         window_place(fixture);
     else if (fullscreen_case)
         fullscreen_window(fixture);
-    else if (agenda_case)
-        agenda_pane(fixture);
     else if (task_toggle_case)
-        task_toggle(fixture);
+        run_task_list(fixture);
     else if (definition_list_case)
         definition_list(fixture);
     else if (outline_case)
@@ -25371,7 +25581,8 @@ static void select_clipboard_fixture(const char *_Nonnull selector)
     fullscreen_case = strcmp(selector, "--fullscreen") == 0;
     footnote_jump_case = strcmp(selector, "--footnote-jump") == 0;
     agenda_case = strcmp(selector, "--agenda") == 0;
-    task_toggle_case = strcmp(selector, "--task-toggle") == 0 || agenda_case;
+    archive_case = strcmp(selector, "--archive") == 0;
+    task_toggle_case = strcmp(selector, "--task-toggle") == 0 || agenda_case || archive_case;
     definition_list_case = strcmp(selector, "--definition-list") == 0;
     outside_refresh_case = strcmp(selector, "--outside-refresh") == 0;
     request_prompt_case = strcmp(selector, "--request-prompt") == 0;

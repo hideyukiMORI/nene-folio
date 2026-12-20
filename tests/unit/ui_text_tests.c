@@ -900,6 +900,7 @@ static const char *_Nonnull const expected[] = {
     [UI_TEXT_FAILURE_TASK_NOT_FOUND] = "この行はタスクではありません。",
     [UI_TEXT_FAILURE_TASK_LIMIT] =
         "タスクが 1024 件を超えるので、このノートのタスクは変えられません。",
+    [UI_TEXT_COMMAND_OPEN_ARCHIVE] = "アーカイブを開く",
     [UI_TEXT_COMMAND_AGENDA] = "予定を開く",
     [UI_TEXT_KEY_AGENDA] = "Ctrl+T",
     [UI_TEXT_AGENDA_TITLE] = "予定",

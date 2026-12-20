@@ -7457,7 +7457,8 @@ static enum folio_state_outcome query_held_note(const struct folio_state *_Nonnu
                  command == FOLIO_COMMAND_HISTORY || command == FOLIO_COMMAND_TOGGLE_FAVORITE ||
                  command == FOLIO_COMMAND_TOGGLE_BOOKMARK || command == FOLIO_COMMAND_MOVE_NOTE ||
                  command == FOLIO_COMMAND_REVEAL_NOTE || command == FOLIO_COMMAND_TOGGLE_TASK ||
-                 command == FOLIO_COMMAND_HOLD_TASK || command == FOLIO_COMMAND_TOGGLE_TASK_LIST;
+                 command == FOLIO_COMMAND_HOLD_TASK || command == FOLIO_COMMAND_TOGGLE_TASK_LIST ||
+                 command == FOLIO_COMMAND_OPEN_ARCHIVE;
     bool editing = command == FOLIO_COMMAND_REPLACE || command == FOLIO_COMMAND_SUBSTITUTE ||
                    command == FOLIO_COMMAND_DISCARD_EDITS;
     if (named && state->document == FOLIO_DOCUMENT_UNTITLED)
@@ -7489,9 +7490,14 @@ static enum folio_state_outcome query_note_command(const struct folio_state *_No
                               : target.category;
         return holds_category(state, category) ? FOLIO_STATE_READY : FOLIO_STATE_NO_SUCH_CATEGORY;
     }
-    if (target_kind == FOLIO_COMMAND_TARGET_NOTE)
-        return query_note_target(state, target);
-    return query_held_note(state, command);
+    bool asked = target_kind == FOLIO_COMMAND_TARGET_NOTE;
+    enum folio_state_outcome outcome =
+        asked ? query_note_target(state, target) : query_held_note(state, command);
+    if (outcome != FOLIO_STATE_READY || command != FOLIO_COMMAND_OPEN_ARCHIVE)
+        return outcome;
+    struct note_ref archive = {0};
+    return folio_state_archive_of(
+        state, asked ? target : located(state->selected_category, state->selected_note), &archive);
 }
 
 enum folio_state_outcome folio_state_command_availability(const struct folio_state *_Nonnull state,

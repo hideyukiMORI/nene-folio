@@ -372,6 +372,7 @@ enum ui_text : unsigned short
     UI_TEXT_FAILURE_TASK_NOT_FOUND,
     UI_TEXT_FAILURE_TASK_LIMIT,
     /* #1518 / ADR0137 decision 4: the agenda, its dates and weekdays. */
+    UI_TEXT_COMMAND_OPEN_ARCHIVE, /* #1543 */
     UI_TEXT_COMMAND_AGENDA,
     UI_TEXT_KEY_AGENDA,
     UI_TEXT_AGENDA_TITLE,
