@@ -206,10 +206,14 @@ struct folio_state
     bool agenda_failed;
     uint64_t agenda_revision;
     /* #1530 / ADR0137 decision 8: the tasks in progress as kept in the per-machine file (read at
-     * the start, or made by the last collection). The drawer shows them until the first
-     * collection; due when a collection changed them and the window has not taken them to write. */
+     * the start, or made by the last collection or a save). The drawer shows them until the first
+     * collection, unless they were dropped (empty, for too many notes: not shown); due when they
+     * changed and the window has not taken them to write; stored while the file is known to hold
+     * them (read from it, or said stored after the write). */
     struct task_counts *_Nullable task_counts;
+    bool task_counts_shown;
     bool task_counts_due;
+    bool task_counts_stored;
     /* trueならNAMEDかつcorpus_loaded。対象は現在文書の保存先で、state.bodyは保存済み正本。
      * 文書/保存先を変える前の共通同期で修復するため、別の本文・名前・添字を所有しない（#219）。 */
     bool copy_pending;
@@ -267,6 +271,9 @@ static void document_changed(struct folio_state *_Nonnull state, enum folio_docu
 static struct drawer_source source_of(const struct folio_state *_Nonnull state);
 static enum folio_state_outcome refresh_filter(struct folio_state *_Nonnull state);
 static enum folio_state_outcome refresh_copy(struct folio_state *_Nonnull state);
+/* #1530: a save or a read of the open note gives its kept task count again (defined with the
+ * agenda). */
+static void recount_open_note(struct folio_state *_Nonnull state);
 static enum folio_state_outcome prepare_tag_management_note(struct folio_state *_Nonnull state);
 static void invalidate_discovery(struct folio_state *_Nonnull state);
 static void refresh_discovery(struct folio_state *_Nonnull state);
@@ -3637,6 +3644,7 @@ static enum folio_state_outcome note_store_result(enum note_store_outcome outcom
 static enum folio_state_outcome refresh_copy(struct folio_state *_Nonnull state)
 {
     agenda_outdated(state);
+    recount_open_note(state);
     restart_corpus_load(state);
     if (!state->corpus_loaded || state->document != FOLIO_DOCUMENT_NAMED)
     {
@@ -5630,22 +5638,67 @@ static void agenda_sources(const struct folio_state *_Nonnull state,
     }
 }
 
-/* #1530 / ADR0137 decision 8: the counts of a new agenda replace the kept ones, to be written,
- * only when they differ. Counts that cannot be made (memory, or too many notes) are not kept, and
- * the agenda stands. */
-static void keep_task_counts(struct folio_state *_Nonnull state)
+/* #1530 / ADR0137 decision 8: new counts (`made` the outcome of making them) replace the kept
+ * ones, to be written, unless the file is known to hold the same. Counts too large to hold are
+ * dropped: none are shown, and the empty form replaces the file. Counts that cannot be made for
+ * memory leave the kept ones as they are. */
+static void replace_task_counts(struct folio_state *_Nonnull state, enum task_counts_outcome made,
+                                struct task_counts *_Nullable fresh)
 {
-    struct task_counts *_Nullable fresh = nullptr;
-    if (task_counts_from_agenda(state->agenda, &fresh) != TASK_COUNTS_READY || fresh == nullptr)
+    bool shown = made == TASK_COUNTS_READY;
+    if (made == TASK_COUNTS_TOO_LARGE)
+        made = task_counts_create_empty(&fresh);
+    if (made != TASK_COUNTS_READY || fresh == nullptr)
         return;
-    if (state->task_counts != nullptr && task_counts_equal(state->task_counts, fresh))
+    if (state->task_counts_stored && state->task_counts != nullptr &&
+        task_counts_equal(state->task_counts, fresh))
     {
         task_counts_destroy(fresh);
+        state->task_counts_shown = shown;
         return;
     }
     task_counts_destroy(state->task_counts);
     state->task_counts = fresh;
+    state->task_counts_shown = shown;
     state->task_counts_due = true;
+    state->task_counts_stored = false;
+}
+
+static void keep_task_counts(struct folio_state *_Nonnull state)
+{
+    struct task_counts *_Nullable fresh = nullptr;
+    enum task_counts_outcome made = task_counts_from_agenda(state->agenda, &fresh);
+    replace_task_counts(state, made, fresh);
+}
+
+/* Review of #1534 / ADR0137 decision 8: before the first collection, the open note's body as just
+ * saved or read gives its kept count again, made as the agenda makes it (ARC-001). No other note
+ * is read; with no counts kept (or dropped), nothing is made. */
+static void recount_open_note(struct folio_state *_Nonnull state)
+{
+    if (state->agenda != nullptr || state->task_counts == nullptr || !state->task_counts_shown ||
+        state->document != FOLIO_DOCUMENT_NAMED)
+        return;
+    const char *_Nonnull category =
+        category_ledger_name(state->categories, state->selected_category);
+    const char *_Nonnull note =
+        note_ledger_name(state->notes[state->selected_category], state->selected_note);
+    const struct task_agenda_source source = {
+        .category = category, .note = note, .text = state->body};
+    struct task_agenda *_Nullable one = nullptr;
+    if (task_agenda_create(&source, 1, agenda_today(state), &one) != TASK_AGENDA_READY ||
+        one == nullptr)
+        return;
+    size_t index = 0;
+    size_t open = 0;
+    if (task_agenda_find(one, category, note, &index))
+        open = task_agenda_note_at(one, index).open;
+    task_agenda_destroy(one);
+    struct task_counts *_Nullable fresh = nullptr;
+    enum task_counts_outcome made = task_counts_with_note(
+        state->task_counts,
+        &(struct task_count_entry){.category = category, .note = note, .open = open}, &fresh);
+    replace_task_counts(state, made, fresh);
 }
 
 /* Collects the agenda from the loaded copy. The last one stays until the new one is made. */
@@ -5728,7 +5781,7 @@ bool folio_state_note_open_tasks(const struct folio_state *_Nonnull state, struc
     const char *_Nonnull category = category_ledger_name(state->categories, ref.category);
     const char *_Nonnull note = note_ledger_name(state->notes[ref.category], ref.note);
     if (state->agenda == nullptr)
-        return state->task_counts != nullptr &&
+        return state->task_counts != nullptr && state->task_counts_shown &&
                task_counts_find(state->task_counts, category, note, out);
     if (!task_agenda_find(state->agenda, category, note, &index))
         return false;
@@ -5743,7 +5796,7 @@ bool folio_state_open_tasks(const struct folio_state *_Nonnull state, size_t *_N
         *out = task_agenda_open(state->agenda);
         return true;
     }
-    if (state->task_counts == nullptr)
+    if (state->task_counts == nullptr || !state->task_counts_shown)
         return false;
     size_t total = 0;
     for (size_t at = 0; at < task_counts_count(state->task_counts); ++at)
@@ -5762,7 +5815,9 @@ void folio_state_adopt_task_counts(struct folio_state *_Nonnull state,
 {
     task_counts_destroy(state->task_counts);
     state->task_counts = counts;
+    state->task_counts_shown = counts != nullptr;
     state->task_counts_due = false;
+    state->task_counts_stored = counts != nullptr;
 }
 
 const struct task_counts *_Nullable folio_state_take_due_task_counts(
@@ -5772,6 +5827,11 @@ const struct task_counts *_Nullable folio_state_take_due_task_counts(
         return nullptr;
     state->task_counts_due = false;
     return state->task_counts;
+}
+
+void folio_state_task_counts_stored(struct folio_state *_Nonnull state)
+{
+    state->task_counts_stored = !state->task_counts_due;
 }
 
 enum folio_state_outcome folio_state_agenda_target(const struct folio_state *_Nonnull state,

@@ -955,10 +955,14 @@ folio_state_agenda_status(const struct folio_state *_Nonnull state);
  * and shows them until the first collection; they are never the tasks themselves. */
 void folio_state_adopt_task_counts(struct folio_state *_Nonnull state,
                                    struct task_counts *_Nullable counts);
-/* The counts to write, once, when a collection made them differ from the kept ones (nullptr
- * otherwise). Borrowed until the state changes. */
+/* The counts to write, once, when a collection or a save made them differ from the ones the file is
+ * known to hold (nullptr otherwise). Borrowed until the state changes. */
 [[nodiscard]] const struct task_counts *_Nullable folio_state_take_due_task_counts(
     struct folio_state *_Nonnull state);
+/* The counts last taken are in the file now. Until this is said, the next collection, or a save
+ * that makes them again, gives them to write even when they are the same (a failed write is tried
+ * again then, never in a loop). */
+void folio_state_task_counts_stored(struct folio_state *_Nonnull state);
 /* Where the agenda's entry index is in the lists now. NO_SUCH_CATEGORY / NO_SUCH_NOTE when it has
  * gone (or index is out of range); out is unchanged. */
 [[nodiscard]] enum folio_state_outcome

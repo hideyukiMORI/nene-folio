@@ -95,6 +95,14 @@ static enum task_counts_outcome complete(struct task_counts *_Nullable counts,
     return TASK_COUNTS_READY;
 }
 
+/* A name the form cannot hold: such counts are not kept at all. */
+static enum task_counts_outcome append_made(struct task_counts *_Nonnull counts,
+                                            const struct task_count_entry *_Nonnull entry)
+{
+    enum task_counts_outcome outcome = append(counts, entry);
+    return outcome == TASK_COUNTS_MALFORMED ? TASK_COUNTS_TOO_LARGE : outcome;
+}
+
 enum task_counts_outcome task_counts_from_agenda(const struct task_agenda *_Nonnull agenda,
                                                  struct task_counts *_Nullable *_Nonnull out)
 {
@@ -105,14 +113,44 @@ enum task_counts_outcome task_counts_from_agenda(const struct task_agenda *_Nonn
         struct task_agenda_note note = task_agenda_note_at(agenda, at);
         if (note.open == 0)
             continue;
-        outcome =
-            append(counts, &(struct task_count_entry){
-                               .category = note.category, .note = note.note, .open = note.open});
-        /* A name the form cannot hold: such counts are not kept at all. */
-        if (outcome == TASK_COUNTS_MALFORMED)
-            outcome = TASK_COUNTS_TOO_LARGE;
+        outcome = append_made(counts, &(struct task_count_entry){.category = note.category,
+                                                                 .note = note.note,
+                                                                 .open = note.open});
     }
     return complete(counts, outcome, out);
+}
+
+enum task_counts_outcome task_counts_create_empty(struct task_counts *_Nullable *_Nonnull out)
+{
+    return empty(out);
+}
+
+/* One kept note into made: changed in its place when it has the same names (left out at 0). */
+static enum task_counts_outcome copy_changed(struct task_counts *_Nonnull made,
+                                             const struct task_count_entry *_Nonnull kept,
+                                             const struct task_count_entry *_Nonnull changed,
+                                             bool *_Nonnull placed)
+{
+    bool same =
+        strcmp(kept->note, changed->note) == 0 && strcmp(kept->category, changed->category) == 0;
+    *placed = *placed || same;
+    if (same && changed->open == 0)
+        return TASK_COUNTS_READY;
+    return append_made(made, same ? changed : kept);
+}
+
+enum task_counts_outcome task_counts_with_note(const struct task_counts *_Nonnull counts,
+                                               const struct task_count_entry *_Nonnull changed,
+                                               struct task_counts *_Nullable *_Nonnull out)
+{
+    struct task_counts *_Nullable made = nullptr;
+    enum task_counts_outcome outcome = empty(&made);
+    bool placed = false;
+    for (size_t at = 0; outcome == TASK_COUNTS_READY && at < counts->count; ++at)
+        outcome = copy_changed(made, &counts->entries[at], changed, &placed);
+    if (outcome == TASK_COUNTS_READY && !placed && changed->open != 0)
+        outcome = append_made(made, changed);
+    return complete(made, outcome, out);
 }
 
 static bool expect_key(struct json_reader *_Nonnull reader, const char *_Nonnull key)

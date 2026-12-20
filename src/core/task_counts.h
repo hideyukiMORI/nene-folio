@@ -24,6 +24,18 @@ constexpr size_t task_counts_file_limit = 1024 * 1024; /* bytes of the file */
 [[nodiscard]] enum task_counts_outcome
 task_counts_from_agenda(const struct task_agenda *_Nonnull agenda,
                         struct task_counts *_Nullable *_Nonnull out);
+/* No notes: what is kept in place of counts that cannot be held (more notes than
+ * task_counts_limit), so the file stops showing old ones. Failure preserves out. */
+[[nodiscard]] enum task_counts_outcome
+task_counts_create_empty(struct task_counts *_Nullable *_Nonnull out);
+/* counts with the note of changed's names given its tasks in progress: in its place when it is
+ * kept, after the others when it is not, and left out when changed->open is 0. TOO_LARGE when that
+ * is more notes than task_counts_limit, or a name is longer than task_counts_name_limit. Failure
+ * preserves out. */
+[[nodiscard]] enum task_counts_outcome
+task_counts_with_note(const struct task_counts *_Nonnull counts,
+                      const struct task_count_entry *_Nonnull changed,
+                      struct task_counts *_Nullable *_Nonnull out);
 /* Reads the version 1 form. Failure preserves out. */
 [[nodiscard]] enum task_counts_outcome
 task_counts_parse(const char *_Nonnull text, size_t length,

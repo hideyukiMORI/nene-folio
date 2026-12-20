@@ -586,6 +586,93 @@ static void verify_counts_too_large(void)
     free(text);
 }
 
+static struct task_counts *_Nonnull counts_of(const char *_Nonnull text)
+{
+    struct task_counts *counts = nullptr;
+    require(task_counts_parse(text, strlen(text), &counts) == TASK_COUNTS_READY &&
+                counts != nullptr,
+            "the counts fixture");
+    return counts;
+}
+
+static struct task_counts *_Nonnull counts_with(const struct task_counts *_Nonnull counts,
+                                                const char *_Nonnull category,
+                                                const char *_Nonnull note, size_t open)
+{
+    struct task_counts *made = nullptr;
+    require(task_counts_with_note(
+                counts,
+                &(struct task_count_entry){.category = category, .note = note, .open = open},
+                &made) == TASK_COUNTS_READY &&
+                made != nullptr,
+            "one note's count changed");
+    return made;
+}
+
+/* Review of #1534: one note's count is replaced in its place, left out at 0, added after the
+ * others; past the limits nothing is made. */
+static void verify_counts_with_note(void)
+{
+    struct task_counts *base =
+        counts_of("{\"version\":1,\"notes\":[{\"category\":\"Work\",\"note\":\"plan\",\"open\":4},"
+                  "{\"category\":\"Home\",\"note\":\"todo\",\"open\":2}]}");
+    size_t open = 0;
+    struct task_counts *made = counts_with(base, "Work", "plan", 1);
+    require(task_counts_count(made) == 2 && strcmp(task_counts_at(made, 0).note, "plan") == 0 &&
+                task_counts_at(made, 0).open == 1 &&
+                task_counts_find(made, "Home", "todo", &open) && open == 2,
+            "a kept note's count is replaced in its place");
+    task_counts_destroy(made);
+    made = counts_with(base, "Home", "todo", 0);
+    require(task_counts_count(made) == 1 && !task_counts_find(made, "Home", "todo", &open),
+            "a note with none in progress is left out");
+    task_counts_destroy(made);
+    made = counts_with(base, "Home", "plan", 3);
+    require(task_counts_count(made) == 3 && strcmp(task_counts_at(made, 2).category, "Home") == 0 &&
+                strcmp(task_counts_at(made, 2).note, "plan") == 0 &&
+                task_counts_at(made, 2).open == 3,
+            "a note not kept is added after the others");
+    task_counts_destroy(made);
+    made = counts_with(base, "Home", "plan", 0);
+    require(task_counts_equal(base, made), "a note not kept with none in progress changes nothing");
+    task_counts_destroy(made);
+    char name[task_counts_name_limit + 2];
+    memset(name, 'n', sizeof name - 1);
+    name[sizeof name - 1] = '\0';
+    made = base;
+    require(task_counts_with_note(
+                base, &(struct task_count_entry){.category = "Home", .note = name, .open = 1},
+                &made) == TASK_COUNTS_TOO_LARGE &&
+                made == base,
+            "a name the form cannot hold makes nothing");
+    task_counts_destroy(base);
+    size_t capacity = 64 + task_counts_limit * 48;
+    char *text = malloc(capacity);
+    require(text != nullptr, "the long fixture");
+    size_t length = (size_t)snprintf(text, capacity, "{\"version\":1,\"notes\":[");
+    for (size_t at = 0; at < task_counts_limit; ++at)
+        length += (size_t)snprintf(text + length, capacity - length,
+                                   "%s{\"category\":\"c\",\"note\":\"n%zu\",\"open\":1}",
+                                   at == 0 ? "" : ",", at);
+    (void)snprintf(text + length, capacity - length, "]}");
+    struct task_counts *full = counts_of(text);
+    free(text);
+    made = full;
+    require(task_counts_with_note(
+                full, &(struct task_count_entry){.category = "c", .note = "new", .open = 1},
+                &made) == TASK_COUNTS_TOO_LARGE &&
+                made == full,
+            "one note more than the limit makes nothing");
+    made = counts_with(full, "c", "n0", 9);
+    require(task_counts_count(made) == task_counts_limit, "a kept note is replaced at the limit");
+    task_counts_destroy(made);
+    task_counts_destroy(full);
+    require(task_counts_create_empty(&made) == TASK_COUNTS_READY && made != nullptr &&
+                task_counts_count(made) == 0,
+            "the empty counts");
+    task_counts_destroy(made);
+}
+
 static bool counts_with_failure(size_t nth)
 {
     struct note_text *first = agenda_note(first_list);
@@ -601,12 +688,35 @@ static bool counts_with_failure(size_t nth)
     allocation_probe_fail_at(nth);
     enum task_counts_outcome parsed = task_counts_parse(text, sizeof text - 1, &read);
     allocation_probe_fail_at(0);
+    struct task_counts *changed = nullptr;
+    struct task_counts *none = nullptr;
+    enum task_counts_outcome with = TASK_COUNTS_OUT_OF_MEMORY;
+    enum task_counts_outcome empty = TASK_COUNTS_OUT_OF_MEMORY;
+    if (read != nullptr)
+    {
+        allocation_probe_fail_at(nth);
+        with = task_counts_with_note(
+            read, &(struct task_count_entry){.category = "Home", .note = "todo", .open = 2},
+            &changed);
+        allocation_probe_fail_at(0);
+        allocation_probe_fail_at(nth);
+        empty = task_counts_create_empty(&none);
+        allocation_probe_fail_at(0);
+    }
+    require((with == TASK_COUNTS_READY) == (changed != nullptr) &&
+                (empty == TASK_COUNTS_READY) == (none != nullptr) &&
+                (with == TASK_COUNTS_READY || with == TASK_COUNTS_OUT_OF_MEMORY) &&
+                (empty == TASK_COUNTS_READY || empty == TASK_COUNTS_OUT_OF_MEMORY),
+            "a failure to change the counts preserves out");
+    task_counts_destroy(changed);
+    task_counts_destroy(none);
     require((from == TASK_COUNTS_READY || from == TASK_COUNTS_OUT_OF_MEMORY) &&
                 (parsed == TASK_COUNTS_READY || parsed == TASK_COUNTS_OUT_OF_MEMORY) &&
                 (from == TASK_COUNTS_READY) == (made != nullptr) &&
                 (parsed == TASK_COUNTS_READY) == (read != nullptr),
             "a typed allocation failure preserves out");
-    bool done = from == TASK_COUNTS_READY && parsed == TASK_COUNTS_READY;
+    bool done = from == TASK_COUNTS_READY && parsed == TASK_COUNTS_READY &&
+                with == TASK_COUNTS_READY && empty == TASK_COUNTS_READY;
     task_counts_destroy(made);
     task_counts_destroy(read);
     task_agenda_destroy(agenda);
@@ -638,5 +748,6 @@ void run_task_agenda_tests(void)
     verify_counts_round_trip();
     verify_counts_refused();
     verify_counts_too_large();
+    verify_counts_with_note();
     verify_counts_allocation();
 }

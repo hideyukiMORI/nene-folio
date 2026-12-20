@@ -25956,6 +25956,19 @@ static void settle_tag_strip(struct folio_window *_Nonnull self, uint64_t revisi
     }
 }
 
+/* #1530 / ADR0137 decision 8: counts a collection or a save changed replace the per-machine file.
+ * A failed write is not said; the counts are given to write again by the next collection or save.
+ * True when there were counts to write (the drawer's counts changed). */
+static bool store_due_task_counts(struct folio_window *_Nonnull self)
+{
+    const struct task_counts *_Nullable due = folio_state_take_due_task_counts(self->state);
+    if (due == nullptr)
+        return false;
+    if (storage_state_store_task_counts(self->storage, due) == STORAGE_READY)
+        folio_state_task_counts_stored(self->state);
+    return true;
+}
+
 /* 保存の状態を取り直す唯一の経路（ADR0060 の決定 8）。入力・保存・Esc・ノート切替・新規の後に
  * 同じ合流点（folio_message_accessibility_changed）から呼ばれ、釦の様式・未保存印・UIA を戻す。
  * md を書いていたら真を返し、呼び出し側が UIA の通知を 1 回出す。 */
@@ -25975,6 +25988,8 @@ static bool settle_save_state(struct folio_window *_Nonnull self)
         GetClientRect(self->handle, &client);
         RECT status = pane_notice_rect(self, client);
         InvalidateRect(self->handle, &status, FALSE);
+        if (store_due_task_counts(self))
+            redraw_drawer(self); /* a save before the first collection made a kept count again */
     }
     settle_tag_strip(self, revision);
     self->store_revision = revision;
@@ -26910,11 +26925,7 @@ static enum folio_state_outcome continue_index_and_agenda(struct folio_window *_
     if (agenda != folio_state_agenda_revision(self->state) ||
         collecting != folio_state_agenda_status(self->state))
         agenda_collected(self);
-    /* #1530 / ADR0137 decision 8: counts a collection changed replace the per-machine file. A
-     * failed write is not said: the counts are made again by the next collection. */
-    const struct task_counts *_Nullable due = folio_state_take_due_task_counts(self->state);
-    if (due != nullptr)
-        (void)storage_state_store_task_counts(self->storage, due);
+    (void)store_due_task_counts(self); /* the drawer was drawn again with the collection */
     return outcome;
 }
 
