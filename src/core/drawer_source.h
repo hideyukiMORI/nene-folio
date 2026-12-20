@@ -10,6 +10,7 @@
 #include "note_ref.h"
 #include "note_scope.h"
 
+struct archive_names;
 struct category_ledger;
 struct index_filter;
 struct note_ledger;
@@ -22,6 +23,9 @@ struct drawer_source
     enum note_order order;
     enum note_scope scope;
     const struct index_filter *_Nullable filter; /* 絞り込み。無ければ全部が見える */
+    /* #1543 / ADR0137 の決定 9: いつも並べないノートの名前。隠すのは shown_note の 1 か所だけで、
+     * 台帳の位置・順・★は変えない。 */
+    const struct archive_names *_Nullable archives;
 };
 
 [[nodiscard]] bool drawer_source_filtered(const struct drawer_source *_Nonnull source);

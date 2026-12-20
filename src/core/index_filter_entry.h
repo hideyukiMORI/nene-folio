@@ -19,6 +19,7 @@ struct index_filter_entry
     const struct note_tags *_Nullable tags; /* Available parsed metadata, omitted if unavailable. */
     const char *_Nullable category_name;    /* Optional in NAME_BODY; independent name in NAMES. */
     bool favorite;
+    bool archived; /* NAMES/BODY leave such a note out (#1543); the drawer hides its own rows. */
 };
 
 #endif

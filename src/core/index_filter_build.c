@@ -645,7 +645,8 @@ static void begin_entry(struct index_filter_build *_Nonnull build,
     build->match = (struct note_source_match){0};
     if ((build->scope != INDEX_MATCH_NAMES && entry->body == nullptr) ||
         (build->tags != nullptr && entry->tags == nullptr) ||
-        (build->favorites_only && !entry->favorite))
+        (build->favorites_only && !entry->favorite) ||
+        (ranked_scope(build->scope) && entry->archived))
     {
         build->phase = BUILD_DONE;
         return;

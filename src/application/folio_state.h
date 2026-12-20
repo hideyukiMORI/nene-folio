@@ -369,7 +369,7 @@ folio_state_drawer_layout(const struct folio_state *_Nonnull state, struct drawe
 [[nodiscard]] enum folio_state_outcome folio_state_scroll_drawer(struct folio_state *_Nonnull state,
                                                                  struct drawer_metrics metrics,
                                                                  int delta);
-/* 索引にあるノートの総数。 */
+/* 左の欄に並ぶノートの総数。アーカイブ（`archive: true`）は入れない（ADR0137 の決定 9）。 */
 [[nodiscard]] size_t folio_state_note_count(const struct folio_state *_Nonnull state);
 /* ドロワーのスクロール量を、カーソルの行が見える位置に来る最小の量にする
  * （FR-018 / ADR 0013 の決定 6・ADR 0015 の決定 6）。カテゴリ行のカーソルにも効く。
@@ -953,16 +953,22 @@ folio_state_agenda_status(const struct folio_state *_Nonnull state);
                                           size_t *_Nonnull out);
 /* The counts kept in the per-machine file, read at the start (nullptr: none). The state owns them
  * and shows them until the first collection (empty ones as none); they are never the tasks
- * themselves. */
+ * themselves. The archives they name are left out of the drawer from here on, until a body that is
+ * read says otherwise (#1543 / decision 9: the open note's wins at once); given before the first
+ * drawing, an archive is never a row. */
 void folio_state_adopt_task_counts(struct folio_state *_Nonnull state,
                                    struct task_counts *_Nullable counts);
 /* The counts to write, once, when a collection or a save made them differ from the ones the file is
  * known to hold (nullptr otherwise). Borrowed until the state changes. */
 [[nodiscard]] const struct task_counts *_Nullable folio_state_take_due_task_counts(
     struct folio_state *_Nonnull state);
-/* The counts last taken are in the file now. Until this is said, the next collection, or a save
- * that makes them again, gives them to write even when they are the same (a failed write is tried
- * again then, never in a loop). */
+/* The counts and archives the file is not known to hold, taken before or not (nullptr: none): what
+ * closing writes, so the next start knows them. Borrowed until the state changes. */
+[[nodiscard]] const struct task_counts *_Nullable folio_state_unwritten_task_counts(
+    const struct folio_state *_Nonnull state);
+/* The counts last taken are in the file now. Until this is said, the next collection or save gives
+ * them to write even when they are the same (a failed write is tried again then, never in a
+ * loop). */
 void folio_state_task_counts_stored(struct folio_state *_Nonnull state);
 /* Where the agenda's entry index is in the lists now. NO_SUCH_CATEGORY / NO_SUCH_NOTE when it has
  * gone (or index is out of range); out is unchanged. */
@@ -1072,6 +1078,12 @@ void folio_state_destroy(struct folio_state *_Nullable state);
 folio_state_command_availability(const struct folio_state *_Nonnull state,
                                  enum folio_command command, enum folio_command_target target_kind,
                                  struct note_ref target);
+/* #1543 / ADR0137 decision 9: the archive of a note: in the same category, named the note's name, a
+ * space and the archive's word of any display language, and known to be marked `archive: true`.
+ * Reads nothing. NO_SUCH_NOTE, or NO_ARCHIVE when none is known; out is unchanged then. */
+[[nodiscard]] enum folio_state_outcome
+folio_state_archive_of(const struct folio_state *_Nonnull state, struct note_ref note,
+                       struct note_ref *_Nonnull out);
 [[nodiscard]] enum folio_state_outcome
 folio_state_recolor_availability(const struct folio_state *_Nonnull state, size_t category);
 /* 有効な索引上の対象の名前。同期呼出しの間だけ借りる。 */

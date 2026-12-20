@@ -1214,6 +1214,9 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
                               "This note is now a task list.", "此笔记已设为任务列表。"},
     [UI_TEXT_TASK_LIST_OFF] = {"このノートをふつうのノートに戻しました。",
                                "This note is an ordinary note again.", "此笔记已改回普通笔记。"},
+    [UI_TEXT_ARCHIVE_NAME_WORD] = {"アーカイブ", "Archive", "归档"},
+    [UI_TEXT_FAILURE_NO_ARCHIVE] = {"このノートのアーカイブはありません。",
+                                    "This note has no archive.", "此笔记没有归档。"},
     [UI_TEXT_FAILURE_TASKS_OFF] = {"このノートはタスクの一覧ではありません。",
                                    "This note is not a task list.", "此笔记不是任务列表。"},
     [UI_TEXT_FAILURE_TASKS_UNREADABLE] =
@@ -1241,6 +1244,7 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
     [UI_TEXT_TOOLTIP_GO_FORWARD] = {"{name} {n} 行目へ進む ({from})",
                                     "Forward to {name}, line {n} ({from})",
                                     "前进到 {name} 第 {n} 行 ({from})"},
+    [UI_TEXT_COMMAND_OPEN_ARCHIVE] = {"アーカイブを開く", "Open the archive", "打开归档"},
     [UI_TEXT_COMMAND_AGENDA] = {"予定を開く", "Open the agenda", "打开日程"},
     [UI_TEXT_KEY_AGENDA] = {"Ctrl+T", "Ctrl+T", "Ctrl+T"},
     [UI_TEXT_AGENDA_TITLE] = {"予定", "Agenda", "日程"},

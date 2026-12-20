@@ -26,6 +26,8 @@ void run_text_tests(void);
 void run_tag_tests(void);
 void run_task_tests(void);
 void run_task_agenda_tests(void);
+void run_archive_tests(void);
+void run_archive_state_tests(void);
 /* #1517: the application's task list and task changes (state_tests). */
 void run_task_state_tests(void);
 void run_tag_management_tests(void);

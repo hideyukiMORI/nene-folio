@@ -1623,6 +1623,16 @@ static void choose_color(struct drawer_window *_Nonnull self, struct drawer_row 
     InvalidateRect(GetParent(self->handle), nullptr, FALSE);
 }
 
+/* #1543 / ADR0137 decision 9: the menu of a note that has an archive opens it too. */
+static enum folio_menu_context note_menu(const struct drawer_window *_Nonnull self,
+                                         struct note_ref note)
+{
+    struct note_ref archive = {0};
+    return folio_state_archive_of(self->state, note, &archive) == FOLIO_STATE_READY
+               ? FOLIO_MENU_NOTE_ARCHIVED
+               : FOLIO_MENU_NOTE;
+}
+
 /* 右クリックは対象とanchorだけを主窓へ渡す。文書・cursor・focusを変更しない。 */
 static void show_menu(struct drawer_window *_Nonnull self, LPARAM position)
 {
@@ -1641,7 +1651,8 @@ static void show_menu(struct drawer_window *_Nonnull self, LPARAM position)
                                    .target = {row.category, row.note},
                                    .anchor = {point.x, point.y, point.x, point.y}};
     if (found)
-        request.context = row.kind == DRAWER_ROW_CATEGORY ? FOLIO_MENU_CATEGORY : FOLIO_MENU_NOTE;
+        request.context =
+            row.kind == DRAWER_ROW_CATEGORY ? FOLIO_MENU_CATEGORY : note_menu(self, request.target);
     SendMessageW(GetParent(self->handle), folio_message_open_menu, 0, (LPARAM)&request);
 }
 
@@ -1677,7 +1688,8 @@ void drawer_window_context_menu(struct drawer_window *_Nonnull self)
         struct accessible_view view = {0};
         if (SUCCEEDED(drawer_window_accessible_read(self, &item, &view)) && !view.offscreen)
         {
-            request.context = kind == FOLIO_CURSOR_CATEGORY ? FOLIO_MENU_CATEGORY : FOLIO_MENU_NOTE;
+            request.context =
+                kind == FOLIO_CURSOR_CATEGORY ? FOLIO_MENU_CATEGORY : note_menu(self, target);
             request.target = target;
             request.anchor = view.bounds;
             MapWindowPoints(nullptr, GetParent(self->handle), (POINT *)&request.anchor, 2);

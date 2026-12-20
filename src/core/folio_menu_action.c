@@ -109,6 +109,20 @@ static const struct folio_menu_action note[] = {
      FOLIO_TEXT_EDIT_NONE},
     {FOLIO_MENU_ACTION_COMMAND, FOLIO_COMMAND_TRASH_NOTE, FOLIO_MENU_GROUP_DESTRUCTIVE, 'T',
      FOLIO_TEXT_EDIT_NONE}};
+/* #1543 / ADR0137 decision 9: the same menu of a note that has an archive, which is no row. */
+static const struct folio_menu_action note_archived[] = {
+    {FOLIO_MENU_ACTION_COMMAND, FOLIO_COMMAND_TOGGLE_FAVORITE, FOLIO_MENU_GROUP_FIRST, 'F',
+     FOLIO_TEXT_EDIT_NONE},
+    {FOLIO_MENU_ACTION_COMMAND, FOLIO_COMMAND_RENAME, FOLIO_MENU_GROUP_FIRST, 'R',
+     FOLIO_TEXT_EDIT_NONE},
+    {FOLIO_MENU_ACTION_COMMAND, FOLIO_COMMAND_MOVE_NOTE, FOLIO_MENU_GROUP_FIRST, 'M',
+     FOLIO_TEXT_EDIT_NONE},
+    {FOLIO_MENU_ACTION_COMMAND, FOLIO_COMMAND_OPEN_ARCHIVE, FOLIO_MENU_GROUP_FIRST, 'A',
+     FOLIO_TEXT_EDIT_NONE},
+    {FOLIO_MENU_ACTION_COMMAND, FOLIO_COMMAND_REVEAL_NOTE, FOLIO_MENU_GROUP_SECOND, 'E',
+     FOLIO_TEXT_EDIT_NONE},
+    {FOLIO_MENU_ACTION_COMMAND, FOLIO_COMMAND_TRASH_NOTE, FOLIO_MENU_GROUP_DESTRUCTIVE, 'T',
+     FOLIO_TEXT_EDIT_NONE}};
 /* #883: the note body's menu. Viewing is read-only, so it has no Undo, Cut or Paste. */
 static const struct folio_menu_action text_edit[] = {
     {FOLIO_MENU_ACTION_TEXT, FOLIO_COMMAND_HELP, FOLIO_MENU_GROUP_FIRST, 'U', FOLIO_TEXT_EDIT_UNDO},
@@ -179,6 +193,8 @@ size_t folio_menu_action_count(enum folio_menu_context context)
         return sizeof category / sizeof category[0];
     case FOLIO_MENU_NOTE:
         return sizeof note / sizeof note[0];
+    case FOLIO_MENU_NOTE_ARCHIVED:
+        return sizeof note_archived / sizeof note_archived[0];
     case FOLIO_MENU_EMPTY:
         return 1;
     case FOLIO_MENU_TEXT_EDIT:
@@ -205,6 +221,8 @@ const struct folio_menu_action *_Nonnull folio_menu_action_at(enum folio_menu_co
         return &category[index];
     case FOLIO_MENU_NOTE:
         return &note[index];
+    case FOLIO_MENU_NOTE_ARCHIVED:
+        return &note_archived[index];
     case FOLIO_MENU_EMPTY:
         return &category[3];
     case FOLIO_MENU_TEXT_EDIT:
