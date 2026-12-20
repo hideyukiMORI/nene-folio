@@ -1,11 +1,13 @@
 #include "allocation_probe.h"
 #include "category_name.h"
+#include "json_writer.h"
 #include "note_name.h"
 #include "open_request.h"
 #include "startup_settings.h"
 #include "storage_path.h"
 #include "storage_port.h"
 #include "storage_state.h"
+#include "task_counts.h"
 #include "unit_tests.h"
 #include "window_placement.h"
 #include <stdio.h>
@@ -30,6 +32,11 @@ struct storage_adapter
     char last_note[32];
     enum storage_outcome last_result;
     size_t last_clears;
+    /* #1530: the task counts file the fake holds (empty: no file), and how it answers a write. */
+    char counts_text[512];
+    size_t counts_length;
+    enum storage_outcome counts_result;
+    size_t counts_stores;
 };
 
 static enum storage_outcome read_settings(struct storage_adapter *_Nonnull fake,
@@ -110,6 +117,33 @@ static enum storage_outcome clear_last_note(struct storage_adapter *_Nonnull fak
     return fake->last_result;
 }
 
+static void read_task_counts(struct storage_adapter *_Nonnull fake,
+                             struct task_counts *_Nullable *_Nonnull out)
+{
+    struct task_counts *_Nullable read = nullptr;
+    if (fake->counts_length != 0 &&
+        task_counts_parse(fake->counts_text, fake->counts_length, &read) == TASK_COUNTS_READY)
+        *out = read;
+}
+
+static enum storage_outcome store_task_counts(struct storage_adapter *_Nonnull fake,
+                                              const struct task_counts *_Nonnull counts)
+{
+    fake->counts_stores += 1;
+    if (fake->counts_result != STORAGE_READY)
+        return fake->counts_result;
+    struct json_writer *_Nullable writer = nullptr;
+    require(json_writer_create(&writer) == JSON_WRITER_ACCEPTED, "counts writer");
+    task_counts_write(counts, writer);
+    require(json_writer_finish(writer) == JSON_WRITER_ACCEPTED &&
+                json_writer_length(writer) < sizeof fake->counts_text,
+            "the counts fit the fake file");
+    fake->counts_length = json_writer_length(writer);
+    memcpy(fake->counts_text, json_writer_text(writer), fake->counts_length);
+    json_writer_destroy(writer);
+    return STORAGE_READY;
+}
+
 static struct storage_port make_port(struct storage_adapter *_Nonnull fake,
                                      const struct storage_path *_Nonnull path,
                                      enum storage_distribution distribution)
@@ -124,7 +158,9 @@ static struct storage_port make_port(struct storage_adapter *_Nonnull fake,
                                  .store_window = store_window,
                                  .read_last_note = read_last_note,
                                  .store_last_note = store_last_note,
-                                 .clear_last_note = clear_last_note};
+                                 .clear_last_note = clear_last_note,
+                                 .read_task_counts = read_task_counts,
+                                 .store_task_counts = store_task_counts};
 }
 
 static struct storage_path *_Nonnull path_for(const char *_Nonnull text)
@@ -369,6 +405,53 @@ static void verify_last_note(void)
     storage_path_destroy(path);
 }
 
+/* #1530 / ADR0137 decision 8: the counts go through the port as they are, a file that cannot be
+ * read as counts is no counts, and a failed write is reported as it is. */
+static void verify_task_counts_file(void)
+{
+    struct storage_path *path = nullptr;
+    require(storage_path_create("C:/notes", 8, &path) == STORAGE_PATH_READY, "path");
+    struct storage_adapter fake = {.read_result = STORAGE_ABSENT,
+                                   .check_result = STORAGE_READY,
+                                   .store_result = STORAGE_READY,
+                                   .window = window_placement_default(),
+                                   .counts_result = STORAGE_READY};
+    struct storage_port port = make_port(&fake, path, STORAGE_PORTABLE);
+    struct storage_state *state = nullptr;
+    require(storage_state_create(&port, &state) == STORAGE_READY, "state");
+    struct task_counts *kept = nullptr;
+    storage_state_read_task_counts(state, &kept);
+    require(kept == nullptr, "no file: no counts");
+    static const char text[] =
+        "{\"version\":1,\"notes\":[{\"category\":\"work\",\"note\":\"todo\",\"open\":3}]}";
+    require(task_counts_parse(text, sizeof text - 1, &kept) == TASK_COUNTS_READY, "counts");
+    require(storage_state_store_task_counts(state, kept) == STORAGE_READY &&
+                fake.counts_stores == 1 && fake.counts_length > 0,
+            "the counts are written through the port");
+    task_counts_destroy(kept);
+    kept = nullptr;
+    size_t open = 0;
+    size_t written = fake.counts_length;
+    storage_state_read_task_counts(state, &kept);
+    require(kept != nullptr && task_counts_find(kept, "work", "todo", &open) && open == 3,
+            "and read back");
+    task_counts_destroy(kept);
+    kept = nullptr;
+    fake.counts_result = STORAGE_SETTINGS_STORE_FAILED;
+    struct task_counts *other = nullptr;
+    require(task_counts_parse("{\"version\":1,\"notes\":[]}", 24, &other) == TASK_COUNTS_READY &&
+                storage_state_store_task_counts(state, other) == STORAGE_SETTINGS_STORE_FAILED &&
+                fake.counts_length == written,
+            "a failed write is reported and leaves the file");
+    task_counts_destroy(other);
+    memcpy(fake.counts_text, "{\"version\":1", 12);
+    fake.counts_length = 12;
+    storage_state_read_task_counts(state, &kept);
+    require(kept == nullptr, "a broken file is no counts");
+    storage_state_destroy(state);
+    storage_path_destroy(path);
+}
+
 static void verify_window(void)
 {
     struct storage_path *path = nullptr;
@@ -418,6 +501,7 @@ void run_storage_state_tests(void)
     run_window_placement_tests(); /* #891: the per-machine window file */
     verify_window();
     verify_last_note();
+    verify_task_counts_file();
     verify_initial();
     verify_runtime();
     verify_first_choice();

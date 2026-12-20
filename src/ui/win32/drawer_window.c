@@ -1082,11 +1082,11 @@ static void draw_agenda_row(const struct drawer_window *_Nonnull self, HDC devic
     SetTextColor(device, ink);
     draw_utf8(device, ui_text_line(UI_TEXT_AGENDA_TITLE, folio_state_language(self->state)), label,
               DT_END_ELLIPSIS);
-    const struct task_agenda *_Nullable agenda = folio_state_agenda(self->state);
-    if (agenda == nullptr)
-        return; /* not collected yet: the row is there without a count (ADR0137, amended) */
+    size_t tasks = 0;
+    if (!folio_state_open_tasks(self->state, &tasks))
+        return; /* not collected and none kept: the row is there without a count (ADR0137) */
     char16_t count[24];
-    open_count_text(task_agenda_open(agenda), count);
+    open_count_text(tasks, count);
     SelectObject(device, self->mono_font);
     DrawTextW(device, (const wchar_t *)count, -1, &label,
               DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);

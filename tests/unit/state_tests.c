@@ -30,6 +30,7 @@
 #include "rtf_palette.h"
 #include "tag_catalog.h"
 #include "tag_update.h"
+#include "task_counts.h"
 #include "task_notice.h"
 #include "text_buffer.h"
 #include "ui_font.h"
@@ -11891,6 +11892,214 @@ static void verify_agenda_after_moves(void)
     folio_state_destroy(state);
 }
 
+/* #1530 / ADR0137 decision 8: counts of the notes at(0, 0) (5) and of a note the lists do not hold
+ * (7), in the kept file's form. */
+static struct task_counts *_Nonnull kept_counts(const struct folio_state *_Nonnull state)
+{
+    char text[512];
+    int length =
+        snprintf(text, sizeof text,
+                 "{\"version\":1,\"notes\":[{\"category\":\"%s\",\"note\":\"%s\","
+                 "\"open\":5},{\"category\":\"%s\",\"note\":\"gone\",\"open\":7}]}",
+                 folio_state_category_name(state, 0), folio_state_note_name(state, at(0, 0)),
+                 folio_state_category_name(state, 0));
+    struct task_counts *counts = nullptr;
+    require(length > 0 && (size_t)length < sizeof text &&
+                task_counts_parse(text, (size_t)length, &counts) == TASK_COUNTS_READY,
+            "the kept counts");
+    return counts;
+}
+
+/* Before the first collection the kept counts are shown by the notes' names, with no note read;
+ * a name the lists no longer hold shows nothing. */
+static void verify_task_counts_shown(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    adapter.note_body = task_note_body;
+    struct folio_state *state = ready_state(&adapter);
+    size_t count = 77;
+    require(!folio_state_open_tasks(state, &count) && count == 77,
+            "without kept counts the agenda's row has no count");
+    folio_state_adopt_task_counts(state, kept_counts(state));
+    require(open_tasks(state, at(0, 0)) == 5 &&
+                !folio_state_note_open_tasks(state, at(0, 1), &count) && count == 77,
+            "a kept note shows its count, another note none");
+    require(folio_state_open_tasks(state, &count) && count == 5,
+            "the row sums only the notes the lists hold");
+    require(adapter.note_reads == 0 && !folio_state_index_work_pending(state) &&
+                folio_state_agenda_status(state) == FOLIO_AGENDA_UNREQUESTED &&
+                folio_state_take_due_task_counts(state) == nullptr,
+            "showing them reads no note, collects nothing and writes nothing");
+    require(rename_category_to(state, 0, "renamed") == FOLIO_STATE_READY, "rename the category");
+    count = 77;
+    require(!folio_state_note_open_tasks(state, at(0, 0), &count) && count == 77,
+            "after a rename the old names' counts are not shown");
+    require(folio_state_open_tasks(state, &count) && count == 0, "nor summed");
+    folio_state_adopt_task_counts(state, nullptr);
+    require(!folio_state_open_tasks(state, &count), "no counts adopted: none shown");
+    folio_state_destroy(state);
+}
+
+/* A collection replaces the kept counts and gives them to write once, only when they changed. */
+static void verify_task_counts_written(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    adapter.note_body = task_note_body;
+    struct folio_state *state = ready_state(&adapter);
+    size_t notes = folio_state_note_count(state);
+    folio_state_adopt_task_counts(state, kept_counts(state));
+    folio_state_request_agenda(state);
+    drain_agenda(state);
+    size_t count = 0;
+    require(open_tasks(state, at(0, 0)) == 1 && folio_state_open_tasks(state, &count) &&
+                count == notes,
+            "once collected, the agenda's counts are shown");
+    const struct task_counts *due = folio_state_take_due_task_counts(state);
+    require(due != nullptr && task_counts_count(due) == notes &&
+                task_counts_find(due, folio_state_category_name(state, 0),
+                                 folio_state_note_name(state, at(0, 0)), &count) &&
+                count == 1,
+            "the changed counts are to be written");
+    require(folio_state_take_due_task_counts(state) == nullptr, "once");
+    folio_state_task_counts_stored(state);
+    fixed_clock.today = (struct diagram_date){2026, 12, 25};
+    folio_state_request_agenda(state);
+    drain_agenda(state);
+    fixed_clock.today = (struct diagram_date){2026, 12, 19};
+    require(folio_state_agenda_revision(state) == 2 &&
+                folio_state_take_due_task_counts(state) == nullptr,
+            "a collection with the same counts writes nothing");
+    save_task_done(state);
+    drain_agenda(state);
+    due = folio_state_take_due_task_counts(state);
+    require(due != nullptr && task_counts_count(due) == notes - 1,
+            "a note without tasks in progress leaves the counts");
+    folio_state_destroy(state);
+}
+
+/* Review of #1534: counts taken to write and not said to be stored (the write failed) are written
+ * again by the next collection, even when it finds the same counts. */
+static void verify_task_counts_written_again(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    adapter.note_body = task_note_body;
+    struct folio_state *state = ready_state(&adapter);
+    folio_state_adopt_task_counts(state, kept_counts(state));
+    folio_state_request_agenda(state);
+    drain_agenda(state);
+    require(folio_state_take_due_task_counts(state) != nullptr, "the changed counts are taken");
+    fixed_clock.today = (struct diagram_date){2026, 12, 25};
+    folio_state_request_agenda(state);
+    drain_agenda(state);
+    fixed_clock.today = (struct diagram_date){2026, 12, 19};
+    require(folio_state_agenda_revision(state) == 2 &&
+                folio_state_take_due_task_counts(state) != nullptr,
+            "counts that were not stored are written again by the next collection");
+    folio_state_destroy(state);
+}
+
+/* Review of #1534: more task list notes with tasks in progress than the counts can hold drop the
+ * counts: none are kept, and an empty file is to be written in place of the old one. */
+static void verify_task_counts_dropped(void)
+{
+    enum
+    {
+        names_per_category = 400
+    };
+    static char names[names_per_category][8];
+    static const char *names_listed[names_per_category];
+    for (size_t at = 0; at < names_per_category; ++at)
+    {
+        (void)snprintf(names[at], sizeof names[at], "n%03zu", at);
+        names_listed[at] = names[at];
+    }
+    struct persistence_adapter adapter = healthy_adapter();
+    adapter.note_body = task_note_body;
+    adapter.notes_text = "{\"version\": 1, \"notes\": []}";
+    adapter.scanned_notes = names_listed;
+    adapter.scanned_note_count = names_per_category;
+    struct folio_state *state = ready_state(&adapter);
+    require(folio_state_note_count(state) > task_counts_limit, "more task lists than the counts");
+    folio_state_adopt_task_counts(state, kept_counts(state));
+    folio_state_request_agenda(state);
+    drain_agenda(state);
+    const struct task_counts *due = folio_state_take_due_task_counts(state);
+    require(due != nullptr && task_counts_count(due) == 0,
+            "the kept counts are dropped: an empty file is to be written");
+    folio_state_task_counts_stored(state);
+    fixed_clock.today = (struct diagram_date){2026, 12, 25};
+    folio_state_request_agenda(state);
+    drain_agenda(state);
+    fixed_clock.today = (struct diagram_date){2026, 12, 19};
+    require(folio_state_take_due_task_counts(state) == nullptr,
+            "once the empty file is stored, the same collection writes nothing");
+    folio_state_destroy(state);
+}
+
+/* Review of #1534: an empty kept file (every task done, or too many notes to keep) shows no count
+ * before the first collection; once collected, the agenda's count is shown, 0 as well. */
+static void verify_empty_task_counts_unshown(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    adapter.note_body = "# no tasks";
+    struct folio_state *state = ready_state(&adapter);
+    struct task_counts *empty = nullptr;
+    require(task_counts_parse("{\"version\":1,\"notes\":[]}", 24, &empty) == TASK_COUNTS_READY,
+            "the empty counts");
+    folio_state_adopt_task_counts(state, empty);
+    size_t count = 77;
+    require(!folio_state_open_tasks(state, &count) && count == 77,
+            "an empty kept file shows the row without a count");
+    folio_state_request_agenda(state);
+    drain_agenda(state);
+    require(folio_state_open_tasks(state, &count) && count == 0,
+            "once collected, the agenda's 0 is shown");
+    require(folio_state_take_due_task_counts(state) == nullptr,
+            "the same empty counts are not written again");
+    folio_state_destroy(state);
+}
+
+/* Review of #1534: before the first collection, a task list note Folio saves has its kept count
+ * made again from the body it holds; no other note is read. */
+static void verify_task_counts_follow_saves(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    adapter.note_body = task_note_body;
+    struct folio_state *state = ready_state(&adapter);
+    folio_state_adopt_task_counts(state, kept_counts(state));
+    save_task_done(state);
+    size_t count = 77;
+    require(!folio_state_note_open_tasks(state, at(0, 0), &count) && count == 77,
+            "a note whose tasks are all done leaves the counts");
+    require(folio_state_open_tasks(state, &count) && count == 0, "and the sum");
+    const struct task_counts *due = folio_state_take_due_task_counts(state);
+    require(due != nullptr && task_counts_count(due) == 1, "the changed counts are to be written");
+    folio_state_task_counts_stored(state);
+    static const char16_t two_open[] = u"---\rtasks: true\r---\r- [ ] one\r- [ ] two\r";
+    require(folio_state_select_note(state, 0, 1, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_edit(state) == FOLIO_STATE_READY &&
+                folio_state_end_edit(state, two_open, sizeof two_open / sizeof two_open[0] - 1) ==
+                    FOLIO_STATE_READY,
+            "another task list is saved with two tasks in progress");
+    require(open_tasks(state, at(0, 1)) == 2 && folio_state_open_tasks(state, &count) && count == 2,
+            "a note not kept before is added");
+    require(folio_state_take_due_task_counts(state) != nullptr, "and written");
+    folio_state_task_counts_stored(state);
+    static const char16_t no_list[] = u"---\rtasks: false\r---\r- [ ] one\r- [ ] two\r";
+    require(folio_state_begin_edit(state) == FOLIO_STATE_READY &&
+                folio_state_end_edit(state, no_list, sizeof no_list / sizeof no_list[0] - 1) ==
+                    FOLIO_STATE_READY,
+            "the note is no task list any more");
+    count = 77;
+    require(!folio_state_note_open_tasks(state, at(0, 1), &count) && count == 77 &&
+                folio_state_take_due_task_counts(state) != nullptr,
+            "it leaves the counts");
+    require(folio_state_agenda_status(state) == FOLIO_AGENDA_UNREQUESTED &&
+                !folio_state_index_work_pending(state),
+            "nothing is collected");
+    folio_state_destroy(state);
+}
+
 /* Fails the nth core allocation of a collection. Returns whether the run reached it; `failed`
  * says whether the collection gave up (some failures, as an unreadable body, are absorbed). */
 static bool agenda_allocation(size_t nth, bool *_Nonnull failed)
@@ -12001,6 +12210,12 @@ void run_task_state_tests(void)
     verify_agenda_behind_vanished();
     verify_agenda_unread_notes();
     verify_agenda_after_moves();
+    verify_task_counts_shown();
+    verify_task_counts_written();
+    verify_task_counts_written_again();
+    verify_task_counts_dropped();
+    verify_task_counts_follow_saves();
+    verify_empty_task_counts_unshown();
     agenda_allocation_sweep();
     finder = test_regex_port();
     verify_task_toggle_saves();
