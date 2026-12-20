@@ -440,7 +440,8 @@ static struct drop_target note_drop(const struct drawer_layout *_Nonnull layout,
         .kind = DROP_NOTE, .category = head.category, .index = 0, .line_y = head.top + head.height};
     if (end == start + 1)
     {
-        /* 折り畳んだカテゴリは台帳のノート数（末尾）。展開していてノートが無ければ同じ値の 0。 */
+        /* 台帳のノート数（末尾）。折り畳んだカテゴリ、ノートの無いカテゴリ、隠したノート
+         * （アーカイブ）だけのカテゴリのどれでも、見える並びは同じ。 */
         target.index = layout->notes[head.category];
         return target;
     }

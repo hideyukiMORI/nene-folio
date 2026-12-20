@@ -890,6 +890,8 @@ static const char *_Nonnull const expected[] = {
     [UI_TEXT_TASK_NOW_DONE] = "{n} 行目のタスクを完了にしました。",
     [UI_TEXT_TASK_LIST_ON] = "このノートをタスクの一覧にしました。",
     [UI_TEXT_TASK_LIST_OFF] = "このノートをふつうのノートに戻しました。",
+    [UI_TEXT_ARCHIVE_NAME_WORD] = "アーカイブ",
+    [UI_TEXT_FAILURE_NO_ARCHIVE] = "このノートのアーカイブはありません。",
     [UI_TEXT_FAILURE_TASKS_OFF] = "このノートはタスクの一覧ではありません。",
     [UI_TEXT_FAILURE_TASKS_UNREADABLE] =
         "前書きの tasks が true でも false でもないので、印を変えません。原文を確認してください。",

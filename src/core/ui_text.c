@@ -1214,6 +1214,9 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
                               "This note is now a task list.", "此笔记已设为任务列表。"},
     [UI_TEXT_TASK_LIST_OFF] = {"このノートをふつうのノートに戻しました。",
                                "This note is an ordinary note again.", "此笔记已改回普通笔记。"},
+    [UI_TEXT_ARCHIVE_NAME_WORD] = {"アーカイブ", "Archive", "归档"},
+    [UI_TEXT_FAILURE_NO_ARCHIVE] = {"このノートのアーカイブはありません。",
+                                    "This note has no archive.", "此笔记没有归档。"},
     [UI_TEXT_FAILURE_TASKS_OFF] = {"このノートはタスクの一覧ではありません。",
                                    "This note is not a task list.", "此笔记不是任务列表。"},
     [UI_TEXT_FAILURE_TASKS_UNREADABLE] =

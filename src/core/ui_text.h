@@ -361,6 +361,11 @@ enum ui_text : unsigned short
     UI_TEXT_TASK_NOW_DONE,
     UI_TEXT_TASK_LIST_ON,
     UI_TEXT_TASK_LIST_OFF,
+    /* #1543 / ADR0137 decision 9: the word an archive's name ends with, after the note's name and a
+     * space. The one a name was made with depends on the language of that moment, so a name with
+     * any language's word is looked for. */
+    UI_TEXT_ARCHIVE_NAME_WORD,
+    UI_TEXT_FAILURE_NO_ARCHIVE,
     UI_TEXT_FAILURE_TASKS_OFF,
     UI_TEXT_FAILURE_TASKS_UNREADABLE,
     UI_TEXT_FAILURE_TASKS_UNAVAILABLE,

@@ -12,6 +12,7 @@
 #include "ui_text.h"
 
 #include "appearance_port.h"
+#include "archive_names.h"
 #include "category_ledger.h"
 #include "category_name.h"
 #include "clipboard_port.h"
@@ -274,6 +275,15 @@ static enum folio_state_outcome refresh_copy(struct folio_state *_Nonnull state)
 /* #1530: a save or a read of the open note gives its kept task count again (defined with the
  * agenda). */
 static void recount_open_note(struct folio_state *_Nonnull state);
+/* #1543 / ADR0137 decision 9: the archives known so far (defined with the kept counts, which hold
+ * them), and what follows a change of a name Folio makes itself. */
+static const struct archive_names *_Nullable known_archives(
+    const struct folio_state *_Nonnull state);
+static bool archived_note(const struct folio_state *_Nonnull state, struct note_ref ref);
+static void follow_archive(struct folio_state *_Nonnull state, struct archive_name from,
+                           const struct archive_name *_Nullable to);
+static void follow_archives_category(struct folio_state *_Nonnull state, const char *_Nonnull from,
+                                     const char *_Nonnull to);
 static enum folio_state_outcome prepare_tag_management_note(struct folio_state *_Nonnull state);
 static void invalidate_discovery(struct folio_state *_Nonnull state);
 static void refresh_discovery(struct folio_state *_Nonnull state);
@@ -777,6 +787,10 @@ static enum folio_state_outcome adopt_note_rename(struct folio_state *_Nonnull s
     note_ledger_destroy(state->notes[state->rename_category]);
     state->notes[state->rename_category] = renamed;
     index_changed(state);
+    const char *_Nonnull category = rename_plan_category(intent);
+    follow_archive(state,
+                   (struct archive_name){.category = category, .note = rename_plan_from(intent)},
+                   &(struct archive_name){.category = category, .note = rename_plan_to(intent)});
     state->rename = nullptr;
     rename_plan_destroy(intent);
     folio_state_refresh_note_times(state);
@@ -795,6 +809,7 @@ static enum folio_state_outcome adopt_category_rename(struct folio_state *_Nonnu
     state->rename_corpus = nullptr;
     state->corpus_loaded = false;
     index_changed(state);
+    follow_archives_category(state, rename_plan_from(intent), rename_plan_to(intent));
     if (state->document != FOLIO_DOCUMENT_NONE &&
         state->selected_category == state->rename_category)
     {
@@ -1313,12 +1328,17 @@ static bool first_shown_category(const struct folio_state *_Nonnull state, size_
     return false;
 }
 
+/* 数えるノート: アーカイブは左の欄に並ばないので、どの数にも入れない（ADR0137 の決定 9）。 */
 static size_t total_notes(const struct folio_state *_Nonnull state)
 {
     size_t total = 0;
-    for (size_t index = 0; index < state->notes_count; ++index)
+    for (size_t category = 0; category < state->notes_count; ++category)
     {
-        total += note_ledger_count(state->notes[index]);
+        size_t count = note_ledger_count(state->notes[category]);
+        for (size_t note = 0; note < count; ++note)
+        {
+            total += archived_note(state, located(category, note)) ? 0 : 1;
+        }
     }
     return total;
 }
@@ -1418,7 +1438,9 @@ static struct index_filter_entry filter_entry(const struct folio_state *_Nonnull
         .length = body == nullptr ? 0 : note_text_length(body),
         .tags = available_tags(body),
         .category_name = folder,
-        .favorite = note_ledger_favorite(state->notes[ref.category], ref.note)};
+        .favorite = note_ledger_favorite(state->notes[ref.category], ref.note),
+        .archived = archived_note(state, ref) ||
+                    (body != nullptr && note_metadata_archived(note_text_metadata(body)))};
 }
 
 /* Shared by pending idle and call-local synchronous repair; no second iterator/matcher. */
@@ -1543,6 +1565,15 @@ static bool cursor_row_present(const struct folio_state *_Nonnull state,
     return false;
 }
 
+/* 開いているアーカイブは行が無いのがふつうで、カーソルはそこに残す: どの行も塗らず、上下の
+ * 歩みは台帳のその場所から続く（ADR0137 の決定 9）。 */
+static bool on_open_archive(const struct folio_state *_Nonnull state, struct drawer_cursor cursor)
+{
+    return cursor.kind == DRAWER_ROW_NOTE && state->document == FOLIO_DOCUMENT_NAMED &&
+           cursor.ref.category == state->selected_category &&
+           cursor.ref.note == state->selected_note && archived_note(state, cursor.ref);
+}
+
 /* カーソルの行が消えたときの移し先（決定 5・ADR 0024 の補正 4）。
  * その行のカテゴリ行が「見えていてカーソルが止まれる行」（＝見えるノート行を持たない・
  * ADR 0015 の決定 2）ならそこへ、そうでなければ最初に見える行（＝最初に見えるカテゴリ行）へ移す。
@@ -1550,7 +1581,8 @@ static bool cursor_row_present(const struct folio_state *_Nonnull state,
 static void settle_cursor(struct folio_state *_Nonnull state)
 {
     struct drawer_cursor cursor = on_note(0, 0);
-    if (!current_cursor(state, &cursor) || cursor_row_present(state, cursor))
+    if (!current_cursor(state, &cursor) || cursor_row_present(state, cursor) ||
+        on_open_archive(state, cursor))
     {
         return;
     }
@@ -1598,7 +1630,8 @@ static struct drawer_source source_of(const struct folio_state *_Nonnull state)
         .notes = (const struct note_ledger *_Nonnull const *_Nonnull)state->notes,
         .filter = state->filter,
         .order = folio_settings_note_order(state->settings),
-        .scope = listed_scope(state)};
+        .scope = listed_scope(state),
+        .archives = known_archives(state)};
     return source;
 }
 
@@ -1825,7 +1858,10 @@ size_t folio_state_favorite_count(const struct folio_state *_Nonnull state)
 {
     size_t count = 0;
     for (size_t category = 0; category < state->notes_count; ++category)
-        count += note_ledger_favorite_count(state->notes[category]);
+        for (size_t note = 0; note < note_ledger_count(state->notes[category]); ++note)
+            if (folio_state_note_favorite(state, located(category, note)) &&
+                !archived_note(state, located(category, note)))
+                count += 1;
     return count;
 }
 
@@ -2458,8 +2494,24 @@ enum folio_state_outcome folio_state_toggle_category(struct folio_state *_Nonnul
     return toggle_fresh(state, index);
 }
 
+/* 台帳の順で最初の、並ぶノート。アーカイブしか無いカテゴリは、空のカテゴリと同じに false。 */
+static bool first_listed_note(const struct folio_state *_Nonnull state, size_t category,
+                              size_t *_Nonnull out)
+{
+    size_t count = note_ledger_count(state->notes[category]);
+    for (size_t note = 0; note < count; ++note)
+    {
+        if (!archived_note(state, located(category, note)))
+        {
+            *out = note;
+            return true;
+        }
+    }
+    return false;
+}
+
 /* 展開したあとのカーソル（ADR 0015 の決定 3）。選択がその中にあればそのノート、
- * 無ければ最初のノート（右ペインが変わる）、ノートが 0 本なら行に留まる。 */
+ * 無ければ最初の並ぶノート（右ペインが変わる）、並ぶノートが 0 本なら行に留まる。 */
 static enum folio_state_outcome cursor_into(struct folio_state *_Nonnull state, size_t index,
                                             enum folio_untitled_policy untitled)
 {
@@ -2468,11 +2520,12 @@ static enum folio_state_outcome cursor_into(struct folio_state *_Nonnull state, 
         cursor_to_selection(state);
         return FOLIO_STATE_READY;
     }
-    if (note_ledger_count(state->notes[index]) == 0)
+    size_t note = 0;
+    if (!first_listed_note(state, index, &note))
     {
         return FOLIO_STATE_READY;
     }
-    return folio_state_select_note(state, index, 0, untitled);
+    return folio_state_select_note(state, index, note, untitled);
 }
 
 /* 開閉のあとにカーソルを移す。カーソルがそのカテゴリに無ければ動かさない（決定 3）。 */
@@ -3001,6 +3054,13 @@ static enum folio_state_outcome transfer_note(struct folio_state *_Nonnull state
     state->notes[to.category] = pair[1];
     index_changed(state);
     renumber_selection(state, from, to);
+    const char *_Nonnull moved = note_ledger_name(state->notes[to.category], to.note);
+    follow_archive(
+        state,
+        (struct archive_name){.category = category_ledger_name(state->categories, from.category),
+                              .note = moved},
+        &(struct archive_name){.category = category_ledger_name(state->categories, to.category),
+                               .note = moved});
     folio_state_refresh_note_times(state);
     state->index_pending = true;
     state->pending_category = from.category;
@@ -3541,10 +3601,11 @@ bool folio_state_category_replaces_document(const struct folio_state *_Nonnull s
                                             size_t category, bool expanded)
 {
     struct drawer_cursor cursor = on_note(0, 0);
+    size_t first = 0;
     if (!expanded || folio_state_filtering(state) ||
         category >= category_ledger_count(state->categories) ||
         category_ledger_expanded(state->categories, category) ||
-        note_ledger_count(state->notes[category]) == 0)
+        !first_listed_note(state, category, &first))
     {
         return false;
     }
@@ -4552,15 +4613,18 @@ static void copy_visit_names(const struct folio_state *_Nonnull state, struct no
     copy_visit_name(note_ledger_name(state->notes[target.category], target.note), out->note);
 }
 
-/* ごみ箱へ移したノートへは、戻らない・進まない（ADR 0134 の決定 6）。空の名前の件は無いので、
- * 写せなかった名前では何も捨てない。 */
-static void forget_visits(struct folio_state *_Nonnull state, bool binned,
-                          const struct visit_names *_Nonnull names)
+/* ごみ箱へ移したノートへは、戻らない・進まない（ADR 0134 の決定 6）。アーカイブなら、その名前も
+ * 忘れる（ADR0137 の決定 9）。空の名前の件は無いので、写せなかった名前では何も捨てない。 */
+static void forget_note(struct folio_state *_Nonnull state, bool binned,
+                        const struct visit_names *_Nonnull names)
 {
-    if (binned)
-        visit_trail_forget(
-            state->trail,
-            &(struct visit_place){.category = names->category, .note = names->note, .line = 1});
+    if (!binned)
+        return;
+    visit_trail_forget(
+        state->trail,
+        &(struct visit_place){.category = names->category, .note = names->note, .line = 1});
+    follow_archive(state, (struct archive_name){.category = names->category, .note = names->note},
+                   nullptr);
 }
 
 /* The note to bin is there, and the repairs before the intent left the list as the caller saw
@@ -4617,7 +4681,7 @@ enum folio_state_outcome folio_state_trash_note(struct folio_state *_Nonnull sta
     copy_visit_names(state, target, &names);
     enum folio_state_outcome outcome = finish_trash(state, target, ledger, filter);
     bool binned = outcome == FOLIO_STATE_READY || outcome == FOLIO_STATE_LEDGER_STALE;
-    forget_visits(state, binned, &names);
+    forget_note(state, binned, &names);
     follow_bookmarks(state, binned ? made : BOOKMARK_LIST_INVALID, left);
     return outcome;
 }
@@ -5638,19 +5702,185 @@ static void agenda_sources(const struct folio_state *_Nonnull state,
     }
 }
 
+/* #1543 / ADR0137 decision 9: the archives are held with the kept counts (one copy, one file). */
+static const struct archive_names *_Nullable known_archives(
+    const struct folio_state *_Nonnull state)
+{
+    return state->task_counts == nullptr ? nullptr : task_counts_archives(state->task_counts);
+}
+
+static bool archived_name(const struct folio_state *_Nonnull state, struct archive_name name)
+{
+    const struct archive_names *_Nullable archives = known_archives(state);
+    return archives != nullptr && archive_names_contains(archives, name);
+}
+
+static struct archive_name name_at(const struct folio_state *_Nonnull state, struct note_ref ref)
+{
+    return (struct archive_name){.category = category_ledger_name(state->categories, ref.category),
+                                 .note = note_ledger_name(state->notes[ref.category], ref.note)};
+}
+
+static bool archived_note(const struct folio_state *_Nonnull state, struct note_ref ref)
+{
+    return ref.category < state->notes_count &&
+           ref.note < note_ledger_count(state->notes[ref.category]) &&
+           archived_name(state, name_at(state, ref));
+}
+
+/* To be written from now on (the file does not hold them yet). */
+static void adopt_changed_counts(struct folio_state *_Nonnull state,
+                                 struct task_counts *_Nonnull fresh, bool shown)
+{
+    task_counts_destroy(state->task_counts);
+    state->task_counts = fresh;
+    state->task_counts_shown = shown;
+    state->task_counts_due = true;
+    state->task_counts_stored = false;
+}
+
+/* made (owned; nullptr when it could not be made) replaces the known archives, to be written, and
+ * the drawer's rows with them. This is no change of a body or of a list: the agenda is not asked
+ * for again. Without memory the known ones stay: an archive may be shown, or a note that is none
+ * any more hidden, until the next moment the marks are read. */
+static void replace_archives(struct folio_state *_Nonnull state,
+                             struct archive_names *_Nullable made)
+{
+    if (made == nullptr)
+        return;
+    const struct archive_names *_Nullable known = known_archives(state);
+    bool same =
+        known == nullptr ? archive_names_count(made) == 0 : archive_names_equal(known, made);
+    struct task_counts *_Nullable fresh = nullptr;
+    if (!same && task_counts_with_archives(state->task_counts, made, &fresh) == TASK_COUNTS_READY &&
+        fresh != nullptr)
+    {
+        adopt_changed_counts(state, fresh, state->task_counts_shown);
+        row_mapping_changed(state);
+        invalidate_discovery(state);
+        settle_cursor(state);
+    }
+    archive_names_destroy(made);
+}
+
+/* A copy of the known archives to change, for replace_archives. */
+static struct archive_names *_Nullable changeable_archives(const struct folio_state *_Nonnull state)
+{
+    struct archive_names *_Nullable copy = nullptr;
+    return archive_names_copy(known_archives(state), &copy) == ARCHIVE_NAMES_READY ? copy : nullptr;
+}
+
+/* Adds a name to names. Past the limit, or a name the form cannot hold, the note stays in the
+ * drawer. Without memory names is destroyed and nullptr is returned. */
+static struct archive_names *_Nullable with_archive(struct archive_names *_Nullable names,
+                                                    struct archive_name added)
+{
+    if (names == nullptr)
+        return nullptr;
+    switch (archive_names_add(names, added))
+    {
+    case ARCHIVE_NAMES_READY:
+    case ARCHIVE_NAMES_KEPT:
+    case ARCHIVE_NAMES_INVALID_NAME:
+    case ARCHIVE_NAMES_FULL:
+        return names;
+    case ARCHIVE_NAMES_OUT_OF_MEMORY:
+        break;
+    }
+    archive_names_destroy(names);
+    return nullptr;
+}
+
+/* The note `from` became `to` (or was binned: nullptr). What was known of the name `to` was of a
+ * note that is gone. */
+static void follow_archive(struct folio_state *_Nonnull state, struct archive_name from,
+                           const struct archive_name *_Nullable to)
+{
+    bool held = archived_name(state, from);
+    if (!held && (to == nullptr || !archived_name(state, *to)))
+        return;
+    struct archive_names *_Nullable made = changeable_archives(state);
+    if (made != nullptr)
+    {
+        archive_names_remove(made, from);
+        if (to != nullptr)
+            archive_names_remove(made, *to);
+    }
+    if (held && to != nullptr)
+        made = with_archive(made, *to);
+    replace_archives(state, made);
+}
+
+static void follow_archives_category(struct folio_state *_Nonnull state, const char *_Nonnull from,
+                                     const char *_Nonnull to)
+{
+    const struct archive_names *_Nullable known = known_archives(state);
+    if (known == nullptr)
+        return;
+    struct archive_names *_Nullable made = nullptr;
+    if (archive_names_create(&made) != ARCHIVE_NAMES_READY)
+        return;
+    for (size_t at = 0; at < archive_names_count(known); ++at)
+    {
+        struct archive_name name = archive_names_at(known, at);
+        if (strcmp(name.category, to) == 0)
+            continue; /* of a category that is gone, as in follow_archive */
+        if (strcmp(name.category, from) == 0)
+            name.category = to;
+        made = with_archive(made, name);
+    }
+    replace_archives(state, made);
+}
+
+/* The open note's body as just saved or read says whether it is an archive. */
+static void remark_open_note(struct folio_state *_Nonnull state)
+{
+    if (state->document != FOLIO_DOCUMENT_NAMED || state->body == nullptr)
+        return;
+    struct archive_name open =
+        name_at(state, located(state->selected_category, state->selected_note));
+    bool marked = note_metadata_archived(note_text_metadata(state->body));
+    if (marked == archived_name(state, open))
+        return;
+    struct archive_names *_Nullable made = changeable_archives(state);
+    if (made != nullptr && !marked)
+        archive_names_remove(made, open);
+    replace_archives(state, marked ? with_archive(made, open) : made);
+}
+
+/* Every body is in the copy: the marks of all notes. A note whose body could not be read stays as
+ * it was known. */
+static void collect_archives(struct folio_state *_Nonnull state,
+                             const struct task_agenda_source *_Nonnull sources, size_t count)
+{
+    struct archive_names *_Nullable made = nullptr;
+    if (archive_names_create(&made) != ARCHIVE_NAMES_READY)
+        return;
+    for (size_t at = 0; at < count; ++at)
+    {
+        struct archive_name name = {.category = sources[at].category, .note = sources[at].note};
+        bool marked = sources[at].text == nullptr
+                          ? archived_name(state, name)
+                          : note_metadata_archived(note_text_metadata(sources[at].text));
+        if (marked)
+            made = with_archive(made, name);
+    }
+    replace_archives(state, made);
+}
+
 /* #1530 / ADR0137 decision 8: new counts (`made` the outcome of making them) replace the kept
  * ones, to be written, unless the file is known to hold the same. Counts too large to hold are
- * dropped: none are shown, and the empty form replaces the file. Counts that cannot be made for
- * memory leave the kept ones as they are. */
+ * dropped: none are shown, and the file is written without any (the archives stay, #1543). Counts
+ * that cannot be made for memory leave the kept ones as they are. */
 static void replace_task_counts(struct folio_state *_Nonnull state, enum task_counts_outcome made,
                                 struct task_counts *_Nullable fresh)
 {
     bool shown = made == TASK_COUNTS_READY;
     if (made == TASK_COUNTS_TOO_LARGE)
-        made = task_counts_with_archives(nullptr, nullptr, &fresh);
+        made = task_counts_with_archives(nullptr, known_archives(state), &fresh);
     if (made != TASK_COUNTS_READY || fresh == nullptr)
         return;
-    /* Empty counts are shown as none: an empty file may stand for counts dropped (#1534). */
+    /* Empty counts are shown as none: such a file may stand for counts dropped (#1534). */
     shown = shown && task_counts_count(fresh) != 0;
     if (state->task_counts_stored && state->task_counts != nullptr &&
         task_counts_equal(state->task_counts, fresh))
@@ -5659,17 +5889,17 @@ static void replace_task_counts(struct folio_state *_Nonnull state, enum task_co
         state->task_counts_shown = shown;
         return;
     }
-    task_counts_destroy(state->task_counts);
-    state->task_counts = fresh;
-    state->task_counts_shown = shown;
-    state->task_counts_due = true;
-    state->task_counts_stored = false;
+    adopt_changed_counts(state, fresh, shown);
 }
 
 static void keep_task_counts(struct folio_state *_Nonnull state)
 {
+    struct task_counts *_Nullable collected = nullptr;
     struct task_counts *_Nullable fresh = nullptr;
-    enum task_counts_outcome made = task_counts_from_agenda(state->agenda, &fresh);
+    enum task_counts_outcome made = task_counts_from_agenda(state->agenda, &collected);
+    if (made == TASK_COUNTS_READY)
+        made = task_counts_with_archives(collected, known_archives(state), &fresh);
+    task_counts_destroy(collected);
     replace_task_counts(state, made, fresh);
 }
 
@@ -5678,6 +5908,7 @@ static void keep_task_counts(struct folio_state *_Nonnull state)
  * is read; with no counts kept (or dropped), nothing is made. */
 static void recount_open_note(struct folio_state *_Nonnull state)
 {
+    remark_open_note(state);
     if (state->agenda != nullptr || state->task_counts == nullptr || !state->task_counts_shown ||
         state->document != FOLIO_DOCUMENT_NAMED)
         return;
@@ -5716,6 +5947,8 @@ static enum folio_state_outcome collect_agenda(struct folio_state *_Nonnull stat
     agenda_sources(state, sources);
     struct task_agenda *_Nullable fresh = nullptr;
     enum task_agenda_outcome made = task_agenda_create(sources, count, agenda_today(state), &fresh);
+    if (made == TASK_AGENDA_READY)
+        collect_archives(state, sources, count);
     free(sources);
     if (made != TASK_AGENDA_READY || fresh == nullptr)
         return FOLIO_STATE_OUT_OF_MEMORY;
@@ -5992,8 +6225,8 @@ const char *_Nonnull folio_state_index_filter_term(const struct folio_state *_No
 
 size_t folio_state_index_filter_count(const struct folio_state *_Nonnull state)
 {
-    if (listed_scope(state) == NOTE_SCOPE_ALL)
-        return state->filter == nullptr ? total_notes(state) : index_filter_count(state->filter);
+    if (listed_scope(state) == NOTE_SCOPE_ALL && state->filter == nullptr)
+        return total_notes(state);
     size_t count = 0;
     for (size_t category = 0; category < state->notes_count; ++category)
         for (size_t note = 0; note < note_ledger_count(state->notes[category]); ++note)
@@ -6284,6 +6517,43 @@ static enum folio_state_outcome named_target(const struct folio_state *_Nonnull 
         return FOLIO_STATE_READY;
     }
     return FOLIO_STATE_NO_SUCH_CATEGORY;
+}
+
+/* note's archive, when its name ends with word: the same category, known to be an archive. */
+static bool archive_named(const struct folio_state *_Nonnull state, struct note_ref note,
+                          const char *_Nonnull word, struct note_ref *_Nonnull out)
+{
+    const struct note_ledger *_Nonnull notes = state->notes[note.category];
+    const char *_Nonnull original = note_ledger_name(notes, note.note);
+    size_t length = strlen(original);
+    size_t word_size = strlen(word) + 1;
+    char name[archive_names_name_limit + 1];
+    if (length + 1 + word_size > sizeof name)
+        return false;
+    memcpy(name, original, length);
+    name[length] = ' ';
+    memcpy(name + length + 1, word, word_size);
+    struct note_ref found = {.category = note.category, .note = 0};
+    if (!note_ledger_find(notes, name, &found.note) || !archived_note(state, found))
+        return false;
+    *out = found;
+    return true;
+}
+
+enum folio_state_outcome folio_state_archive_of(const struct folio_state *_Nonnull state,
+                                                struct note_ref note, struct note_ref *_Nonnull out)
+{
+    if (note.category >= state->notes_count ||
+        note.note >= note_ledger_count(state->notes[note.category]))
+        return FOLIO_STATE_NO_SUCH_NOTE;
+    for (size_t language = 0; language < folio_language_count; ++language)
+    {
+        const char *_Nonnull word =
+            ui_text_line(UI_TEXT_ARCHIVE_NAME_WORD, (enum folio_language)language);
+        if (archive_named(state, note, word, out))
+            return FOLIO_STATE_READY;
+    }
+    return FOLIO_STATE_NO_ARCHIVE;
 }
 
 enum folio_state_outcome folio_state_bookmark_target(const struct folio_state *_Nonnull state,
@@ -6948,6 +7218,7 @@ static const enum ui_text failure_lines[] = {
     [FOLIO_STATE_CATEGORY_HISTORY_NOT_RECYCLED] = UI_TEXT_FAILURE_CATEGORY_HISTORY_NOT_RECYCLED,
     [FOLIO_STATE_CATEGORY_REMOVE_FAILED] = UI_TEXT_FAILURE_CATEGORY_REMOVE_FAILED,
     [FOLIO_STATE_CATEGORY_NOT_SELECTED] = UI_TEXT_FAILURE_CATEGORY_NOT_SELECTED,
+    [FOLIO_STATE_NO_ARCHIVE] = UI_TEXT_FAILURE_NO_ARCHIVE,
     [FOLIO_STATE_TASKS_OFF] = UI_TEXT_FAILURE_TASKS_OFF,
     [FOLIO_STATE_TASKS_UNREADABLE] = UI_TEXT_FAILURE_TASKS_UNREADABLE,
     [FOLIO_STATE_TASKS_UNAVAILABLE] = UI_TEXT_FAILURE_TASKS_UNAVAILABLE,
