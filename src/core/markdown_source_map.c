@@ -15,6 +15,10 @@ struct markdown_source_map
     size_t count;
     size_t capacity;
     size_t total;
+    /* #1544: the entry of the innermost open list item, or none; `outers` has, for each entry that
+     * opened an item, the entry of the item open around it. */
+    size_t open;
+    size_t *_Nullable outers;
 };
 
 enum markdown_rtf_outcome
@@ -23,6 +27,7 @@ markdown_source_map_create(struct markdown_source_map *_Nullable *_Nonnull out)
     struct markdown_source_map *_Nullable map = calloc(1, sizeof *map);
     if (map == nullptr)
         return MARKDOWN_RTF_OUT_OF_MEMORY;
+    map->open = markdown_source_none;
     *out = map;
     return MARKDOWN_RTF_CONVERTED;
 }
@@ -32,6 +37,7 @@ void markdown_source_map_destroy(struct markdown_source_map *_Nullable map)
     if (map == nullptr)
         return;
     free(map->entries);
+    free(map->outers);
     free(map);
 }
 
@@ -48,11 +54,27 @@ bool markdown_source_map_add(struct markdown_source_map *_Nonnull map,
         if (grown == nullptr)
             return false;
         map->entries = grown;
+        size_t *_Nullable outers = realloc(map->outers, capacity * sizeof *outers);
+        if (outers == nullptr)
+            return false;
+        map->outers = outers;
         map->capacity = capacity;
     }
     entry.first = entry.marks = 0;
+    map->outers[map->count] = map->open;
+    if (entry.item != markdown_source_none)
+        map->open = map->count;
     map->entries[map->count++] = entry;
     return true;
+}
+
+void markdown_source_map_leave(struct markdown_source_map *_Nonnull map, size_t level, size_t at)
+{
+    while (map->open != markdown_source_none && map->entries[map->open].level > level)
+    {
+        map->entries[map->open].item_end = at;
+        map->open = map->outers[map->open];
+    }
 }
 
 static bool letter(char value)

@@ -1,5 +1,6 @@
 #ifndef NENEFOLIO_TASK_LINES_H
 #define NENEFOLIO_TASK_LINES_H
+#include "note_byte_span.h"
 #include "task_change.h"
 #include "task_change_outcome.h"
 #include "task_line.h"
@@ -24,6 +25,12 @@ constexpr size_t task_lines_max_count = 1024;
 /* The source line the task's mark is on, counted from 1 like a bookmark's (ADR0132): every CRLF,
  * LF and lone CR ends one, the front matter's lines included. index is below count. */
 [[nodiscard]] size_t task_lines_number(const struct task_lines *_Nonnull lines, size_t index);
+/* #1544: the whole source lines of the task's list item, from the line of its marker to the first
+ * line that is no longer in it (child items, continuing text and the blank lines after it
+ * included), and how many list items it is in, its own included. index is below count. */
+[[nodiscard]] struct note_byte_span task_lines_item(const struct task_lines *_Nonnull lines,
+                                                    size_t index);
+[[nodiscard]] size_t task_lines_level(const struct task_lines *_Nonnull lines, size_t index);
 /* One native editor replacement (CR paragraphs, UTF-16 units, the same as a tag change) that
  * gives the line the state: its mark becomes ` `, `-` or `x`; becoming done adds ` @done(today)`
  * after the last word of the line unless it has a `@done(…)` already, and leaving done removes
