@@ -264,6 +264,44 @@ class MergePrTests(unittest.TestCase):
         self.assertFalse(worktree.exists())
         self.assertEqual("evidence\n", (outputs / "evidence.txt").read_text(encoding="utf-8"))
 
+    @unittest.skipUnless(os.name == "nt", "junctions are a Windows construct")
+    def test_locked_worktree_stays_with_its_junction(self):
+        # git refuses to remove a locked worktree; the junction must not be unlinked before that.
+        import _winapi
+        directory, repo, worktree, head = self.fixture()
+        outputs = directory / "outputs"
+        outputs.mkdir()
+        (outputs / "evidence.txt").write_text("evidence\n", encoding="utf-8")
+        _winapi.CreateJunction(str(outputs), str(worktree / "build"))
+        self.git(repo, "worktree", "lock", str(worktree))
+        worktrees, calls = self.merge_in(directory, repo, head)
+        self.expect_kept(worktrees, worktree, calls, "locked")
+        self.assertTrue((worktree / "build" / "evidence.txt").is_file())
+
+    def test_untracked_file_hidden_by_configuration_still_blocks(self):
+        directory, repo, worktree, head = self.fixture()
+        self.git(repo, "config", "status.showUntrackedFiles", "no")
+        (worktree / "notes.txt").write_text("only copy\n", encoding="utf-8")
+        worktrees, calls = self.merge_in(directory, repo, head)
+        self.expect_kept(worktrees, worktree, calls, "uncommitted changes or untracked files")
+        self.assertTrue((worktree / "notes.txt").is_file())
+
+    def test_change_hidden_by_index_flag_still_blocks(self):
+        for flag in ("--skip-worktree", "--assume-unchanged"):
+            with self.subTest(flag=flag):
+                directory, repo, worktree, head = self.fixture()
+                self.git(worktree, "update-index", flag, "change.txt")
+                (worktree / "change.txt").write_text("edited\n", encoding="utf-8")
+                worktrees, calls = self.merge_in(directory, repo, head)
+                self.expect_kept(worktrees, worktree, calls, "hidden from git status")
+                self.assertEqual("edited\n",
+                                 (worktree / "change.txt").read_text(encoding="utf-8"))
+
+    def test_missing_merged_head_removes_nothing_and_still_reports_the_merge(self):
+        directory, repo, worktree, _ = self.fixture()
+        worktrees, calls = self.merge_in(directory, repo, "")
+        self.expect_kept(worktrees, worktree, calls, "merged head is unknown")
+
     def test_main_checkout_on_the_merged_branch_is_not_a_target(self):
         directory, repo, worktree, head = self.fixture()
         self.git(repo, "worktree", "remove", str(worktree))

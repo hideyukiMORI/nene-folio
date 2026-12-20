@@ -31,7 +31,7 @@ $left = foreach ($worktree in $additional) {
         branch = $worktree.branch
         pr = $merged[0].number
         # 空なら、統合の道具が消せた状態（きれいで、統合した head と同じ）。
-        blocker = (Get-WorktreeBlocker -Path $worktree.path -ExpectedHead $merged[0].headRefOid)
+        blocker = (Get-WorktreeBlocker -Path $worktree.path -ExpectedHead "$($merged[0].headRefOid)" -Locked:$worktree.locked)
     }
 }
 [ordered]@{

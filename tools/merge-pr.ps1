@@ -288,7 +288,7 @@ if (-not $pr.isCrossRepository) {
         [Console]::Error.WriteLine('merge-pr: merged, but git worktree list failed; no worktree was removed')
     } else {
         $worktrees = @($additional | Where-Object { $_.branch -eq $pr.headRefName } |
-                ForEach-Object { Remove-MergedWorktree -Path $_.path -ExpectedHead $merged.headRefOid })
+                ForEach-Object { Remove-MergedWorktree -Path $_.path -ExpectedHead "$($merged.headRefOid)" -Locked:$_.locked })
     }
 }
 
