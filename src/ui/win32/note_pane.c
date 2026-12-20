@@ -13,6 +13,7 @@
 #include "note_pane_jump.h"
 #include "note_pane_links.h"
 #include "note_pane_ole.h"
+#include "note_pane_quiet_link.h"
 #include "note_pane_table.h"
 #include "note_pane_tail.h"
 #include "pane_mode.h"
@@ -48,6 +49,8 @@ struct note_pane
     bool headings_tried;
     /* コピー操作の札へ描画時に重ねるボタン（ADR0098 第3版）。links を借りる。 */
     struct note_pane_code_button *_Nullable code_button;
+    /* 下線を見せない押せる部分（タスクの印）の装飾（#1539・ADR0137）。links を借りる。 */
+    struct note_pane_quiet_link *_Nullable quiet_link;
     struct note_pane_caret *_Nullable caret;
     struct note_pane_jump *_Nullable jump; /* 札で跳ぶ（#1411 / ADR 0128） */
     struct note_pane_images *_Nullable images;
@@ -1350,9 +1353,23 @@ static void jump_before(struct note_pane *_Nonnull pane, UINT message)
     }
 }
 
+/* #1539: 下線を見せない押せる部分。RichEdit が描いた後に下線の帯だけを地の色へ戻す。 */
+static void quiet_after(struct note_pane *_Nonnull pane, UINT message, WPARAM wparam)
+{
+    if (pane->quiet_link == nullptr)
+        return;
+    if (message == WM_PAINT)
+        note_pane_quiet_link_paint(pane->quiet_link, nullptr);
+    else if (message == WM_PRINTCLIENT)
+        note_pane_quiet_link_paint(pane->quiet_link, (HDC)wparam);
+    else
+        note_pane_quiet_link_input(pane->quiet_link, message, wparam);
+}
+
 static void decorate_after(struct note_pane *_Nonnull pane, UINT message, WPARAM wparam,
                            LPARAM lparam)
 {
+    quiet_after(pane, message, wparam);
     if (pane->code_button == nullptr)
         return;
     if (message == WM_PAINT)
@@ -1534,6 +1551,8 @@ static bool prepare_navigation(struct note_pane *_Nonnull pane)
 static void set_background(struct note_pane *_Nonnull pane, COLORREF background)
 {
     pane->background = background;
+    if (pane->quiet_link != nullptr)
+        note_pane_quiet_link_ground(pane->quiet_link, background);
     SendMessageW(pane->handle, EM_SETBKGNDCOLOR, 0, (LPARAM)background);
     InvalidateRect(pane->handle, nullptr, TRUE);
 }
@@ -1588,6 +1607,7 @@ enum note_pane_outcome note_pane_create(HWND _Nonnull parent, COLORREF backgroun
         return NOTE_PANE_NOT_CREATED;
     }
     if (note_pane_code_button_create(pane->handle, &pane->code_button) != NOTE_PANE_CREATED ||
+        note_pane_quiet_link_create(pane->handle, &pane->quiet_link) != NOTE_PANE_CREATED ||
         note_pane_caret_create(pane->handle, &pane->caret) != NOTE_PANE_CREATED ||
         note_pane_jump_create(pane->handle, &pane->jump) != NOTE_PANE_CREATED)
     {
@@ -1704,6 +1724,8 @@ static bool prepare_links(struct note_pane *_Nonnull pane, enum pane_mode mode)
     enum note_pane_link_outcome outcome = note_pane_links_create(document, &pane->links);
     if (outcome == NOTE_PANE_LINK_READY && pane->code_button != nullptr)
         note_pane_code_button_attach(pane->code_button, pane->links, document);
+    if (outcome == NOTE_PANE_LINK_READY && pane->quiet_link != nullptr)
+        note_pane_quiet_link_attach(pane->quiet_link, pane->links);
     if (outcome == NOTE_PANE_LINK_READY && pane->jump != nullptr)
         note_pane_jump_attach(pane->jump, document);
     document->lpVtbl->Release(document);
@@ -1729,6 +1751,8 @@ static void discard_derived(struct note_pane *_Nonnull pane)
     pane->images = nullptr;
     if (pane->code_button != nullptr)
         note_pane_code_button_attach(pane->code_button, nullptr, nullptr);
+    if (pane->quiet_link != nullptr)
+        note_pane_quiet_link_attach(pane->quiet_link, nullptr);
     if (pane->caret != nullptr)
         note_pane_caret_reset(pane->caret);
     if (pane->jump != nullptr)
@@ -3026,6 +3050,8 @@ void note_pane_destroy(struct note_pane *_Nullable pane)
     cancel_scroll(pane);
     note_pane_code_button_destroy(pane->code_button);
     pane->code_button = nullptr;
+    note_pane_quiet_link_destroy(pane->quiet_link);
+    pane->quiet_link = nullptr;
     note_pane_caret_destroy(pane->caret);
     pane->caret = nullptr;
     note_pane_jump_destroy(pane->jump);
