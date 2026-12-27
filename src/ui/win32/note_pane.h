@@ -9,6 +9,7 @@
 #include "gutter_row.h"
 #include "image_bitmap.h"
 #include "markdown_source_selection.h"
+#include "note_pane_bar_request.h"
 #include "note_pane_geometry.h"
 #include "note_pane_heading.h"
 #include "note_pane_heading_label.h"
@@ -201,6 +202,26 @@ void note_pane_invalidate_lines(struct note_pane *_Nonnull pane);
 [[nodiscard]] size_t note_pane_paragraph_places(struct note_pane *_Nonnull pane,
                                                 const size_t *_Nonnull ordinals, size_t count,
                                                 struct gutter_row *_Nonnull rows);
+/* #1544 / ADR0137 decision 11: while done tasks wait to be put away.
+ * Chars: the characters of each run of the reading view's paragraphs (first up to, not including,
+ * last; ascending, never overlapping, none empty): from the run's first character up to its last
+ * paragraph's mark (the end of the text when it has none). The text is read once, so the caller
+ * keeps them while the text stays. False when the text is not ready or has fewer paragraphs.
+ * Fade: every character outside the kept runs takes the colour `faded`. It is no edit: the text,
+ * the changed mark, Undo, the selection and the scroll stay. The view's own colours come back
+ * with the next load. False when the control refuses it.
+ * Bars: for each run that is in view, the top of its first line and the bottom of its last, in
+ * the parent's client coordinates (`top` and `baseline`; `height` is the distance, `number` the
+ * index into the request's runs), packed into its rows. Returns how many. Reads no text. */
+[[nodiscard]] bool
+note_pane_paragraph_chars(struct note_pane *_Nonnull pane,
+                          const struct markdown_source_selection *_Nonnull paragraphs, size_t count,
+                          struct note_search_span *_Nonnull chars);
+[[nodiscard]] bool note_pane_fade_others(struct note_pane *_Nonnull pane,
+                                         const struct note_search_span *_Nonnull kept, size_t count,
+                                         COLORREF faded);
+[[nodiscard]] size_t note_pane_paragraph_bars(struct note_pane *_Nonnull pane,
+                                              const struct note_pane_bar_request *_Nonnull request);
 /* 番号の桁数（帯の幅を決める・決定 6）。古ければ表ごと作り直す（平文を取り出すのは
  * 本文が変わったあとの 1 回だけで、配置のたびではない）。取り出せなければ最小の桁数。 */
 [[nodiscard]] size_t note_pane_line_digits(struct note_pane *_Nonnull pane);

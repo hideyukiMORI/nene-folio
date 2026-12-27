@@ -64,6 +64,8 @@
 #include "task_agenda.h"
 #include "task_counts.h"
 #include "task_lines.h"
+#include "task_tidy.h"
+#include "task_tidy_move.h"
 #include "text_buffer.h"
 #include "transfer_port.h"
 #include "ui_font.h"
@@ -162,9 +164,14 @@ struct folio_state
     enum tag_management_phase tag_phase;
     enum folio_state_outcome tag_notice;
     bool tag_merging;
-    struct note_text *_Nullable tag_current_body;
-    struct markdown_rtf *_Nullable tag_current_view;
-    struct markdown_rtf *_Nullable tag_current_edit;
+    /* The open note\'s next body and its display values, made before the file is written. */
+    struct note_text *_Nullable staged_body;
+    struct markdown_rtf *_Nullable staged_view;
+    struct markdown_rtf *_Nullable staged_edit;
+    /* #1544 / ADR0137 decision 6: the done tasks shown for putting away, and the last putting away
+     * while it can be undone. Both belong to the open note and go with it. */
+    struct task_tidy *_Nullable tidy;
+    struct task_tidy_move *_Nullable tidied;
     struct index_filter *_Nullable filter;
     enum note_scope note_scope;
     enum search_scope search_scope; /* 検索語を掛ける範囲（#1292）。既定は ALL。覚えない。 */
@@ -262,9 +269,18 @@ struct folio_state
 /* 見比べは body の中の位置を持つ。body を取り替える所は、先にこれで見比べを捨てる（#1413）。 */
 static void discard_history_diff(struct folio_state *_Nonnull state);
 
+/* #1544: the last putting away cannot be undone any more. */
+static void forget_tidied(struct folio_state *_Nonnull state)
+{
+    task_tidy_move_destroy(state->tidied);
+    state->tidied = nullptr;
+}
+
 static void document_changed(struct folio_state *_Nonnull state, enum folio_document_kind kind)
 {
     folio_state_close_tag_edit(state);
+    folio_state_close_task_tidy(state);
+    forget_tidied(state);
     state->document = kind;
 }
 
@@ -310,6 +326,8 @@ static struct drawer_cursor first_stop_in(const struct folio_state *_Nonnull sta
  * 読めない・確保の失敗）は、一覧であることだけを残す。 */
 static void body_changed(struct folio_state *_Nonnull state)
 {
+    /* #1544: the done tasks shown have their places in the body before. */
+    folio_state_close_task_tidy(state);
     state->body_tasks = (struct note_tasks_view){0};
     if (state->body == nullptr ||
         note_metadata_tasks(note_text_metadata(state->body)) != NOTE_TASKS_MARK_ON)
@@ -850,6 +868,9 @@ static enum folio_state_outcome adopt_category_rename(struct folio_state *_Nonnu
 
 static enum folio_state_outcome adopt_rename(struct folio_state *_Nonnull state)
 {
+    /* #1544: a putting away is of the names its notes had (ADR0137 decision 11). */
+    folio_state_close_task_tidy(state);
+    forget_tidied(state);
     switch (rename_plan_kind(state->rename))
     {
     case RENAME_KIND_NOTE:
@@ -6577,22 +6598,30 @@ static enum folio_state_outcome named_target(const struct folio_state *_Nonnull 
     return FOLIO_STATE_NO_SUCH_CATEGORY;
 }
 
+/* The name of the archive of the note `original` with that word, into out (of
+ * archive_names_name_limit + 1 bytes). False when no note can be named so for its length. */
+static bool archive_name_with(const char *_Nonnull original, const char *_Nonnull word,
+                              char *_Nonnull out)
+{
+    size_t length = strlen(original);
+    size_t word_size = strlen(word) + 1;
+    if (length + 1 + word_size > archive_names_name_limit + 1)
+        return false;
+    memcpy(out, original, length);
+    out[length] = ' ';
+    memcpy(out + length + 1, word, word_size);
+    return true;
+}
+
 /* note's archive, when its name ends with word: the same category, known to be an archive. */
 static bool archive_named(const struct folio_state *_Nonnull state, struct note_ref note,
                           const char *_Nonnull word, struct note_ref *_Nonnull out)
 {
     const struct note_ledger *_Nonnull notes = state->notes[note.category];
-    const char *_Nonnull original = note_ledger_name(notes, note.note);
-    size_t length = strlen(original);
-    size_t word_size = strlen(word) + 1;
     char name[archive_names_name_limit + 1];
-    if (length + 1 + word_size > sizeof name)
-        return false;
-    memcpy(name, original, length);
-    name[length] = ' ';
-    memcpy(name + length + 1, word, word_size);
     struct note_ref found = {.category = note.category, .note = 0};
-    if (!note_ledger_find(notes, name, &found.note) || !archived_note(state, found))
+    if (!archive_name_with(note_ledger_name(notes, note.note), word, name) ||
+        !note_ledger_find(notes, name, &found.note) || !archived_note(state, found))
         return false;
     *out = found;
     return true;
@@ -7279,6 +7308,13 @@ static const enum ui_text failure_lines[] = {
     [FOLIO_STATE_CATEGORY_REMOVE_FAILED] = UI_TEXT_FAILURE_CATEGORY_REMOVE_FAILED,
     [FOLIO_STATE_CATEGORY_NOT_SELECTED] = UI_TEXT_FAILURE_CATEGORY_NOT_SELECTED,
     [FOLIO_STATE_NO_ARCHIVE] = UI_TEXT_FAILURE_NO_ARCHIVE,
+    [FOLIO_STATE_TIDY_NONE] = UI_TEXT_FAILURE_TIDY_NONE,
+    [FOLIO_STATE_TIDY_CHANGED] = UI_TEXT_FAILURE_TIDY_CHANGED,
+    [FOLIO_STATE_TIDY_UNFIT] = UI_TEXT_FAILURE_TIDY_UNFIT,
+    [FOLIO_STATE_TIDY_LEFT_BOTH] = UI_TEXT_FAILURE_TIDY_LEFT_BOTH,
+    [FOLIO_STATE_TIDY_UNDO_CHANGED] = UI_TEXT_FAILURE_TIDY_UNDO_CHANGED,
+    [FOLIO_STATE_ARCHIVE_NAME_TAKEN] = UI_TEXT_FAILURE_ARCHIVE_NAME_TAKEN,
+    [FOLIO_STATE_TIDY_NO_UNDO] = UI_TEXT_FAILURE_TIDY_NO_UNDO,
     [FOLIO_STATE_TASKS_OFF] = UI_TEXT_FAILURE_TASKS_OFF,
     [FOLIO_STATE_TASKS_UNREADABLE] = UI_TEXT_FAILURE_TASKS_UNREADABLE,
     [FOLIO_STATE_TASKS_UNAVAILABLE] = UI_TEXT_FAILURE_TASKS_UNAVAILABLE,
@@ -7331,6 +7367,8 @@ void folio_state_destroy(struct folio_state *_Nullable state)
     task_agenda_destroy(state->agenda);
     task_counts_destroy(state->task_counts);
     folio_settings_destroy(state->settings);
+    folio_state_close_task_tidy(state);
+    forget_tidied(state);
     /* 下見は次の下見か破棄まで残る。捨てる契機は数え上げない（ADR 0028 の決定 6）。 */
     replace_preview_destroy(state->preview);
     free(state->found);
@@ -7518,7 +7556,8 @@ static enum folio_state_outcome query_held_note(const struct folio_state *_Nonnu
                  command == FOLIO_COMMAND_TOGGLE_BOOKMARK || command == FOLIO_COMMAND_MOVE_NOTE ||
                  command == FOLIO_COMMAND_REVEAL_NOTE || command == FOLIO_COMMAND_TOGGLE_TASK ||
                  command == FOLIO_COMMAND_HOLD_TASK || command == FOLIO_COMMAND_TOGGLE_TASK_LIST ||
-                 command == FOLIO_COMMAND_OPEN_ARCHIVE;
+                 command == FOLIO_COMMAND_OPEN_ARCHIVE || command == FOLIO_COMMAND_TIDY_TASKS ||
+                 command == FOLIO_COMMAND_UNDO_TIDY;
     bool editing = command == FOLIO_COMMAND_REPLACE || command == FOLIO_COMMAND_SUBSTITUTE ||
                    command == FOLIO_COMMAND_DISCARD_EDITS;
     if (named && state->document == FOLIO_DOCUMENT_UNTITLED)
@@ -7538,6 +7577,22 @@ static enum folio_state_outcome query_note_target(const struct folio_state *_Non
                : FOLIO_STATE_NO_SUCH_NOTE;
 }
 
+/* What a command needs of the note beyond its being there. `asked` is a row's note, not the open
+ * one. #1544: undoing is offered only while the open note's last putting away can be undone. */
+static enum folio_state_outcome query_note_state(const struct folio_state *_Nonnull state,
+                                                 enum folio_command command, bool asked,
+                                                 struct note_ref target)
+{
+    if (command == FOLIO_COMMAND_UNDO_TIDY)
+        return !asked && folio_state_can_undo_task_tidy(state) ? FOLIO_STATE_READY
+                                                               : FOLIO_STATE_TIDY_NO_UNDO;
+    if (command != FOLIO_COMMAND_OPEN_ARCHIVE)
+        return FOLIO_STATE_READY;
+    struct note_ref archive = {0};
+    return folio_state_archive_of(
+        state, asked ? target : located(state->selected_category, state->selected_note), &archive);
+}
+
 static enum folio_state_outcome query_note_command(const struct folio_state *_Nonnull state,
                                                    enum folio_command command,
                                                    enum folio_command_target target_kind,
@@ -7553,11 +7608,7 @@ static enum folio_state_outcome query_note_command(const struct folio_state *_No
     bool asked = target_kind == FOLIO_COMMAND_TARGET_NOTE;
     enum folio_state_outcome outcome =
         asked ? query_note_target(state, target) : query_held_note(state, command);
-    if (outcome != FOLIO_STATE_READY || command != FOLIO_COMMAND_OPEN_ARCHIVE)
-        return outcome;
-    struct note_ref archive = {0};
-    return folio_state_archive_of(
-        state, asked ? target : located(state->selected_category, state->selected_note), &archive);
+    return outcome == FOLIO_STATE_READY ? query_note_state(state, command, asked, target) : outcome;
 }
 
 enum folio_state_outcome folio_state_command_availability(const struct folio_state *_Nonnull state,
@@ -8325,14 +8376,14 @@ enum folio_state_outcome folio_state_change_task(struct folio_state *_Nonnull st
     return outcome;
 }
 
-static void tag_current_destroy(struct folio_state *_Nonnull state)
+static void discard_staged_body(struct folio_state *_Nonnull state)
 {
-    note_text_destroy(state->tag_current_body);
-    markdown_rtf_destroy(state->tag_current_view);
-    markdown_rtf_destroy(state->tag_current_edit);
-    state->tag_current_body = nullptr;
-    state->tag_current_view = nullptr;
-    state->tag_current_edit = nullptr;
+    note_text_destroy(state->staged_body);
+    markdown_rtf_destroy(state->staged_view);
+    markdown_rtf_destroy(state->staged_edit);
+    state->staged_body = nullptr;
+    state->staged_view = nullptr;
+    state->staged_edit = nullptr;
 }
 
 static void tag_request_destroy(struct note_tag *_Nullable from, struct note_tag *_Nullable to,
@@ -8350,7 +8401,7 @@ void folio_state_close_tag_management(struct folio_state *_Nonnull state)
     for (size_t at = 0; at < state->tag_prepared; ++at)
         tag_update_destroy(state->tag_updates[at]);
     tag_request_destroy(state->tag_from, state->tag_to, state->tag_updates, state->tag_results);
-    tag_current_destroy(state);
+    discard_staged_body(state);
     state->tag_from = nullptr;
     state->tag_to = nullptr;
     state->tag_updates = nullptr;
@@ -8568,36 +8619,36 @@ static bool current_tag_target(const struct folio_state *_Nonnull state,
 }
 
 /* Every resource needed to adopt the selected body exists before the file can change. */
-static enum folio_state_outcome stage_tag_current(struct folio_state *_Nonnull state,
-                                                  const struct note_text *_Nonnull body)
+static enum folio_state_outcome stage_open_body(struct folio_state *_Nonnull state,
+                                                const struct note_text *_Nonnull body)
 {
-    tag_current_destroy(state);
-    if (note_text_copy(body, &state->tag_current_body) != NOTE_TEXT_ACCEPTED ||
+    discard_staged_body(state);
+    if (note_text_copy(body, &state->staged_body) != NOTE_TEXT_ACCEPTED ||
         markdown_rtf_create(body, &state->palette, view_locale(folio_state_language(state)),
-                            &state->tag_current_view) != MARKDOWN_RTF_CONVERTED)
+                            &state->staged_view) != MARKDOWN_RTF_CONVERTED)
     {
-        tag_current_destroy(state);
+        discard_staged_body(state);
         return FOLIO_STATE_OUT_OF_MEMORY;
     }
-    enum folio_state_outcome prepared = prepare_note_edit(state, body, &state->tag_current_edit);
+    enum folio_state_outcome prepared = prepare_note_edit(state, body, &state->staged_edit);
     if (prepared != FOLIO_STATE_READY)
-        tag_current_destroy(state);
+        discard_staged_body(state);
     return prepared;
 }
 
-static void adopt_tag_current(struct folio_state *_Nonnull state)
+static void adopt_open_body(struct folio_state *_Nonnull state)
 {
     discard_view(state);
     discard_history_diff(state);
     note_text_destroy(state->body);
     markdown_rtf_destroy(state->edit);
-    state->body = state->tag_current_body;
+    state->body = state->staged_body;
     body_changed(state);
-    state->pane = state->tag_current_view;
-    state->edit = state->tag_current_edit;
-    state->tag_current_body = nullptr;
-    state->tag_current_view = nullptr;
-    state->tag_current_edit = nullptr;
+    state->pane = state->staged_view;
+    state->edit = state->staged_edit;
+    state->staged_body = nullptr;
+    state->staged_view = nullptr;
+    state->staged_edit = nullptr;
     folio_state_close_history(state);
     folio_state_close_tag_edit(state);
     folio_state_refresh_note_times(state);
@@ -8639,7 +8690,7 @@ static enum tag_management_step apply_tag_management_note(struct folio_state *_N
         return TAG_MANAGEMENT_PROGRESSED;
     }
     bool current = current_tag_target(state, update);
-    if (current && stage_tag_current(state, after) != FOLIO_STATE_READY)
+    if (current && stage_open_body(state, after) != FOLIO_STATE_READY)
     {
         state->tag_results[index] = TAG_APPLY_OUT_OF_MEMORY;
         return TAG_MANAGEMENT_PROGRESSED;
@@ -8653,12 +8704,12 @@ static enum tag_management_step apply_tag_management_note(struct folio_state *_N
     state->tag_results[index] = applied_tag_status(saved);
     if (saved != NOTE_STORE_STORED)
     {
-        tag_current_destroy(state);
+        discard_staged_body(state);
         return TAG_MANAGEMENT_PROGRESSED;
     }
     stored_note(state);
     if (current)
-        adopt_tag_current(state);
+        adopt_open_body(state);
     fresh_tag_corpus(state);
     return current ? TAG_MANAGEMENT_CURRENT_CHANGED : TAG_MANAGEMENT_PROGRESSED;
 }
@@ -9366,4 +9417,423 @@ enum folio_state_outcome folio_state_remove_discovery_tag(struct folio_state *_N
     state->discovery_tags = changed;
     invalidate_discovery(state);
     return FOLIO_STATE_READY;
+}
+
+static enum folio_state_outcome tidy_outcome(enum task_tidy_outcome made)
+{
+    switch (made)
+    {
+    case TASK_TIDY_READY:
+        return FOLIO_STATE_READY;
+    case TASK_TIDY_NOTHING:
+        return FOLIO_STATE_TIDY_NONE;
+    case TASK_TIDY_LIMIT:
+        return FOLIO_STATE_TASK_LIMIT;
+    case TASK_TIDY_UNREADABLE: /* no block is known, so nothing can be told to be safe to move */
+    case TASK_TIDY_UNFIT:
+        return FOLIO_STATE_TIDY_UNFIT;
+    case TASK_TIDY_TOO_LARGE:
+        return FOLIO_STATE_NOTE_TOO_LARGE;
+    case TASK_TIDY_OUT_OF_MEMORY:
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    }
+    return FOLIO_STATE_TIDY_UNFIT;
+}
+
+void folio_state_close_task_tidy(struct folio_state *_Nonnull state)
+{
+    task_tidy_destroy(state->tidy);
+    state->tidy = nullptr;
+}
+
+const struct task_tidy *_Nullable folio_state_task_tidy(const struct folio_state *_Nonnull state)
+{
+    return state->tidy;
+}
+
+/* A note's file as it is now. */
+static enum folio_state_outcome file_body(const struct folio_state *_Nonnull state,
+                                          struct archive_name name,
+                                          struct note_text *_Nullable *_Nonnull out)
+{
+    return transfer_read_outcome(
+        state->port.read_note(state->port.adapter, name.category, name.note, out));
+}
+
+/* The body of a note named as an archive, when its file is marked now; out stays when it is not. */
+static enum folio_state_outcome marked_body(struct folio_state *_Nonnull state,
+                                            struct archive_name name,
+                                            struct note_text *_Nullable *_Nonnull out)
+{
+    struct note_text *_Nullable body = nullptr;
+    enum folio_state_outcome read = file_body(state, name, &body);
+    if (read != FOLIO_STATE_READY || body == nullptr)
+        return read;
+    mark_archive(state, name, body);
+    if (note_metadata_archived(note_text_metadata(body)))
+        *out = body;
+    else
+        note_text_destroy(body);
+    return FOLIO_STATE_READY;
+}
+
+/* The archive the open note's tasks go to: the first of folio_state_archive_of's names that a
+ * note has whose file is marked now. out is then its body. With none of them out stays and `name`
+ * (of archive_names_name_limit + 1 bytes) is the one to make, unless a note has it already. */
+static enum folio_state_outcome find_shelf(struct folio_state *_Nonnull state, char *_Nonnull name,
+                                           struct note_text *_Nullable *_Nonnull out)
+{
+    const struct note_ledger *_Nonnull notes = state->notes[state->selected_category];
+    const char *_Nonnull original = note_ledger_name(notes, state->selected_note);
+    for (size_t language = 0; language < folio_language_count; ++language)
+    {
+        size_t at = 0;
+        const char *_Nonnull word =
+            ui_text_line(UI_TEXT_ARCHIVE_NAME_WORD, (enum folio_language)language);
+        if (!archive_name_with(original, word, name) || !note_ledger_find(notes, name, &at))
+            continue;
+        enum folio_state_outcome read =
+            marked_body(state, name_at(state, located(state->selected_category, at)), out);
+        if (read != FOLIO_STATE_READY || *out != nullptr)
+            return read;
+    }
+    if (!archive_name_with(
+            original, ui_text_line(UI_TEXT_ARCHIVE_NAME_WORD, folio_state_language(state)), name))
+        return FOLIO_STATE_INVALID_NAME;
+    return holds_folded_name(notes, name) ? FOLIO_STATE_ARCHIVE_NAME_TAKEN : FOLIO_STATE_READY;
+}
+
+/* Reads the archive and makes every body the putting away writes. Nothing is written. */
+static enum folio_state_outcome make_move(struct folio_state *_Nonnull state,
+                                          const struct task_tidy *_Nonnull tidy,
+                                          struct task_tidy_move *_Nullable *_Nonnull out)
+{
+    enum folio_state_outcome outcome =
+        refresh_notes(state, state->selected_category, nullptr, nullptr);
+    if (outcome != FOLIO_STATE_READY)
+        return outcome;
+    char name[archive_names_name_limit + 1] = "";
+    struct note_text *_Nullable shelf = nullptr;
+    outcome = find_shelf(state, name, &shelf);
+    if (outcome == FOLIO_STATE_READY)
+    {
+        struct archive_name open =
+            name_at(state, located(state->selected_category, state->selected_note));
+        const struct task_tidy_request request = {
+            .tidy = tidy,
+            .category = open.category,
+            .note = open.note,
+            .archive = name,
+            .shelf = shelf,
+            .today = state->calendar.today(state->calendar.adapter)};
+        outcome = tidy_outcome(task_tidy_move_create(&request, out));
+    }
+    note_text_destroy(shelf);
+    return outcome;
+}
+
+/* Whether the current text is a task list whose tasks can be put away. An archive has none. */
+static enum folio_state_outcome tidy_source(const struct folio_state *_Nonnull state,
+                                            const char16_t *_Nonnull units, size_t count)
+{
+    if (state->document == FOLIO_DOCUMENT_NONE)
+        return FOLIO_STATE_NOTHING_SELECTED;
+    struct note_text *_Nullable current = nullptr;
+    enum folio_state_outcome outcome = copied_text(state, units, count, &current);
+    if (outcome != FOLIO_STATE_READY)
+        return outcome;
+    const struct note_metadata *_Nonnull metadata = note_text_metadata(current);
+    outcome = task_mark_outcome(note_metadata_tasks(metadata));
+    if (note_metadata_archived(metadata))
+        outcome = FOLIO_STATE_TASKS_OFF;
+    note_text_destroy(current);
+    return outcome;
+}
+
+/* Makes the open note's body, its file and the text being edited one: edits are saved through the
+ * one saving path, and a file changed outside is read again when nothing is being edited. */
+static enum folio_state_outcome settle_open_note(struct folio_state *_Nonnull state,
+                                                 const char16_t *_Nonnull units, size_t count)
+{
+    enum folio_state_outcome outcome = save_note(state, units, count, NOTE_SAVE_CHECK_CURRENT);
+    bool stale = false;
+    if (outcome == FOLIO_STATE_READY)
+        outcome = folio_state_document_stale(state, &stale);
+    return outcome == FOLIO_STATE_READY && stale ? folio_state_reload_document(state) : outcome;
+}
+
+enum folio_state_outcome folio_state_prepare_task_tidy(struct folio_state *_Nonnull state,
+                                                       const char16_t *_Nonnull units, size_t count)
+{
+    state->ledger_notice = false;
+    folio_state_close_task_tidy(state);
+    enum folio_state_outcome outcome = tidy_source(state, units, count);
+    if (outcome == FOLIO_STATE_READY)
+        outcome = settle_open_note(state, units, count);
+    if (outcome != FOLIO_STATE_READY)
+        return outcome;
+    struct task_tidy *_Nullable tidy = nullptr;
+    struct task_tidy_move *_Nullable move = nullptr;
+    outcome = tidy_outcome(task_tidy_create(state->body, &tidy));
+    if (outcome != FOLIO_STATE_READY || tidy == nullptr)
+        return outcome;
+    /* Made once to see that it can be: the tasks are not offered when they could not be moved. */
+    outcome = make_move(state, tidy, &move);
+    task_tidy_move_destroy(move);
+    if (outcome != FOLIO_STATE_READY)
+    {
+        task_tidy_destroy(tidy);
+        return outcome;
+    }
+    state->tidy = tidy;
+    return FOLIO_STATE_READY;
+}
+
+/* The writes of a putting away, and with `back` of undoing it. */
+static struct note_store_request note_write(const struct task_tidy_move *_Nonnull move, bool back)
+{
+    const struct note_text *_Nonnull before = task_tidy_move_note_before(move);
+    const struct note_text *_Nonnull after = task_tidy_move_note_after(move);
+    return (struct note_store_request){.category = task_tidy_move_category(move),
+                                       .note = task_tidy_move_note(move),
+                                       .body = back ? before : after,
+                                       .expected = back ? after : before,
+                                       .recreate = false};
+}
+
+static struct note_store_request archive_write(const struct task_tidy_move *_Nonnull move,
+                                               bool back)
+{
+    const struct note_text *_Nonnull before = task_tidy_move_archive_before(move);
+    const struct note_text *_Nonnull after = task_tidy_move_archive_after(move);
+    return (struct note_store_request){.category = task_tidy_move_category(move),
+                                       .note = task_tidy_move_archive(move),
+                                       .body = back ? before : after,
+                                       .expected = back ? after : before,
+                                       .recreate = false};
+}
+
+/* Whether the file is still what the write expects to replace. */
+static enum folio_state_outcome compare_file(const struct folio_state *_Nonnull state,
+                                             struct note_store_request request)
+{
+    struct note_text *_Nullable body = nullptr;
+    enum folio_state_outcome outcome = file_body(
+        state, (struct archive_name){.category = request.category, .note = request.note}, &body);
+    if (outcome == FOLIO_STATE_READY && body != nullptr &&
+        !note_text_equals(body, request.expected))
+        outcome = FOLIO_STATE_NOTE_SOURCE_CHANGED;
+    note_text_destroy(body);
+    return outcome;
+}
+
+static enum folio_state_outcome store_body(struct folio_state *_Nonnull state,
+                                           struct note_store_request request)
+{
+    enum folio_state_outcome outcome =
+        note_store_result(state->port.store_note(state->port.adapter, &request));
+    if (outcome == FOLIO_STATE_READY)
+        stored_note(state);
+    return outcome;
+}
+
+/* Writes the archive, whose marks and copy follow. The open note's follow with refresh_copy. */
+static enum folio_state_outcome store_archive(struct folio_state *_Nonnull state,
+                                              struct note_store_request request)
+{
+    enum folio_state_outcome outcome = store_body(state, request);
+    if (outcome != FOLIO_STATE_READY)
+        return outcome;
+    mark_archive(state, (struct archive_name){.category = request.category, .note = request.note},
+                 request.body);
+    if (state->corpus_loaded && note_corpus_put(state->corpus, request.category, request.note,
+                                                request.body) != NOTE_CORPUS_ACCEPTED)
+        fresh_tag_corpus(state); /* read again rather than kept as it was */
+    return FOLIO_STATE_READY;
+}
+
+/* Makes the archive as any new note is made. LEDGER_STALE: it is made, the list is not written. */
+static enum folio_state_outcome create_archive(struct folio_state *_Nonnull state,
+                                               const struct task_tidy_move *_Nonnull move)
+{
+    const char *_Nonnull text = task_tidy_move_archive(move);
+    struct note_name *_Nullable name = nullptr;
+    switch (note_name_create(text, strlen(text), &name))
+    {
+    case NOTE_NAME_ACCEPTED:
+        break;
+    case NOTE_NAME_INVALID:
+        return FOLIO_STATE_INVALID_NAME;
+    case NOTE_NAME_OUT_OF_MEMORY:
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    }
+    const struct note_destination destination = {.category = state->selected_category,
+                                                 .name = name};
+    enum folio_state_outcome outcome =
+        import_body(state, &destination, task_tidy_move_archive_after(move));
+    note_name_destroy(name);
+    return outcome;
+}
+
+static void adopt_tidied_body(struct folio_state *_Nonnull state)
+{
+    if (state->image_adoption != nullptr)
+        image_adoption_stop(state->image_adoption);
+    adopt_open_body(state);
+}
+
+/* The open note could not be written after its tasks were added to the archive. Only when its file
+ * is seen to hold them still are they taken out of the archive again. */
+static enum folio_state_outcome take_back(struct folio_state *_Nonnull state,
+                                          const struct task_tidy_move *_Nonnull move,
+                                          enum folio_state_outcome failed)
+{
+    if (compare_file(state, note_write(move, false)) != FOLIO_STATE_READY ||
+        store_archive(state, archive_write(move, true)) != FOLIO_STATE_READY)
+        return FOLIO_STATE_TIDY_LEFT_BOTH;
+    return failed;
+}
+
+/* Every body was saved, so a search copy that cannot be replaced waits for the next intent. */
+static void recopy_tidied(struct folio_state *_Nonnull state)
+{
+    if (refresh_copy(state) != FOLIO_STATE_READY)
+        state->copy_pending = true;
+}
+
+/* Adds to the archive first and takes out of the open note then, so that wherever it stops the
+ * lines are in one of them. Takes move. */
+static enum folio_state_outcome carry_out(struct folio_state *_Nonnull state,
+                                          struct task_tidy_move *_Nonnull move)
+{
+    enum folio_state_outcome outcome = compare_file(state, note_write(move, false));
+    if (outcome == FOLIO_STATE_READY)
+        outcome = stage_open_body(state, task_tidy_move_note_after(move));
+    if (outcome == FOLIO_STATE_READY)
+        outcome = task_tidy_move_makes(move) ? create_archive(state, move)
+                                             : store_archive(state, archive_write(move, false));
+    if (outcome != FOLIO_STATE_READY && outcome != FOLIO_STATE_LEDGER_STALE)
+    {
+        discard_staged_body(state);
+        task_tidy_move_destroy(move);
+        return outcome;
+    }
+    enum folio_state_outcome removed = store_body(state, note_write(move, false));
+    if (removed == FOLIO_STATE_READY)
+    {
+        adopt_tidied_body(state);
+        forget_tidied(state);
+        state->tidied = move;
+    }
+    else
+    {
+        discard_staged_body(state);
+        outcome = take_back(state, move, removed);
+        task_tidy_move_destroy(move);
+    }
+    recopy_tidied(state);
+    return outcome;
+}
+
+/* The open note is what was shown, saved, and not edited since. */
+static enum folio_state_outcome still_shown(struct folio_state *_Nonnull state,
+                                            const struct task_tidy *_Nonnull tidy,
+                                            const char16_t *_Nonnull units, size_t count)
+{
+    enum folio_note_change edited = FOLIO_NOTE_CHANGED;
+    enum folio_state_outcome outcome = folio_state_note_changed(state, units, count, &edited);
+    if (outcome != FOLIO_STATE_READY)
+        return outcome;
+    return edited == FOLIO_NOTE_SAME && state->document == FOLIO_DOCUMENT_NAMED &&
+                   state->body != nullptr && note_text_equals(state->body, task_tidy_text(tidy))
+               ? FOLIO_STATE_READY
+               : FOLIO_STATE_TIDY_CHANGED;
+}
+
+enum folio_state_outcome folio_state_apply_task_tidy(struct folio_state *_Nonnull state,
+                                                     const char16_t *_Nonnull units, size_t count)
+{
+    state->ledger_notice = false;
+    struct task_tidy *_Nullable tidy = state->tidy;
+    state->tidy = nullptr;
+    if (tidy == nullptr)
+        return FOLIO_STATE_TIDY_CHANGED;
+    struct task_tidy_move *_Nullable move = nullptr;
+    enum folio_state_outcome outcome = still_shown(state, tidy, units, count);
+    if (outcome == FOLIO_STATE_READY)
+        outcome = make_move(state, tidy, &move);
+    task_tidy_destroy(tidy);
+    if (outcome == FOLIO_STATE_READY && move != nullptr)
+        outcome = carry_out(state, move);
+    return outcome == FOLIO_STATE_NOTE_SOURCE_CHANGED ? FOLIO_STATE_TIDY_CHANGED : outcome;
+}
+
+bool folio_state_can_undo_task_tidy(const struct folio_state *_Nonnull state)
+{
+    if (state->tidied == nullptr || state->document != FOLIO_DOCUMENT_NAMED ||
+        state->body == nullptr)
+        return false;
+    struct archive_name open =
+        name_at(state, located(state->selected_category, state->selected_note));
+    return strcmp(open.category, task_tidy_move_category(state->tidied)) == 0 &&
+           strcmp(open.note, task_tidy_move_note(state->tidied)) == 0 &&
+           note_text_equals(state->body, task_tidy_move_note_after(state->tidied));
+}
+
+/* Both files are what the putting away left, seen before either is written. */
+static enum folio_state_outcome undo_files(const struct folio_state *_Nonnull state,
+                                           const struct task_tidy_move *_Nonnull move)
+{
+    enum folio_state_outcome outcome = compare_file(state, note_write(move, true));
+    return outcome == FOLIO_STATE_READY ? compare_file(state, archive_write(move, true)) : outcome;
+}
+
+/* Puts the lines back into the open note first and takes them out of the archive then. A failure
+ * of the first write changed nothing and can be tried again. */
+static enum folio_state_outcome carry_back(struct folio_state *_Nonnull state,
+                                           const struct task_tidy_move *_Nonnull move)
+{
+    enum folio_state_outcome outcome = stage_open_body(state, task_tidy_move_note_before(move));
+    if (outcome == FOLIO_STATE_READY)
+        outcome = store_body(state, note_write(move, true));
+    if (outcome != FOLIO_STATE_READY)
+    {
+        discard_staged_body(state);
+        return outcome;
+    }
+    adopt_tidied_body(state);
+    outcome = store_archive(state, archive_write(move, true)) == FOLIO_STATE_READY
+                  ? FOLIO_STATE_READY
+                  : FOLIO_STATE_TIDY_LEFT_BOTH;
+    recopy_tidied(state);
+    return outcome;
+}
+
+static enum folio_state_outcome undo_outcome(enum folio_state_outcome outcome)
+{
+    /* A file that cannot be read now may be read later, so it is not one that has changed. */
+    return outcome == FOLIO_STATE_NOTE_SOURCE_CHANGED || outcome == FOLIO_STATE_NOTE_MALFORMED
+               ? FOLIO_STATE_TIDY_UNDO_CHANGED
+               : outcome;
+}
+
+enum folio_state_outcome folio_state_undo_task_tidy(struct folio_state *_Nonnull state,
+                                                    const char16_t *_Nonnull units, size_t count)
+{
+    state->ledger_notice = false;
+    enum folio_note_change edited = FOLIO_NOTE_CHANGED;
+    enum folio_state_outcome outcome = folio_state_note_changed(state, units, count, &edited);
+    if (outcome != FOLIO_STATE_READY)
+        return outcome;
+    if (edited == FOLIO_NOTE_CHANGED || !folio_state_can_undo_task_tidy(state))
+        return FOLIO_STATE_TIDY_UNDO_CHANGED;
+    outcome = undo_files(state, state->tidied);
+    if (outcome == FOLIO_STATE_READY)
+        outcome = carry_back(state, state->tidied);
+    outcome = undo_outcome(outcome);
+    /* Undone, half undone or not to be undone any more. Any other failure can be tried again. */
+    if (outcome == FOLIO_STATE_READY || outcome == FOLIO_STATE_TIDY_LEFT_BOTH ||
+        outcome == FOLIO_STATE_TIDY_UNDO_CHANGED)
+        forget_tidied(state);
+    return outcome;
 }

@@ -20,5 +20,10 @@ struct markdown_source_entry
      * the marker and its spaces, where a task's `[ ]` is looked for); markdown_source_none
      * (markdown_source_map.h) for every other entry. */
     size_t item;
+    /* #1544: how many list items the block is in (its own included), and for an entry with `item`
+     * where that list item's lines end: the start of the first source line that is no longer in
+     * it, or the end of the source. The blank lines after it are before that line. */
+    size_t level;
+    size_t item_end;
 };
 #endif

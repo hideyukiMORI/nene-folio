@@ -82,4 +82,8 @@ constexpr UINT folio_message_task_key = WM_APP + 30;
 /* #1518: the drawer asks whether the agenda is open in the right area (its row then has the
  * selected face). Non-zero when it is. */
 constexpr UINT folio_message_agenda_open = WM_APP + 31;
+/* #1544 / ADR0137 decision 11: the confirmation of putting done tasks away was answered by a key
+ * (Enter in the body, Esc). wParam is 1 for 「移す」, 0 for 「やめる」, and 2 when the
+ * Enter that answered is no longer held. Sent synchronously from the key's translation. */
+constexpr UINT folio_message_tidy_answer = WM_APP + 32;
 #endif

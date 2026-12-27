@@ -86,12 +86,16 @@ enum folio_command : unsigned char
     FOLIO_COMMAND_AGENDA,
     /* #1543 / ADR0137 decision 9: the archive of the note. */
     FOLIO_COMMAND_OPEN_ARCHIVE,
+    /* #1544 / ADR0137 decision 6: the note's done tasks go to its archive, after a confirmation. */
+    FOLIO_COMMAND_TIDY_TASKS,
+    /* #1544: the last putting away is undone, while it still can be. */
+    FOLIO_COMMAND_UNDO_TIDY,
 
 };
 
 /* 命令の数。末尾に命令を足したら、ここも末尾の名前へ替える。folio_command.c の表は
  * static_assert でこの数と行の数を合わせる（#1517 のレビュー）。 */
-constexpr size_t folio_command_total = (size_t)FOLIO_COMMAND_OPEN_ARCHIVE + 1;
+constexpr size_t folio_command_total = (size_t)FOLIO_COMMAND_UNDO_TIDY + 1;
 
 [[nodiscard]] size_t folio_command_count(void);
 /* index は 0 <= index < folio_command_count()。 */
