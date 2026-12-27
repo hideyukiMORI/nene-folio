@@ -1381,6 +1381,27 @@ static void verify_vocabulary_of(enum ui_text id)
     }
 }
 
+/* #1564: タスクの「保留」は、どの面でも同じ語で言う（簡体字で 2 通りになっていた）。予定の面の
+ * 群の見出しの語が、状態を言うほかの行にも出る。 */
+static void verify_on_hold_word(void)
+{
+    static const enum ui_text lines[] = {
+        UI_TEXT_COMMAND_HOLD_TASK, UI_TEXT_MENU_TASK_ON_HOLD, UI_TEXT_TASK_NOW_ON_HOLD,
+        UI_TEXT_TIDY_CONFIRM_KEPT, UI_TEXT_AGENDA_SUMMARY,    UI_TEXT_AGENDA_NONE,
+        UI_TEXT_STATUS_TASKS,
+    };
+    static const enum folio_language languages[] = {FOLIO_LANGUAGE_JA, FOLIO_LANGUAGE_ZH_HANS};
+    for (size_t language = 0; language < sizeof languages / sizeof languages[0]; ++language)
+    {
+        const char *_Nonnull word = ui_text_line(UI_TEXT_AGENDA_ON_HOLD, languages[language]);
+        for (size_t index = 0; index < sizeof lines / sizeof lines[0]; ++index)
+        {
+            require(holds(ui_text_line(lines[index], languages[language]), word),
+                    "the on hold state is the same word wherever it is said");
+        }
+    }
+}
+
 /* 表は言語ごとの列を持ち、閉じた語彙は訳さない（ADR 0032 の決定 2・3）。 */
 static void verify_language(void)
 {
@@ -1665,6 +1686,7 @@ static void verify_prompt_mnemonics(void)
 
 void run_ui_text_tests(void)
 {
+    verify_on_hold_word();
     verify_surface_formats();
     verify_prompt_mnemonics();
     verify_action_bar_texts();

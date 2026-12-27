@@ -14678,7 +14678,7 @@ static enum folio_state_outcome prepare_tag_apply(struct folio_window *_Nonnull 
 }
 
 /* 付け外しを本文へ入れる。入ったら真（面は閉じている）。 */
-static bool tag_apply(struct folio_window *_Nonnull self)
+static bool tag_apply_round(struct folio_window *_Nonnull self)
 {
     struct replace_edit *_Nullable edit = nullptr;
     enum folio_state_outcome outcome = prepare_tag_apply(self, &edit);
@@ -14706,6 +14706,20 @@ static bool tag_apply(struct folio_window *_Nonnull self)
         report_outcome(self, outcome);
     InvalidateRect(self->handle, nullptr, FALSE);
     return outcome == FOLIO_STATE_READY;
+}
+
+/* #1563: 閲覧からの付け外しも、編集へ移って共通の保存で戻る。その往復を本文の窓へ描かない
+ * （タスクの状態と同じ・#1553）。保存に失敗して編集に残ったときは、離すときに編集の姿を描く。 */
+static bool tag_apply(struct folio_window *_Nonnull self)
+{
+    bool viewing = folio_state_pane_mode(self->state) == PANE_MODE_VIEW;
+    bool held = viewing && self->pane != nullptr && note_pane_hold_paint(self->pane);
+    self->quiet_round = held;
+    bool applied = tag_apply_round(self);
+    self->quiet_round = false;
+    if (held)
+        note_pane_release_paint(self->pane);
+    return applied;
 }
 
 /* #1517: a caret place after one replacement: before it, kept; inside, kept up to the new end;
