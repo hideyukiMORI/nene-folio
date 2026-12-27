@@ -20594,6 +20594,11 @@ static WNDPROC mark_native_procedure;
 static bool mark_watching;
 static unsigned mark_paints;
 static unsigned mark_exposed;
+/* #1553: what the body shows while a change made in the reading view goes through the editor. */
+static struct folio_state *_Nullable round_state; /* watched while not null */
+static bool round_drawing = true;
+static unsigned round_streams; /* the editor's text poured while the body draws */
+static unsigned round_paints;  /* paints of the body while the note is being edited */
 
 static bool mark_whole(HWND _Nonnull body, LONG at)
 {
@@ -20622,6 +20627,13 @@ static void mark_look(HWND _Nonnull body)
 
 static LRESULT CALLBACK mark_native_observe(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
+    if (message == WM_SETREDRAW)
+        round_drawing = wparam != 0;
+    if (round_state != nullptr && folio_state_pane_mode(round_state) == PANE_MODE_EDIT)
+    {
+        round_streams += message == EM_STREAMIN && round_drawing ? 1 : 0;
+        round_paints += message == WM_PAINT ? 1 : 0;
+    }
     LRESULT result = CallWindowProcW(mark_native_procedure, window, message, wparam, lparam);
     if (message == WM_PAINT && mark_watching)
     {
@@ -20843,9 +20855,63 @@ static void task_mark_underline(struct native_fixture *_Nonnull fixture)
             "the task fixture follows the system palette again");
 }
 
+/* One Ctrl+Enter on the first task from the reading view of the wide layout. */
+static void task_round(struct native_fixture *_Nonnull fixture,
+                       struct folio_window *_Nonnull window, const char *_Nonnull saved,
+                       const char *_Nonnull message)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    LONG text = footnote_find(body, L"進行中のタスク", 0);
+    SendMessageW(body, EM_SETSEL, (WPARAM)(text + 2), text + 2);
+    SetFocus(body);
+    require(GetFocus() == body, "the keyboard is in the body before the change");
+    round_streams = 0;
+    round_paints = 0;
+    round_state = fixture->state;
+    native_key_input(window, VK_RETURN, FCONTROL);
+    pump(window);
+    round_state = nullptr;
+    printf("task round: %u editor texts drawn, %u editor paints\n", round_streams, round_paints);
+    fflush(stdout);
+    require(round_streams == 0, "the body draws nothing while the editor takes the change");
+    require(round_paints == 0, "the editor's text is never painted during the change");
+    require(task_saved_has(fixture, saved), message);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW,
+            "the change ends in the reading view");
+    require(GetFocus() == folio_window_accessible_window(window, ACCESSIBLE_BODY),
+            "the keyboard stays in the body after a change from the reading view");
+}
+
+/* #1553: a change from the reading view shows no editor and leaves the keyboard where it was
+ * (hide's check of 2026-12-27: it went to the list, where h j k l then changed the note). */
+static void task_view_stays(struct native_fixture *_Nonnull fixture)
+{
+    require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
+            "task round language");
+    folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_BOTH);
+    struct folio_window *window = nullptr;
+    mark_native_class(mark_native_observe);
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "task round window");
+    mark_native_class(mark_native_procedure);
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    require(SetWindowPos(root, nullptr, 20, 20, MulDiv(900, (int)GetDpiForWindow(root), 96),
+                         MulDiv(480, (int)GetDpiForWindow(root), 96),
+                         SWP_NOZORDER | SWP_NOACTIVATE),
+            "a wide task window");
+    pump(window);
+    task_round(fixture, window, "- [x] 進行中のタスク @2026-12-22 @done(2026-12-19)",
+               "Ctrl+Enter in the wide reading view makes the task done");
+    task_round(fixture, window, "- [ ] 進行中のタスク @2026-12-22\n",
+               "and Ctrl+Enter again puts it back in progress");
+    folio_window_destroy(window);
+}
+
 static void task_toggle(struct native_fixture *_Nonnull fixture)
 {
     task_mark_underline(fixture);
+    task_view_stays(fixture);
     require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
             "task fixture language");
     folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_NOTE);

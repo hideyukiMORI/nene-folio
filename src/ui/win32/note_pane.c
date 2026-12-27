@@ -77,6 +77,7 @@ struct note_pane
     bool recolor_undo_pending; /* 自分が停止したUndo。再開成功まで新たな停止をしない。 */
     float tail_base;           /* #1387: 最後の段落が投入時に持っていた後ろの間隔（ポイント） */
     bool recolor_input_locked; /* Undo停止中の入力だけを止め、本文のREADYは保持する。 */
+    bool paint_held;           /* #1553: 窓へ何も描かない間（note_pane_hold_paint） */
 };
 
 static bool layout_tables(struct note_pane *_Nonnull pane, enum pane_mode mode);
@@ -1399,6 +1400,20 @@ static LRESULT pane_forward(struct note_pane *_Nonnull pane, UINT message, WPARA
     return CallWindowProcW(pane->original, pane->handle, message, wparam, lparam);
 }
 
+static bool paint_is_held(const struct note_pane *_Nonnull pane, UINT message)
+{
+    return pane->paint_held && (message == WM_PAINT || message == WM_ERASEBKGND);
+}
+
+/* #1553: 止めている間の描画の求めは、描かずに済ませる（離すときに全体を無効にする）。 */
+static LRESULT held_paint(HWND window, UINT message)
+{
+    if (message == WM_ERASEBKGND)
+        return 1;
+    ValidateRect(window, nullptr);
+    return 0;
+}
+
 static LRESULT CALLBACK pane_procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
     struct note_pane *_Nullable pane = (struct note_pane *)GetWindowLongPtrW(window, GWLP_USERDATA);
@@ -1406,6 +1421,8 @@ static LRESULT CALLBACK pane_procedure(HWND window, UINT message, WPARAM wparam,
     {
         return DefWindowProcW(window, message, wparam, lparam);
     }
+    if (paint_is_held(pane, message))
+        return held_paint(window, message);
     interrupt_scroll(pane, message);
     forget_view_keys(pane, message);
     jump_before(pane, message);
@@ -1818,6 +1835,29 @@ enum note_pane_load_outcome note_pane_load(struct note_pane *_Nonnull pane,
     pane->readiness = NOTE_PANE_READINESS_READY;
     pad_tail(pane, true);
     return NOTE_PANE_LOAD_READY;
+}
+
+/* #1553: 止めている間は RichEdit の描画を止め、届いた WM_PAINT は描かずに済ませる。離すときに
+ * 全体を 1 回無効にする。見えていない窓は止めない（WM_SETREDRAW が窓を見えるようにしないため）。 */
+bool note_pane_hold_paint(struct note_pane *_Nonnull pane)
+{
+    if (pane->handle == nullptr || pane->paint_held || !IsWindowVisible(pane->handle))
+        return false;
+    pane->paint_held = true;
+    SendMessageW(pane->handle, WM_SETREDRAW, FALSE, 0);
+    return true;
+}
+
+void note_pane_release_paint(struct note_pane *_Nonnull pane)
+{
+    if (!pane->paint_held)
+        return;
+    pane->paint_held = false;
+    if (pane->handle == nullptr)
+        return;
+    SendMessageW(pane->handle, WM_SETREDRAW, TRUE, 0);
+    RedrawWindow(pane->handle, nullptr, nullptr,
+                 RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
 }
 
 enum note_pane_readiness note_pane_readiness(const struct note_pane *_Nonnull pane)

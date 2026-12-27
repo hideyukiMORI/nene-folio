@@ -211,6 +211,10 @@ void note_pane_invalidate_lines(struct note_pane *_Nonnull pane);
 void note_pane_scroll_to_line(struct note_pane *_Nonnull pane, size_t number);
 /* 表示行へ移動。wheelの余韻を止め、本文/選択/Undoは変更しない（ADR0084）。 */
 void note_pane_scroll_pixels(struct note_pane *_Nonnull pane, int position);
+/* #1553: 本文を入れ替えて戻すあいだ、窓へ何も描かない。止めたときだけ true。離すと全体を描き直す。
+ * 本文・選択・Undo・フォーカスは触らない。 */
+[[nodiscard]] bool note_pane_hold_paint(struct note_pane *_Nonnull pane);
+void note_pane_release_paint(struct note_pane *_Nonnull pane);
 [[nodiscard]] bool note_pane_viewport(struct note_pane *_Nonnull pane,
                                       struct note_pane_geometry *_Nonnull out);
 [[nodiscard]] size_t note_pane_image_count(const struct note_pane *_Nonnull pane);
