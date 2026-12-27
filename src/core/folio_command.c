@@ -352,6 +352,18 @@ static const struct
                                     {"archive", ""},
                                     FOLIO_COMMAND_SCOPE_NOTE,
                                     FOLIO_ARGUMENT_NONE},
+    [FOLIO_COMMAND_TIDY_TASKS] = {FOLIO_COMMAND_TIDY_TASKS,
+                                  UI_TEXT_COMMAND_TIDY_TASKS,
+                                  1,
+                                  {"tidy", ""},
+                                  FOLIO_COMMAND_SCOPE_NOTE,
+                                  FOLIO_ARGUMENT_NONE},
+    [FOLIO_COMMAND_UNDO_TIDY] = {FOLIO_COMMAND_UNDO_TIDY,
+                                 UI_TEXT_COMMAND_UNDO_TIDY,
+                                 1,
+                                 {"tidyundo", ""},
+                                 FOLIO_COMMAND_SCOPE_NOTE,
+                                 FOLIO_ARGUMENT_NONE},
 
 };
 /* 1 つの命令に 1 行。行の数が命令の数と違えばコンパイルが落ちる。途中の書き忘れ（空の行）は

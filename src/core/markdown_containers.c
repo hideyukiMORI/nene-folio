@@ -25,6 +25,7 @@ struct markdown_containers
     size_t capacity;
     size_t pending_count;
     size_t pending_cursor;
+    size_t items_kept; /* #1544 */
     struct markdown_line line;
     enum markdown_container_event event;
 };
@@ -372,10 +373,17 @@ static bool closes_empty_item(const struct markdown_containers *_Nonnull contain
            containers->frames[matched].state != MARKDOWN_ITEM_STATE_CONTENT;
 }
 
+/* The list items among the first `count` frames. */
+static size_t items_in(const struct markdown_containers *_Nonnull containers, size_t count)
+{
+    return count == 0 ? 0 : containers->frames[count - 1].lists;
+}
+
 static enum markdown_rtf_outcome commit_path(struct markdown_containers *_Nonnull containers,
                                              struct markdown_line *_Nonnull line, size_t matched,
                                              enum markdown_paragraph_state paragraph)
 {
+    containers->items_kept = items_in(containers, matched);
     if (closes_empty_item(containers, *line, matched))
     {
         trim(containers, matched + 1);
@@ -410,6 +418,7 @@ markdown_containers_accept(struct markdown_containers *_Nonnull containers,
 {
     if (!markdown_line_valid(raw) || !markdown_line_valid(next) || !paragraph_valid(paragraph))
         return MARKDOWN_RTF_INVALID_INPUT;
+    containers->items_kept = items_in(containers, containers->count);
     struct markdown_line line = raw;
     size_t matched = match_prefix(containers, &line, containers->count);
     markdown_line_list(&line);
@@ -452,7 +461,17 @@ size_t markdown_containers_quote_depth(const struct markdown_containers *_Nonnul
 
 bool markdown_containers_in_list(const struct markdown_containers *_Nonnull containers)
 {
-    return containers->count != 0 && containers->frames[containers->count - 1].lists != 0;
+    return markdown_containers_items(containers) != 0;
+}
+
+size_t markdown_containers_items(const struct markdown_containers *_Nonnull containers)
+{
+    return items_in(containers, containers->count);
+}
+
+size_t markdown_containers_items_kept(const struct markdown_containers *_Nonnull containers)
+{
+    return containers->items_kept;
 }
 
 bool markdown_containers_task_start(const struct markdown_containers *_Nonnull containers)

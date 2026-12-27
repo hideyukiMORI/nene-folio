@@ -1,12 +1,9 @@
 /* #1521 / ADR0137: the task lines of one note. The list items come from the source map the reading
- * view's traversal fills (ADR0116), so a task is wherever the reading view draws a list item; the
- * RTF written on the way is thrown away. */
+ * view's traversal fills (ADR0116, markdown_outline), so a task is wherever the reading view draws
+ * a list item. */
 #include "task_lines.h"
 #include "diagram_calendar.h"
-#include "folio_contrast.h"
-#include "folio_language.h"
-#include "markdown_blocks.h"
-#include "markdown_media.h"
+#include "markdown_outline.h"
 #include "markdown_source_map.h"
 #include "note_metadata.h"
 #include "note_source.h"
@@ -26,6 +23,8 @@ struct task_lines
     {
         struct task_line line;
         size_t number;
+        struct note_byte_span item;
+        size_t level;
     } *_Nullable entries;
 };
 
@@ -41,36 +40,6 @@ static enum task_lines_outcome traversal_outcome(enum markdown_rtf_outcome outco
         return TASK_LINES_UNREADABLE;
     }
     return TASK_LINES_UNREADABLE;
-}
-
-/* The reading view's traversal, for its source map only. */
-static enum task_lines_outcome traverse(const struct note_text *_Nonnull text,
-                                        struct markdown_source_map *_Nullable *_Nonnull out)
-{
-    struct text_buffer *_Nullable scratch = nullptr;
-    struct markdown_media *_Nullable media = nullptr;
-    struct markdown_source_map *_Nullable map = nullptr;
-    enum markdown_rtf_outcome outcome = MARKDOWN_RTF_OUT_OF_MEMORY;
-    if (text_buffer_create(&scratch) == TEXT_BUFFER_ACCEPTED &&
-        markdown_media_create(note_text_bytes(text), &media) == IMAGE_READY &&
-        markdown_source_map_create(&map) == MARKDOWN_RTF_CONVERTED)
-        outcome = markdown_blocks_render(
-            (struct markdown_render){scratch, media, 22, nullptr}, text,
-            (struct markdown_blocks_options){
-                .language = FOLIO_LANGUAGE_EN, .contrast = FOLIO_CONTRAST_STANDARD, .map = map});
-    /* The drawn text is thrown away, but a failure to grow it is still a failure (#1517: every
-     * allocation that fails is reported, as the collection's tests require). */
-    if (outcome == MARKDOWN_RTF_CONVERTED && text_buffer_finish(scratch) != TEXT_BUFFER_ACCEPTED)
-        outcome = MARKDOWN_RTF_OUT_OF_MEMORY;
-    text_buffer_destroy(scratch);
-    markdown_media_destroy(media);
-    if (outcome != MARKDOWN_RTF_CONVERTED)
-    {
-        markdown_source_map_destroy(map);
-        return traversal_outcome(outcome);
-    }
-    *out = map;
-    return TASK_LINES_READY;
 }
 
 /* Counts the line breaks from *cursor up to `at` (LF, CRLF and a lone CR are one each). The
@@ -140,7 +109,10 @@ static enum task_lines_outcome gather(struct task_lines *_Nonnull lines,
         case TASK_LINE_OUT_OF_MEMORY:
             return TASK_LINES_OUT_OF_MEMORY;
         }
+        struct markdown_source_entry entry = markdown_source_map_at(map, index);
         lines->entries[lines->count].line = line;
+        lines->entries[lines->count].item = (struct note_byte_span){entry.begin, entry.item_end};
+        lines->entries[lines->count].level = entry.level;
         lines->entries[lines->count++].number = line_number(source, &cursor, &number, line.mark);
     }
     return TASK_LINES_READY;
@@ -148,11 +120,12 @@ static enum task_lines_outcome gather(struct task_lines *_Nonnull lines,
 
 static enum task_lines_outcome collect(struct task_lines *_Nonnull lines)
 {
-    struct markdown_source_map *_Nullable map = nullptr;
-    enum task_lines_outcome outcome = traverse(lines->text, &map);
-    if (outcome == TASK_LINES_READY)
-        outcome = gather(lines, map);
-    markdown_source_map_destroy(map);
+    struct markdown_outline *_Nullable outline = nullptr;
+    enum task_lines_outcome outcome =
+        traversal_outcome(markdown_outline_create(lines->text, &outline));
+    if (outcome == TASK_LINES_READY && outline != nullptr)
+        outcome = gather(lines, markdown_outline_map(outline));
+    markdown_outline_destroy(outline);
     return outcome;
 }
 
@@ -188,6 +161,16 @@ struct task_line task_lines_at(const struct task_lines *_Nonnull lines, size_t i
 size_t task_lines_number(const struct task_lines *_Nonnull lines, size_t index)
 {
     return lines->entries[index].number;
+}
+
+struct note_byte_span task_lines_item(const struct task_lines *_Nonnull lines, size_t index)
+{
+    return lines->entries[index].item;
+}
+
+size_t task_lines_level(const struct task_lines *_Nonnull lines, size_t index)
+{
+    return lines->entries[index].level;
 }
 
 struct task_tally task_lines_tally(const struct task_lines *_Nonnull lines)

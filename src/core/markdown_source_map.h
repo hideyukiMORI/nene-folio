@@ -17,6 +17,9 @@ void markdown_source_map_destroy(struct markdown_source_map *_Nullable map);
  * memory. */
 [[nodiscard]] bool markdown_source_map_add(struct markdown_source_map *_Nonnull map,
                                            struct markdown_source_entry entry);
+/* #1544: the source line at `at` is in only `level` of the list items open so far: the deeper ones
+ * end there. An item that nothing ends keeps the `item_end` it was added with. */
+void markdown_source_map_leave(struct markdown_source_map *_Nonnull map, size_t level, size_t at);
 /* Counts the marks of each entry in the finished RTF. */
 void markdown_source_map_finish(struct markdown_source_map *_Nonnull map, const char *_Nonnull rtf,
                                 size_t length);

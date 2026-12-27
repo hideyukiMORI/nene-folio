@@ -878,6 +878,76 @@ static void verify_category_rename(struct fixture *_Nonnull fixture)
     require(folio_state_category_count(fixture->state) == 5, "and it is listed");
 }
 
+/* The file holds exactly this text. */
+static void expect_file(const struct fixture *_Nonnull fixture, const wchar_t *_Nonnull category,
+                        const wchar_t *_Nonnull leaf, const char *_Nonnull expected)
+{
+    size_t length = 0;
+    char *_Nullable text = read_file(fixture, category, leaf, &length);
+    if (text == nullptr || strcmp(text, expected) != 0)
+        fprintf(stderr, "%ls: \"%s\" expected \"%s\"\n", leaf, text == nullptr ? "(none)" : text,
+                expected);
+    require(text != nullptr && strcmp(text, expected) == 0, "the file holds what it should");
+    free(text);
+}
+
+/* #1544 / ADR0137 決定6: 完了のタスクを、実ファイルのアーカイブへ片付けて、元に戻す。 */
+static void verify_task_tidy(struct fixture *_Nonnull fixture)
+{
+    static const char list[] =
+        "---\r\ntasks: true\r\n---\r\n- [ ] a\r\n- [x] b\r\n  - c\r\n- [-] d\r\n";
+    static const char rest[] = "---\r\ntasks: true\r\n---\r\n- [ ] a\r\n- [-] d\r\n";
+    static const char empty[] = "---\r\narchive: true\r\n---\r\n";
+    static const char full[] = "---\r\narchive: true\r\n---\r\n\r\n## 2026-12\r\n\r\n"
+                               "- [x] b\r\n  - c\r\n";
+    static const wchar_t archive[] = L"list アーカイブ.md";
+    static const wchar_t histories[] = L".history\\todo\\list";
+    make_folder(fixture, L"todo");
+    write_file(fixture, L"todo", L"index.json",
+               "{\"version\": 2, \"notes\": [\"list\"], \"favorites\": []}");
+    write_file(fixture, L"todo", L"list.md", list);
+    bool changed = false;
+    require(folio_state_refresh_lists(fixture->state, &changed) == FOLIO_STATE_READY && changed,
+            "the task list is listed");
+    size_t todo = category_at(fixture, "todo");
+    struct folio_state *_Nonnull state = fixture->state;
+    static const char16_t units[] = u"---\rtasks: true\r---\r- [ ] a\r- [x] b\r  - c\r- [-] d\r";
+    require(folio_state_select_note(state, todo, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_end_edit(state, units, sizeof units / sizeof units[0] - 1) ==
+                    FOLIO_STATE_READY &&
+                folio_state_prepare_task_tidy(state, u"", 0) == FOLIO_STATE_READY &&
+                !file_exists(fixture, L"todo", archive),
+            "the done task is found; no file is made for that");
+    require(told(fixture, folio_state_apply_task_tidy(state, u"", 0)) == FOLIO_STATE_READY,
+            "it is put away");
+    expect_file(fixture, L"todo", archive, full);
+    expect_file(fixture, L"todo", L"list.md", rest);
+    expect_disk(fixture, L"todo", "list/list アーカイブ", "the archive is in the ledger");
+    expect_file(fixture, histories, L"1.md", list);
+    require(folio_state_undo_task_tidy(state, u"", 0) == FOLIO_STATE_READY, "it is undone");
+    expect_file(fixture, L"todo", L"list.md", list);
+    expect_file(fixture, L"todo", archive, empty);
+    require(folio_state_prepare_task_tidy(state, u"", 0) == FOLIO_STATE_READY, "shown again");
+    wchar_t path[storage_native_capacity];
+    compose(fixture, L"todo", L"list.md", path);
+    HANDLE held = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    require(held != INVALID_HANDLE_VALUE, "another program keeps the list from being replaced");
+    enum folio_state_outcome locked = folio_state_apply_task_tidy(state, u"", 0);
+    CloseHandle(held);
+    require(locked == FOLIO_STATE_NOTE_STORE_FAILED, "the note could not be written");
+    expect_file(fixture, L"todo", L"list.md", list);
+    expect_file(fixture, L"todo", archive, empty);
+    require(folio_state_prepare_task_tidy(state, u"", 0) == FOLIO_STATE_READY &&
+                folio_state_apply_task_tidy(state, u"", 0) == FOLIO_STATE_READY,
+            "once it can be, the same goes through");
+    expect_file(fixture, L"todo", archive, full);
+    write_file(fixture, L"todo", archive, "---\narchive: true\n---\ntheirs\n");
+    require(folio_state_undo_task_tidy(state, u"", 0) == FOLIO_STATE_TIDY_UNDO_CHANGED,
+            "an archive written outside since is not undone over");
+    expect_file(fixture, L"todo", L"list.md", rest);
+}
+
 int main(void)
 {
     struct fixture fixture = {0};
@@ -914,6 +984,8 @@ int main(void)
     verify_note_rename(&fixture);
     puts("ledger refresh: category rename");
     verify_category_rename(&fixture);
+    puts("ledger refresh: task tidy");
+    verify_task_tidy(&fixture);
     close_state(&fixture);
     puts("ledger refresh: passed");
     return EXIT_SUCCESS;

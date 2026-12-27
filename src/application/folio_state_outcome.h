@@ -158,7 +158,22 @@ enum folio_state_outcome : unsigned char
     FOLIO_STATE_TASK_LIMIT,
     /* #1543 / ADR0137 の決定 9: このノートのアーカイブ（同じカテゴリの、付ける語で終わる名前で、
      * archive: true のノート）は、分かっている中に無い。何も変えていない */
-    FOLIO_STATE_NO_ARCHIVE
+    FOLIO_STATE_NO_ARCHIVE,
+    /* #1544 / ADR0137 の決定 6: 片付けられる完了のタスクが無い。何も変えていない */
+    FOLIO_STATE_TIDY_NONE,
+    /* 見せた後に、このノートかアーカイブが変わった。何も書いていない。準備からやり直すと新しい数に
+     * なる */
+    FOLIO_STATE_TIDY_CHANGED,
+    /* 片付けると、残る行か移した行の読まれ方が変わる書き方。何も書いていない */
+    FOLIO_STATE_TIDY_UNFIT,
+    /* アーカイブには入れたが、このノートから消せず、戻すこともできなかった。行は両方にある */
+    FOLIO_STATE_TIDY_LEFT_BOTH,
+    /* 片付けた後にどちらかのノートが変わったので、元に戻さない。何も書いていない */
+    FOLIO_STATE_TIDY_UNDO_CHANGED,
+    /* アーカイブの名前のノートがあるが、archive: true の印が無い。何も書いていない */
+    FOLIO_STATE_ARCHIVE_NAME_TAKEN,
+    /* 元に戻せる片付けが無い（していない・もう戻せない）。何も変えていない */
+    FOLIO_STATE_TIDY_NO_UNDO
 };
 
 #endif

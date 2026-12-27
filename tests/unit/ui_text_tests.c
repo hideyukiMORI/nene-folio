@@ -896,6 +896,34 @@ static const char *_Nonnull const expected[] = {
     [UI_TEXT_TASK_LIST_OFF] = "このノートをふつうのノートに戻しました。",
     [UI_TEXT_ARCHIVE_NAME_WORD] = "アーカイブ",
     [UI_TEXT_FAILURE_NO_ARCHIVE] = "このノートのアーカイブはありません。",
+    [UI_TEXT_FAILURE_TIDY_NONE] = "片付けられる完了のタスクはありません。",
+    [UI_TEXT_FAILURE_TIDY_CHANGED] =
+        "このノートかアーカイブの内容が変わったので、片付けていません。もう一度確認してください。",
+    [UI_TEXT_FAILURE_TIDY_UNFIT] =
+        "片付けるとほかの行の表示が変わってしまう書き方なので、片付けていま"
+        "せん。このノートとアーカイブの原文を確認してください。",
+    [UI_TEXT_FAILURE_TIDY_LEFT_BOTH] =
+        "片付けが途中で止まりました。移すタスクは、このノートかアーカイブ、または両方にあります。失"
+        "われた行はありません。両方のノートを確認してください。",
+    [UI_TEXT_FAILURE_TIDY_UNDO_CHANGED] =
+        "片付けた後にこのノートかアーカイブが変わったので、元に戻していません。",
+    [UI_TEXT_FAILURE_ARCHIVE_NAME_TAKEN] =
+        "アーカイブと同じ名前のノートがありますが、アーカイブの印（a"
+        "rchive: true）が無いので、片付けていません。",
+    [UI_TEXT_FAILURE_TIDY_NO_UNDO] = "元に戻せる片付けはありません。",
+    [UI_TEXT_COMMAND_TIDY_TASKS] = "完了を片付ける",
+    [UI_TEXT_COMMAND_UNDO_TIDY] = "片付けを元に戻す",
+    [UI_TEXT_TIDY_CONFIRM] = "完了した {k} 件（{n} 行）を、このノートのアーカイブへ移します。",
+    [UI_TEXT_TIDY_CONFIRM_KEPT] =
+        "完了した {k} 件（{n} 行）を、このノートのアーカイブへ移します。下に進行中か保留がある "
+        "{offset} 件は残ります。",
+    [UI_TEXT_TIDY_MOVE] = "移す",
+    [UI_TEXT_TIDY_CANCEL] = "やめる",
+    [UI_TEXT_TIDY_MOVE_HELP] = "完了のタスクをアーカイブへ移す (Enter)",
+    [UI_TEXT_TIDY_CANCEL_HELP] = "移さずに閉じる (Esc)",
+    [UI_TEXT_TIDY_MOVED] =
+        "完了した {k} 件をアーカイブへ移しました。「片付けを元に戻す」で戻せます。",
+    [UI_TEXT_TIDY_UNDONE] = "片付けを元に戻しました。",
     [UI_TEXT_FAILURE_TASKS_OFF] = "このノートはタスクの一覧ではありません。",
     [UI_TEXT_FAILURE_TASKS_UNREADABLE] =
         "前書きの tasks が true でも false でもないので、印を変えません。原文を確認してください。",

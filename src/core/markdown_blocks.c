@@ -146,7 +146,9 @@ static void record(struct markdown_blocks *_Nonnull parser, enum markdown_source
         .caret = (size_t)(caret - parser->source),
         .kind = kind,
         .group = grouped(kind) ? parser->group : 0,
-        .item = kind == MARKDOWN_SOURCE_PARAGRAPH ? parser->item : markdown_source_none};
+        .item = kind == MARKDOWN_SOURCE_PARAGRAPH ? parser->item : markdown_source_none,
+        .level = markdown_containers_items(parser->containers),
+        .item_end = parser->length};
     /* Not the outcome: the next step of the traversal would write over it. */
     parser->map_failed = !markdown_source_map_add(parser->map, entry);
 }
@@ -1062,6 +1064,10 @@ static bool accept_line(struct markdown_blocks *_Nonnull parser, struct markdown
         parser->outcome = markdown_containers_accept(parser->containers, raw, next,
                                                      MARKDOWN_PARAGRAPH_STATE_NONE);
     }
+    /* #1544: the paragraph before is recorded by now, so the items the line left are closed. */
+    if (parser->map != nullptr)
+        markdown_source_map_leave(parser->map, markdown_containers_items_kept(parser->containers),
+                                  (size_t)(raw.bytes - parser->source));
     return parser->outcome == MARKDOWN_RTF_CONVERTED;
 }
 

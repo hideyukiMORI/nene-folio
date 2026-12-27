@@ -27,6 +27,12 @@ markdown_containers_indent(const struct markdown_containers *_Nonnull containers
 markdown_containers_quote_depth(const struct markdown_containers *_Nonnull containers);
 [[nodiscard]] bool
 markdown_containers_in_list(const struct markdown_containers *_Nonnull containers);
+/* #1544: how many list items are open, and how many of those open before the last accepted line
+ * that line is still in (a sibling item is another item). */
+[[nodiscard]] size_t
+markdown_containers_items(const struct markdown_containers *_Nonnull containers);
+[[nodiscard]] size_t
+markdown_containers_items_kept(const struct markdown_containers *_Nonnull containers);
 [[nodiscard]] bool
 markdown_containers_task_start(const struct markdown_containers *_Nonnull containers);
 [[nodiscard]] size_t

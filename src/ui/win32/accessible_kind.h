@@ -69,6 +69,10 @@ enum accessible_kind : unsigned char
     ACCESSIBLE_OUTLINE_ITEM,
     ACCESSIBLE_MINIMAP,
     ACCESSIBLE_NOTICE,
+    /* #1544 / ADR0137 decision 11: the two buttons of the confirmation in the band below, 「移す」
+     * and 「やめる」. They are there only while done tasks wait to be put away. */
+    ACCESSIBLE_TIDY_MOVE,
+    ACCESSIBLE_TIDY_CANCEL,
     ACCESSIBLE_GUIDE,
     /* 空の案内の「新しいノート」の行（#1315）。押せる。行が出ているときだけある。 */
     ACCESSIBLE_GUIDE_NEW_NOTE,

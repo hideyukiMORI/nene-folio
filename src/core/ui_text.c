@@ -1217,6 +1217,63 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
     [UI_TEXT_ARCHIVE_NAME_WORD] = {"アーカイブ", "Archive", "归档"},
     [UI_TEXT_FAILURE_NO_ARCHIVE] = {"このノートのアーカイブはありません。",
                                     "This note has no archive.", "此笔记没有归档。"},
+    [UI_TEXT_FAILURE_TIDY_NONE] = {"片付けられる完了のタスクはありません。",
+                                   "There are no done tasks to put away.",
+                                   "没有可以整理的已完成任务。"},
+    [UI_TEXT_FAILURE_TIDY_CHANGED] =
+        {"このノートかアーカイブの内容が変わったので、片付けていません。もう一度確認してください。",
+         "This note or its archive has changed, so nothing was moved. Please check again.",
+         "此笔记或其归档的内容已更改，因此未整理。请重新确认。"},
+    [UI_TEXT_FAILURE_TIDY_UNFIT] =
+        {"片付けるとほかの行の表示が変わってしまう書き方なので、片付けていません。このノートとアー"
+         "カイブの原文を確認してください。",
+         "Nothing was moved, because other lines would then be shown differently. Check the source "
+         "text of this note and its archive.",
+         "整理后其他行的显示会改变，因此未整理。请检查此笔记及其归档的原文。"},
+    [UI_TEXT_FAILURE_TIDY_LEFT_BOTH] =
+        {"片付けが途中で止まりました。移すタスクは、このノートかアーカイブ、または両方にあります。"
+         "失われた行はありません。両方のノートを確認してください。",
+         "The move stopped partway. The tasks are in this note, in its archive, or in both. No "
+         "lines were lost. Please check both notes.",
+         "整理中途停止。要移动的任务在此笔记、归档或两者之中。没有丢失任何行。请检查这两个笔记。"},
+    [UI_TEXT_FAILURE_TIDY_UNDO_CHANGED] =
+        {"片付けた後にこのノートかアーカイブが変わったので、元に戻していません。",
+         "This note or its archive has changed since, so the move was not undone.",
+         "整理后此笔记或其归档已更改，因此未撤销。"},
+    [UI_TEXT_FAILURE_ARCHIVE_NAME_TAKEN] =
+        {"アーカイブと同じ名前のノートがありますが、アーカイブの印（archive: "
+         "true）が無いので、片付けていません。",
+         "A note already has the archive's name but is not marked archive: true, so nothing was "
+         "moved.",
+         "已有与归档同名的笔记，但没有归档标记（archive: true），因此未整理。"},
+    [UI_TEXT_FAILURE_TIDY_NO_UNDO] = {"元に戻せる片付けはありません。",
+                                      "There is no move of done tasks to undo.",
+                                      "没有可以撤销的整理。"},
+    [UI_TEXT_COMMAND_TIDY_TASKS] = {"完了を片付ける", "Put done tasks away", "整理已完成的任务"},
+    [UI_TEXT_COMMAND_UNDO_TIDY] = {"片付けを元に戻す", "Undo putting done tasks away", "撤销整理"},
+    [UI_TEXT_TIDY_CONFIRM] = {"完了した {k} 件（{n} 行）を、このノートのアーカイブへ移します。",
+                              "Move {k} done tasks ({n} lines) to this note's archive.",
+                              "将 {k} 个已完成的任务（{n} 行）移到此笔记的归档。"},
+    [UI_TEXT_TIDY_CONFIRM_KEPT] =
+        {"完了した {k} 件（{n} 行）を、このノートのアーカイブへ移します。下に進行中か保留がある "
+         "{offset} 件は残ります。",
+         "Move {k} done tasks ({n} lines) to this note's archive. {offset} with a task under them "
+         "that is not done stay.",
+         "将 {k} 个已完成的任务（{n} 行）移到此笔记的归档。下面有进行中或暂缓任务的 {offset} "
+         "个会保留。"},
+    [UI_TEXT_TIDY_MOVE] = {"移す", "Move", "移动"},
+    [UI_TEXT_TIDY_CANCEL] = {"やめる", "Cancel", "取消"},
+    [UI_TEXT_TIDY_MOVE_HELP] = {"完了のタスクをアーカイブへ移す (Enter)",
+                                "Move the done tasks to the archive (Enter)",
+                                "将已完成的任务移到归档 (Enter)"},
+    [UI_TEXT_TIDY_CANCEL_HELP] = {"移さずに閉じる (Esc)", "Close without moving (Esc)",
+                                  "不移动并关闭 (Esc)"},
+    [UI_TEXT_TIDY_MOVED] =
+        {"完了した {k} 件をアーカイブへ移しました。「片付けを元に戻す」で戻せます。",
+         "Moved {k} done tasks to the archive. \"Undo putting done tasks away\" brings them back.",
+         "已将 {k} 个已完成的任务移到归档。可用“撤销整理”恢复。"},
+    [UI_TEXT_TIDY_UNDONE] = {"片付けを元に戻しました。", "The done tasks are back in this note.",
+                             "已撤销整理。"},
     [UI_TEXT_FAILURE_TASKS_OFF] = {"このノートはタスクの一覧ではありません。",
                                    "This note is not a task list.", "此笔记不是任务列表。"},
     [UI_TEXT_FAILURE_TASKS_UNREADABLE] =
