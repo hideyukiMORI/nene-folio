@@ -124,6 +124,7 @@ struct folio_state
     struct markdown_rtf *_Nullable pane; /* 選択中のノートの表示値。無ければ空の文書 */
     struct markdown_rtf *_Nullable edit; /* 編集用の平文 RTF（#250）。作るまでは null */
     struct note_text *_Nullable body;    /* 最後に読んだ本文。何も選んでいなければ空 */
+    struct note_tasks_view body_tasks;   /* body から数えたタスク（#1554）。body と一緒に変わる */
     enum pane_mode mode;
     enum folio_layout_mode layout_mode;
     int scroll; /* ドロワーのスクロール量（要求量・画素・0 以上）。上限は core が決める */
@@ -304,6 +305,28 @@ static enum folio_state_outcome refresh_categories(struct folio_state *_Nonnull 
 static bool holds_category(const struct folio_state *_Nonnull state, size_t category);
 static struct drawer_cursor first_stop_in(const struct folio_state *_Nonnull state,
                                           size_t category);
+
+/* #1554 / ADR0137 decision 10: body を置き換えた所が必ず呼ぶ。数えられない本文（行が多すぎる・
+ * 読めない・確保の失敗）は、一覧であることだけを残す。 */
+static void body_changed(struct folio_state *_Nonnull state)
+{
+    state->body_tasks = (struct note_tasks_view){0};
+    if (state->body == nullptr ||
+        note_metadata_tasks(note_text_metadata(state->body)) != NOTE_TASKS_MARK_ON)
+        return;
+    state->body_tasks.listed = true;
+    struct task_lines *_Nullable lines = nullptr;
+    if (task_lines_create(state->body, &lines) != TASK_LINES_READY)
+        return;
+    state->body_tasks.counted = true;
+    state->body_tasks.tally = task_lines_tally(lines);
+    task_lines_destroy(lines);
+}
+
+struct note_tasks_view folio_state_note_tasks(const struct folio_state *_Nonnull state)
+{
+    return state->body_tasks;
+}
 
 void folio_state_refresh_note_times(struct folio_state *_Nonnull state)
 {
@@ -3187,6 +3210,7 @@ static enum folio_state_outcome render_note(struct folio_state *_Nonnull state,
     state->pane = rendered;
     state->edit = edit;
     state->body = body;
+    body_changed(state);
     return FOLIO_STATE_READY;
 }
 
@@ -3672,6 +3696,7 @@ enum folio_state_outcome folio_state_new_note(struct folio_state *_Nonnull state
     discard_view(state);
     markdown_rtf_destroy(state->edit);
     state->body = body;
+    body_changed(state);
     state->pane = pane;
     state->edit = edit;
     document_changed(state, FOLIO_DOCUMENT_UNTITLED);
@@ -3774,6 +3799,7 @@ static enum folio_state_outcome store_edited(struct folio_state *_Nonnull state,
     discard_history_diff(state);
     note_text_destroy(state->body);
     state->body = edited;
+    body_changed(state);
     /* 保存で 1.md が積まれ、持っている版の番号がずれた（ADR 0038 の決定 10）。 */
     folio_state_close_history(state);
     return refresh_copy(state);
@@ -3938,6 +3964,7 @@ static enum folio_state_outcome create_edited(struct folio_state *_Nonnull state
     discard_history_diff(state);
     note_text_destroy(state->body);
     state->body = edited;
+    body_changed(state);
     document_changed(state, FOLIO_DOCUMENT_NAMED);
     state->selected_category = category;
     state->selected_note = index;
@@ -4568,6 +4595,7 @@ static enum folio_state_outcome finish_trash(struct folio_state *_Nonnull state,
         note_text_destroy(state->body);
         discard_view(state);
         state->body = body;
+        body_changed(state);
         state->pane = pane;
         document_changed(state, FOLIO_DOCUMENT_NONE);
         folio_state_refresh_note_times(state);
@@ -8564,6 +8592,7 @@ static void adopt_tag_current(struct folio_state *_Nonnull state)
     note_text_destroy(state->body);
     markdown_rtf_destroy(state->edit);
     state->body = state->tag_current_body;
+    body_changed(state);
     state->pane = state->tag_current_view;
     state->edit = state->tag_current_edit;
     state->tag_current_body = nullptr;

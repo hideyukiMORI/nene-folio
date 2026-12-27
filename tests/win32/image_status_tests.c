@@ -20132,11 +20132,32 @@ static void task_edit_key(struct native_fixture *_Nonnull fixture,
 }
 
 /* The note stops being a task list: its marks are no parts to press and `[-]` is plain text. */
+/* #1554: whether the part's name holds the word. */
+static bool part_name_has(struct folio_window *_Nonnull window, enum accessible_kind kind,
+                          const wchar_t *_Nonnull word)
+{
+    struct accessible_view view = header_part(window, kind);
+    return !view.offscreen && wcsstr((const wchar_t *)view.name, word) != nullptr;
+}
+
+/* #1554 / ADR0137 decision 10: a task list says so beside its name (the badge, in the breadcrumb's
+ * name and bounds), and the status line counts its tasks by state. */
+static int task_badge_shown(struct folio_window *_Nonnull window)
+{
+    require(part_name_has(window, ACCESSIBLE_BREADCRUMB, L"（タスク）"),
+            "a task list's breadcrumb name carries the badge's word");
+    return breadcrumb_width(window);
+}
+
 static void task_list_off(struct native_fixture *_Nonnull fixture,
                           struct folio_window *_Nonnull window)
 {
+    int badged = task_badge_shown(window);
     invoke_operation(window, FOLIO_COMMAND_TOGGLE_TASK_LIST);
     pump(window);
+    require(!part_name_has(window, ACCESSIBLE_BREADCRUMB, L"タスク）") &&
+                breadcrumb_width(window) < badged,
+            "an ordinary note has no badge beside its name");
     require(task_saved_has(fixture, "tasks: false"), "the list mark becomes tasks: false");
     expect_notice(window, L"このノートをふつうのノートに戻しました。");
     HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
@@ -20152,6 +20173,9 @@ static void task_list_off(struct native_fixture *_Nonnull fixture,
     pump(window);
     require(task_saved_has(fixture, "tasks: true"), "and becomes a task list again");
     expect_notice(window, L"このノートをタスクの一覧にしました。");
+    require(part_name_has(window, ACCESSIBLE_BREADCRUMB, L"（タスク）") &&
+                breadcrumb_width(window) == badged,
+            "and the badge is back beside its name");
 }
 
 /* #1517 review: Ctrl+Enter held down (the repeat bit of WM_KEYDOWN). Returns whether the window
@@ -20930,6 +20954,8 @@ static void task_toggle(struct native_fixture *_Nonnull fixture)
                          SWP_NOZORDER | SWP_NOACTIVATE),
             "a task window");
     pump(window);
+    require(part_name_has(window, ACCESSIBLE_NOTICE, L"タスク  進行中 1  保留 1  完了 1"),
+            "the status line counts the task list's tasks by state");
     task_click(fixture, window, folio_window_accessible_window(window, ACCESSIBLE_BODY));
     task_list_off(fixture, window);
     task_menu(fixture, window, folio_window_accessible_window(window, ACCESSIBLE_BODY));
