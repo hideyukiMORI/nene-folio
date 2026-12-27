@@ -223,6 +223,9 @@ struct folio_state
      * 左の欄の検索と「ノートを探す」で別々に持ち、どちらも語を消すと閉じる。 */
     bool archives_listed;
     bool discovery_archives_listed;
+    /* 「ノートを探す」で選んでいるのがその行か。結果を作り直しても行に居続けるため（行には
+     * discovery_identity が無い）。 */
+    bool discovery_on_archives;
     bool cursor_any; /* 選択とは独立した索引の行参照（ADR0055/0056）。 */
     enum folio_cursor_kind cursor_kind;
     size_t cursor_category;
@@ -3483,7 +3486,8 @@ static bool listed_archive_before(const struct folio_state *_Nonnull state, size
 }
 
 /* 台帳の順で最初の止まる行。止まる行が 1 つも無ければ false。当たりがアーカイブだけなら、
- * 「アーカイブにも n 件」の行（#1545）。 */
+ * 「アーカイブにも n 件」の行（#1545）。false のときも *out は書く（その行の形。読む側は
+ * 戻り値を先に見る）。 */
 static bool first_stop(const struct folio_state *_Nonnull state, struct drawer_cursor *_Nonnull out)
 {
     size_t category = 0;
@@ -5706,6 +5710,9 @@ static void clear_index_filter(struct folio_state *_Nonnull state)
 
 static void cancel_index_request(struct folio_state *_Nonnull state)
 {
+    /* #1545: 求めた語が無くなる（消した・読めずに止まった）: 開いたアーカイブの並びは閉じ、
+     * 次の検索は閉じた行から始まる。 */
+    state->archives_listed = false;
     restart_corpus_load(state);
     utf8_text_destroy(state->index_request);
     state->index_request = nullptr;
@@ -5735,7 +5742,8 @@ static enum folio_state_outcome request_index_filter(struct folio_state *_Nonnul
 {
     if (count == 0)
     {
-        state->archives_listed = false; /* #1545: 語を消すと、開いたアーカイブの並びは閉じる */
+        /* #1545: 語を消すと、開いたアーカイブの並びは閉じる（タグの条件が残るときも）。 */
+        state->archives_listed = false;
     }
     if (count == 0 && (state->index_tags == nullptr || note_tags_count(state->index_tags) == 0))
     {
@@ -7605,7 +7613,9 @@ static bool query_category_target(const struct folio_state *_Nonnull state,
 {
     enum folio_cursor_kind kind = FOLIO_CURSOR_CATEGORY;
     struct note_ref cursor = {0};
-    if (folio_state_cursor(state, &kind, &cursor))
+    /* 「アーカイブにも n 件」の行（#1545）はどのカテゴリのものでもない: 開いている文書の
+     * カテゴリへ落とす（窓の category_command_target と同じ）。 */
+    if (folio_state_cursor(state, &kind, &cursor) && kind != FOLIO_CURSOR_ARCHIVES)
     {
         *category = cursor.category;
         return true;
@@ -9133,6 +9143,7 @@ void folio_state_close_discovery(struct folio_state *_Nonnull state)
     state->discovery_identity = nullptr;
     state->discovery_phase = DISCOVERY_CLOSED;
     state->discovery_archives_listed = false;
+    state->discovery_on_archives = false;
     state->discovery_mode = DISCOVERY_MODE_NAMES;
     state->discovery_notice = FOLIO_STATE_READY;
     state->discovery_refresh = false;
@@ -9374,7 +9385,17 @@ static bool discovery_note_row(const struct folio_state *_Nonnull state, size_t 
     return false;
 }
 
+static size_t discovery_restored_note(const struct folio_state *_Nonnull state);
+
 static size_t discovery_restored_selection(const struct folio_state *_Nonnull state)
+{
+    /* #1545: the row that opens the archives stays selected while it is there. */
+    if (state->discovery_on_archives)
+        return discovery_archived(state) != 0 ? discovery_shown(state) : 0;
+    return discovery_restored_note(state);
+}
+
+static size_t discovery_restored_note(const struct folio_state *_Nonnull state)
 {
     struct note_ref previous = {0};
     if (state->discovery_identity == nullptr ||
@@ -9400,6 +9421,7 @@ static enum folio_state_outcome select_discovery_archives(struct folio_state *_N
     note_identity_destroy(state->discovery_identity);
     state->discovery_excerpt = nullptr;
     state->discovery_identity = nullptr;
+    state->discovery_on_archives = true;
     state->discovery_selected = index;
     state->discovery_notice = FOLIO_STATE_READY;
     state->discovery_preview = DISCOVERY_PREVIEW_NONE;
@@ -9421,6 +9443,7 @@ enum folio_state_outcome folio_state_select_discovery(struct folio_state *_Nonnu
     note_identity_destroy(state->discovery_identity);
     state->discovery_excerpt = nullptr;
     state->discovery_identity = identity;
+    state->discovery_on_archives = false;
     state->discovery_selected = index;
     state->discovery_notice = captured;
     state->discovery_preview =
@@ -9459,6 +9482,7 @@ static enum folio_state_outcome finish_discovery(struct folio_state *_Nonnull st
         return folio_state_select_discovery(state, discovery_restored_selection(state));
     note_identity_destroy(state->discovery_identity);
     state->discovery_identity = nullptr;
+    state->discovery_on_archives = false;
     return FOLIO_STATE_READY;
 }
 
@@ -9589,6 +9613,7 @@ struct discovery_summary folio_state_discovery_summary(const struct folio_state 
         summary.shown = discovery_shown(state);
         summary.rows = discovery_rows(state);
         summary.archived = discovery_archived(state);
+        summary.archives_shown = index_filter_archived_ranked_count(state->discovery_results);
         summary.archives_listed = summary.archived != 0 && state->discovery_archives_listed;
     }
     return summary;

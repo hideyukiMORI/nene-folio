@@ -378,6 +378,8 @@ enum ui_text : unsigned short
      * added to the status line of "find notes". */
     UI_TEXT_ARCHIVES_OFFERED,
     UI_TEXT_ARCHIVES_LISTED,
+    /* The same while open in "find notes", when more archives match than are listed ({k}). */
+    UI_TEXT_ARCHIVES_LISTED_CUT,
     UI_TEXT_ARCHIVES_SHOW,
     UI_TEXT_ARCHIVES_HIDE,
     UI_TEXT_DISCOVERY_ARCHIVED,

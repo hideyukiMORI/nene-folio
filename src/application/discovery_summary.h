@@ -19,6 +19,8 @@ struct discovery_summary
      * open. selected counts in these rows. */
     size_t rows;
     size_t archived; /* Matching archives; a term is needed for any. */
+    /* Of archived, how many are listed while the row is open (the list is cut as shown is). */
+    size_t archives_shown;
     bool archives_listed;
     size_t selected;
     size_t unreadable;

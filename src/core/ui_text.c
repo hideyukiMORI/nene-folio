@@ -1248,6 +1248,8 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
     [UI_TEXT_ARCHIVES_OFFERED] = {"アーカイブにも {n} 件", "{n} more in archives",
                                   "归档中还有 {n} 项"},
     [UI_TEXT_ARCHIVES_LISTED] = {"アーカイブ {n} 件", "Archives: {n}", "归档 {n} 项"},
+    [UI_TEXT_ARCHIVES_LISTED_CUT] = {"アーカイブ {n} 件、先頭の{k}件を表示",
+                                     "Archives: {n}, first {k} shown", "归档 {n} 项，显示前{k}项"},
     [UI_TEXT_ARCHIVES_SHOW] = {"表示 ›", "Show ›", "显示 ›"},
     [UI_TEXT_ARCHIVES_HIDE] = {"隠す ‹", "Hide ‹", "隐藏 ‹"},
     [UI_TEXT_DISCOVERY_ARCHIVED] = {"　＋ アーカイブに{n}件", " + {n} in archives",

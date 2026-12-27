@@ -1270,16 +1270,16 @@ static int draw_open_count(const struct drawer_window *_Nonnull self, HDC device
 }
 
 /* #1545: アーカイブの箱の印を、行の字の左端に置く。字の始まる x を返す。大きさと字との間は
- * 「予定」の行の箱と同じ。 */
+ * 「ノートを探す」の箱と同じ 1 つの定義（icon_paint.h）。 */
 static int draw_archive_mark(const struct drawer_window *_Nonnull self, HDC device,
                              struct drawer_row row, COLORREF ink)
 {
     UINT dpi = GetDpiForWindow(self->handle);
-    int icon = scale(base_agenda_icon, dpi);
+    int icon = scale(icon_paint_archive_size, dpi);
     int top = row.top + (row.height - icon) / 2;
     RECT box = {row.indent, top, row.indent + icon, top + icon};
     icon_paint_fill(device, box, ICON_PAINT_ARCHIVE, ink);
-    return box.right + scale(base_agenda_label_gap, dpi);
+    return box.right + scale(icon_paint_archive_gap, dpi);
 }
 
 /* 「アーカイブにも n 件」（開いていれば「アーカイブ n 件」）。描く字と読み上げの名前の 1 つの元。
@@ -1633,6 +1633,10 @@ static void act_on_row(struct drawer_window *_Nonnull self, struct drawer_row ro
         /* #1545: a press opens the archives under the row, or closes them. The row may have
          * gone since the press (NO_SUCH_NOTE): nothing to say, the list is drawn again. */
         (void)folio_state_list_archives(self->state, !row.expanded);
+        /* As the keys do: the row, which now has the cursor, is brought whole into view, and
+         * the reader is told of the rows (the press told it before they changed). */
+        drawer_window_reveal_cursor(self);
+        SendMessageW(GetParent(self->handle), folio_message_index_focus, 0, 0);
         break;
     }
     if (outcome == FOLIO_STATE_READY)
@@ -1783,6 +1787,37 @@ static bool menu_cursor(const struct drawer_window *_Nonnull self,
     return folio_state_cursor(self->state, kind, target) && *kind != FOLIO_CURSOR_ARCHIVES;
 }
 
+/* カーソルの行の、読み上げの要素の種類。 */
+static enum accessible_kind cursor_accessible_kind(enum folio_cursor_kind kind)
+{
+    switch (kind)
+    {
+    case FOLIO_CURSOR_CATEGORY:
+        return ACCESSIBLE_CATEGORY;
+    case FOLIO_CURSOR_NOTE:
+        return ACCESSIBLE_NOTE;
+    case FOLIO_CURSOR_ARCHIVES:
+        return ACCESSIBLE_ARCHIVES;
+    }
+    return ACCESSIBLE_NOTE;
+}
+
+/* カーソルの行のメニュー。「アーカイブにも n 件」の行は menu_cursor が先に除く。 */
+static enum folio_menu_context cursor_menu(const struct drawer_window *_Nonnull self,
+                                           enum folio_cursor_kind kind, struct note_ref target)
+{
+    switch (kind)
+    {
+    case FOLIO_CURSOR_CATEGORY:
+        return FOLIO_MENU_CATEGORY;
+    case FOLIO_CURSOR_NOTE:
+        return note_menu(self, target);
+    case FOLIO_CURSOR_ARCHIVES:
+        return FOLIO_MENU_EMPTY;
+    }
+    return FOLIO_MENU_EMPTY;
+}
+
 void drawer_window_context_menu(struct drawer_window *_Nonnull self)
 {
     struct menu_request request = {.context = FOLIO_MENU_EMPTY, .keyboard = true};
@@ -1790,15 +1825,13 @@ void drawer_window_context_menu(struct drawer_window *_Nonnull self)
     struct note_ref target = {0};
     if (menu_cursor(self, &kind, &target))
     {
-        struct accessible_item item = {.kind = kind == FOLIO_CURSOR_CATEGORY ? ACCESSIBLE_CATEGORY
-                                                                             : ACCESSIBLE_NOTE,
+        struct accessible_item item = {.kind = cursor_accessible_kind(kind),
                                        .ref = target,
                                        .revision = folio_state_row_revision(self->state)};
         struct accessible_view view = {0};
         if (SUCCEEDED(drawer_window_accessible_read(self, &item, &view)) && !view.offscreen)
         {
-            request.context =
-                kind == FOLIO_CURSOR_CATEGORY ? FOLIO_MENU_CATEGORY : note_menu(self, target);
+            request.context = cursor_menu(self, kind, target);
             request.target = target;
             request.anchor = view.bounds;
             MapWindowPoints(nullptr, GetParent(self->handle), (POINT *)&request.anchor, 2);

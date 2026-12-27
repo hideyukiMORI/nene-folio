@@ -29679,11 +29679,11 @@ static int draw_discovery_box(const struct folio_window *_Nonnull self, HDC devi
                               COLORREF ink)
 {
     UINT dpi = GetDpiForWindow(self->handle);
-    int size = scale(14, dpi);
+    int size = scale(icon_paint_archive_size, dpi);
     int top = (line.top + line.bottom - size) / 2;
     RECT box = {line.left, top, line.left + size, top + size};
     icon_paint_fill(device, box, ICON_PAINT_ARCHIVE, ink);
-    return box.right + scale(8, dpi);
+    return box.right + scale(icon_paint_archive_gap, dpi);
 }
 
 /* #1545 / ADR0137 decision 12: the row that says the archives match too. One line in the middle

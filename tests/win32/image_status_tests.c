@@ -21764,6 +21764,86 @@ static void archive_search_keys(struct native_fixture *_Nonnull fixture,
     require(folio_state_archives_listed(fixture->state) == listed, "and Enter again puts it back");
 }
 
+/* Review of #1545: a real press on the row (down and up in the drawer) opens the archives or
+ * closes them, as Enter does. */
+static void archive_search_click(struct native_fixture *_Nonnull fixture,
+                                 struct folio_window *_Nonnull window)
+{
+    HRESULT read = E_FAIL;
+    struct accessible_view row = archive_search_row(window, fixture->state, &read);
+    require(read == S_OK && !row.offscreen, "the row to press is shown");
+    bool listed = folio_state_archives_listed(fixture->state);
+    HWND drawer = folio_window_accessible_window(window, ACCESSIBLE_DRAWER);
+    POINT point = {(row.bounds.left + row.bounds.right) / 2,
+                   (row.bounds.top + row.bounds.bottom) / 2};
+    MapWindowPoints(nullptr, drawer, &point, 1);
+    LPARAM position = MAKELPARAM(point.x, point.y);
+    SendMessageW(drawer, WM_MOUSEMOVE, 0, position);
+    SendMessageW(drawer, WM_LBUTTONDOWN, MK_LBUTTON, position);
+    SendMessageW(drawer, WM_LBUTTONUP, 0, position);
+    pump(window);
+    enum folio_cursor_kind kind = FOLIO_CURSOR_NOTE;
+    struct note_ref cursor = {0, 0};
+    require(folio_state_archives_listed(fixture->state) == !listed &&
+                folio_state_cursor(fixture->state, &kind, &cursor) && kind == FOLIO_CURSOR_ARCHIVES,
+            "the press opens or closes the archives, and the cursor is on the row");
+}
+
+/* Review of #1545: with the cursor on the row, `l` opens the archives and `h` closes them. */
+static void archive_search_letters(struct native_fixture *_Nonnull fixture,
+                                   struct folio_window *_Nonnull window)
+{
+    require(folio_state_focus_cursor(fixture->state, FOLIO_CURSOR_ARCHIVES,
+                                     (struct note_ref){0, 0}) == FOLIO_STATE_READY &&
+                folio_state_list_archives(fixture->state, false) == FOLIO_STATE_READY,
+            "the cursor is on the closed row");
+    struct accessible_request focus = {.item = {.kind = ACCESSIBLE_TREE},
+                                       .action = ACCESSIBLE_ACTION_FOCUS};
+    require(folio_window_accessible_action(window, &focus) == S_OK, "the keyboard to the drawer");
+    (void)native_key_input_to(window, GetFocus(), 'L', 0);
+    require(folio_state_archives_listed(fixture->state), "`l` opens the archives");
+    (void)native_key_input_to(window, GetFocus(), 'L', 0);
+    require(folio_state_archives_listed(fixture->state), "`l` again leaves them open");
+    (void)native_key_input_to(window, GetFocus(), 'H', 0);
+    require(!folio_state_archives_listed(fixture->state), "`h` closes them");
+}
+
+/* Review of #1545: a reader finds the row under the list, after the categories, and the archives
+ * listed under the row. An archive's row is named by its note's name. */
+static void archive_search_tree(struct native_fixture *_Nonnull fixture,
+                                struct folio_window *_Nonnull window)
+{
+    struct accessible_item row =
+        index_row(fixture->state, ACCESSIBLE_ARCHIVES, (struct note_ref){0, 0});
+    struct accessible_item tree = {.kind = ACCESSIBLE_TREE};
+    struct accessible_item found = {0};
+    require(folio_window_accessible_navigate(window, &row, ACCESSIBLE_NAVIGATION_PARENT, &found) ==
+                    S_OK &&
+                found.kind == ACCESSIBLE_TREE,
+            "the row's parent is the list");
+    require(folio_window_accessible_navigate(window, &tree, ACCESSIBLE_NAVIGATION_LAST, &found) ==
+                    S_OK &&
+                found.kind == ACCESSIBLE_ARCHIVES,
+            "it is the list's last child");
+    require(folio_window_accessible_navigate(window, &row, ACCESSIBLE_NAVIGATION_NEXT, &found) !=
+                S_OK,
+            "nothing follows it");
+    size_t note = agenda_note_index(fixture->state, "二 アーカイブ");
+    struct accessible_item child = {0};
+    require(folio_window_accessible_navigate(window, &row, ACCESSIBLE_NAVIGATION_FIRST, &child) ==
+                    S_OK &&
+                child.kind == ACCESSIBLE_NOTE && child.ref.category == 0 && child.ref.note == note,
+            "its first child is the archive listed under it");
+    require(folio_window_accessible_navigate(window, &child, ACCESSIBLE_NAVIGATION_PARENT,
+                                             &found) == S_OK &&
+                found.kind == ACCESSIBLE_ARCHIVES,
+            "and the archive's parent is the row, not its category");
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &child, &view) == S_OK &&
+                wcscmp(view.name, L"二 アーカイブ") == 0,
+            "the archive's row is named by its note's name");
+}
+
 static void archive_search_drawer(struct native_fixture *_Nonnull fixture,
                                   struct folio_window *_Nonnull window)
 {
@@ -21791,12 +21871,59 @@ static void archive_search_drawer(struct native_fixture *_Nonnull fixture,
                 folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_NONE,
             "it lists the archive under it, and opens no note");
     archive_search_languages(fixture, window, UI_TEXT_ARCHIVES_LISTED);
+    archive_search_tree(fixture, window);
+    archive_search_click(fixture, window);
+    archive_search_click(fixture, window);
     archive_search_keys(fixture, window);
+    archive_search_letters(fixture, window);
     archive_search_filter(window, fixture->state, L"");
     (void)archive_search_row(window, fixture->state, &read);
     require(read != S_OK && !folio_state_archives_listed(fixture->state) &&
                 !archive_is_row(fixture, window, "二 アーカイブ"),
             "clearing the term takes the row and the archive away");
+}
+
+/* Review of #1545: in the finder a real press on the row opens the archives, Enter with the row
+ * selected closes them, and while the row is selected the two buttons that open a note cannot be
+ * pressed. `at` is the row's place. */
+static void archive_search_finder_inputs(struct native_fixture *_Nonnull fixture,
+                                         struct folio_window *_Nonnull window, size_t at)
+{
+    struct accessible_item item = discovery_row(window, at);
+    struct accessible_view row = {0};
+    require(folio_window_accessible_read(window, &item, &row) == S_OK && !row.offscreen,
+            "the finder's row to press is shown");
+    HWND layer = folio_window_accessible_window(window, ACCESSIBLE_SURFACE);
+    POINT point = {(row.bounds.left + row.bounds.right) / 2,
+                   (row.bounds.top + row.bounds.bottom) / 2};
+    MapWindowPoints(nullptr, layer, &point, 1);
+    SendMessageW(layer, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(point.x, point.y));
+    SendMessageW(layer, WM_LBUTTONUP, 0, MAKELPARAM(point.x, point.y));
+    pump(window);
+    discovery_settle(window, fixture->state);
+    struct discovery_summary summary = folio_state_discovery_summary(fixture->state);
+    require(summary.archives_listed && summary.selected == at,
+            "a press on the row lists the archives and selects the row");
+    require(
+        !tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_DISCOVERY_OPEN).enabled &&
+            !tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_DISCOVERY_EDIT)
+                 .enabled,
+        "with the row selected, the buttons that open a note cannot be pressed");
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    (void)native_key_input_to(window, input, VK_RETURN, 0);
+    discovery_settle(window, fixture->state);
+    summary = folio_state_discovery_summary(fixture->state);
+    require(!summary.archives_listed && summary.selected == at &&
+                IsWindowVisible(folio_window_accessible_window(window, ACCESSIBLE_SURFACE)) &&
+                folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_NONE,
+            "Enter on the row closes the archives; the finder stays and no note is opened");
+    if (at != 0)
+    {
+        discovery_choose(window, 0);
+        require(
+            tags_view(window, ACCESSIBLE_SURFACE_BUTTON, ACCESSIBLE_SURFACE_DISCOVERY_OPEN).enabled,
+            "with a note selected, the button can be pressed again");
+    }
 }
 
 /* The same row in 「ノートを探す」: after the results, named as drawn; a press lists the archives.
@@ -21818,6 +21945,8 @@ static void archive_search_finder(struct native_fixture *_Nonnull fixture,
                 archive_search_named(fixture->state, UI_TEXT_ARCHIVES_OFFERED, summary.archived,
                                      row.name),
             "it is named as it is drawn");
+    archive_search_finder_inputs(fixture, window, summary.shown);
+    item = discovery_row(window, summary.shown);
     struct accessible_request press = {.item = item, .action = ACCESSIBLE_ACTION_INVOKE};
     require(folio_window_accessible_action(window, &press) == S_OK, "a press on the finder's row");
     pump(window);

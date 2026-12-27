@@ -54,9 +54,14 @@ void discovery_text_archives(const struct folio_state *_Nonnull state, char *_No
                              size_t capacity)
 {
     struct discovery_summary summary = folio_state_discovery_summary(state);
+    /* Open, and more match than are listed: the row says so, as the status line does for the
+     * other results (review of #1545). */
+    enum ui_text listed = summary.archives_shown < summary.archived ? UI_TEXT_ARCHIVES_LISTED_CUT
+                                                                    : UI_TEXT_ARCHIVES_LISTED;
     const struct ui_text_request request = {
-        .id = summary.archives_listed ? UI_TEXT_ARCHIVES_LISTED : UI_TEXT_ARCHIVES_OFFERED,
+        .id = summary.archives_listed ? listed : UI_TEXT_ARCHIVES_OFFERED,
         .language = folio_state_language(state),
+        .k = summary.archives_shown,
         .n = summary.archived};
     if (summary.archived == 0 || ui_text_format(&request, out, capacity) != UI_TEXT_FORMAT_READY)
         out[0] = '\0';
