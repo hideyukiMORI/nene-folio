@@ -9,6 +9,7 @@ struct breadcrumb_layout
     RECT ordinal;
     RECT category;
     RECT note;
+    RECT badge; /* タスクの一覧の札（#1554）。出さないときは空 */
     int padding;
     int tip;
 };

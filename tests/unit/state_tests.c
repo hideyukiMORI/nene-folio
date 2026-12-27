@@ -32,6 +32,7 @@
 #include "tag_catalog.h"
 #include "tag_update.h"
 #include "task_counts.h"
+#include "task_lines.h"
 #include "task_notice.h"
 #include "text_buffer.h"
 #include "ui_font.h"
@@ -11536,6 +11537,56 @@ static void verify_task_list_toggle(void)
     folio_state_destroy(state);
 }
 
+/* #1554 / ADR0137 decision 10: the saved body says whether the note is a task list and how many of
+ * its tasks are in each state; a save counts again, and a body that cannot be counted is still a
+ * task list. */
+static void verify_note_tasks(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = ready_state(&adapter);
+    struct note_tasks_view tasks = folio_state_note_tasks(state);
+    require(!tasks.listed && !tasks.counted, "no document is no task list");
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                !folio_state_note_tasks(state).listed,
+            "an ordinary note is no task list");
+    folio_state_destroy(state);
+    state = task_state(&adapter);
+    tasks = folio_state_note_tasks(state);
+    require(tasks.listed && tasks.counted && tasks.tally.open == 1 && tasks.tally.held == 1 &&
+                tasks.tally.done == 1,
+            "a task list counts its tasks by state");
+    struct task_request request = task_at_line(4, TASK_ACTION_DONE);
+    struct task_result result = {.edit = nullptr, .state = TASK_STATE_IN_PROGRESS};
+    require(folio_state_change_task(state, &request, &result) == FOLIO_STATE_READY &&
+                result.edit != nullptr,
+            "in progress to done prepares a replacement");
+    struct task_edited edited = apply_task_edit(task_note_units, task_note_count, result.edit);
+    replace_edit_destroy(result.edit);
+    require(folio_state_begin_edit(state) == FOLIO_STATE_READY &&
+                folio_state_note_tasks(state).tally.open == 1,
+            "an edit in progress is not counted");
+    require(folio_state_end_edit(state, edited.units, edited.count) == FOLIO_STATE_READY,
+            "save the change");
+    tasks = folio_state_note_tasks(state);
+    require(tasks.listed && tasks.counted && tasks.tally.open == 0 && tasks.tally.held == 1 &&
+                tasks.tally.done == 2,
+            "the save counts again");
+    folio_state_destroy(state);
+    static char crowded[32 + (task_lines_max_count + 1) * 8];
+    size_t at = (size_t)snprintf(crowded, sizeof crowded, "---\ntasks: true\n---\n");
+    for (size_t index = 0; index <= task_lines_max_count; ++index)
+        at += (size_t)snprintf(crowded + at, sizeof crowded - at, "- [ ] a\n");
+    adapter = healthy_adapter();
+    adapter.note_body = crowded;
+    state = ready_state(&adapter);
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY,
+            "select the crowded task list");
+    tasks = folio_state_note_tasks(state);
+    require(tasks.listed && !tasks.counted && tasks.tally.open == 0,
+            "a task list with too many tasks is still a task list, without counts");
+    folio_state_destroy(state);
+}
+
 /* #1527: the line a change says, in Japanese, for the state a press left on line `line`. */
 static bool task_said(struct folio_state *_Nonnull state, size_t line, enum task_action action,
                       const char *_Nonnull expected)
@@ -12952,6 +13003,7 @@ void run_task_state_tests(void)
     verify_task_save_failure();
     verify_task_refusals();
     verify_task_list_toggle();
+    verify_note_tasks();
     verify_task_notices();
 }
 

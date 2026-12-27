@@ -87,6 +87,7 @@ folio_state_tag_management_phase(const struct folio_state *_Nonnull state);
 #include "visit_direction.h"
 #include "visit_place.h"
 
+#include "note_tasks_view.h"
 #include "pane_title_view.h"
 #include "product_link.h"
 #include "rename_view.h"
@@ -738,6 +739,10 @@ folio_state_enter_edit_tag(struct folio_state *_Nonnull state, const char16_t *_
 [[nodiscard]] enum folio_state_outcome
 folio_state_apply_tag_edit(struct folio_state *_Nonnull state, const char16_t *_Nonnull units,
                            size_t count, struct replace_edit *_Nullable *_Nonnull out);
+/* #1554 / ADR0137 decision 10: whether the body last read (the saved one; an edit in progress is
+ * not read) is a task list, and how many of its tasks are in each state. */
+[[nodiscard]] struct note_tasks_view
+folio_state_note_tasks(const struct folio_state *_Nonnull state);
 /* #1517 / ADR0137 decision 1: the current note's task list mark, read from the source a tag change
  * reads (EDIT: the editor's units; VIEW: the saved body, never edited with characters the editor
  * alters). Failure preserves out. */
