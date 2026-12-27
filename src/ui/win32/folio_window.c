@@ -166,8 +166,9 @@ struct folio_window
     bool tidy_asking;
     bool tidy_faded;
     enum pane_mode tidy_origin_mode;
-    struct markdown_source_selection *_Nullable tidy_spans;
+    struct note_search_span *_Nullable tidy_spans;
     size_t tidy_span_count;
+    bool tidy_enter_held; /* answered with Enter still down: its repeats are no one's key */
     bool command_context;
     enum folio_command reporting_command;
     HACCEL _Nullable region_keys;
@@ -1003,6 +1004,8 @@ static bool single_press_command(enum folio_command command)
 static void apply_drawer_width(struct folio_window *_Nonnull self, int width);
 static bool keyboard_accelerator(struct folio_window *_Nonnull self, WORD id);
 static bool keyboard_focus(struct folio_window *_Nonnull self, enum accessible_kind kind);
+static bool tidy_asking(const struct folio_window *_Nonnull self);
+static void fade_tidy_view(struct folio_window *_Nonnull self);
 static bool create_keyboard_accelerators(struct folio_window *_Nonnull self);
 static bool translate_keyboard(const struct folio_window *_Nonnull self,
                                const MSG *_Nonnull message);
@@ -3816,7 +3819,12 @@ static enum folio_state_outcome loaded_pane(struct folio_window *_Nonnull self,
                                             bool was_unavailable,
                                             enum note_pane_load_outcome outcome)
 {
-    self->tidy_faded = false; /* #1544: the body was loaded with its own colours */
+    /* #1544: the body was loaded with its own colours. While the band asks (new colours or a new
+     * face poured the same text again), the lines that stay are faded again here. */
+    self->tidy_faded = false;
+    if (tidy_asking(self) && !pane_unavailable(self) &&
+        folio_state_pane_mode(self->state) == PANE_MODE_VIEW)
+        fade_tidy_view(self);
     if (was_unavailable != pane_unavailable(self))
     {
         arrange_command_contents(self);
@@ -9163,7 +9171,7 @@ static void draw_tidy_bars(const struct folio_window *_Nonnull self, HDC device,
         self->pane == nullptr || !pane_visible(self) || !paint_intersects(band, damage))
         return;
     struct gutter_row rows[gutter_row_capacity];
-    const struct note_pane_bar_request request = {.paragraphs = self->tidy_spans,
+    const struct note_pane_bar_request request = {.chars = self->tidy_spans,
                                                   .count = self->tidy_span_count,
                                                   .rows = rows,
                                                   .capacity = gutter_row_capacity};
@@ -14891,6 +14899,21 @@ static size_t tidy_paragraphs(const struct folio_window *_Nonnull self,
     return found;
 }
 
+/* Their characters in the view, found once when the band starts to ask: the text stays the same
+ * while it asks. None when the view cannot place them (the band alone asks then). */
+static size_t tidy_places(const struct folio_window *_Nonnull self, size_t count,
+                          struct note_search_span *_Nonnull chars)
+{
+    struct markdown_source_selection *_Nullable paragraphs = calloc(count, sizeof *paragraphs);
+    if (paragraphs == nullptr)
+        return 0;
+    size_t found = tidy_paragraphs(self, paragraphs);
+    if (found > 0 && !note_pane_paragraph_chars(self->pane, paragraphs, found, chars))
+        found = 0;
+    free(paragraphs);
+    return found;
+}
+
 /* The lines that stay are faded. Not when the view cannot place the tasks: nothing is faded then
  * and the band alone asks. */
 static void fade_tidy_view(struct folio_window *_Nonnull self)
@@ -14908,9 +14931,16 @@ static enum folio_state_outcome reshow_view(struct folio_window *_Nonnull self)
         return FOLIO_STATE_READY;
     struct note_pane_geometry view = {0};
     bool scrolled = note_pane_viewport(self->pane, &view);
+    size_t start = 0;
+    size_t end = 0;
+    bool selected = note_pane_selection(self->pane, &start, &end);
     bool held = note_pane_hold_paint(self->pane);
     note_outline_hold(self->outline);
     enum folio_state_outcome outcome = render_pane(self);
+    /* The caret too: a command of the caret's line may follow (the text is the same when the
+     * confirmation only ends; after a move the place is the nearest the new text has). */
+    if (outcome == FOLIO_STATE_READY && selected)
+        note_pane_restore_selection(self->pane, (struct note_search_span){start, end});
     if (outcome == FOLIO_STATE_READY && scrolled)
         note_pane_scroll_pixels(self->pane, view.first);
     restore_outline(self);
@@ -14982,8 +15012,7 @@ static void begin_tidy_ask(struct folio_window *_Nonnull self)
 {
     const struct task_tidy *_Nullable tidy = folio_state_task_tidy(self->state);
     size_t count = tidy == nullptr ? 0 : task_tidy_count(tidy);
-    struct markdown_source_selection *_Nullable spans =
-        count == 0 ? nullptr : calloc(count, sizeof *spans);
+    struct note_search_span *_Nullable spans = count == 0 ? nullptr : calloc(count, sizeof *spans);
     if (spans == nullptr)
     {
         folio_state_close_task_tidy(self->state);
@@ -14993,7 +15022,7 @@ static void begin_tidy_ask(struct folio_window *_Nonnull self)
     }
     clear_report_outcome(self);
     self->tidy_spans = spans;
-    self->tidy_span_count = tidy_paragraphs(self, spans);
+    self->tidy_span_count = tidy_places(self, count, spans);
     self->tidy_asking = true;
     fade_tidy_view(self);
     refresh_tooltip_rects(self);
@@ -15025,7 +15054,10 @@ static void execute_tidy_tasks(struct folio_window *_Nonnull self, const char *_
     (void)argument;
     if (!hide_command_surface(self) || self->pane == nullptr)
         return;
-    end_tidy_ask(self); /* asked again: the tasks are looked for anew */
+    /* Asked again: the tasks are looked for anew, and the mode to return to stays. */
+    enum pane_mode origin = self->tidy_origin_mode;
+    end_tidy_ask(self);
+    self->tidy_origin_mode = origin;
     struct note_ref target = {0};
     enum folio_state_outcome outcome = folio_state_command_availability(
         self->state, FOLIO_COMMAND_TIDY_TASKS, FOLIO_COMMAND_TARGET_CURRENT, target);
@@ -15051,6 +15083,8 @@ static void execute_tidy_tasks(struct folio_window *_Nonnull self, const char *_
 static void answer_tidy(struct folio_window *_Nonnull self, bool move)
 {
     const struct task_tidy *_Nullable tidy = folio_state_task_tidy(self->state);
+    /* Answered with Enter still down: the editor that may come back must not take its repeats. */
+    self->tidy_enter_held = GetKeyState(VK_RETURN) < 0;
     if (!self->tidy_asking || tidy == nullptr || !move)
     {
         bool editing = self->tidy_origin_mode == PANE_MODE_EDIT;
@@ -15072,8 +15106,8 @@ static void answer_tidy(struct folio_window *_Nonnull self, bool move)
 }
 
 /* The confirmation is of the body it was made for, in the reading view. When the application let
- * the tasks go (the body or the name changed) or the note is edited, it ends; when the view was
- * only loaded again (a theme, a language), the lines that stay are faded again. */
+ * the tasks go (the body or the name changed) or the note is edited, it ends. (A view that is
+ * only loaded again is faded again where the load ends, in loaded_pane.) */
 static void settle_tidy(struct folio_window *_Nonnull self)
 {
     if (!self->tidy_asking)
@@ -15084,8 +15118,6 @@ static void settle_tidy(struct folio_window *_Nonnull self)
         end_tidy_ask(self);
         return;
     }
-    if (!self->tidy_faded && self->tidy_span_count > 0 && !pane_streaming(self))
-        fade_tidy_view(self);
 }
 
 /* The note in the mode it is in, from the body the application now has. */
@@ -21527,7 +21559,10 @@ static LRESULT on_child_request(struct folio_window *_Nonnull self, UINT message
     case folio_message_task_key:
         return task_key(self, wparam != 0) ? 1 : 0;
     case folio_message_tidy_answer:
-        answer_tidy(self, wparam != 0);
+        if (wparam == 2)
+            self->tidy_enter_held = false;
+        else
+            answer_tidy(self, wparam != 0);
         return 0;
     case WM_COPYDATA: /* a second start hands over its link (#1071) */
         return on_copy_data(self, lparam);
@@ -22464,14 +22499,33 @@ static bool translate_tidy_key(const struct folio_window *_Nonnull window,
     bool move = message->wParam == VK_RETURN && body;
     if (message->wParam != VK_ESCAPE && !move)
         return false;
+    /* An Enter held from before answers nothing: its repeats are dropped, as the window's parts
+     * drop them (ADR0060 decision 4). */
+    if (move && (HIWORD(message->lParam) & KF_REPEAT) != 0)
+        return true;
     SendMessageW(window->handle, folio_message_tidy_answer, move ? 1 : 0, 0);
     return true;
+}
+
+/* The confirmation was answered with Enter held down: until the key is released or pressed anew,
+ * its repeats are dropped (the note may be edited again by then). wParam 2 says it ended. */
+static bool translate_tidy_held(const struct folio_window *_Nonnull window,
+                                const MSG *_Nonnull message)
+{
+    if (!window->tidy_enter_held ||
+        (message->message != WM_KEYDOWN && message->message != WM_KEYUP))
+        return false;
+    bool repeated = message->message == WM_KEYDOWN && message->wParam == VK_RETURN &&
+                    (HIWORD(message->lParam) & KF_REPEAT) != 0;
+    if (!repeated)
+        SendMessageW(window->handle, folio_message_tidy_answer, 2, 0);
+    return repeated;
 }
 
 bool folio_window_translate(const struct folio_window *_Nonnull window, const MSG *_Nonnull message)
 {
     if (cancel_drawer_input(window, message) || session_blocks_queued_input(window, message) ||
-        translate_tidy_key(window, message))
+        translate_tidy_held(window, message) || translate_tidy_key(window, message))
         return true;
     if (translate_minimap_wheel(window, message))
         return true;
@@ -24407,7 +24461,7 @@ static bool accessible_pane_control(enum accessible_kind kind)
            parent == ACCESSIBLE_MODE_GROUP || parent == ACCESSIBLE_ACTION_GROUP ||
            parent == ACCESSIBLE_NOTE_TAG_GROUP || kind == ACCESSIBLE_BODY ||
            kind == ACCESSIBLE_MINIMAP || kind == ACCESSIBLE_OUTLINE ||
-           kind == ACCESSIBLE_GUIDE_NEW_NOTE;
+           kind == ACCESSIBLE_GUIDE_NEW_NOTE || tidy_part(kind);
 }
 
 /* 上部を畳んでいるあいだ、描かない・押せない・Tab で止まらない・読み上げに出さない部品
@@ -26402,7 +26456,9 @@ static void keyboard_tab_step(struct folio_window *_Nonnull self, bool forward)
                                           ACCESSIBLE_MENU,
                                           ACCESSIBLE_TAG_EDIT,
                                           ACCESSIBLE_OUTLINE,
-                                          ACCESSIBLE_MINIMAP};
+                                          ACCESSIBLE_MINIMAP,
+                                          ACCESSIBLE_TIDY_MOVE,
+                                          ACCESSIBLE_TIDY_CANCEL};
     size_t count = sizeof order / sizeof order[0];
     enum accessible_kind current = keyboard_slot(keyboard_kind(self));
     if (current == ACCESSIBLE_LAYOUT_CHOOSER)
@@ -26439,15 +26495,6 @@ static bool keyboard_accelerator(struct folio_window *_Nonnull self, WORD id)
     }
     cancel_part_press(self);
     show_focus_cues(self, true);
-    /* #1544: Tab goes between the confirmation's two buttons. */
-    if (id >= 113 && tidy_asking(self) && GetFocus() == self->handle &&
-        tidy_part(self->keyboard_target))
-    {
-        (void)keyboard_focus(self, self->keyboard_target == ACCESSIBLE_TIDY_MOVE
-                                       ? ACCESSIBLE_TIDY_CANCEL
-                                       : ACCESSIBLE_TIDY_MOVE);
-        return true;
-    }
     if (id <= 112)
     {
         keyboard_region_step(self, id == 111);

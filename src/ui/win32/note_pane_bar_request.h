@@ -4,15 +4,14 @@
 #define NENEFOLIO_NOTE_PANE_BAR_REQUEST_H
 
 #include "gutter_row.h"
-#include "markdown_source_selection.h"
+#include "note_search_span.h"
 
 #include <stddef.h>
 
 struct note_pane_bar_request
 {
-    /* The reading view's paragraphs of each run (first up to, not including, last): ascending,
-     * never overlapping, none empty. */
-    const struct markdown_source_selection *_Nonnull paragraphs;
+    /* The characters of each run (note_pane_paragraph_chars): ascending, never overlapping. */
+    const struct note_search_span *_Nonnull chars;
     size_t count;
     struct gutter_row *_Nonnull rows; /* room for `capacity` */
     size_t capacity;
