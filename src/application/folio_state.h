@@ -1093,9 +1093,11 @@ folio_state_archive_of(const struct folio_state *_Nonnull state, struct note_ref
 /* #1544 / ADR0137 decision 6: putting the open task list's done tasks into its archive. units and
  * count are the edited text, as for folio_state_store_note.
  *
- * Prepare: saves the edits, reads a file changed outside again when nothing is edited, finds the
+ * Prepare: saves the edits, reads a file changed outside again when the note is being viewed (when
+ * it is being edited that is NOTE_SOURCE_CHANGED, typed in or not, as for any save), finds the
  * archive and makes all that would be written, without writing it. READY: folio_state_task_tidy
- * gives the tasks to show until they are applied, closed, prepared again or the document changes.
+ * gives the tasks to show until they are applied, closed, prepared again, the open note has another
+ * body (a save, a task or tag change, a reload, an undoing) or name, or the document changes.
  * TASKS_OFF (also for an archive itself), TIDY_NONE, TIDY_UNFIT, ARCHIVE_NAME_TAKEN, or why the
  * note could not be saved or read. The open note's body may be another one in any case. */
 [[nodiscard]] enum folio_state_outcome
@@ -1118,9 +1120,10 @@ folio_state_apply_task_tidy(struct folio_state *_Nonnull state, const char16_t *
  * the app ends. Does not look at unsaved edits. */
 [[nodiscard]] bool folio_state_can_undo_task_tidy(const struct folio_state *_Nonnull state);
 /* Undo: TIDY_UNDO_CHANGED and nothing written when either note has changed since, or there are
- * unsaved edits. Then the note is written and after it the archive; TIDY_LEFT_BOTH when only the
- * first could be. An archive the putting away made stays, with nothing in it. After any other
- * failure nothing has changed and it can be tried again. */
+ * unsaved edits. A note that cannot be read now is why, and it can be tried again. Then the note is
+ * written and after it the archive; TIDY_LEFT_BOTH when only the first could be. An archive the
+ * putting away made stays, with nothing in it. After any other failure nothing has changed and it
+ * can be tried again. */
 [[nodiscard]] enum folio_state_outcome
 folio_state_undo_task_tidy(struct folio_state *_Nonnull state, const char16_t *_Nonnull units,
                            size_t count);

@@ -1231,11 +1231,11 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
          "text of this note and its archive.",
          "整理后其他行的显示会改变，因此未整理。请检查此笔记及其归档的原文。"},
     [UI_TEXT_FAILURE_TIDY_LEFT_BOTH] =
-        {"移すタスクが、このノートとアーカイブの両方に残りました。失われた行はありません。両方のノ"
-         "ートを確認してください。",
-         "The tasks are now in both this note and its archive. No lines were lost. Please check "
-         "both notes.",
-         "要移动的任务同时留在此笔记和归档中。没有丢失任何行。请检查这两个笔记。"},
+        {"片付けが途中で止まりました。移すタスクは、このノートかアーカイブ、または両方にあります。"
+         "失われた行はありません。両方のノートを確認してください。",
+         "The move stopped partway. The tasks are in this note, in its archive, or in both. No "
+         "lines were lost. Please check both notes.",
+         "整理中途停止。要移动的任务在此笔记、归档或两者之中。没有丢失任何行。请检查这两个笔记。"},
     [UI_TEXT_FAILURE_TIDY_UNDO_CHANGED] =
         {"片付けた後にこのノートかアーカイブが変わったので、元に戻していません。",
          "This note or its archive has changed since, so the move was not undone.",

@@ -326,6 +326,8 @@ static struct drawer_cursor first_stop_in(const struct folio_state *_Nonnull sta
  * 読めない・確保の失敗）は、一覧であることだけを残す。 */
 static void body_changed(struct folio_state *_Nonnull state)
 {
+    /* #1544: the done tasks shown have their places in the body before. */
+    folio_state_close_task_tidy(state);
     state->body_tasks = (struct note_tasks_view){0};
     if (state->body == nullptr ||
         note_metadata_tasks(note_text_metadata(state->body)) != NOTE_TASKS_MARK_ON)
@@ -866,6 +868,9 @@ static enum folio_state_outcome adopt_category_rename(struct folio_state *_Nonnu
 
 static enum folio_state_outcome adopt_rename(struct folio_state *_Nonnull state)
 {
+    /* #1544: a putting away is of the names its notes had (ADR0137 decision 11). */
+    folio_state_close_task_tidy(state);
+    forget_tidied(state);
     switch (rename_plan_kind(state->rename))
     {
     case RENAME_KIND_NOTE:
@@ -9792,8 +9797,8 @@ static enum folio_state_outcome carry_back(struct folio_state *_Nonnull state,
 
 static enum folio_state_outcome undo_outcome(enum folio_state_outcome outcome)
 {
-    return outcome == FOLIO_STATE_NOTE_SOURCE_CHANGED || outcome == FOLIO_STATE_NOTE_UNREADABLE ||
-                   outcome == FOLIO_STATE_NOTE_MALFORMED
+    /* A file that cannot be read now may be read later, so it is not one that has changed. */
+    return outcome == FOLIO_STATE_NOTE_SOURCE_CHANGED || outcome == FOLIO_STATE_NOTE_MALFORMED
                ? FOLIO_STATE_TIDY_UNDO_CHANGED
                : outcome;
 }
@@ -9801,6 +9806,7 @@ static enum folio_state_outcome undo_outcome(enum folio_state_outcome outcome)
 enum folio_state_outcome folio_state_undo_task_tidy(struct folio_state *_Nonnull state,
                                                     const char16_t *_Nonnull units, size_t count)
 {
+    state->ledger_notice = false;
     enum folio_note_change edited = FOLIO_NOTE_CHANGED;
     enum folio_state_outcome outcome = folio_state_note_changed(state, units, count, &edited);
     if (outcome != FOLIO_STATE_READY)

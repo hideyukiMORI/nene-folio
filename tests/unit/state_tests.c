@@ -4287,8 +4287,9 @@ static const char *_Nonnull const expected_failure_lines[] = {
         "このノートかアーカイブの内容が変わったので、片付けていません。もう一度確認してください。",
     [FOLIO_STATE_TIDY_UNFIT] = "片付けるとほかの行の表示が変わってしまう書き方なので、片付けていま"
                                "せん。このノートとアーカイブの原文を確認してください。",
-    [FOLIO_STATE_TIDY_LEFT_BOTH] = "移すタスクが、このノートとアーカイブの両方に残りました。失われ"
-                                   "た行はありません。両方のノートを確認してください。",
+    [FOLIO_STATE_TIDY_LEFT_BOTH] =
+        "片付けが途中で止まりました。移すタスクは、このノートかアーカイブ、または両方にあります。失"
+        "われた行はありません。両方のノートを確認してください。",
     [FOLIO_STATE_TIDY_UNDO_CHANGED] =
         "片付けた後にこのノートかアーカイブが変わったので、元に戻していません。",
     [FOLIO_STATE_ARCHIVE_NAME_TAKEN] = "アーカイブと同じ名前のノートがありますが、アーカイブの印（a"
@@ -13357,6 +13358,62 @@ static void verify_tidy_undo_failures(void)
     folio_state_destroy(state);
 }
 
+/* #1544 review: what is shown and what can be undone end with the body and the name they are of. */
+static void verify_tidy_ends(void)
+{
+    static const char16_t typed[] = u"---\rtasks: true\r---\r- [x] z\r";
+    static const size_t count = sizeof typed / sizeof typed[0] - 1;
+    struct persistence_adapter adapter = tidy_adapter(true);
+    struct folio_state *state = tidy_state(&adapter);
+    require(folio_state_prepare_task_tidy(state, u"", 0) == FOLIO_STATE_READY &&
+                folio_state_begin_edit(state) == FOLIO_STATE_READY &&
+                folio_state_store_note(state, typed, count) == FOLIO_STATE_READY &&
+                folio_state_task_tidy(state) == nullptr,
+            "a save ends what was shown: its spans are of the body before");
+    folio_state_destroy(state);
+    adapter = tidy_adapter(true);
+    state = tidy_state(&adapter);
+    struct note_name *other = accepted_note_name("uno");
+    struct note_name *first = accepted_note_name("one");
+    require(put_away(state) == FOLIO_STATE_READY &&
+                folio_state_rename_note(state, other, u"", 0) == FOLIO_STATE_READY &&
+                folio_state_rename_note(state, first, u"", 0) == FOLIO_STATE_READY &&
+                !folio_state_can_undo_task_tidy(state),
+            "a rename ends the undoing, also when the first name is given back");
+    note_name_destroy(other);
+    note_name_destroy(first);
+    folio_state_destroy(state);
+    adapter = tidy_adapter(true);
+    state = tidy_state(&adapter);
+    require(put_away(state) == FOLIO_STATE_READY, "put away");
+    size_t writes = adapter.note_writes;
+    adapter.missing_note = tidy_archive;
+    require(folio_state_undo_task_tidy(state, u"", 0) == FOLIO_STATE_NOTE_UNREADABLE &&
+                adapter.note_writes == writes && folio_state_can_undo_task_tidy(state),
+            "an archive that cannot be read now is not one that has changed");
+    adapter.missing_note = nullptr;
+    require(folio_state_undo_task_tidy(state, u"", 0) == FOLIO_STATE_READY &&
+                holds(&adapter, "one", tidy_body) && holds(&adapter, tidy_archive, tidy_shelf),
+            "once it can be read, it is undone");
+    folio_state_destroy(state);
+}
+
+/* #1544 review: being edited with nothing typed, a file changed outside is not read again under
+ * the editor. The same refusal as any save of it (ADR0137 decision 11). */
+static void verify_tidy_edit_stale(void)
+{
+    static const char16_t same[] =
+        u"---\rtasks: true\r---\r- [ ] a\r- [x] d @done(2026-12-01)\r  - c\r- [-] h\r- [x] e\r";
+    struct persistence_adapter adapter = tidy_adapter(true);
+    struct folio_state *state = tidy_state(&adapter);
+    require(folio_state_begin_edit(state) == FOLIO_STATE_READY, "edit, nothing typed");
+    adapter.note_body = TIDY_HEAD "- [x] only\n";
+    require(folio_state_prepare_task_tidy(state, same, sizeof same / sizeof same[0] - 1) ==
+                    FOLIO_STATE_NOTE_SOURCE_CHANGED &&
+                folio_state_task_tidy(state) == nullptr && adapter.note_writes == 0,
+            "refused, nothing written and nothing shown");
+    folio_state_destroy(state);
+}
 /* The copy, the agenda and the search follow both notes. */
 static void verify_tidy_followers(void)
 {
@@ -13448,6 +13505,8 @@ static void run_tidy_state_tests(void)
     verify_tidy_undo(false);
     verify_tidy_undo_refused();
     verify_tidy_undo_failures();
+    verify_tidy_ends();
+    verify_tidy_edit_stale();
     verify_tidy_followers();
     if (!core_allocations_probed())
         return;
