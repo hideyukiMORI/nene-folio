@@ -282,7 +282,7 @@ static void seed(struct fixture *_Nonnull fixture)
     write_file(fixture, L"other", L"delta.md", "# delta\n");
 }
 
-static void open_state(struct fixture *_Nonnull fixture)
+static void open_storage(struct fixture *_Nonnull fixture)
 {
     require(storage_adapter_create(&fixture->storage) == STORAGE_READY, "storage adapter");
     struct storage_port storage = storage_adapter_port(fixture->storage);
@@ -297,7 +297,11 @@ static void open_state(struct fixture *_Nonnull fixture)
                 wcsstr(fixture->data, L"\\verification-ledger-refresh\\data") ==
                     fixture->data + length - wcslen(L"\\verification-ledger-refresh\\data"),
             "the data folder is this test's own");
-    seed(fixture);
+}
+
+/* The adapters and the application state on the data folder as it is. */
+static void open_adapters(struct fixture *_Nonnull fixture)
+{
     require(persistence_adapter_create(storage_state_directory(fixture->location),
                                        &fixture->files) == PERSISTENCE_ADAPTER_CREATED,
             "real persistence adapter");
@@ -328,6 +332,13 @@ static void open_state(struct fixture *_Nonnull fixture)
     require(folio_state_create(&ports, &fixture->state) == FOLIO_STATE_READY, "application state");
     require(folio_state_set_note_order(fixture->state, NOTE_ORDER_MANUAL) == FOLIO_STATE_READY,
             "manual order, so that a category with stars can be reordered");
+}
+
+static void open_state(struct fixture *_Nonnull fixture)
+{
+    open_storage(fixture);
+    seed(fixture);
+    open_adapters(fixture);
 }
 
 static void close_state(struct fixture *_Nonnull fixture)
@@ -948,6 +959,155 @@ static void verify_task_tidy(struct fixture *_Nonnull fixture)
     expect_file(fixture, L"todo", L"list.md", rest);
 }
 
+static enum folio_state_outcome rename_open(struct fixture *_Nonnull fixture,
+                                            const char *_Nonnull to)
+{
+    struct note_name *name = nullptr;
+    require(note_name_create(to, strlen(to), &name) == NOTE_NAME_ACCEPTED, "new name");
+    enum folio_state_outcome outcome = folio_state_rename_note(fixture->state, name, u"", 0);
+    note_name_destroy(name);
+    return outcome;
+}
+
+/* What is on disk under a note's name: 1 its md, 2 its history, 4 its archive's md, 8 its
+ * archive's history. */
+static unsigned pair_entries(const struct fixture *_Nonnull fixture,
+                             const wchar_t *_Nonnull category, const wchar_t *_Nonnull note)
+{
+    wchar_t histories[64];
+    wchar_t leaf[96];
+    unsigned found = 0;
+    require(swprintf_s(histories, 64, L".history\\%ls", category) > 0, "history path fits");
+    require(swprintf_s(leaf, 96, L"%ls.md", note) > 0, "note leaf fits");
+    found |= file_exists(fixture, category, leaf) ? 1u : 0u;
+    found |= file_exists(fixture, histories, note) ? 2u : 0u;
+    require(swprintf_s(leaf, 96, L"%ls アーカイブ.md", note) > 0, "archive leaf fits");
+    found |= file_exists(fixture, category, leaf) ? 4u : 0u;
+    require(swprintf_s(leaf, 96, L"%ls アーカイブ", note) > 0, "archive history fits");
+    found |= file_exists(fixture, histories, leaf) ? 8u : 0u;
+    return found;
+}
+
+static bool journal_exists(const struct fixture *_Nonnull fixture)
+{
+    wchar_t path[storage_native_capacity];
+    compose(fixture, nullptr, L".rename.json", path);
+    return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+}
+
+/* Another program that keeps a note's file from being renamed or moved. */
+static HANDLE hold_note(const struct fixture *_Nonnull fixture, const wchar_t *_Nonnull category,
+                        const wchar_t *_Nonnull leaf)
+{
+    wchar_t path[storage_native_capacity];
+    compose(fixture, category, leaf, path);
+    HANDLE held = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    require(held != INVALID_HANDLE_VALUE, "another program holds the note");
+    return held;
+}
+
+/* #1551 / ADR0137 決定13: 元のノートの名前の変更と移動に、実ファイルのアーカイブが付いて行く。
+ * 片付けの段が残した todo\list と todo\list アーカイブ を使う（段を main から 1 つずつ呼ぶ）。
+ * 名前を変える先にアーカイブの場所が無いときは、どちらも変えない。 */
+static void verify_archive_rename_refused(struct fixture *_Nonnull fixture)
+{
+    unsigned whole = pair_entries(fixture, L"todo", L"list");
+    require((whole & 7u) == 7u && !journal_exists(fixture),
+            "the list, its history and its archive are on disk");
+    wchar_t stray[storage_native_capacity];
+    compose(fixture, nullptr, L".history\\todo\\chores アーカイブ", stray);
+    require(CreateDirectoryW(stray, nullptr) != 0, "history left under the archive's new name");
+    require(rename_open(fixture, "chores") == FOLIO_STATE_NAME_TAKEN &&
+                pair_entries(fixture, L"todo", L"list") == whole &&
+                pair_entries(fixture, L"todo", L"chores") == 8u && !journal_exists(fixture),
+            "history under the archive's new name refuses both before the record");
+    require(RemoveDirectoryW(stray) != 0, "the stray history is removed");
+    write_file(fixture, L"todo", L"chores アーカイブ.md", "# theirs\n");
+    require(rename_open(fixture, "chores") == FOLIO_STATE_ARCHIVE_PLACE_TAKEN &&
+                pair_entries(fixture, L"todo", L"list") == whole &&
+                pair_entries(fixture, L"todo", L"chores") == 4u && !journal_exists(fixture),
+            "a note made outside under the archive's new name refuses both");
+    expect_file(fixture, L"todo", L"chores アーカイブ.md", "# theirs\n");
+    delete_file(fixture, L"todo", L"chores アーカイブ.md");
+}
+
+/* 名前の変更: md と履歴が 2 つとも同じ意図で移る。途中で止まったら、同じ意図の再試行と、次の
+ * 起動の復旧が続きを行う。 */
+static void verify_archive_renamed(struct fixture *_Nonnull fixture)
+{
+    unsigned whole = pair_entries(fixture, L"todo", L"list");
+    require(rename_open(fixture, "chores") == FOLIO_STATE_READY &&
+                pair_entries(fixture, L"todo", L"chores") == whole &&
+                pair_entries(fixture, L"todo", L"list") == 0u && !journal_exists(fixture),
+            "the archive and both histories carry the new name");
+    expect_disk(fixture, L"todo", "chores/chores アーカイブ", "one ledger with both new names");
+    HANDLE held = hold_note(fixture, L"todo", L"chores.md");
+    enum folio_state_outcome stopped = rename_open(fixture, "jobs");
+    require(stopped == FOLIO_STATE_RENAME_PENDING && journal_exists(fixture) &&
+                file_exists(fixture, L"todo", L"jobs アーカイブ.md") &&
+                file_exists(fixture, L"todo", L"chores.md") &&
+                !file_exists(fixture, L"todo", L"jobs.md"),
+            "a stop after the archive went keeps the record");
+    expect_disk(fixture, L"todo", "chores/chores アーカイブ", "the ledger waits for the note");
+    CloseHandle(held);
+    require(folio_state_retry_rename(fixture->state) == FOLIO_STATE_READY &&
+                pair_entries(fixture, L"todo", L"jobs") == whole &&
+                pair_entries(fixture, L"todo", L"chores") == 0u && !journal_exists(fixture),
+            "the same intent, tried again, finishes both");
+    expect_disk(fixture, L"todo", "jobs/jobs アーカイブ", "the ledger follows once both went");
+    held = hold_note(fixture, L"todo", L"jobs.md");
+    stopped = rename_open(fixture, "work");
+    CloseHandle(held);
+    require(stopped == FOLIO_STATE_RENAME_PENDING && journal_exists(fixture) &&
+                file_exists(fixture, L"todo", L"jobs.md"),
+            "stopped again");
+    close_state(fixture);
+    open_storage(fixture);
+    open_adapters(fixture);
+    require(pair_entries(fixture, L"todo", L"work") == whole &&
+                pair_entries(fixture, L"todo", L"jobs") == 0u && !journal_exists(fixture),
+            "the next start finishes the rename of both from the record");
+    expect_disk(fixture, L"todo", "work/work アーカイブ", "and writes the ledger");
+}
+
+/* 別のカテゴリへの移動: アーカイブが一緒に移る。履歴は移動元に残る（ADR 0012 のまま）。 */
+static void verify_archive_moved(struct fixture *_Nonnull fixture)
+{
+    size_t inbox = category_at(fixture, "inbox");
+    write_file(fixture, L"inbox", L"work アーカイブ.md", "# theirs\n");
+    require(folio_state_move_note_to_category(fixture->state, note_at(fixture, "todo", "work"),
+                                              inbox) == FOLIO_STATE_ARCHIVE_PLACE_TAKEN &&
+                (pair_entries(fixture, L"todo", L"work") & 5u) == 5u &&
+                !file_exists(fixture, L"inbox", L"work.md"),
+            "a note of the archive's name in the destination refuses both");
+    expect_file(fixture, L"inbox", L"work アーカイブ.md", "# theirs\n");
+    delete_file(fixture, L"inbox", L"work アーカイブ.md");
+    HANDLE held = hold_note(fixture, L"todo", L"work.md");
+    enum folio_state_outcome stopped =
+        folio_state_move_note_to_category(fixture->state, note_at(fixture, "todo", "work"), inbox);
+    CloseHandle(held);
+    require(stopped != FOLIO_STATE_READY && stopped != FOLIO_STATE_LEDGER_REFRESHED &&
+                stopped != FOLIO_STATE_ARCHIVE_PARTED &&
+                (pair_entries(fixture, L"todo", L"work") & 5u) == 5u &&
+                (pair_entries(fixture, L"inbox", L"work") & 5u) == 0u,
+            "when the note cannot go, the archive that went first is taken back");
+    expect_disk(fixture, L"todo", "work/work アーカイブ", "and it is back in its ledger");
+    enum folio_state_outcome moved =
+        told(fixture, folio_state_move_note_to_category(fixture->state,
+                                                        note_at(fixture, "todo", "work"), inbox));
+    require((moved == FOLIO_STATE_READY || moved == FOLIO_STATE_LEDGER_REFRESHED) &&
+                (pair_entries(fixture, L"inbox", L"work") & 5u) == 5u &&
+                (pair_entries(fixture, L"todo", L"work") & 5u) == 0u,
+            "the note and its archive are in the other category");
+    expect_disk(fixture, L"todo", "", "nothing is left in the ledger they came from");
+    struct note_ref archive = {0};
+    require(folio_state_archive_of(fixture->state, note_at(fixture, "inbox", "work"), &archive) ==
+                    FOLIO_STATE_READY &&
+                archive.category == inbox,
+            "and it is still the note's archive there");
+}
+
 int main(void)
 {
     struct fixture fixture = {0};
@@ -986,6 +1146,10 @@ int main(void)
     verify_category_rename(&fixture);
     puts("ledger refresh: task tidy");
     verify_task_tidy(&fixture);
+    puts("ledger refresh: archive follows");
+    verify_archive_rename_refused(&fixture);
+    verify_archive_renamed(&fixture);
+    verify_archive_moved(&fixture);
     close_state(&fixture);
     puts("ledger refresh: passed");
     return EXIT_SUCCESS;

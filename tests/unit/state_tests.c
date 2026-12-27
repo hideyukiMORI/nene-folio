@@ -4315,13 +4315,13 @@ static const char *_Nonnull const expected_failure_lines[] = {
     [FOLIO_STATE_TIDY_NO_UNDO] = "元に戻せる片付けはありません。",
     [FOLIO_STATE_ARCHIVE_PLACE_TAKEN] =
         "このノートのアーカイブを一緒に変えられません。変えた後のアーカイブと同じ名前のノートが既に"
-        "あります。ノートもアーカイブも変えていません。",
-    [FOLIO_STATE_ARCHIVE_NAME_INVALID] = "この名前にすると、アーカイブの名前が長くなりすぎます。ノ"
-                                         "ートもアーカイブも変えていません。短い名前にしてください"
-                                         "。",
+        "あります。どちらも変えていません。",
+    [FOLIO_STATE_ARCHIVE_NAME_INVALID] =
+        "この名前にすると、アーカイブの名前が長くなりすぎます。ノートもアーカイブも変えていません。"
+        "短い名前にしてください。",
     [FOLIO_STATE_ARCHIVE_PARTED] =
-        "ノートを移動できず、先に移したアーカイブも戻せませんでした。アーカイブは移動先のカテゴリに"
-        "あります。ノートをもう一度同じカテゴリへ移動すると揃います。",
+        "ノートを移動できず、先に移したアーカイブも戻せませんでした。アーカイブは移動先にあります。"
+        "ノートをもう一度移動すると揃います。",
     [FOLIO_STATE_TASKS_OFF] = "このノートはタスクの一覧ではありません。",
     [FOLIO_STATE_TASKS_UNREADABLE] =
         "前書きの tasks が true でも false でもないので、印を変えません。原文を確認してください。",
@@ -14046,7 +14046,9 @@ static void verify_archive_bookmarks_follow(void)
                 folio_state_bookmark_at(state, 0, &entry) &&
                 same_text(entry.note, "uno アーカイブ"),
             "a bookmark in the archive follows the rename");
+    adapter.rare_note = "uno アーカイブ"; /* the fake's body goes by name: the file kept its mark */
     require(folio_state_move_note_to_category(state, at(0, 0), 1) == FOLIO_STATE_READY &&
+                lists(state, 1, "four/five/uno/uno アーカイブ") &&
                 folio_state_bookmark_at(state, 0, &entry) && same_text(entry.category, "A") &&
                 same_text(entry.note, "uno アーカイブ"),
             "and the move");
@@ -14157,8 +14159,42 @@ static void verify_move_archive_returned(void)
     folio_state_destroy(state);
 }
 
-/* The nth allocation of a rename or a move with an archive fails: the two are never parted, and
- * READY is said only when both were done. True once none failed. */
+/* What a rename (0) or a move (1) of B's "one" with its archive leaves when it was done. */
+struct follow_case
+{
+    const char *_Nonnull category;
+    const char *_Nonnull note;
+    const char *_Nonnull archive;
+    struct note_ref place;
+};
+
+static const struct follow_case follow_cases[] = {{.category = "B",
+                                                   .note = "uno",
+                                                   .archive = "uno アーカイブ",
+                                                   .place = {.category = 0, .note = 0}},
+                                                  {.category = "A",
+                                                   .note = "one",
+                                                   .archive = "one アーカイブ",
+                                                   .place = {.category = 1, .note = 2}}};
+
+/* The two are never parted, and READY is said only when both were done. */
+static void require_together(struct persistence_adapter *_Nonnull adapter,
+                             const struct folio_state *_Nonnull state,
+                             const struct follow_case *_Nonnull expected,
+                             enum folio_state_outcome outcome)
+{
+    bool done = in_folder(adapter, expected->category, expected->note);
+    require(done == in_folder(adapter, expected->category, expected->archive) &&
+                done != in_folder(adapter, "B", "one アーカイブ"),
+            "the note and its archive are in the same place under matching names");
+    require(done || (outcome != FOLIO_STATE_READY && outcome != FOLIO_STATE_LEDGER_STALE),
+            "what is said is what was done");
+    struct note_ref place = done ? expected->place : at(0, 0);
+    require(same_text(folio_state_note_name(state, place), done ? expected->note : "one"),
+            "the list has the note where its file is");
+}
+
+/* The nth allocation of a rename or a move with an archive fails. True once none failed. */
 static bool follow_allocation(size_t nth, bool move)
 {
     struct persistence_adapter adapter = archive_adapter();
@@ -14167,23 +14203,14 @@ static bool follow_allocation(size_t nth, bool move)
                 test_index_filter_complete(state, u"Hello", 5) == FOLIO_STATE_READY &&
                 test_index_filter_complete(state, u"", 0) == FOLIO_STATE_READY,
             "open one, with the bodies copied");
+    struct note_name *name = accepted_note_name("uno"); /* made before any allocation fails */
     allocation_probe_fail_at(nth);
-    enum folio_state_outcome outcome =
-        move ? folio_state_move_note_to_category(state, at(0, 0), 1) : rename_open(state, "uno");
+    enum folio_state_outcome outcome = move ? folio_state_move_note_to_category(state, at(0, 0), 1)
+                                            : folio_state_rename_note(state, name, u"", 0);
     bool reached = allocation_probe_calls() >= nth;
     allocation_probe_fail_at(0);
-    const char *_Nonnull to = move ? "A" : "B";
-    const char *_Nonnull note = move ? "one" : "uno";
-    const char *_Nonnull archive = move ? "one アーカイブ" : "uno アーカイブ";
-    bool done = in_folder(&adapter, to, note);
-    require(done == in_folder(&adapter, to, archive) &&
-                done != in_folder(&adapter, "B", "one アーカイブ"),
-            "the note and its archive are in the same place under matching names");
-    require(done || (outcome != FOLIO_STATE_READY && outcome != FOLIO_STATE_LEDGER_STALE),
-            "what is said is what was done");
-    require(same_text(folio_state_note_name(state, at(move && done ? 1 : 0, move && done ? 2 : 0)),
-                      done ? note : "one"),
-            "the list has the note where its file is");
+    note_name_destroy(name);
+    require_together(&adapter, state, &follow_cases[move ? 1 : 0], outcome);
     folio_state_destroy(state);
     return !reached;
 }

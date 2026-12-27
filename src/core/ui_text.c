@@ -1251,22 +1251,21 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
                                       "没有可以撤销的整理。"},
     [UI_TEXT_FAILURE_ARCHIVE_PLACE_TAKEN] =
         {"このノートのアーカイブを一緒に変えられません。変えた後のアーカイブと同じ名前のノートが既"
-         "に"
-         "あります。ノートもアーカイブも変えていません。",
-         "This note's archive cannot follow: a note already has the name the archive would get. "
-         "Neither the note nor its archive was changed.",
+         "にあります。どちらも変えていません。",
+         "The archive cannot follow: a note already has the name it would get. Neither was "
+         "changed.",
          "此笔记的归档无法一同更改：已有笔记使用了归档更改后的名称。笔记和归档均未更改。"},
     [UI_TEXT_FAILURE_ARCHIVE_NAME_INVALID] =
         {"この名前にすると、アーカイブの名前が長くなりすぎます。ノートもアーカイブも変えていません"
          "。短い名前にしてください。",
-         "With this name the archive's name would be too long. Neither the note nor its archive "
-         "was changed. Please use a shorter name.",
+         "With this name the archive's name would be too long. Neither was changed. Please use a "
+         "shorter name.",
          "使用此名称时，归档的名称会过长。笔记和归档均未更改。请使用较短的名称。"},
     [UI_TEXT_FAILURE_ARCHIVE_PARTED] =
-        {"ノートを移動できず、先に移したアーカイブも戻せませんでした。アーカイブは移動先のカテゴリ"
-         "にあります。ノートをもう一度同じカテゴリへ移動すると揃います。",
-         "The note was not moved, and its archive, moved first, could not be taken back. The "
-         "archive is in the destination category. Move the note there again to join them.",
+        {"ノートを移動できず、先に移したアーカイブも戻せませんでした。アーカイブは移動先にあります"
+         "。ノートをもう一度移動すると揃います。",
+         "The note was not moved, and its archive could not be moved back. It is in the "
+         "destination: move the note there again.",
          "笔记未移动，先移动的归档也未能移回。归档在目标分类中。请再次把笔记移动到该分类。"},
     [UI_TEXT_COMMAND_TIDY_TASKS] = {"完了を片付ける", "Put done tasks away", "整理已完成的任务"},
     [UI_TEXT_COMMAND_UNDO_TIDY] = {"片付けを元に戻す", "Undo putting done tasks away", "撤销整理"},

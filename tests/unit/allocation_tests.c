@@ -919,11 +919,15 @@ static bool journal_under_probe(const struct rename_plan *_Nonnull rename)
         return false;
     }
     const char *identity = "0123456789abcdef0123456789abcdef0123456789abcdef";
-    enum rename_journal_outcome outcome = rename_journal_write(
-        rename,
-        &(struct rename_journal_ids){
-            .file = identity, .history = identity, .companion_file = "", .companion_history = ""},
-        writer);
+    /* #1551: an intent that takes a second note along records that note's identities too. */
+    const char *companion = rename_plan_accompanied(rename) ? identity : "";
+    enum rename_journal_outcome outcome =
+        rename_journal_write(rename,
+                             &(struct rename_journal_ids){.file = identity,
+                                                          .history = identity,
+                                                          .companion_file = companion,
+                                                          .companion_history = companion},
+                             writer);
     struct rename_journal *journal = nullptr;
     if (outcome == RENAME_JOURNAL_ACCEPTED)
     {
@@ -1192,6 +1196,37 @@ static bool rename_scenario(void)
         completed = outcome == RENAME_PLAN_ACCEPTED && journal_under_probe(rename);
     }
     rename_plan_destroy(rename);
+    note_name_destroy(name);
+    note_ledger_destroy(ledger);
+    return completed;
+}
+
+/* #1551 / ADR0137 decision 13: the intent that renames a second note (the archive) with the
+ * first, and its version 3 record. */
+static bool accompanied_rename_scenario(void)
+{
+    struct note_ledger *ledger = nullptr;
+    struct note_name *name = nullptr;
+    struct note_name *archive = nullptr;
+    bool prepared =
+        note_ledger_parse(notes_text, strlen(notes_text), &ledger) == NOTE_LEDGER_ACCEPTED &&
+        note_name_create("uno", 3, &name) == NOTE_NAME_ACCEPTED &&
+        note_name_create("uno Archive", 11, &archive) == NOTE_NAME_ACCEPTED;
+    struct rename_plan *rename = nullptr;
+    bool completed = false;
+    if (prepared)
+    {
+        struct note_rename_target companion = {.index = 2, .name = archive, .companion = nullptr};
+        struct note_rename_target target = {.index = 0, .name = name, .companion = &companion};
+        enum rename_plan_outcome outcome = rename_plan_create_note("A", ledger, &target, &rename);
+        require(outcome == RENAME_PLAN_ACCEPTED || outcome == RENAME_PLAN_OUT_OF_MEMORY,
+                "accompanied rename allocation failure remains typed");
+        require(outcome != RENAME_PLAN_OUT_OF_MEMORY || rename == nullptr,
+                "accompanied rename OOM preserves out");
+        completed = outcome == RENAME_PLAN_ACCEPTED && journal_under_probe(rename);
+    }
+    rename_plan_destroy(rename);
+    note_name_destroy(archive);
     note_name_destroy(name);
     note_ledger_destroy(ledger);
     return completed;
@@ -2067,6 +2102,7 @@ void run_rename_allocation_tests(void)
         return;
     }
     exhaust(rename_scenario, "rename scenario never completed");
+    exhaust(accompanied_rename_scenario, "accompanied rename scenario never completed");
     exhaust(category_rename_scenario, "category rename scenario never completed");
     exhaust(v1_journal_scenario, "v1 journal scenario never completed");
 }
