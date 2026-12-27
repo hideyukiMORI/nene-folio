@@ -141,6 +141,7 @@ static constexpr bool io_sounds[] = {
     [FOLIO_STATE_TIDY_LEFT_BOTH] = true,
     [FOLIO_STATE_TIDY_UNDO_CHANGED] = false,
     [FOLIO_STATE_ARCHIVE_NAME_TAKEN] = false,
+    [FOLIO_STATE_TIDY_NO_UNDO] = false,
     [FOLIO_STATE_TASKS_OFF] = false,
     [FOLIO_STATE_TASKS_UNREADABLE] = false,
     [FOLIO_STATE_TASKS_UNAVAILABLE] = false,

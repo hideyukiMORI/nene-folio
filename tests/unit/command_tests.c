@@ -252,7 +252,7 @@ static void verify_listed(void)
                                   FOLIO_LANGUAGE_JA),
             "the palette finds the toggle by label");
     /* パレットの箱の高さはlisted数で決まり、Ex専用の2操作は数えない（補正9）。 */
-    require(folio_command_listed_count() == 52, "fifty-two operations are offered on a surface");
+    require(folio_command_listed_count() == 54, "fifty-four operations are offered on a surface");
     require(folio_command_listed_count() == folio_command_count() - 2,
             "exactly the two unlisted Ex grammars are left out");
     require(folio_command_alias_count(FOLIO_COMMAND_REPLACE) == 0 &&
@@ -472,11 +472,13 @@ static const enum folio_command catalog_order[] = {FOLIO_COMMAND_SAVE,
                                                    FOLIO_COMMAND_HOLD_TASK,
                                                    FOLIO_COMMAND_TOGGLE_TASK_LIST,
                                                    FOLIO_COMMAND_AGENDA,
-                                                   FOLIO_COMMAND_OPEN_ARCHIVE};
+                                                   FOLIO_COMMAND_OPEN_ARCHIVE,
+                                                   FOLIO_COMMAND_TIDY_TASKS,
+                                                   FOLIO_COMMAND_UNDO_TIDY};
 
 static void verify_catalog(void)
 {
-    require(folio_command_count() == 54, "only implemented commands are registered");
+    require(folio_command_count() == 56, "only implemented commands are registered");
     for (size_t index = 0; index < folio_command_count(); ++index)
     {
         enum folio_command command = folio_command_at(index);
@@ -949,6 +951,8 @@ static const enum folio_command operation_commands[] = {FOLIO_COMMAND_SAVE_AS,
                                                         FOLIO_COMMAND_HOLD_TASK,
                                                         FOLIO_COMMAND_TOGGLE_TASK_LIST,
                                                         FOLIO_COMMAND_AGENDA,
+                                                        FOLIO_COMMAND_TIDY_TASKS,
+                                                        FOLIO_COMMAND_UNDO_TIDY,
                                                         FOLIO_COMMAND_GO_BACK,
                                                         FOLIO_COMMAND_GO_FORWARD,
                                                         FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY,
@@ -967,11 +971,11 @@ static const enum folio_command operation_commands[] = {FOLIO_COMMAND_SAVE_AS,
 static void verify_menu_catalog(void)
 {
     const size_t counts[] = {
-        [FOLIO_MENU_OPERATIONS] = 30, [FOLIO_MENU_LAYOUT] = 3,        [FOLIO_MENU_CATEGORY] = 8,
+        [FOLIO_MENU_OPERATIONS] = 32, [FOLIO_MENU_LAYOUT] = 3,        [FOLIO_MENU_CATEGORY] = 8,
         [FOLIO_MENU_NOTE] = 5,        [FOLIO_MENU_NOTE_ARCHIVED] = 6, [FOLIO_MENU_EMPTY] = 1,
         [FOLIO_MENU_TEXT_EDIT] = 5,   [FOLIO_MENU_TEXT_VIEW] = 4,     [FOLIO_MENU_TEXT_LINK] = 6,
         [FOLIO_MENU_TEXT_TASK] = 7};
-    require(folio_command_count() == 54, "stable command IDs and count");
+    require(folio_command_count() == 56, "stable command IDs and count");
     for (size_t context = 0; context < sizeof counts / sizeof counts[0]; ++context)
     {
         require(folio_menu_action_count((enum folio_menu_context)context) == counts[context],
@@ -1110,6 +1114,43 @@ static void verify_agenda_command(void)
         "the menu and the key guide show Ctrl+T");
 }
 
+/* #1544 / ADR0137 decision 11: putting the done tasks away and undoing it, by name, in the palette
+ * and in the operations menu after the other task commands and the agenda. */
+static void verify_tidy_commands(void)
+{
+    expect_command(":tidy", FOLIO_COMMAND_TIDY_TASKS, "the Ex name of putting done tasks away");
+    expect_command(":tidyundo", FOLIO_COMMAND_UNDO_TIDY, "the Ex name of undoing it");
+    const enum folio_command both[] = {FOLIO_COMMAND_TIDY_TASKS, FOLIO_COMMAND_UNDO_TIDY};
+    const char *const names[] = {"完了を片付ける", "片付けを元に戻す"};
+    const char keys[] = {'5', '6'};
+    size_t first = 0;
+    while (first < folio_menu_action_count(FOLIO_MENU_OPERATIONS) &&
+           folio_menu_action_command(folio_menu_action_at(FOLIO_MENU_OPERATIONS, first)) !=
+               FOLIO_COMMAND_TIDY_TASKS)
+        ++first;
+    require(first + 1 < folio_menu_action_count(FOLIO_MENU_OPERATIONS) && first > 0 &&
+                folio_menu_action_command(folio_menu_action_at(FOLIO_MENU_OPERATIONS, first - 1)) ==
+                    FOLIO_COMMAND_AGENDA,
+            "the operations menu has them after the agenda");
+    for (size_t at = 0; at < 2; ++at)
+    {
+        const struct folio_menu_action *item =
+            folio_menu_action_at(FOLIO_MENU_OPERATIONS, first + at);
+        char caption[64];
+        require(folio_command_scope(both[at]) == FOLIO_COMMAND_SCOPE_NOTE &&
+                    folio_command_listed(both[at]) && !folio_command_needs_input(both[at]) &&
+                    !folio_command_destructive(both[at]) &&
+                    same_text(folio_command_label(both[at], FOLIO_LANGUAGE_JA), names[at]),
+                "each acts on the note, is listed in the palette and asks for no text");
+        require(folio_menu_action_command(item) == both[at] &&
+                    folio_menu_action_access_key(item) == keys[at] &&
+                    folio_menu_action_caption(item, FOLIO_LANGUAGE_JA, caption, sizeof caption) ==
+                        UI_TEXT_FORMAT_READY &&
+                    same_text(caption, names[at]),
+                "the menu's items, by 5 and 6");
+    }
+}
+
 /* #1543 / ADR0137 decision 9: the note's menu, and the same with the archive under the move. */
 static void verify_archive_command(void)
 {
@@ -1143,6 +1184,7 @@ static void verify_archive_command(void)
 static void verify_menu_shortcuts(void)
 {
     verify_archive_command();
+    verify_tidy_commands();
     verify_task_commands();
     verify_agenda_command();
     verify_note_shortcut(FOLIO_SHORTCUT_ACTION_TOGGLE_MODE, FOLIO_SHORTCUT_KEY_E);

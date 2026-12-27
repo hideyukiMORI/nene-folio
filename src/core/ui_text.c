@@ -1246,6 +1246,34 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
          "A note already has the archive's name but is not marked archive: true, so nothing was "
          "moved.",
          "已有与归档同名的笔记，但没有归档标记（archive: true），因此未整理。"},
+    [UI_TEXT_FAILURE_TIDY_NO_UNDO] = {"元に戻せる片付けはありません。",
+                                      "There is no move of done tasks to undo.",
+                                      "没有可以撤销的整理。"},
+    [UI_TEXT_COMMAND_TIDY_TASKS] = {"完了を片付ける", "Put done tasks away", "整理已完成的任务"},
+    [UI_TEXT_COMMAND_UNDO_TIDY] = {"片付けを元に戻す", "Undo putting done tasks away", "撤销整理"},
+    [UI_TEXT_TIDY_CONFIRM] = {"完了した {k} 件（{n} 行）を、このノートのアーカイブへ移します。",
+                              "Move {k} done tasks ({n} lines) to this note's archive.",
+                              "将 {k} 个已完成的任务（{n} 行）移到此笔记的归档。"},
+    [UI_TEXT_TIDY_CONFIRM_KEPT] =
+        {"完了した {k} 件（{n} 行）を、このノートのアーカイブへ移します。下に進行中か保留がある "
+         "{offset} 件は残ります。",
+         "Move {k} done tasks ({n} lines) to this note's archive. {offset} with a task under them "
+         "that is not done stay.",
+         "将 {k} 个已完成的任务（{n} 行）移到此笔记的归档。下面有进行中或暂缓任务的 {offset} "
+         "个会保留。"},
+    [UI_TEXT_TIDY_MOVE] = {"移す", "Move", "移动"},
+    [UI_TEXT_TIDY_CANCEL] = {"やめる", "Cancel", "取消"},
+    [UI_TEXT_TIDY_MOVE_HELP] = {"完了のタスクをアーカイブへ移す (Enter)",
+                                "Move the done tasks to the archive (Enter)",
+                                "将已完成的任务移到归档 (Enter)"},
+    [UI_TEXT_TIDY_CANCEL_HELP] = {"移さずに閉じる (Esc)", "Close without moving (Esc)",
+                                  "不移动并关闭 (Esc)"},
+    [UI_TEXT_TIDY_MOVED] =
+        {"完了した {k} 件をアーカイブへ移しました。「片付けを元に戻す」で戻せます。",
+         "Moved {k} done tasks to the archive. \"Undo putting done tasks away\" brings them back.",
+         "已将 {k} 个已完成的任务移到归档。可用“撤销整理”恢复。"},
+    [UI_TEXT_TIDY_UNDONE] = {"片付けを元に戻しました。", "The done tasks are back in this note.",
+                             "已撤销整理。"},
     [UI_TEXT_FAILURE_TASKS_OFF] = {"このノートはタスクの一覧ではありません。",
                                    "This note is not a task list.", "此笔记不是任务列表。"},
     [UI_TEXT_FAILURE_TASKS_UNREADABLE] =

@@ -4294,6 +4294,7 @@ static const char *_Nonnull const expected_failure_lines[] = {
         "片付けた後にこのノートかアーカイブが変わったので、元に戻していません。",
     [FOLIO_STATE_ARCHIVE_NAME_TAKEN] = "アーカイブと同じ名前のノートがありますが、アーカイブの印（a"
                                        "rchive: true）が無いので、片付けていません。",
+    [FOLIO_STATE_TIDY_NO_UNDO] = "元に戻せる片付けはありません。",
     [FOLIO_STATE_TASKS_OFF] = "このノートはタスクの一覧ではありません。",
     [FOLIO_STATE_TASKS_UNREADABLE] =
         "前書きの tasks が true でも false でもないので、印を変えません。原文を確認してください。",
@@ -13265,10 +13266,22 @@ static void verify_tidy_undo(bool shelved)
 {
     struct persistence_adapter adapter = tidy_adapter(shelved);
     struct folio_state *state = tidy_state(&adapter);
+    const enum folio_command undo = FOLIO_COMMAND_UNDO_TIDY;
+    const enum folio_command tidy = FOLIO_COMMAND_TIDY_TASKS;
     require(!folio_state_can_undo_task_tidy(state) &&
                 folio_state_undo_task_tidy(state, u"", 0) == FOLIO_STATE_TIDY_UNDO_CHANGED,
             "nothing was put away yet");
+    require(folio_state_command_availability(state, undo, FOLIO_COMMAND_TARGET_CURRENT, at(0, 0)) ==
+                    FOLIO_STATE_TIDY_NO_UNDO &&
+                folio_state_command_availability(state, tidy, FOLIO_COMMAND_TARGET_CURRENT,
+                                                 at(0, 0)) == FOLIO_STATE_READY,
+            "the undoing is not offered before a putting away; the putting away is");
     require(put_away(state) == FOLIO_STATE_READY && folio_state_can_undo_task_tidy(state), "done");
+    require(folio_state_command_availability(state, undo, FOLIO_COMMAND_TARGET_CURRENT, at(0, 0)) ==
+                    FOLIO_STATE_READY &&
+                folio_state_command_availability(state, undo, FOLIO_COMMAND_TARGET_NOTE,
+                                                 at(0, 0)) == FOLIO_STATE_TIDY_NO_UNDO,
+            "it is offered for the open note while it can be undone, never for a row");
     adapter.calls[0] = '\0';
     require(folio_state_undo_task_tidy(state, u"", 0) == FOLIO_STATE_READY &&
                 holds(&adapter, "one", tidy_body) &&
@@ -13280,6 +13293,9 @@ static void verify_tidy_undo(bool shelved)
                           shelved ? "B/*>one/two/three/A/C/one/one アーカイブ/two/three"
                                   : "B/*>one/two/three/A/C/one/two/three"),
             "once, and the archive is still no row");
+    require(folio_state_command_availability(state, undo, FOLIO_COMMAND_TARGET_CURRENT, at(0, 0)) ==
+                FOLIO_STATE_TIDY_NO_UNDO,
+            "and is offered no more");
     require(put_away(state) == FOLIO_STATE_READY &&
                 holds(&adapter, tidy_archive, shelved ? tidy_shelved : tidy_made),
             "it can be done again");

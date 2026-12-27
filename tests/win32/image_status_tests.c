@@ -160,6 +160,7 @@ static bool window_place_case;
 static bool fullscreen_case;  /* #1504: F11 / Alt+Enter */
 static bool task_toggle_case; /* #1517: a task list's marks */
 static bool archive_case;     /* #1543: the archives kept out of the drawer (the same note) */
+static bool tidy_case;        /* #1544: the done tasks are put away (its own task list) */
 static bool agenda_case;      /* #1518: the agenda of every task list (with the same note) */
 static bool code_copy_keys_case_selected;
 static bool code_copy_scroll_case;
@@ -281,6 +282,13 @@ static const char task_gallery[] =
     "---\ntasks: true\n---\n# タスク\n\n- [ ] 進行中のタスク @2026-12-22\n- [-] 保留のタスク\n"
     "- [x] 完了したタスク @done(2026-12-18)\n\nふつうの行 "
     "[リンク](https://example.com/)\n\n終わり\n";
+/* #1544 / ADR0137 decision 11: two done tasks go (three lines: the first has a done one under
+ * it); the third done task stays, for a task under it is not done. */
+static const char tidy_gallery[] =
+    "---\ntasks: true\n---\n# 片付け\n\n- [ ] 進行中のタスク\n"
+    "- [x] 完了 A @done(2026-12-18)\n  - [x] 完了の子 @done(2026-12-18)\n"
+    "- [x] 完了 B @done(2026-12-18)\n- [x] 残る親 @done(2026-12-18)\n  - [ ] 開いた子\n\n"
+    "終わりの段落\n";
 static const wchar_t search_original[] = L"猫 😀 aaaa 日本語";
 static const wchar_t search_edited[] = L"猫 😀 aaaa 日本語 🐾";
 static const char replace_current[] = "猫1 😀\n猫2 **saved**\n猫1 `old`";
@@ -353,6 +361,8 @@ static const char *_Nullable gallery_source(void)
         return open_link_gallery;
     if (outline_case)
         return outline_gallery;
+    if (tidy_case)
+        return tidy_gallery;
     if (task_toggle_case)
         return task_gallery;
     return nullptr;
@@ -21709,6 +21719,304 @@ static void archive_pane(struct native_fixture *_Nonnull fixture)
     fflush(stdout);
 }
 
+/* #1544 / ADR0137 decision 11: the done tasks are put away. The confirmation is the reading view
+ * with the lines that stay faded, a thin line left of each task that goes, and the band below
+ * asking with the numbers and two buttons. */
+static const wchar_t tidy_asks[] = L"完了した 2 件（3 行）を、このノートのアーカイブへ移します。"
+                                   L"下に進行中か保留がある 1 件は残ります。";
+
+static COLORREF tidy_ink(HWND _Nonnull body, const wchar_t *_Nonnull word)
+{
+    LONG at = footnote_find(body, word, 0);
+    require(at >= 0, "the word is in the view");
+    CHARRANGE kept = {0, 0};
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&kept);
+    SendMessageW(body, EM_SETSEL, (WPARAM)at, at + 1);
+    CHARFORMAT2W format = {.cbSize = sizeof format, .dwMask = CFM_COLOR};
+    SendMessageW(body, EM_GETCHARFORMAT, SCF_SELECTION, (LPARAM)&format);
+    SendMessageW(body, EM_EXSETSEL, 0, (LPARAM)&kept);
+    return format.crTextColor;
+}
+
+/* The body's left margin, where the thin lines are drawn. */
+static uint64_t tidy_margin_pixels(struct folio_window *_Nonnull window)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    HWND root = GetAncestor(body, GA_ROOT);
+    RECT client;
+    GetClientRect(root, &client);
+    RECT strip;
+    GetWindowRect(body, &strip);
+    MapWindowPoints(nullptr, root, (POINT *)&strip, 2);
+    strip.right = strip.left;
+    strip.left -= MulDiv(48, (int)GetDpiForWindow(root), 96);
+    HDC source = GetDC(root), dc = CreateCompatibleDC(source);
+    HBITMAP bitmap = CreateCompatibleBitmap(source, client.right, client.bottom);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    require(PrintWindow(root, dc, PW_CLIENTONLY), "render the real window for the margin");
+    uint64_t value = favorite_pixel_hash(dc, strip);
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(root, source);
+    return value;
+}
+
+static bool tidy_view_has(HWND _Nonnull body, const wchar_t *_Nonnull word)
+{
+    wchar_t text[1024] = {0};
+    (void)GetWindowTextW(body, text, 1024);
+    return wcsstr(text, word) != nullptr;
+}
+
+static bool tidy_button_shown(struct folio_window *_Nonnull window, enum accessible_kind kind)
+{
+    struct accessible_view view = header_part(window, kind);
+    return !view.offscreen && !IsRectEmpty(&view.bounds);
+}
+
+static bool tidy_archive_has(struct native_fixture *_Nonnull fixture, const char *_Nonnull text)
+{
+    struct persistence_port disk = persistence_adapter_port(fixture->files);
+    struct note_text *body = nullptr;
+    bool has =
+        disk.read_note(disk.adapter, "schedule", "one アーカイブ", &body) == PERSISTENCE_LOADED &&
+        body != nullptr && strstr(note_text_bytes(body), text) != nullptr;
+    note_text_destroy(body);
+    return has;
+}
+
+/* The band asks: its line, the two buttons (「移す」 has the keyboard), the faded lines and the
+ * thin lines. Nothing is written. */
+static void tidy_asked(struct native_fixture *_Nonnull fixture,
+                       struct folio_window *_Nonnull window, uint64_t plain)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW &&
+                folio_state_task_tidy(fixture->state) != nullptr,
+            "the confirmation is shown in the reading view");
+    expect_notice(window, tidy_asks);
+    require(part_name_has(window, ACCESSIBLE_TIDY_MOVE, L"移す") &&
+                part_name_has(window, ACCESSIBLE_TIDY_CANCEL, L"やめる") &&
+                tidy_button_shown(window, ACCESSIBLE_TIDY_MOVE) &&
+                tidy_button_shown(window, ACCESSIBLE_TIDY_CANCEL),
+            "the band has its two buttons");
+    struct accessible_view move = header_part(window, ACCESSIBLE_TIDY_MOVE);
+    struct accessible_view cancel = header_part(window, ACCESSIBLE_TIDY_CANCEL);
+    struct accessible_view line = header_part(window, ACCESSIBLE_NOTICE);
+    require(move.bounds.right < cancel.bounds.left && move.bounds.top >= line.bounds.top &&
+                move.bounds.bottom <= line.bounds.bottom,
+            "「移す」 stands left of 「やめる」, inside the band");
+    require(root_focus_is(window, ACCESSIBLE_TIDY_MOVE), "the keyboard is on 「移す」");
+    COLORREF stays = tidy_ink(body, L"進行中のタスク");
+    require(stays == tidy_ink(body, L"終わりの段落") && stays == tidy_ink(body, L"残る親") &&
+                stays == tidy_ink(body, L"開いた子"),
+            "every line that stays has the faded colour");
+    require(tidy_ink(body, L"完了 A") != stays && tidy_ink(body, L"完了の子") != stays &&
+                tidy_ink(body, L"完了 B") != stays,
+            "the tasks that go keep their colours");
+    require(tidy_margin_pixels(window) != plain, "a thin line stands left of the tasks that go");
+    require(task_saved_has(fixture, "- [x] 完了 A") && !tidy_archive_has(fixture, "完了"),
+            "asking writes nothing");
+}
+
+static void tidy_not_asked(struct native_fixture *_Nonnull fixture,
+                           struct folio_window *_Nonnull window, uint64_t plain)
+{
+    pump(window);
+    require(folio_state_task_tidy(fixture->state) == nullptr &&
+                !tidy_button_shown(window, ACCESSIBLE_TIDY_MOVE) &&
+                !tidy_button_shown(window, ACCESSIBLE_TIDY_CANCEL) &&
+                !part_name_has(window, ACCESSIBLE_NOTICE, L"移します"),
+            "the band no longer asks and its buttons are gone");
+    if (folio_state_pane_mode(fixture->state) != PANE_MODE_VIEW)
+        return;
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    require(tidy_ink(body, L"進行中のタスク") == tidy_ink(body, L"終わりの段落") &&
+                tidy_margin_pixels(window) == plain,
+            "the view has its own colours and no thin line");
+}
+
+static void tidy_cancelled(struct native_fixture *_Nonnull fixture,
+                           struct folio_window *_Nonnull window, uint64_t plain)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    COLORREF own = tidy_ink(body, L"進行中のタスク");
+    invoke_operation(window, FOLIO_COMMAND_TIDY_TASKS);
+    pump(window);
+    tidy_asked(fixture, window, plain);
+    require(tidy_ink(body, L"進行中のタスク") != own, "the faded colour is not the text's own");
+    require(native_key_input_to(window, root, VK_TAB, 0) &&
+                root_focus_is(window, ACCESSIBLE_TIDY_CANCEL),
+            "Tab goes to 「やめる」");
+    require(native_key_input_to(window, root, VK_TAB, 0) &&
+                root_focus_is(window, ACCESSIBLE_TIDY_MOVE),
+            "and back to 「移す」");
+    require(native_key_input_to(window, root, VK_ESCAPE, 0), "Esc answers the band");
+    tidy_not_asked(fixture, window, plain);
+    require(tidy_ink(folio_window_accessible_window(window, ACCESSIBLE_BODY), L"進行中のタスク") ==
+                    own &&
+                task_saved_has(fixture, "- [x] 完了 A") && !tidy_archive_has(fixture, "完了"),
+            "Esc moves nothing");
+    invoke_operation(window, FOLIO_COMMAND_TIDY_TASKS);
+    pump(window);
+    tidy_asked(fixture, window, plain);
+    invoke_part(window, ACCESSIBLE_TIDY_CANCEL);
+    tidy_not_asked(fixture, window, plain);
+    invoke_operation(window, FOLIO_COMMAND_TIDY_TASKS);
+    pump(window);
+    action(window, ACCESSIBLE_EDIT);
+    tidy_not_asked(fixture, window, plain);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT,
+            "editing ends the confirmation and moves nothing");
+    action(window, ACCESSIBLE_VIEW);
+    pump(window);
+    require(task_saved_has(fixture, "- [x] 完了 A") && !tidy_archive_has(fixture, "完了"),
+            "nothing was moved");
+}
+
+/* Nothing to undo: the menu does not offer it, and Ex is answered in a line. */
+static void tidy_no_undo(struct native_fixture *_Nonnull fixture,
+                         struct folio_window *_Nonnull window)
+{
+    struct note_ref none = {0};
+    require(folio_state_command_availability(fixture->state, FOLIO_COMMAND_UNDO_TIDY,
+                                             FOLIO_COMMAND_TARGET_CURRENT,
+                                             none) == FOLIO_STATE_TIDY_NO_UNDO,
+            "undoing is not offered while there is nothing to undo");
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SetFocus(body);
+    SendMessageW(body, WM_CHAR, ':', 0);
+    pump(window);
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    require(input != nullptr && GetFocus() == input && SetWindowTextW(input, L":tidyundo"),
+            "the Ex line takes the command");
+    SendMessageW(input, WM_KEYDOWN, VK_RETURN, 0);
+    pump(window);
+    expect_notice(window, L"元に戻せる片付けはありません。");
+}
+
+static void tidy_moved_and_undone(struct native_fixture *_Nonnull fixture,
+                                  struct folio_window *_Nonnull window, uint64_t plain)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    tidy_no_undo(fixture, window);
+    invoke_operation(window, FOLIO_COMMAND_TIDY_TASKS);
+    pump(window);
+    tidy_asked(fixture, window, plain);
+    (void)native_key_input_to(window, root, VK_RETURN, 0);
+    tidy_not_asked(fixture, window, plain);
+    require(!task_saved_has(fixture, "完了 A") && !task_saved_has(fixture, "完了 B") &&
+                task_saved_has(fixture, "- [x] 残る親") &&
+                task_saved_has(fixture, "- [ ] 進行中のタスク") &&
+                tidy_archive_has(fixture, "- [x] 完了 A") &&
+                tidy_archive_has(fixture, "  - [x] 完了の子") &&
+                tidy_archive_has(fixture, "- [x] 完了 B") && !tidy_archive_has(fixture, "残る親"),
+            "Enter on 「移す」 moves the two tasks to the archive and keeps the rest");
+    expect_notice(window,
+                  L"完了した 2 件をアーカイブへ移しました。「片付けを元に戻す」で戻せます。");
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    require(!tidy_view_has(body, L"完了 A") && tidy_view_has(body, L"残る親"),
+            "the view shows the note without them");
+    invoke_operation(window, FOLIO_COMMAND_UNDO_TIDY);
+    pump(window);
+    expect_notice(window, L"片付けを元に戻しました。");
+    body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    require(task_saved_has(fixture, "- [x] 完了 A") && task_saved_has(fixture, "- [x] 完了 B") &&
+                !tidy_archive_has(fixture, "完了") && tidy_view_has(body, L"完了 A"),
+            "undoing puts both notes back");
+    tidy_no_undo(fixture, window);
+}
+
+/* While editing: the edits are saved, the confirmation is shown in the reading view, and after
+ * the answer the note is edited again. */
+static void tidy_from_edit(struct native_fixture *_Nonnull fixture,
+                           struct folio_window *_Nonnull window, uint64_t plain)
+{
+    action(window, ACCESSIBLE_EDIT);
+    invoke_operation(window, FOLIO_COMMAND_TIDY_TASKS);
+    pump(window);
+    tidy_asked(fixture, window, plain);
+    (void)native_key_input(window, VK_ESCAPE, 0);
+    tidy_not_asked(fixture, window, plain);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT &&
+                task_saved_has(fixture, "- [x] 完了 A"),
+            "Esc returns to editing and moves nothing");
+    invoke_operation(window, FOLIO_COMMAND_TIDY_TASKS);
+    pump(window);
+    tidy_asked(fixture, window, plain);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SetFocus(body);
+    require(native_key_input(window, VK_RETURN, 0), "Enter in the body answers the band");
+    tidy_not_asked(fixture, window, plain);
+    wchar_t text[512];
+    body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT &&
+                task_editor_text(body, text, 512) > 0 && wcsstr(text, L"完了 A") == nullptr &&
+                wcsstr(text, L"- [x] 残る親") != nullptr &&
+                tidy_archive_has(fixture, "- [x] 完了 A"),
+            "Enter moves the tasks and the editor has the note without them");
+    invoke_operation(window, FOLIO_COMMAND_UNDO_TIDY);
+    pump(window);
+    body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT &&
+                task_editor_text(body, text, 512) > 0 && wcsstr(text, L"- [x] 完了 A") != nullptr &&
+                !tidy_archive_has(fixture, "完了"),
+            "undoing while editing puts the editor's text and the archive back");
+    action(window, ACCESSIBLE_VIEW);
+    pump(window);
+}
+
+/* A note that is no task list, and one with nothing done: refused in a line, nothing asked. */
+static void tidy_refused(struct native_fixture *_Nonnull fixture,
+                         struct folio_window *_Nonnull window)
+{
+    invoke_operation(window, FOLIO_COMMAND_TOGGLE_TASK_LIST);
+    pump(window);
+    invoke_operation(window, FOLIO_COMMAND_TIDY_TASKS);
+    pump(window);
+    require(folio_state_task_tidy(fixture->state) == nullptr &&
+                !tidy_button_shown(window, ACCESSIBLE_TIDY_MOVE) &&
+                !part_name_has(window, ACCESSIBLE_NOTICE, L"移します"),
+            "a note that is no task list is not asked about");
+    invoke_operation(window, FOLIO_COMMAND_TOGGLE_TASK_LIST);
+    pump(window);
+}
+
+static void tidy_pane(struct native_fixture *_Nonnull fixture)
+{
+    archive_forget(fixture);
+    require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
+            "tidy fixture language");
+    folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_NOTE);
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "tidy window");
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    require(SetWindowPos(root, nullptr, 20, 20, MulDiv(900, (int)GetDpiForWindow(root), 96),
+                         MulDiv(600, (int)GetDpiForWindow(root), 96),
+                         SWP_NOZORDER | SWP_NOACTIVATE),
+            "a tidy window");
+    pump(window);
+    uint64_t plain = tidy_margin_pixels(window);
+    require(!tidy_button_shown(window, ACCESSIBLE_TIDY_MOVE) &&
+                !tidy_button_shown(window, ACCESSIBLE_TIDY_CANCEL),
+            "the buttons are not there until the band asks");
+    tidy_cancelled(fixture, window, plain);
+    tidy_moved_and_undone(fixture, window, plain);
+    tidy_from_edit(fixture, window, plain);
+    tidy_refused(fixture, window);
+    printf("tidy: the band, its buttons and keys, the faded lines, moving, undoing and editing "
+           "at %u checks\n",
+           checks);
+    fflush(stdout);
+    folio_window_destroy(window);
+    archive_forget(fixture);
+    folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_BOTH);
+}
+
 static bool window_or_footnote_case(void)
 {
     return window_place_case || footnote_jump_case || definition_list_case || outline_case ||
@@ -21720,6 +22028,8 @@ static void run_task_list(struct native_fixture *_Nonnull fixture)
 {
     if (agenda_case)
         agenda_pane(fixture);
+    else if (tidy_case)
+        tidy_pane(fixture);
     else if (archive_case)
         archive_pane(fixture);
     else
@@ -26360,7 +26670,9 @@ static void select_clipboard_fixture(const char *_Nonnull selector)
     footnote_jump_case = strcmp(selector, "--footnote-jump") == 0;
     agenda_case = strcmp(selector, "--agenda") == 0;
     archive_case = strcmp(selector, "--archive") == 0;
-    task_toggle_case = strcmp(selector, "--task-toggle") == 0 || agenda_case || archive_case;
+    tidy_case = strcmp(selector, "--tidy") == 0;
+    task_toggle_case =
+        strcmp(selector, "--task-toggle") == 0 || agenda_case || archive_case || tidy_case;
     definition_list_case = strcmp(selector, "--definition-list") == 0;
     outside_refresh_case = strcmp(selector, "--outside-refresh") == 0;
     request_prompt_case = strcmp(selector, "--request-prompt") == 0;

@@ -9,6 +9,7 @@
 #include "gutter_row.h"
 #include "image_bitmap.h"
 #include "markdown_source_selection.h"
+#include "note_pane_bar_request.h"
 #include "note_pane_geometry.h"
 #include "note_pane_heading.h"
 #include "note_pane_heading_label.h"
@@ -201,6 +202,21 @@ void note_pane_invalidate_lines(struct note_pane *_Nonnull pane);
 [[nodiscard]] size_t note_pane_paragraph_places(struct note_pane *_Nonnull pane,
                                                 const size_t *_Nonnull ordinals, size_t count,
                                                 struct gutter_row *_Nonnull rows);
+/* #1544 / ADR0137 decision 11: while done tasks wait to be put away. `paragraphs` are the reading
+ * view's paragraphs of the tasks that go (first up to, not including, last; ascending, never
+ * overlapping, none empty).
+ * Fade: every character outside them takes the colour `faded`; nothing else changes (text,
+ * selection, scroll). The view's own colours come back with the next load. False when the text is
+ * not ready.
+ * Bars: for each run that is in view, the top of its first line and the bottom of its last, in
+ * the parent's client coordinates (`top` and `baseline`; `height` is the distance, `number` the
+ * index into the request's paragraphs), packed into its rows. Returns how many. */
+[[nodiscard]] bool
+note_pane_fade_others(struct note_pane *_Nonnull pane,
+                      const struct markdown_source_selection *_Nonnull paragraphs, size_t count,
+                      COLORREF faded);
+[[nodiscard]] size_t note_pane_paragraph_bars(struct note_pane *_Nonnull pane,
+                                              const struct note_pane_bar_request *_Nonnull request);
 /* 番号の桁数（帯の幅を決める・決定 6）。古ければ表ごと作り直す（平文を取り出すのは
  * 本文が変わったあとの 1 回だけで、配置のたびではない）。取り出せなければ最小の桁数。 */
 [[nodiscard]] size_t note_pane_line_digits(struct note_pane *_Nonnull pane);

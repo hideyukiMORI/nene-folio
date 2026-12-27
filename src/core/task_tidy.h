@@ -20,6 +20,9 @@ struct note_text;
 [[nodiscard]] size_t task_tidy_count(const struct task_tidy *_Nonnull tidy);
 /* All the lines that go, blank lines not counted. */
 [[nodiscard]] size_t task_tidy_rows(const struct task_tidy *_Nonnull tidy);
+/* The done tasks under no other task that stay because a line under them looks like a task that is
+ * not done. */
+[[nodiscard]] size_t task_tidy_kept(const struct task_tidy *_Nonnull tidy);
 /* In source order, never overlapping. index is below count. */
 [[nodiscard]] struct task_tidy_item task_tidy_at(const struct task_tidy *_Nonnull tidy,
                                                  size_t index);

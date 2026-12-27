@@ -16,6 +16,7 @@ struct task_tidy
     struct markdown_outline *_Nullable outline; /* of text; absent only while being made */
     size_t count;
     size_t rows;
+    size_t kept;
     struct task_tidy_item *_Nullable items;
     struct note_byte_span *_Nullable spans; /* the items' lines, for markdown_outline_same */
 };
@@ -129,9 +130,13 @@ static void choose(struct task_tidy *_Nonnull tidy, const struct task_lines *_No
         size_t column = 0;
         size_t rows = 0;
         if (line.state != TASK_STATE_DONE ||
-            !marker_column(note_text_bytes(text), item.start, line.mark - 1, &column) ||
-            !trim_item(text, &item, &rows))
+            !marker_column(note_text_bytes(text), item.start, line.mark - 1, &column))
             continue;
+        if (!trim_item(text, &item, &rows))
+        {
+            ++tidy->kept; /* a task under it is not done: the confirmation says so */
+            continue;
+        }
         tidy->spans[tidy->count] = item;
         tidy->items[tidy->count++] =
             (struct task_tidy_item){.lines = item,
@@ -219,6 +224,11 @@ size_t task_tidy_count(const struct task_tidy *_Nonnull tidy)
 size_t task_tidy_rows(const struct task_tidy *_Nonnull tidy)
 {
     return tidy->rows;
+}
+
+size_t task_tidy_kept(const struct task_tidy *_Nonnull tidy)
+{
+    return tidy->kept;
 }
 
 struct task_tidy_item task_tidy_at(const struct task_tidy *_Nonnull tidy, size_t index)

@@ -7314,6 +7314,7 @@ static const enum ui_text failure_lines[] = {
     [FOLIO_STATE_TIDY_LEFT_BOTH] = UI_TEXT_FAILURE_TIDY_LEFT_BOTH,
     [FOLIO_STATE_TIDY_UNDO_CHANGED] = UI_TEXT_FAILURE_TIDY_UNDO_CHANGED,
     [FOLIO_STATE_ARCHIVE_NAME_TAKEN] = UI_TEXT_FAILURE_ARCHIVE_NAME_TAKEN,
+    [FOLIO_STATE_TIDY_NO_UNDO] = UI_TEXT_FAILURE_TIDY_NO_UNDO,
     [FOLIO_STATE_TASKS_OFF] = UI_TEXT_FAILURE_TASKS_OFF,
     [FOLIO_STATE_TASKS_UNREADABLE] = UI_TEXT_FAILURE_TASKS_UNREADABLE,
     [FOLIO_STATE_TASKS_UNAVAILABLE] = UI_TEXT_FAILURE_TASKS_UNAVAILABLE,
@@ -7555,7 +7556,8 @@ static enum folio_state_outcome query_held_note(const struct folio_state *_Nonnu
                  command == FOLIO_COMMAND_TOGGLE_BOOKMARK || command == FOLIO_COMMAND_MOVE_NOTE ||
                  command == FOLIO_COMMAND_REVEAL_NOTE || command == FOLIO_COMMAND_TOGGLE_TASK ||
                  command == FOLIO_COMMAND_HOLD_TASK || command == FOLIO_COMMAND_TOGGLE_TASK_LIST ||
-                 command == FOLIO_COMMAND_OPEN_ARCHIVE;
+                 command == FOLIO_COMMAND_OPEN_ARCHIVE || command == FOLIO_COMMAND_TIDY_TASKS ||
+                 command == FOLIO_COMMAND_UNDO_TIDY;
     bool editing = command == FOLIO_COMMAND_REPLACE || command == FOLIO_COMMAND_SUBSTITUTE ||
                    command == FOLIO_COMMAND_DISCARD_EDITS;
     if (named && state->document == FOLIO_DOCUMENT_UNTITLED)
@@ -7575,6 +7577,22 @@ static enum folio_state_outcome query_note_target(const struct folio_state *_Non
                : FOLIO_STATE_NO_SUCH_NOTE;
 }
 
+/* What a command needs of the note beyond its being there. `asked` is a row's note, not the open
+ * one. #1544: undoing is offered only while the open note's last putting away can be undone. */
+static enum folio_state_outcome query_note_state(const struct folio_state *_Nonnull state,
+                                                 enum folio_command command, bool asked,
+                                                 struct note_ref target)
+{
+    if (command == FOLIO_COMMAND_UNDO_TIDY)
+        return !asked && folio_state_can_undo_task_tidy(state) ? FOLIO_STATE_READY
+                                                               : FOLIO_STATE_TIDY_NO_UNDO;
+    if (command != FOLIO_COMMAND_OPEN_ARCHIVE)
+        return FOLIO_STATE_READY;
+    struct note_ref archive = {0};
+    return folio_state_archive_of(
+        state, asked ? target : located(state->selected_category, state->selected_note), &archive);
+}
+
 static enum folio_state_outcome query_note_command(const struct folio_state *_Nonnull state,
                                                    enum folio_command command,
                                                    enum folio_command_target target_kind,
@@ -7590,11 +7608,7 @@ static enum folio_state_outcome query_note_command(const struct folio_state *_No
     bool asked = target_kind == FOLIO_COMMAND_TARGET_NOTE;
     enum folio_state_outcome outcome =
         asked ? query_note_target(state, target) : query_held_note(state, command);
-    if (outcome != FOLIO_STATE_READY || command != FOLIO_COMMAND_OPEN_ARCHIVE)
-        return outcome;
-    struct note_ref archive = {0};
-    return folio_state_archive_of(
-        state, asked ? target : located(state->selected_category, state->selected_note), &archive);
+    return outcome == FOLIO_STATE_READY ? query_note_state(state, command, asked, target) : outcome;
 }
 
 enum folio_state_outcome folio_state_command_availability(const struct folio_state *_Nonnull state,

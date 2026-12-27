@@ -171,7 +171,9 @@ enum folio_state_outcome : unsigned char
     /* 片付けた後にどちらかのノートが変わったので、元に戻さない。何も書いていない */
     FOLIO_STATE_TIDY_UNDO_CHANGED,
     /* アーカイブの名前のノートがあるが、archive: true の印が無い。何も書いていない */
-    FOLIO_STATE_ARCHIVE_NAME_TAKEN
+    FOLIO_STATE_ARCHIVE_NAME_TAKEN,
+    /* 元に戻せる片付けが無い（していない・もう戻せない）。何も変えていない */
+    FOLIO_STATE_TIDY_NO_UNDO
 };
 
 #endif

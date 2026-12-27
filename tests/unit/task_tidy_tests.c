@@ -110,8 +110,15 @@ static void verify_moved(void)
           "a done task goes with what hangs under it; the headings stay");
     struct task_tidy *tidy = tidied(LIST "# A\n\n- [x] d\n  - [x] e\n\n  text\n- [ ] h\n- [X] m\n");
     require(tidy != nullptr && task_tidy_count(tidy) == 2 && task_tidy_rows(tidy) == 4 &&
-                task_tidy_at(tidy, 0).level == 1 && task_tidy_at(tidy, 0).column == 0,
+                task_tidy_at(tidy, 0).level == 1 && task_tidy_at(tidy, 0).column == 0 &&
+                task_tidy_kept(tidy) == 0,
             "two tasks on four lines: a child and a blank line are not counted");
+    struct task_tidy *some = tidied(LIST "- [x] a\n- [x] b\n  - [ ] open\n- [x] c\n  - [x] d\n"
+                                         "    - [-] held\n- [ ] p\n  - [x] q\n> - [x] quoted\n");
+    require(some != nullptr && task_tidy_count(some) == 1 && task_tidy_kept(some) == 2,
+            "the done tasks that stay for a task under them are counted; one under a task in "
+            "progress or inside a quote is not");
+    task_tidy_destroy(some);
     const char *source = note_text_bytes(task_tidy_text(tidy));
     struct note_byte_span lines = task_tidy_at(tidy, 0).lines;
     require(strncmp(source + lines.start, "- [x] d", 7) == 0 &&

@@ -2473,6 +2473,138 @@ size_t note_pane_paragraph_places(struct note_pane *_Nonnull pane, const size_t 
     return place_rows(pane, rows, found);
 }
 
+/* The characters of one run of paragraphs: from its first character up to its last paragraph's
+ * mark (the end of the text when it has none). `index` and `passed` are where the scan stands: a
+ * character position and the marks before it. False when the text has fewer paragraphs. */
+static bool paragraph_chars(const wchar_t *_Nonnull text, size_t read,
+                            struct markdown_source_selection paragraphs,
+                            struct note_search_span *_Nonnull scan)
+{
+    size_t start = after_marks(text, read, scan->start, paragraphs.first - scan->end);
+    if (start > read)
+        return false;
+    size_t after = after_marks(text, read, start, paragraphs.last - paragraphs.first);
+    scan->start = start;
+    scan->end = after > read ? read : after - 1;
+    return true;
+}
+
+static void fade_chars(struct note_pane *_Nonnull pane, size_t start, size_t end, COLORREF faded)
+{
+    if (end <= start)
+        return;
+    CHARRANGE range = {(LONG)start, (LONG)end};
+    SendMessageW(pane->handle, EM_EXSETSEL, 0, (LPARAM)&range);
+    CHARFORMAT2W format = {.cbSize = sizeof format, .dwMask = CFM_COLOR, .crTextColor = faded};
+    SendMessageW(pane->handle, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&format);
+}
+
+/* Fades what lies between the paragraphs that keep their colours, in one pass over the text. The
+ * selection and the scroll are put back, and nothing is painted on the way. */
+bool note_pane_fade_others(struct note_pane *_Nonnull pane,
+                           const struct markdown_source_selection *_Nonnull paragraphs,
+                           size_t count, COLORREF faded)
+{
+    size_t read = 0;
+    wchar_t *_Nullable text = raw_text(pane, &read);
+    if (text == nullptr)
+        return false;
+    cancel_scroll(pane);
+    CHARRANGE selected = {0, 0};
+    POINT scroll = {0, 0};
+    SendMessageW(pane->handle, EM_EXGETSEL, 0, (LPARAM)&selected);
+    SendMessageW(pane->handle, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
+    bool held = note_pane_hold_paint(pane);
+    size_t from = 0;
+    struct note_search_span scan = {0, 0};
+    for (size_t at = 0; at < count && paragraph_chars(text, read, paragraphs[at], &scan); ++at)
+    {
+        fade_chars(pane, from, scan.start, faded);
+        /* The kept run's last mark keeps its colour too; the scan goes on from its start. */
+        from = scan.end < read ? scan.end + 1 : read;
+        scan.end = paragraphs[at].first;
+    }
+    fade_chars(pane, from, read, faded);
+    free(text);
+    SendMessageW(pane->handle, EM_EXSETSEL, 0, (LPARAM)&selected);
+    SendMessageW(pane->handle, EM_SETSCROLLPOS, 0, (LPARAM)&scroll);
+    if (held)
+        note_pane_release_paint(pane);
+    return true;
+}
+
+/* The top of the line of `chars.start` and the bottom of the line of `chars.end`. */
+static bool place_bar(struct note_pane *_Nonnull pane, ITextRange *_Nonnull range,
+                      struct note_search_span chars, struct gutter_row *_Nonnull row)
+{
+    const LONG flags = tomStart | tomClientCoord | tomAllowOffClient;
+    LONG left = 0;
+    LONG top = 0;
+    LONG bottom = 0;
+    if (FAILED(range->lpVtbl->SetRange(range, (LONG)chars.start, (LONG)chars.start)) ||
+        range->lpVtbl->GetPoint(range, flags | TA_TOP, &left, &top) != S_OK ||
+        FAILED(range->lpVtbl->SetRange(range, (LONG)chars.end, (LONG)chars.end)) ||
+        range->lpVtbl->GetPoint(range, flags | TA_BOTTOM, &left, &bottom) != S_OK || bottom <= top)
+        return false;
+    POINT origin = {.x = 0, .y = 0};
+    MapWindowPoints(pane->handle, GetParent(pane->handle), &origin, 1);
+    row->top = origin.y + (int)top;
+    row->baseline = origin.y + (int)bottom;
+    row->height = (int)(bottom - top);
+    return true;
+}
+
+/* The first and the last character that have a place in the client area. */
+static struct note_search_span chars_in_view(const struct note_pane *_Nonnull pane)
+{
+    RECT client = {0, 0, 0, 0};
+    GetClientRect(pane->handle, &client);
+    POINTL first = {.x = 0, .y = 0};
+    POINTL last = {.x = client.right > 0 ? client.right - 1 : 0,
+                   .y = client.bottom > 0 ? client.bottom - 1 : 0};
+    return (struct note_search_span){
+        (size_t)SendMessageW(pane->handle, EM_CHARFROMPOS, 0, (LPARAM)&first),
+        (size_t)SendMessageW(pane->handle, EM_CHARFROMPOS, 0, (LPARAM)&last)};
+}
+
+static size_t place_bars(struct note_pane *_Nonnull pane, const wchar_t *_Nonnull text, size_t read,
+                         const struct note_pane_bar_request *_Nonnull request)
+{
+    ITextRange *_Nullable range = measuring_range(pane);
+    if (range == nullptr)
+        return 0;
+    struct note_search_span seen = chars_in_view(pane);
+    struct note_search_span scan = {0, 0};
+    size_t shown = 0;
+    for (size_t at = 0; at < request->count && shown < request->capacity; ++at)
+    {
+        size_t passed = request->paragraphs[at].first;
+        if (!paragraph_chars(text, read, request->paragraphs[at], &scan))
+            break;
+        struct note_search_span chars = scan;
+        scan.end = passed;
+        if (chars.end < seen.start || chars.start > seen.end ||
+            !place_bar(pane, range, chars, &request->rows[shown]))
+            continue;
+        request->rows[shown].number = at;
+        shown += 1;
+    }
+    range->lpVtbl->Release(range);
+    return shown;
+}
+
+size_t note_pane_paragraph_bars(struct note_pane *_Nonnull pane,
+                                const struct note_pane_bar_request *_Nonnull request)
+{
+    size_t read = 0;
+    wchar_t *_Nullable text = raw_text(pane, &read);
+    if (text == nullptr)
+        return 0;
+    size_t shown = place_bars(pane, text, read, request);
+    free(text);
+    return shown;
+}
+
 size_t note_pane_line_digits(struct note_pane *_Nonnull pane)
 {
     /* 作り直せなかった（確保失敗・流し込み中）ときも、古い表があればその桁数を答える。
