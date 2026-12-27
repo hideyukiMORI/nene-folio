@@ -20923,8 +20923,8 @@ static void task_round(struct native_fixture *_Nonnull fixture,
 
 /* #1563: a tag attached or removed from the reading view goes through the editor the same way
  * (edit, one replacement, the common save), and the body shows no editor on the way either. */
-static void tag_round(struct native_fixture *_Nonnull fixture,
-                      struct folio_window *_Nonnull window, bool attach)
+static void tag_round(struct native_fixture *_Nonnull fixture, struct folio_window *_Nonnull window,
+                      bool attach)
 {
     tags_open(window, ACCESSIBLE_TAG_EDIT);
     tags_settle(window, fixture->state);
