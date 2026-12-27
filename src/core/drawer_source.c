@@ -24,12 +24,8 @@ static bool archive(const struct drawer_source *_Nonnull source, struct note_ref
                    .note = note_ledger_name(source->notes[ref.category], ref.note)});
 }
 
-bool drawer_source_shown_note(const struct drawer_source *_Nonnull source, struct note_ref ref)
+static bool in_scope(const struct drawer_source *_Nonnull source, struct note_ref ref)
 {
-    if (source->filter != nullptr && !index_filter_note(source->filter, ref))
-        return false;
-    if (archive(source, ref))
-        return false;
     switch (source->scope)
     {
     case NOTE_SCOPE_ALL:
@@ -38,6 +34,61 @@ bool drawer_source_shown_note(const struct drawer_source *_Nonnull source, struc
         return note_ledger_favorite(source->notes[ref.category], ref.note);
     }
     return false;
+}
+
+static bool offers(const struct drawer_source *_Nonnull source)
+{
+    if (source->filter == nullptr)
+        return false;
+    switch (source->section)
+    {
+    case DRAWER_ARCHIVES_HIDDEN:
+        return false;
+    case DRAWER_ARCHIVES_OFFERED:
+    case DRAWER_ARCHIVES_LISTED:
+        return true;
+    }
+    return false;
+}
+
+bool drawer_source_archive_hit(const struct drawer_source *_Nonnull source, struct note_ref ref)
+{
+    return offers(source) && index_filter_note(source->filter, ref) && archive(source, ref) &&
+           in_scope(source, ref);
+}
+
+size_t drawer_source_archive_hits(const struct drawer_source *_Nonnull source)
+{
+    if (!offers(source) || !hides(source))
+        return 0;
+    size_t hits = 0;
+    size_t categories = category_ledger_count(source->categories);
+    for (size_t category = 0; category < categories; ++category)
+    {
+        if (!index_filter_category(source->filter, category))
+            continue;
+        size_t count = note_ledger_count(source->notes[category]);
+        for (size_t note = 0; note < count; ++note)
+            hits += drawer_source_archive_hit(source,
+                                              (struct note_ref){.category = category, .note = note})
+                        ? 1
+                        : 0;
+    }
+    return hits;
+}
+
+bool drawer_source_listed_archive(const struct drawer_source *_Nonnull source, struct note_ref ref)
+{
+    return source->section == DRAWER_ARCHIVES_LISTED && drawer_source_archive_hit(source, ref);
+}
+
+bool drawer_source_shown_note(const struct drawer_source *_Nonnull source, struct note_ref ref)
+{
+    if (source->filter != nullptr && !index_filter_note(source->filter, ref))
+        return false;
+    if (archive(source, ref))
+        return false;
+    return in_scope(source, ref);
 }
 
 static bool starred_category(const struct drawer_source *_Nonnull source, size_t category)

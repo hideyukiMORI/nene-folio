@@ -94,7 +94,23 @@ bool index_filter_category(const struct index_filter *_Nonnull filter, size_t ca
 
 size_t index_filter_count(const struct index_filter *_Nonnull filter)
 {
-    return filter->count;
+    return filter->count - index_filter_build_archived_count(filter->sealed);
+}
+
+size_t index_filter_archived_count(const struct index_filter *_Nonnull filter)
+{
+    return index_filter_build_archived_count(filter->sealed);
+}
+
+size_t index_filter_archived_ranked_count(const struct index_filter *_Nonnull filter)
+{
+    return index_filter_build_archived_ranked_count(filter->sealed);
+}
+
+struct index_ranked_note index_filter_archived_ranked(const struct index_filter *_Nonnull filter,
+                                                      size_t index)
+{
+    return index_filter_build_archived_ranked(filter->sealed, index);
 }
 
 size_t index_filter_ranked_count(const struct index_filter *_Nonnull filter)

@@ -933,6 +933,12 @@ static const char *_Nonnull const expected[] = {
     [UI_TEXT_FAILURE_TASK_LIMIT] =
         "タスクが 1024 件を超えるので、このノートのタスクは変えられません。",
     [UI_TEXT_COMMAND_OPEN_ARCHIVE] = "アーカイブを開く",
+    [UI_TEXT_ARCHIVES_OFFERED] = "アーカイブにも {n} 件",
+    [UI_TEXT_ARCHIVES_LISTED] = "アーカイブ {n} 件",
+    [UI_TEXT_ARCHIVES_LISTED_CUT] = "アーカイブ {n} 件、先頭の{k}件を表示",
+    [UI_TEXT_ARCHIVES_SHOW] = "表示 ›",
+    [UI_TEXT_ARCHIVES_HIDE] = "隠す ‹",
+    [UI_TEXT_DISCOVERY_ARCHIVED] = "　＋ アーカイブに{n}件",
     [UI_TEXT_COMMAND_AGENDA] = "予定を開く",
     [UI_TEXT_KEY_AGENDA] = "Ctrl+T",
     [UI_TEXT_AGENDA_TITLE] = "予定",

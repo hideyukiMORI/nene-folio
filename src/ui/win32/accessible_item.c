@@ -12,7 +12,8 @@ bool accessible_item_menu(enum accessible_kind kind)
 
 bool accessible_item_row(struct accessible_item item)
 {
-    return item.kind == ACCESSIBLE_CATEGORY || item.kind == ACCESSIBLE_NOTE;
+    return item.kind == ACCESSIBLE_CATEGORY || item.kind == ACCESSIBLE_NOTE ||
+           item.kind == ACCESSIBLE_ARCHIVES;
 }
 
 bool accessible_item_root(struct accessible_item item)
@@ -48,6 +49,7 @@ static const enum accessible_kind accessible_hosts[] = {
     [ACCESSIBLE_TREE] = ACCESSIBLE_DRAWER,
     [ACCESSIBLE_CATEGORY] = ACCESSIBLE_DRAWER,
     [ACCESSIBLE_NOTE] = ACCESSIBLE_DRAWER,
+    [ACCESSIBLE_ARCHIVES] = ACCESSIBLE_DRAWER,
     [ACCESSIBLE_WINDOW] = ACCESSIBLE_WINDOW,
     [ACCESSIBLE_SPLITTER] = ACCESSIBLE_WINDOW,
     [ACCESSIBLE_HEADER] = ACCESSIBLE_WINDOW,

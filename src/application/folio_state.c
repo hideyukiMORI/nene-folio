@@ -226,6 +226,13 @@ struct folio_state
     /* trueならNAMEDかつcorpus_loaded。対象は現在文書の保存先で、state.bodyは保存済み正本。
      * 文書/保存先を変える前の共通同期で修復するため、別の本文・名前・添字を所有しない（#219）。 */
     bool copy_pending;
+    /* #1545 / ADR0137 の決定 12: 検索の結果の末尾の「アーカイブにも n 件」を開いているか。
+     * 左の欄の検索と「ノートを探す」で別々に持ち、どちらも語を消すと閉じる。 */
+    bool archives_listed;
+    bool discovery_archives_listed;
+    /* 「ノートを探す」で選んでいるのがその行か。結果を作り直しても行に居続けるため（行には
+     * discovery_identity が無い）。 */
+    bool discovery_on_archives;
     bool cursor_any; /* 選択とは独立した索引の行参照（ADR0055/0056）。 */
     enum folio_cursor_kind cursor_kind;
     size_t cursor_category;
@@ -1290,6 +1297,13 @@ static struct drawer_cursor on_category(size_t category)
     return cursor;
 }
 
+/* 検索の結果の末尾の「アーカイブにも n 件」の行（#1545）。1 つしか無いので、行参照は使わない。 */
+static struct drawer_cursor on_archives(void)
+{
+    struct drawer_cursor cursor = {.kind = DRAWER_ROW_ARCHIVES, .ref = located(0, 0)};
+    return cursor;
+}
+
 /* いまのカーソル。本文の選択を参照せず、独立した行参照を返す（ADR0055）。 */
 static bool current_cursor(const struct folio_state *_Nonnull state,
                            struct drawer_cursor *_Nonnull out)
@@ -1305,6 +1319,9 @@ static bool current_cursor(const struct folio_state *_Nonnull state,
         return true;
     case FOLIO_CURSOR_CATEGORY:
         *out = on_category(state->cursor_category);
+        return true;
+    case FOLIO_CURSOR_ARCHIVES:
+        *out = on_archives();
         return true;
     }
     return false;
@@ -1327,6 +1344,15 @@ static void cursor_to_category(struct folio_state *_Nonnull state, size_t catego
     state->cursor_category = category;
 }
 
+/* カーソルを「アーカイブにも n 件」の行へ置く。選択と右ペインは触らない（カテゴリ行と同じ）。 */
+static void cursor_to_archives(struct folio_state *_Nonnull state)
+{
+    state->cursor_any = true;
+    state->cursor_kind = FOLIO_CURSOR_ARCHIVES;
+    state->cursor_category = 0;
+    state->cursor_note = 0;
+}
+
 static enum folio_cursor_kind kind_of(struct drawer_cursor cursor)
 {
     switch (cursor.kind)
@@ -1335,8 +1361,26 @@ static enum folio_cursor_kind kind_of(struct drawer_cursor cursor)
         return FOLIO_CURSOR_CATEGORY;
     case DRAWER_ROW_NOTE:
         return FOLIO_CURSOR_NOTE;
+    case DRAWER_ROW_ARCHIVES:
+        return FOLIO_CURSOR_ARCHIVES;
     }
     return FOLIO_CURSOR_NOTE;
+}
+
+/* #1545 / ADR0137 の決定 12: 検索に当たったアーカイブの数（末尾の行に出す数）と、その行の下に
+ * 並んでいるノートか。どちらも配置と同じ 1 つの入力（source_of）から答える。 */
+static size_t archive_hits(const struct folio_state *_Nonnull state)
+{
+    struct drawer_source source = source_of(state);
+    return drawer_source_archive_hits(&source);
+}
+
+static bool listed_archive(const struct folio_state *_Nonnull state, struct note_ref ref)
+{
+    struct drawer_source source = source_of(state);
+    return ref.category < state->notes_count &&
+           ref.note < note_ledger_count(state->notes[ref.category]) &&
+           drawer_source_listed_archive(&source, ref);
 }
 
 /* 絞り込んでいるあいだは、一致するノートを持つカテゴリだけが行になる（ADR 0024 の決定 3）。 */
@@ -1596,18 +1640,18 @@ static bool cursor_row_present(const struct folio_state *_Nonnull state,
                                struct drawer_cursor cursor)
 {
     size_t category = cursor.ref.category;
-    if (category >= state->notes_count || !shown_category(state, category))
-    {
-        return false;
-    }
+    bool held = category < state->notes_count && shown_category(state, category);
     switch (cursor.kind)
     {
     case DRAWER_ROW_CATEGORY:
-        return true;
+        return held;
     case DRAWER_ROW_NOTE:
-        return shown_expanded(state, category) &&
-               cursor.ref.note < note_ledger_count(state->notes[category]) &&
-               shown_note(state, category, cursor.ref.note);
+        return (held && shown_expanded(state, category) &&
+                cursor.ref.note < note_ledger_count(state->notes[category]) &&
+                shown_note(state, category, cursor.ref.note)) ||
+               listed_archive(state, cursor.ref);
+    case DRAWER_ROW_ARCHIVES:
+        return archive_hits(state) != 0;
     }
     return false;
 }
@@ -1633,7 +1677,8 @@ static void settle_cursor(struct folio_state *_Nonnull state)
     {
         return;
     }
-    if (holds_category(state, cursor.ref.category) &&
+    /* 「アーカイブにも n 件」の行はどのカテゴリにも属さない: 消えたら最初に見える行へ。 */
+    if (cursor.kind != DRAWER_ROW_ARCHIVES && holds_category(state, cursor.ref.category) &&
         first_stop_in(state, cursor.ref.category).kind == DRAWER_ROW_CATEGORY)
     {
         cursor_to_category(state, cursor.ref.category);
@@ -1643,6 +1688,11 @@ static void settle_cursor(struct folio_state *_Nonnull state)
     if (first_shown_category(state, &category))
     {
         cursor_to_category(state, category);
+        return;
+    }
+    if (archive_hits(state) != 0)
+    {
+        cursor_to_archives(state); /* 当たりがアーカイブだけ: 行はその 1 つ */
         return;
     }
     state->cursor_any = false;
@@ -1669,6 +1719,18 @@ static enum folio_state_outcome refresh_filter(struct folio_state *_Nonnull stat
     return FOLIO_STATE_READY;
 }
 
+/* #1545 / ADR0137 の決定 12: 当たったアーカイブを末尾に出すのは、語で探しているあいだだけ
+ * （タグ・お気に入りだけの絞り込みでは出さない）。開いたかどうかは語を消すまで覚えている。 */
+static enum drawer_archives archives_section(const struct folio_state *_Nonnull state)
+{
+    if (state->filter == nullptr || state->index_term == nullptr ||
+        utf8_text_length(state->index_term) == 0)
+    {
+        return DRAWER_ARCHIVES_HIDDEN;
+    }
+    return state->archives_listed ? DRAWER_ARCHIVES_LISTED : DRAWER_ARCHIVES_OFFERED;
+}
+
 /* 配置の入力。絞り込みの有無で経路を分けない（ADR 0024 の決定 3）。 */
 static struct drawer_source source_of(const struct folio_state *_Nonnull state)
 {
@@ -1678,7 +1740,8 @@ static struct drawer_source source_of(const struct folio_state *_Nonnull state)
         .filter = state->filter,
         .order = folio_settings_note_order(state->settings),
         .scope = listed_scope(state),
-        .archives = known_archives(state)};
+        .archives = known_archives(state),
+        .section = archives_section(state)};
     return source;
 }
 
@@ -3366,20 +3429,119 @@ static struct drawer_cursor last_stop_in(const struct folio_state *_Nonnull stat
                                                             : on_category(category);
 }
 
-/* 台帳の順で最初の止まる行。止まる行が 1 つも無ければ false。 */
+/* #1545: 末尾に並んだアーカイブのノートを、並んでいる順（カテゴリの順・その中はいつもの順）で
+ * たどる。category の at 番目（並びの位置）以降の最初。無ければ false。 */
+static bool listed_archive_at(const struct folio_state *_Nonnull state, size_t category,
+                              size_t position, struct note_ref *_Nonnull out)
+{
+    struct note_ref ref =
+        located(category, note_ledger_ordered(state->notes[category], folio_state_note_order(state),
+                                              position));
+    if (!listed_archive(state, ref))
+    {
+        return false;
+    }
+    *out = ref;
+    return true;
+}
+
+/* category の中だけで、at 番目以降の最初。 */
+static bool listed_archive_after(const struct folio_state *_Nonnull state, size_t category,
+                                 size_t at, struct note_ref *_Nonnull out)
+{
+    size_t count = note_ledger_count(state->notes[category]);
+    for (size_t position = at; position < count; ++position)
+    {
+        if (listed_archive_at(state, category, position, out))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* category の中だけで、reach 番目より前の最後。 */
+static bool listed_archive_under(const struct folio_state *_Nonnull state, size_t category,
+                                 size_t reach, struct note_ref *_Nonnull out)
+{
+    while (reach > 0)
+    {
+        reach -= 1;
+        if (listed_archive_at(state, category, reach, out))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool listed_archive_from(const struct folio_state *_Nonnull state, size_t category,
+                                size_t at, struct note_ref *_Nonnull out)
+{
+    for (; category < state->notes_count; ++category, at = 0)
+    {
+        if (listed_archive_after(state, category, at, out))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* category の at 番目（並びの位置）より前の最後。無ければ false。category がカテゴリの数なら、
+ * 並んだアーカイブの最後。 */
+static bool listed_archive_before(const struct folio_state *_Nonnull state, size_t category,
+                                  size_t at, struct note_ref *_Nonnull out)
+{
+    size_t next = category < state->notes_count ? category + 1 : state->notes_count;
+    while (next > 0)
+    {
+        next -= 1;
+        size_t count = note_ledger_count(state->notes[next]);
+        if (listed_archive_under(state, next, next == category && at < count ? at : count, out))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* 台帳の順で最初の止まる行。止まる行が 1 つも無ければ false。当たりがアーカイブだけなら、
+ * 「アーカイブにも n 件」の行（#1545）。false のときも *out は書く（その行の形。読む側は
+ * 戻り値を先に見る）。 */
 static bool first_stop(const struct folio_state *_Nonnull state, struct drawer_cursor *_Nonnull out)
 {
     size_t category = 0;
     if (!first_shown_category(state, &category))
     {
-        return false;
+        *out = on_archives();
+        return archive_hits(state) != 0;
     }
     *out = first_stop_in(state, category);
     return true;
 }
 
-/* 台帳の順で最後の止まる行。止まる行が 1 つも無ければ false。 */
+static bool last_category_stop(const struct folio_state *_Nonnull state,
+                               struct drawer_cursor *_Nonnull out);
+
+/* いちばん下の止まる行。「アーカイブにも n 件」の行があれば、その行か、開いていればその下の
+ * 最後のアーカイブ（#1545）。無ければ、台帳の順で最後の止まる行。1 つも無ければ false。 */
 static bool last_stop(const struct folio_state *_Nonnull state, struct drawer_cursor *_Nonnull out)
+{
+    if (archive_hits(state) == 0)
+    {
+        return last_category_stop(state, out);
+    }
+    struct note_ref ref = located(0, 0);
+    *out = listed_archive_before(state, state->notes_count, 0, &ref)
+               ? on_note(ref.category, ref.note)
+               : on_archives();
+    return true;
+}
+
+/* 台帳の順で最後の止まる行。止まる行が 1 つも無ければ false。 */
+static bool last_category_stop(const struct folio_state *_Nonnull state,
+                               struct drawer_cursor *_Nonnull out)
 {
     size_t category = category_ledger_count(state->categories);
     while (category > 0)
@@ -3401,6 +3563,7 @@ static size_t after_in(const struct folio_state *_Nonnull state, struct drawer_c
     switch (from.kind)
     {
     case DRAWER_ROW_CATEGORY:
+    case DRAWER_ROW_ARCHIVES:
         return 0;
     case DRAWER_ROW_NOTE:
         return note_ledger_position(state->notes[from.ref.category], folio_state_note_order(state),
@@ -3416,6 +3579,7 @@ static size_t before_in(const struct folio_state *_Nonnull state, struct drawer_
     switch (from.kind)
     {
     case DRAWER_ROW_CATEGORY:
+    case DRAWER_ROW_ARCHIVES:
         return 0;
     case DRAWER_ROW_NOTE:
         return note_ledger_position(state->notes[from.ref.category], folio_state_note_order(state),
@@ -3432,9 +3596,57 @@ static bool holds_category(const struct folio_state *_Nonnull state, size_t cate
 
 /* from より後ろにある最初の止まる行。端なら false。from が折り畳んだカテゴリの中のノートでも、
  * その位置から数え直す（自分のカテゴリ行へは戻らない）。 */
+/* #1545: 「アーカイブにも n 件」の行と、その下に並んだアーカイブの中での次。その外の行から
+ * なら false で、out は触らない。端（最後のアーカイブ・閉じている行）では *moved が false。 */
+static bool next_archive_stop(const struct folio_state *_Nonnull state, struct drawer_cursor from,
+                              struct drawer_cursor *_Nonnull out, bool *_Nonnull moved)
+{
+    bool head = from.kind == DRAWER_ROW_ARCHIVES;
+    if (!head && (from.kind != DRAWER_ROW_NOTE || !listed_archive(state, from.ref)))
+    {
+        return false;
+    }
+    struct note_ref ref = located(0, 0);
+    *moved = listed_archive_from(state, head ? 0 : from.ref.category,
+                                 head ? 0 : after_in(state, from), &ref);
+    if (*moved)
+    {
+        *out = on_note(ref.category, ref.note);
+    }
+    return true;
+}
+
+/* その中での前。並んだアーカイブの先頭の前は「アーカイブにも n 件」の行、その行の前は
+ * カテゴリの下の最後の止まる行。 */
+static bool previous_archive_stop(const struct folio_state *_Nonnull state,
+                                  struct drawer_cursor from, struct drawer_cursor *_Nonnull out,
+                                  bool *_Nonnull moved)
+{
+    if (from.kind == DRAWER_ROW_ARCHIVES)
+    {
+        *moved = last_category_stop(state, out);
+        return true;
+    }
+    if (from.kind != DRAWER_ROW_NOTE || !listed_archive(state, from.ref))
+    {
+        return false;
+    }
+    struct note_ref ref = located(0, 0);
+    *moved = true;
+    *out = listed_archive_before(state, from.ref.category, before_in(state, from), &ref)
+               ? on_note(ref.category, ref.note)
+               : on_archives();
+    return true;
+}
+
 static bool next_stop(const struct folio_state *_Nonnull state, struct drawer_cursor from,
                       struct drawer_cursor *_Nonnull out)
 {
+    bool moved = false;
+    if (next_archive_stop(state, from, out, &moved))
+    {
+        return moved;
+    }
     size_t note = 0;
     if (holds_category(state, from.ref.category) &&
         shown_note_from(state, from.ref.category, after_in(state, from), &note))
@@ -3451,13 +3663,20 @@ static bool next_stop(const struct folio_state *_Nonnull state, struct drawer_cu
             return true;
         }
     }
-    return false;
+    /* カテゴリの下の行が尽きた: 当たったアーカイブがあれば、末尾のその行へ（#1545）。 */
+    *out = on_archives();
+    return archive_hits(state) != 0;
 }
 
 /* from より前にある最後の止まる行。端なら false。 */
 static bool previous_stop(const struct folio_state *_Nonnull state, struct drawer_cursor from,
                           struct drawer_cursor *_Nonnull out)
 {
+    bool moved = false;
+    if (previous_archive_stop(state, from, out, &moved))
+    {
+        return moved;
+    }
     size_t note = 0;
     if (holds_category(state, from.ref.category) &&
         shown_note_before(state, from.ref.category, before_in(state, from), &note))
@@ -3536,6 +3755,10 @@ enum folio_state_outcome folio_state_select_adjacent(struct folio_state *_Nonnul
         return FOLIO_STATE_READY;
     case DRAWER_ROW_NOTE:
         return stepped_to_note(state, target.ref, untitled);
+    case DRAWER_ROW_ARCHIVES:
+        /* カテゴリ行と同じく、カーソルだけが動く（#1545）。 */
+        cursor_to_archives(state);
+        return FOLIO_STATE_READY;
     }
     return FOLIO_STATE_READY;
 }
@@ -3570,6 +3793,15 @@ enum folio_state_outcome folio_state_focus_cursor(struct folio_state *_Nonnull s
                                                   enum folio_cursor_kind kind,
                                                   struct note_ref target)
 {
+    if (kind == FOLIO_CURSOR_ARCHIVES)
+    {
+        if (!cursor_row_present(state, on_archives()))
+        {
+            return FOLIO_STATE_NO_SUCH_NOTE;
+        }
+        cursor_to_archives(state);
+        return FOLIO_STATE_READY;
+    }
     if (target.category >= category_ledger_count(state->categories))
     {
         return FOLIO_STATE_NO_SUCH_CATEGORY;
@@ -3578,6 +3810,7 @@ enum folio_state_outcome folio_state_focus_cursor(struct folio_state *_Nonnull s
     switch (kind)
     {
     case FOLIO_CURSOR_CATEGORY:
+    case FOLIO_CURSOR_ARCHIVES:
         break;
     case FOLIO_CURSOR_NOTE:
         cursor = on_note(target.category, target.note);
@@ -3591,6 +3824,31 @@ enum folio_state_outcome folio_state_focus_cursor(struct folio_state *_Nonnull s
     state->cursor_kind = kind;
     state->cursor_category = target.category;
     state->cursor_note = target.note;
+    return FOLIO_STATE_READY;
+}
+
+size_t folio_state_archive_hits(const struct folio_state *_Nonnull state)
+{
+    return archive_hits(state);
+}
+
+bool folio_state_archives_listed(const struct folio_state *_Nonnull state)
+{
+    return archive_hits(state) != 0 && state->archives_listed;
+}
+
+enum folio_state_outcome folio_state_list_archives(struct folio_state *_Nonnull state, bool listed)
+{
+    if (archive_hits(state) == 0)
+    {
+        return FOLIO_STATE_NO_SUCH_NOTE;
+    }
+    if (state->archives_listed != listed)
+    {
+        state->archives_listed = listed;
+        layout_changed(state);
+    }
+    cursor_to_archives(state);
     return FOLIO_STATE_READY;
 }
 
@@ -5473,6 +5731,9 @@ static void clear_index_filter(struct folio_state *_Nonnull state)
 
 static void cancel_index_request(struct folio_state *_Nonnull state)
 {
+    /* #1545: 求めた語が無くなる（消した・読めずに止まった）: 開いたアーカイブの並びは閉じ、
+     * 次の検索は閉じた行から始まる。 */
+    state->archives_listed = false;
     restart_corpus_load(state);
     utf8_text_destroy(state->index_request);
     state->index_request = nullptr;
@@ -5500,6 +5761,11 @@ static enum folio_state_outcome synchronize_filter(struct folio_state *_Nonnull 
 static enum folio_state_outcome request_index_filter(struct folio_state *_Nonnull state,
                                                      const char16_t *_Nonnull units, size_t count)
 {
+    if (count == 0)
+    {
+        /* #1545: 語を消すと、開いたアーカイブの並びは閉じる（タグの条件が残るときも）。 */
+        state->archives_listed = false;
+    }
     if (count == 0 && (state->index_tags == nullptr || note_tags_count(state->index_tags) == 0))
     {
         enum tag_match_mode mode = state->tag_mode;
@@ -7385,7 +7651,9 @@ static bool query_category_target(const struct folio_state *_Nonnull state,
 {
     enum folio_cursor_kind kind = FOLIO_CURSOR_CATEGORY;
     struct note_ref cursor = {0};
-    if (folio_state_cursor(state, &kind, &cursor))
+    /* 「アーカイブにも n 件」の行（#1545）はどのカテゴリのものでもない: 開いている文書の
+     * カテゴリへ落とす（窓の category_command_target と同じ）。 */
+    if (folio_state_cursor(state, &kind, &cursor) && kind != FOLIO_CURSOR_ARCHIVES)
     {
         *category = cursor.category;
         return true;
@@ -8925,6 +9193,8 @@ void folio_state_close_discovery(struct folio_state *_Nonnull state)
     state->discovery_tags = nullptr;
     state->discovery_identity = nullptr;
     state->discovery_phase = DISCOVERY_CLOSED;
+    state->discovery_archives_listed = false;
+    state->discovery_on_archives = false;
     state->discovery_mode = DISCOVERY_MODE_NAMES;
     state->discovery_notice = FOLIO_STATE_READY;
     state->discovery_refresh = false;
@@ -8999,6 +9269,8 @@ enum folio_state_outcome folio_state_query_discovery(struct folio_state *_Nonnul
         return fail_discovery(state, valid);
     }
     state->discovery_query = query;
+    if (utf8_text_length(query) == 0)
+        state->discovery_archives_listed = false; /* #1545: no term, no archives */
     invalidate_discovery(state);
     return FOLIO_STATE_READY;
 }
@@ -9104,41 +9376,144 @@ static struct index_filter_query discovery_query(const struct folio_state *_Nonn
         .favorites_first = state->discovery_order == NOTE_ORDER_FAVORITES_FIRST};
 }
 
+/* #1545 / ADR0137 decision 12: the rows of the list. The notes that are no archives, then the
+ * row that says the archives match too, then (while it is open) the archives. */
+static size_t discovery_shown(const struct folio_state *_Nonnull state)
+{
+    return state->discovery_results == nullptr
+               ? 0
+               : index_filter_ranked_count(state->discovery_results);
+}
+
+static size_t discovery_archived(const struct folio_state *_Nonnull state)
+{
+    return state->discovery_results == nullptr
+               ? 0
+               : index_filter_archived_count(state->discovery_results);
+}
+
+static size_t discovery_rows(const struct folio_state *_Nonnull state)
+{
+    if (discovery_archived(state) == 0)
+        return discovery_shown(state);
+    size_t listed = state->discovery_archives_listed
+                        ? index_filter_archived_ranked_count(state->discovery_results)
+                        : 0;
+    return discovery_shown(state) + 1 + listed;
+}
+
+enum discovery_row_kind folio_state_discovery_row_kind(const struct folio_state *_Nonnull state,
+                                                       size_t index)
+{
+    size_t shown = discovery_shown(state);
+    if (index < shown)
+        return DISCOVERY_ROW_NOTE;
+    return index == shown ? DISCOVERY_ROW_ARCHIVES : DISCOVERY_ROW_ARCHIVED_NOTE;
+}
+
+/* The note of a row that is a note's. */
+static struct index_ranked_note discovery_ranked(const struct folio_state *_Nonnull state,
+                                                 size_t index)
+{
+    size_t shown = discovery_shown(state);
+    return index < shown
+               ? index_filter_ranked(state->discovery_results, index)
+               : index_filter_archived_ranked(state->discovery_results, index - shown - 1);
+}
+
+static bool discovery_note_row(const struct folio_state *_Nonnull state, size_t index)
+{
+    if (index >= discovery_rows(state))
+        return false;
+    switch (folio_state_discovery_row_kind(state, index))
+    {
+    case DISCOVERY_ROW_NOTE:
+    case DISCOVERY_ROW_ARCHIVED_NOTE:
+        return true;
+    case DISCOVERY_ROW_ARCHIVES:
+        return false;
+    }
+    return false;
+}
+
+static size_t discovery_restored_note(const struct folio_state *_Nonnull state);
+
 static size_t discovery_restored_selection(const struct folio_state *_Nonnull state)
+{
+    /* #1545: the row that opens the archives stays selected while it is there. */
+    if (state->discovery_on_archives)
+        return discovery_archived(state) != 0 ? discovery_shown(state) : 0;
+    return discovery_restored_note(state);
+}
+
+static size_t discovery_restored_note(const struct folio_state *_Nonnull state)
 {
     struct note_ref previous = {0};
     if (state->discovery_identity == nullptr ||
         folio_state_resolve_note(state, state->discovery_identity, &previous) != FOLIO_STATE_READY)
         return 0;
-    size_t count = index_filter_ranked_count(state->discovery_results);
+    size_t count = discovery_rows(state);
     for (size_t index = 0; index < count; ++index)
     {
-        struct note_ref ref = index_filter_ranked(state->discovery_results, index).ref;
+        if (!discovery_note_row(state, index))
+            continue;
+        struct note_ref ref = discovery_ranked(state, index).ref;
         if (ref.category == previous.category && ref.note == previous.note)
             return index;
     }
     return 0;
 }
 
+/* The row that opens the archives is no note: it has no identity and no preview. */
+static enum folio_state_outcome select_discovery_archives(struct folio_state *_Nonnull state,
+                                                          size_t index)
+{
+    note_excerpt_destroy(state->discovery_excerpt);
+    note_identity_destroy(state->discovery_identity);
+    state->discovery_excerpt = nullptr;
+    state->discovery_identity = nullptr;
+    state->discovery_on_archives = true;
+    state->discovery_selected = index;
+    state->discovery_notice = FOLIO_STATE_READY;
+    state->discovery_preview = DISCOVERY_PREVIEW_NONE;
+    discovery_changed(state);
+    return FOLIO_STATE_READY;
+}
+
 enum folio_state_outcome folio_state_select_discovery(struct folio_state *_Nonnull state,
                                                       size_t index)
 {
-    if (state->discovery_phase != DISCOVERY_READY ||
-        index >= index_filter_ranked_count(state->discovery_results))
+    if (state->discovery_phase != DISCOVERY_READY || index >= discovery_rows(state))
         return FOLIO_STATE_NO_SUCH_NOTE;
+    if (!discovery_note_row(state, index))
+        return select_discovery_archives(state, index);
     struct note_identity *_Nullable identity = nullptr;
-    enum folio_state_outcome captured = folio_state_capture_note(
-        state, index_filter_ranked(state->discovery_results, index).ref, &identity);
+    enum folio_state_outcome captured =
+        folio_state_capture_note(state, discovery_ranked(state, index).ref, &identity);
     note_excerpt_destroy(state->discovery_excerpt);
     note_identity_destroy(state->discovery_identity);
     state->discovery_excerpt = nullptr;
     state->discovery_identity = identity;
+    state->discovery_on_archives = false;
     state->discovery_selected = index;
     state->discovery_notice = captured;
     state->discovery_preview =
         captured == FOLIO_STATE_READY ? DISCOVERY_PREVIEW_WAITING : DISCOVERY_PREVIEW_FAILED;
     discovery_changed(state);
     return captured;
+}
+
+enum folio_state_outcome folio_state_list_discovery_archives(struct folio_state *_Nonnull state,
+                                                             bool listed)
+{
+    if (state->discovery_phase != DISCOVERY_READY || discovery_archived(state) == 0)
+        return FOLIO_STATE_NO_SUCH_NOTE;
+    if (state->discovery_archives_listed != listed)
+    {
+        state->discovery_archives_listed = listed;
+        discovery_results_changed(state);
+    }
+    return folio_state_select_discovery(state, discovery_shown(state));
 }
 
 static enum folio_state_outcome finish_discovery(struct folio_state *_Nonnull state)
@@ -9154,10 +9529,11 @@ static enum folio_state_outcome finish_discovery(struct folio_state *_Nonnull st
     }
     state->discovery_phase = DISCOVERY_READY;
     discovery_results_changed(state);
-    if (index_filter_ranked_count(state->discovery_results) != 0)
+    if (discovery_rows(state) != 0)
         return folio_state_select_discovery(state, discovery_restored_selection(state));
     note_identity_destroy(state->discovery_identity);
     state->discovery_identity = nullptr;
+    state->discovery_on_archives = false;
     return FOLIO_STATE_READY;
 }
 
@@ -9188,8 +9564,7 @@ static const struct note_text *_Nullable discovery_source_text(
 
 static enum folio_state_outcome preview_discovery(struct folio_state *_Nonnull state)
 {
-    struct index_ranked_note row =
-        index_filter_ranked(state->discovery_results, state->discovery_selected);
+    struct index_ranked_note row = discovery_ranked(state, state->discovery_selected);
     struct note_ref ref = row.ref;
     size_t at = discovery_source_index(state, ref);
     enum folio_state_outcome read = FOLIO_STATE_READY;
@@ -9286,7 +9661,11 @@ struct discovery_summary folio_state_discovery_summary(const struct folio_state 
     if (state->discovery_results != nullptr)
     {
         summary.total = index_filter_count(state->discovery_results);
-        summary.shown = index_filter_ranked_count(state->discovery_results);
+        summary.shown = discovery_shown(state);
+        summary.rows = discovery_rows(state);
+        summary.archived = discovery_archived(state);
+        summary.archives_shown = index_filter_archived_ranked_count(state->discovery_results);
+        summary.archives_listed = summary.archived != 0 && state->discovery_archives_listed;
     }
     return summary;
 }
@@ -9294,14 +9673,14 @@ struct discovery_summary folio_state_discovery_summary(const struct folio_state 
 struct index_ranked_note folio_state_discovery_row(const struct folio_state *_Nonnull state,
                                                    size_t index)
 {
-    return index_filter_ranked(state->discovery_results, index);
+    return discovery_ranked(state, index);
 }
 
 static bool discovery_body_row_ready(const struct folio_state *_Nonnull state, size_t index)
 {
     return state->discovery_phase == DISCOVERY_READY &&
            state->discovery_mode == DISCOVERY_MODE_BODY && state->discovery_results != nullptr &&
-           index < index_filter_ranked_count(state->discovery_results);
+           discovery_note_row(state, index);
 }
 
 enum folio_state_outcome folio_state_discovery_snippet(const struct folio_state *_Nonnull state,
@@ -9310,7 +9689,7 @@ enum folio_state_outcome folio_state_discovery_snippet(const struct folio_state 
 {
     if (!discovery_body_row_ready(state, index))
         return FOLIO_STATE_CANCELLED;
-    struct index_ranked_note row = index_filter_ranked(state->discovery_results, index);
+    struct index_ranked_note row = discovery_ranked(state, index);
     const struct note_text *_Nullable body = discovery_source_text(state, row.ref);
     if (body == nullptr)
         return FOLIO_STATE_NO_SUCH_NOTE;
@@ -9325,8 +9704,7 @@ folio_state_prepare_discovery_target(const struct folio_state *_Nonnull state,
     if (!discovery_body_row_ready(state, state->discovery_selected) ||
         state->discovery_identity == nullptr)
         return FOLIO_STATE_CANCELLED;
-    struct index_ranked_note row =
-        index_filter_ranked(state->discovery_results, state->discovery_selected);
+    struct index_ranked_note row = discovery_ranked(state, state->discovery_selected);
     const struct note_text *_Nullable body = discovery_source_text(state, row.ref);
     if (body == nullptr)
         return FOLIO_STATE_NO_SUCH_NOTE;

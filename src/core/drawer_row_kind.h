@@ -5,7 +5,10 @@
 enum drawer_row_kind : unsigned char
 {
     DRAWER_ROW_CATEGORY,
-    DRAWER_ROW_NOTE
+    DRAWER_ROW_NOTE,
+    /* 検索の結果の末尾の「アーカイブにも n 件」の行（#1545 / ADR 0137 の決定 12）。押すと、
+     * その下に当たったアーカイブのノートが並ぶ。語で探していて、当たりがあるときだけある。 */
+    DRAWER_ROW_ARCHIVES
 };
 
 #endif
