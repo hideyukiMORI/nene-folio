@@ -42,14 +42,15 @@ static bool has_invoke(enum accessible_kind kind)
     return kind == ACCESSIBLE_SETTINGS || accessible_item_shell(kind) ||
            accessible_item_menu(kind) || kind == ACCESSIBLE_NEW_NOTE ||
            kind == ACCESSIBLE_NEW_CATEGORY || kind == ACCESSIBLE_AGENDA ||
-           kind == ACCESSIBLE_NOTE || kind == ACCESSIBLE_SAVE || kind == ACCESSIBLE_NOTE_HEADER ||
-           kind == ACCESSIBLE_GO_BACK || kind == ACCESSIBLE_GO_FORWARD || kind == ACCESSIBLE_HELP ||
-           kind == ACCESSIBLE_FIND || kind == ACCESSIBLE_TAG_EDIT ||
-           kind == ACCESSIBLE_TAG_FILTER || kind == ACCESSIBLE_FILTER_CLEAR ||
-           kind == ACCESSIBLE_FILTER_TAG || kind == ACCESSIBLE_FILTER_MORE ||
-           kind == ACCESSIBLE_SURFACE_CHOICE || kind == ACCESSIBLE_SURFACE_BUTTON ||
-           kind == ACCESSIBLE_OUTLINE_ITEM || kind == ACCESSIBLE_NOTE_TAG ||
-           kind == ACCESSIBLE_NOTE_TAG_MORE || kind == ACCESSIBLE_GUIDE_NEW_NOTE;
+           kind == ACCESSIBLE_NOTE || kind == ACCESSIBLE_ARCHIVES || kind == ACCESSIBLE_SAVE ||
+           kind == ACCESSIBLE_NOTE_HEADER || kind == ACCESSIBLE_GO_BACK ||
+           kind == ACCESSIBLE_GO_FORWARD || kind == ACCESSIBLE_HELP || kind == ACCESSIBLE_FIND ||
+           kind == ACCESSIBLE_TAG_EDIT || kind == ACCESSIBLE_TAG_FILTER ||
+           kind == ACCESSIBLE_FILTER_CLEAR || kind == ACCESSIBLE_FILTER_TAG ||
+           kind == ACCESSIBLE_FILTER_MORE || kind == ACCESSIBLE_SURFACE_CHOICE ||
+           kind == ACCESSIBLE_SURFACE_BUTTON || kind == ACCESSIBLE_OUTLINE_ITEM ||
+           kind == ACCESSIBLE_NOTE_TAG || kind == ACCESSIBLE_NOTE_TAG_MORE ||
+           kind == ACCESSIBLE_GUIDE_NEW_NOTE;
 }
 
 static bool has_selection(enum accessible_kind kind)
@@ -92,7 +93,8 @@ static bool has_scroll_item(struct accessible_item item)
 
 static bool has_expand(enum accessible_kind kind)
 {
-    return kind == ACCESSIBLE_CATEGORY || kind == ACCESSIBLE_NOTE || accessible_item_menu(kind);
+    return kind == ACCESSIBLE_CATEGORY || kind == ACCESSIBLE_NOTE || kind == ACCESSIBLE_ARCHIVES ||
+           accessible_item_menu(kind);
 }
 
 static struct accessibility_node *_Nonnull simple_owner(IRawElementProviderSimple *_Nonnull value)
@@ -404,6 +406,7 @@ static const CONTROLTYPEID control_types[] = {
     [ACCESSIBLE_TREE] = UIA_TreeControlTypeId,
     [ACCESSIBLE_CATEGORY] = UIA_TreeItemControlTypeId,
     [ACCESSIBLE_NOTE] = UIA_TreeItemControlTypeId,
+    [ACCESSIBLE_ARCHIVES] = UIA_TreeItemControlTypeId,
     [ACCESSIBLE_FILTER] = UIA_EditControlTypeId,
     [ACCESSIBLE_BODY] = UIA_DocumentControlTypeId,
     [ACCESSIBLE_NOTICE] = UIA_StatusBarControlTypeId,

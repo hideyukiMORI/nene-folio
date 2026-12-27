@@ -130,7 +130,8 @@ constexpr int base_filter_margin = 4; /* 欄の上下に空ける間 */
 constexpr int base_new_note_gap = 8;  /* 検索の欄と、右の「新しいノート」の印の間（#1291） */
 /* 「一致 / 総数」の 1 行が要る大きさ（20 桁 2 つ ＋ 区切り ＋ 終端で足りる）。 */
 constexpr size_t filter_count_capacity = 48;
-constexpr int base_unit_gap = 6; /* 見出しの行の、数の単位と数の間 */
+constexpr size_t archives_line_capacity = 128; /* 「アーカイブにも n 件」の 1 行（#1545） */
+constexpr int base_unit_gap = 6;               /* 見出しの行の、数の単位と数の間 */
 constexpr int base_row_height = 30;
 constexpr int base_category_height = 34;
 constexpr int base_category_gap = 6;
@@ -1268,6 +1269,82 @@ static int draw_open_count(const struct drawer_window *_Nonnull self, HDC device
     return left - scale(base_count_gap, dpi);
 }
 
+/* #1545: アーカイブの箱の印を、行の字の左端に置く。字の始まる x を返す。大きさと字との間は
+ * 「予定」の行の箱と同じ。 */
+static int draw_archive_mark(const struct drawer_window *_Nonnull self, HDC device,
+                             struct drawer_row row, COLORREF ink)
+{
+    UINT dpi = GetDpiForWindow(self->handle);
+    int icon = scale(base_agenda_icon, dpi);
+    int top = row.top + (row.height - icon) / 2;
+    RECT box = {row.indent, top, row.indent + icon, top + icon};
+    icon_paint_fill(device, box, ICON_PAINT_ARCHIVE, ink);
+    return box.right + scale(base_agenda_label_gap, dpi);
+}
+
+/* 「アーカイブにも n 件」（開いていれば「アーカイブ n 件」）。描く字と読み上げの名前の 1 つの元。
+ */
+static void archives_line(const struct drawer_window *_Nonnull self, struct drawer_row row,
+                          char *_Nonnull out, size_t capacity)
+{
+    const struct ui_text_request request = {.id = row.expanded ? UI_TEXT_ARCHIVES_LISTED
+                                                               : UI_TEXT_ARCHIVES_OFFERED,
+                                            .language = folio_state_language(self->state),
+                                            .n = row.archives};
+    if (ui_text_format(&request, out, capacity) != UI_TEXT_FORMAT_READY)
+        out[0] = '\0';
+}
+
+/* その行の右の「表示 ›」／「隠す ‹」。タスクの件数と同じ所（名前の欄の右端）に右寄せで置き、
+ * 名前に残す右端を返す。名前の欄が base_name_floor を割るなら出さない。 */
+static int draw_archives_action(const struct drawer_window *_Nonnull self, HDC device,
+                                struct drawer_row row, RECT bounds)
+{
+    char16_t units[draw_unit_limit];
+    int count =
+        wide_units(ui_text_line(row.expanded ? UI_TEXT_ARCHIVES_HIDE : UI_TEXT_ARCHIVES_SHOW,
+                                folio_state_language(self->state)),
+                   units);
+    RECT measured = {0, 0, 0, 0};
+    DrawTextW(device, (const wchar_t *)units, count, &measured,
+              DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+    UINT dpi = GetDpiForWindow(self->handle);
+    int left = bounds.right - measured.right;
+    if (count == 0 || left - scale(base_count_gap, dpi) - bounds.left < scale(base_name_floor, dpi))
+        return bounds.right;
+    DrawTextW(device, (const wchar_t *)units, count, &bounds,
+              DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
+    return left - scale(base_count_gap, dpi);
+}
+
+/* #1545 / ADR0137 decision 11: the row at the end of a search's results that says the archives
+ * match too. A rule in the gap above it, the box, the count, and what a press does at the right.
+ * The ink is the header's quiet one: the row is no note. The cursor's square is where a note's
+ * is. */
+static void draw_archives(const struct drawer_window *_Nonnull self, HDC device,
+                          struct drawer_row row, int width)
+{
+    UINT dpi = GetDpiForWindow(self->handle);
+    int inset = scale(base_right_inset, dpi);
+    int rule_top = row.top - scale(base_category_gap, dpi) / 2;
+    RECT rule = {scale(base_header_indent, dpi), rule_top, width - inset, rule_top + scale(1, dpi)};
+    fill_rect(device, rule, self->palette.border);
+    COLORREF ink = self->palette.header_text;
+    RECT bounds = {draw_archive_mark(self, device, row, ink), row.top,
+                   width - scale(base_text_right, dpi), row.top + row.height};
+    SelectObject(device, self->note_font);
+    SetTextColor(device, ink);
+    bounds.right = draw_archives_action(self, device, row, bounds);
+    char line[archives_line_capacity];
+    archives_line(self, row, line, sizeof line);
+    draw_utf8(device, line, bounds, DT_END_ELLIPSIS);
+    if (row.cursor)
+    {
+        row.color = (struct rgb_color){GetRValue(ink), GetGValue(ink), GetBValue(ink)};
+        draw_cursor_mark(self, device, row, width - inset - toggle_room(dpi));
+    }
+}
+
 static void draw_note(const struct drawer_window *_Nonnull self, HDC device, struct drawer_row row,
                       int width)
 {
@@ -1288,8 +1365,11 @@ static void draw_note(const struct drawer_window *_Nonnull self, HDC device, str
     }
     draw_favorite(self, device, row);
     RECT bounds = {row.indent, row.top, width - scale(base_text_right, dpi), row.top + row.height};
-    SetTextColor(device, row.selected ? self->palette.selected_text : self->palette.note_text);
+    COLORREF ink = row.selected ? self->palette.selected_text : self->palette.note_text;
+    SetTextColor(device, ink);
     bounds.right = draw_open_count(self, device, row, bounds);
+    if (row.archived) /* #1545: an archive listed under the row at the end has the box */
+        bounds.left = draw_archive_mark(self, device, row, ink);
     SelectObject(device, self->note_font);
     draw_utf8(device, row.text, bounds, DT_END_ELLIPSIS);
 }
@@ -1329,6 +1409,9 @@ static void draw_rows(const struct drawer_window *_Nonnull self, HDC device,
             break;
         case DRAWER_ROW_NOTE:
             draw_note(self, device, row, clip.right);
+            break;
+        case DRAWER_ROW_ARCHIVES:
+            draw_archives(self, device, row, clip.right);
             break;
         }
     }
@@ -1523,6 +1606,7 @@ static bool row_action_available(const struct drawer_window *_Nonnull self,
     case DRAWER_ROW_CATEGORY:
         return !folio_state_filtering(self->state);
     case DRAWER_ROW_NOTE:
+    case DRAWER_ROW_ARCHIVES:
         return true;
     }
     return false;
@@ -1547,6 +1631,11 @@ static void act_on_row(struct drawer_window *_Nonnull self, struct drawer_row ro
         break;
     case DRAWER_ROW_NOTE:
         outcome = select_note(self, row);
+        break;
+    case DRAWER_ROW_ARCHIVES:
+        /* #1545: a press opens the archives under the row, or closes them. The row may have
+         * gone since the press (NO_SUCH_NOTE): nothing to say, the list is drawn again. */
+        (void)folio_state_list_archives(self->state, !row.expanded);
         break;
     }
     if (outcome == FOLIO_STATE_READY)
@@ -1634,6 +1723,22 @@ static enum folio_menu_context note_menu(const struct drawer_window *_Nonnull se
 }
 
 /* 右クリックは対象とanchorだけを主窓へ渡す。文書・cursor・focusを変更しない。 */
+/* 行の右クリックのメニュー。「アーカイブにも n 件」の行（#1545）は、行の無い所と同じ。 */
+static enum folio_menu_context row_menu(const struct drawer_window *_Nonnull self,
+                                        struct drawer_row row)
+{
+    switch (row.kind)
+    {
+    case DRAWER_ROW_CATEGORY:
+        return FOLIO_MENU_CATEGORY;
+    case DRAWER_ROW_NOTE:
+        return note_menu(self, (struct note_ref){row.category, row.note});
+    case DRAWER_ROW_ARCHIVES:
+        return FOLIO_MENU_EMPTY;
+    }
+    return FOLIO_MENU_EMPTY;
+}
+
 static void show_menu(struct drawer_window *_Nonnull self, LPARAM position)
 {
     POINT point = {GET_X_LPARAM(position), GET_Y_LPARAM(position)};
@@ -1651,8 +1756,7 @@ static void show_menu(struct drawer_window *_Nonnull self, LPARAM position)
                                    .target = {row.category, row.note},
                                    .anchor = {point.x, point.y, point.x, point.y}};
     if (found)
-        request.context =
-            row.kind == DRAWER_ROW_CATEGORY ? FOLIO_MENU_CATEGORY : note_menu(self, request.target);
+        request.context = row_menu(self, row);
     SendMessageW(GetParent(self->handle), folio_message_open_menu, 0, (LPARAM)&request);
 }
 
@@ -1674,12 +1778,20 @@ void drawer_window_choose_color(struct drawer_window *_Nonnull self, size_t cate
     drawer_layout_destroy(layout);
 }
 
+/* キーボードのメニューが開く行。「アーカイブにも n 件」の行（#1545）にはメニューが無く、行の
+ * 無い所と同じものを出す。 */
+static bool menu_cursor(const struct drawer_window *_Nonnull self,
+                        enum folio_cursor_kind *_Nonnull kind, struct note_ref *_Nonnull target)
+{
+    return folio_state_cursor(self->state, kind, target) && *kind != FOLIO_CURSOR_ARCHIVES;
+}
+
 void drawer_window_context_menu(struct drawer_window *_Nonnull self)
 {
     struct menu_request request = {.context = FOLIO_MENU_EMPTY, .keyboard = true};
     enum folio_cursor_kind kind = FOLIO_CURSOR_CATEGORY;
     struct note_ref target = {0};
-    if (folio_state_cursor(self->state, &kind, &target))
+    if (menu_cursor(self, &kind, &target))
     {
         struct accessible_item item = {.kind = kind == FOLIO_CURSOR_CATEGORY ? ACCESSIBLE_CATEGORY
                                                                              : ACCESSIBLE_NOTE,
@@ -2611,6 +2723,37 @@ static enum ui_pointer_kind drawer_cursor(struct drawer_window *_Nonnull self, P
     return row_action_available(self, row.kind) ? UI_POINTER_ACTION : UI_POINTER_ARROW;
 }
 
+static enum accessible_kind accessible_row_kind(enum drawer_row_kind kind)
+{
+    switch (kind)
+    {
+    case DRAWER_ROW_CATEGORY:
+        return ACCESSIBLE_CATEGORY;
+    case DRAWER_ROW_NOTE:
+        return ACCESSIBLE_NOTE;
+    case DRAWER_ROW_ARCHIVES:
+        return ACCESSIBLE_ARCHIVES;
+    }
+    return ACCESSIBLE_NOTE;
+}
+
+/* その行が、その要素の行か。「アーカイブにも n 件」の行（#1545）は 1 つで、行参照を見ない。 */
+static bool accessible_row_is(struct drawer_row row, const struct accessible_item *_Nonnull item)
+{
+    if (accessible_row_kind(row.kind) != item->kind)
+        return false;
+    switch (row.kind)
+    {
+    case DRAWER_ROW_CATEGORY:
+        return row.category == item->ref.category;
+    case DRAWER_ROW_NOTE:
+        return row.category == item->ref.category && row.note == item->ref.note;
+    case DRAWER_ROW_ARCHIVES:
+        return true;
+    }
+    return false;
+}
+
 /* 台帳番号は表示順とは限らない。カテゴリ内を実際の表示行で照合する（ADR0090）。 */
 static bool accessible_row_index(const struct drawer_window *_Nonnull self,
                                  const struct accessible_item *_Nonnull item, size_t *_Nonnull out)
@@ -2618,12 +2761,8 @@ static bool accessible_row_index(const struct drawer_window *_Nonnull self,
     size_t count = drawer_layout_row_count(self->accessible_layout);
     for (size_t index = 0; index < count; ++index)
     {
-        struct drawer_row row = drawer_layout_row(self->accessible_layout, index);
-        if (row.category > item->ref.category)
-            break;
-        bool category = row.kind == DRAWER_ROW_CATEGORY;
-        if (row.category == item->ref.category && category == (item->kind == ACCESSIBLE_CATEGORY) &&
-            (category || row.note == item->ref.note))
+        /* 末尾に並べたアーカイブ（#1545）はカテゴリの番号が先頭へ戻るので、途中で打ち切らない。 */
+        if (accessible_row_is(drawer_layout_row(self->accessible_layout, index), item))
         {
             *out = index;
             return true;
@@ -2636,8 +2775,7 @@ static struct accessible_item accessible_row_item(const struct drawer_window *_N
                                                   size_t index)
 {
     struct drawer_row row = drawer_layout_row(self->accessible_layout, index);
-    return (struct accessible_item){.kind = row.kind == DRAWER_ROW_CATEGORY ? ACCESSIBLE_CATEGORY
-                                                                            : ACCESSIBLE_NOTE,
+    return (struct accessible_item){.kind = accessible_row_kind(row.kind),
                                     .ref = {row.category, row.note},
                                     .revision = folio_state_row_revision(self->state)};
 }
@@ -2663,6 +2801,14 @@ static void accessible_row_view(struct drawer_window *_Nonnull self, struct draw
                                 struct accessible_view *_Nonnull out)
 {
     (void)wide_units(row.text, out->name);
+    if (row.kind == DRAWER_ROW_ARCHIVES)
+    {
+        /* #1545: the row is read as it is drawn (「アーカイブにも 2 件」); open or closed is its
+         * expanded state. */
+        char line[archives_line_capacity];
+        archives_line(self, row, line, sizeof line);
+        (void)wide_units(line, out->name);
+    }
     RECT client;
     GetClientRect(self->handle, &client);
     RECT bounds = {0, row.top, client.right, row.top + row.height};
@@ -2849,6 +2995,21 @@ HRESULT drawer_window_accessible_read(struct drawer_window *_Nonnull self,
     return S_OK;
 }
 
+/* 一覧のすぐ下の行（カテゴリ行と「アーカイブにも n 件」の行）か。ノートの行は、その上の
+ * いちばん近いこの種の行の子。 */
+static bool accessible_top_level(enum drawer_row_kind kind)
+{
+    switch (kind)
+    {
+    case DRAWER_ROW_CATEGORY:
+    case DRAWER_ROW_ARCHIVES:
+        return true;
+    case DRAWER_ROW_NOTE:
+        return false;
+    }
+    return false;
+}
+
 static HRESULT accessible_category_edge(struct drawer_window *_Nonnull self,
                                         const struct accessible_item *_Nonnull item,
                                         enum accessible_navigation direction,
@@ -2861,15 +3022,16 @@ static HRESULT accessible_category_edge(struct drawer_window *_Nonnull self,
         return S_FALSE;
     }
     index += 1;
-    struct drawer_row row = drawer_layout_row(self->accessible_layout, index);
-    if (row.kind != DRAWER_ROW_NOTE || row.category != item->ref.category)
+    /* The rows under a category row are its notes, and those under the archives' row are the
+     * archives listed (#1545): the next top-level row ends either. */
+    if (accessible_top_level(drawer_layout_row(self->accessible_layout, index).kind))
     {
         return S_FALSE;
     }
     if (direction == ACCESSIBLE_NAVIGATION_LAST)
     {
         while (index + 1 < count &&
-               drawer_layout_row(self->accessible_layout, index + 1).category == row.category)
+               !accessible_top_level(drawer_layout_row(self->accessible_layout, index + 1).kind))
         {
             index += 1;
         }
@@ -2888,7 +3050,7 @@ static HRESULT accessible_edge(struct drawer_window *_Nonnull self,
     {
         return S_FALSE;
     }
-    if (item->kind == ACCESSIBLE_CATEGORY)
+    if (item->kind == ACCESSIBLE_CATEGORY || item->kind == ACCESSIBLE_ARCHIVES)
     {
         return accessible_category_edge(self, item, direction, out);
     }
@@ -2897,7 +3059,7 @@ static HRESULT accessible_edge(struct drawer_window *_Nonnull self,
         return S_FALSE;
     }
     size_t index = direction == ACCESSIBLE_NAVIGATION_FIRST ? 0 : count - 1;
-    while (drawer_layout_row(self->accessible_layout, index).kind != DRAWER_ROW_CATEGORY)
+    while (!accessible_top_level(drawer_layout_row(self->accessible_layout, index).kind))
     {
         index -= 1;
     }
@@ -2905,10 +3067,11 @@ static HRESULT accessible_edge(struct drawer_window *_Nonnull self,
     return S_OK;
 }
 
-static bool accessible_same_level(struct accessible_item item, struct accessible_item candidate)
+/* 一覧のすぐ下の行どうしは、間のノートの行を越えて隣り合う。ノートの行は、同じ親の下で
+ * 続いているあいだだけ（次の一覧のすぐ下の行で終わる）。 */
+static bool accessible_same_level(struct drawer_row row, struct drawer_row candidate)
 {
-    return item.kind != ACCESSIBLE_NOTE ||
-           (candidate.kind == ACCESSIBLE_NOTE && candidate.ref.category == item.ref.category);
+    return accessible_top_level(row.kind) || !accessible_top_level(candidate.kind);
 }
 
 static bool accessible_has_sibling(size_t index, size_t count, bool next)
@@ -2928,21 +3091,34 @@ static HRESULT accessible_sibling(struct drawer_window *_Nonnull self,
     }
     size_t count = drawer_layout_row_count(self->accessible_layout);
     bool next = direction == ACCESSIBLE_NAVIGATION_NEXT;
+    struct drawer_row row = drawer_layout_row(self->accessible_layout, index);
     while (accessible_has_sibling(index, count, next))
     {
         index = next ? index + 1 : index - 1;
-        struct accessible_item candidate = accessible_row_item(self, index);
-        if (!accessible_same_level(*item, candidate))
+        struct drawer_row candidate = drawer_layout_row(self->accessible_layout, index);
+        if (!accessible_same_level(row, candidate))
         {
             return S_FALSE;
         }
-        if (candidate.kind == item->kind)
+        if (accessible_top_level(candidate.kind) == accessible_top_level(row.kind))
         {
-            *out = candidate;
+            *out = accessible_row_item(self, index);
             return S_OK;
         }
     }
     return S_FALSE;
+}
+
+/* ノートの行の親: カテゴリ行。末尾に並べたアーカイブ（#1545）は「アーカイブにも n 件」の行。 */
+static struct accessible_item accessible_note_parent(struct drawer_window *_Nonnull self,
+                                                     const struct accessible_item *_Nonnull item)
+{
+    size_t index = 0;
+    bool archived = accessible_row_index(self, item, &index) &&
+                    drawer_layout_row(self->accessible_layout, index).archived;
+    return (struct accessible_item){.kind = archived ? ACCESSIBLE_ARCHIVES : ACCESSIBLE_CATEGORY,
+                                    .ref = {archived ? 0 : item->ref.category, 0},
+                                    .revision = item->revision};
 }
 
 HRESULT drawer_window_accessible_navigate(struct drawer_window *_Nonnull self,
@@ -2959,15 +3135,13 @@ HRESULT drawer_window_accessible_navigate(struct drawer_window *_Nonnull self,
     {
     case ACCESSIBLE_NAVIGATION_PARENT:
         *out = (struct accessible_item){.kind = ACCESSIBLE_DRAWER};
-        if (item->kind == ACCESSIBLE_CATEGORY)
+        if (item->kind == ACCESSIBLE_CATEGORY || item->kind == ACCESSIBLE_ARCHIVES)
         {
             out->kind = ACCESSIBLE_TREE;
         }
         if (item->kind == ACCESSIBLE_NOTE)
         {
-            *out = (struct accessible_item){.kind = ACCESSIBLE_CATEGORY,
-                                            .ref = {item->ref.category, 0},
-                                            .revision = item->revision};
+            *out = accessible_note_parent(self, item);
         }
         return S_OK;
     case ACCESSIBLE_NAVIGATION_FIRST:
@@ -3020,6 +3194,14 @@ HRESULT drawer_window_accessible_at(struct drawer_window *_Nonnull self, POINT p
     return S_OK;
 }
 
+/* 行の要素の、配置での行の種類。行でない要素はノートの行として探され、見つからない。 */
+static enum drawer_row_kind accessible_cursor_row(enum accessible_kind kind)
+{
+    if (kind == ACCESSIBLE_CATEGORY)
+        return DRAWER_ROW_CATEGORY;
+    return kind == ACCESSIBLE_ARCHIVES ? DRAWER_ROW_ARCHIVES : DRAWER_ROW_NOTE;
+}
+
 enum folio_state_outcome
 drawer_window_accessible_scroll(struct drawer_window *_Nonnull self,
                                 const struct accessible_request *_Nonnull request)
@@ -3028,9 +3210,7 @@ drawer_window_accessible_scroll(struct drawer_window *_Nonnull self,
     enum folio_state_outcome result = FOLIO_STATE_READY;
     if (request->action == ACCESSIBLE_ACTION_REVEAL)
     {
-        struct drawer_cursor cursor = {.kind = request->item.kind == ACCESSIBLE_CATEGORY
-                                                   ? DRAWER_ROW_CATEGORY
-                                                   : DRAWER_ROW_NOTE,
+        struct drawer_cursor cursor = {.kind = accessible_cursor_row(request->item.kind),
                                        .ref = request->item.ref};
         result = folio_state_reveal_row(self->state, metrics_for(self), cursor);
     }

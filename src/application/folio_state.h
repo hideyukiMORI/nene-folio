@@ -44,6 +44,7 @@ folio_state_tag_management_phase(const struct folio_state *_Nonnull state);
 #include "bookmark_entry.h"
 #include "bookmark_view_row.h"
 #include "category_rename_target.h"
+#include "discovery_row_kind.h"
 #include "discovery_summary.h"
 #include "discovery_target_check.h"
 #include "drawer_cursor.h"
@@ -133,9 +134,18 @@ folio_state_continue_discovery(struct folio_state *_Nonnull state);
 [[nodiscard]] bool folio_state_discovery_work_pending(const struct folio_state *_Nonnull state);
 [[nodiscard]] struct discovery_summary
 folio_state_discovery_summary(const struct folio_state *_Nonnull state);
-/* READY and index < summary.shown required. Row names remain ledger-owned. */
+/* READY and index < summary.rows required. */
+[[nodiscard]] enum discovery_row_kind
+folio_state_discovery_row_kind(const struct folio_state *_Nonnull state, size_t index);
+/* READY and index < summary.rows required, and the row is a note's (not DISCOVERY_ROW_ARCHIVES).
+ * Row names remain ledger-owned. */
 [[nodiscard]] struct index_ranked_note
 folio_state_discovery_row(const struct folio_state *_Nonnull state, size_t index);
+/* #1545 / ADR0137 decision 11: open (true) or close (false) the row that says the archives match
+ * too, and select that row. NO_SUCH_NOTE without that row (not READY, or no archive matches);
+ * nothing changes then. An empty query and closing the surface close it. */
+[[nodiscard]] enum folio_state_outcome
+folio_state_list_discovery_archives(struct folio_state *_Nonnull state, bool listed);
 [[nodiscard]] enum folio_state_outcome
 folio_state_select_discovery(struct folio_state *_Nonnull state, size_t index);
 /* BODY/READY only. out has note_excerpt_snippet_capacity bytes. No IO or mutation. */
@@ -803,6 +813,19 @@ folio_state_continue_index_filter(struct folio_state *_Nonnull state);
     const struct folio_state *_Nonnull state);
 /* いま索引に見えているノートの数。絞り込んでいなければ索引の総数。 */
 [[nodiscard]] size_t folio_state_index_filter_count(const struct folio_state *_Nonnull state);
+/* #1545 / ADR 0137 の決定 11: 左の欄の検索に当たったアーカイブのノートの数。1 つ以上のとき、
+ * 一覧の末尾に「アーカイブにも n 件」の行（DRAWER_ROW_ARCHIVES・カーソルは
+ * FOLIO_CURSOR_ARCHIVES）が出る。語で探していない（タグ・お気に入りだけの絞り込み、準備中も）
+ * あいだは 0。数えるのは、確定した絞り込みに入っていて、アーカイブと分かっていて、表示の範囲
+ * （お気に入り）を通るノート。上の「見えているノートの数」には入らない。 */
+[[nodiscard]] size_t folio_state_archive_hits(const struct folio_state *_Nonnull state);
+/* その行を開いていて、下に当たったアーカイブのノートが並んでいるか。行が無ければ false。 */
+[[nodiscard]] bool folio_state_archives_listed(const struct folio_state *_Nonnull state);
+/* その行を開く（true）・閉じる（false）。カーソルをその行へ置く。選択と本文は変えない。
+ * 行が無ければ NO_SUCH_NOTE で、何も変えない。開いたことは語を変えても保ち、語を消す
+ * （folio_state_set_index_filter の count 0）と閉じる。 */
+[[nodiscard]] enum folio_state_outcome folio_state_list_archives(struct folio_state *_Nonnull state,
+                                                                 bool listed);
 /* 置換の下見を取り直す（FR-023 / ADR 0028 の決定 6）。UTF-16 の入口の**8 本目**で、
  * 位置が EM_EXSETSEL と 1 対 1 でなければならないので本文は UTF-8 へ写さない（C-014 の例外）。
  * 編集中でなければ NOT_EDITING、パターンが空なら REPLACE_NO_PATTERN。

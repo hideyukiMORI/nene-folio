@@ -21388,6 +21388,9 @@ static void agenda_pane(struct native_fixture *_Nonnull fixture)
 static const char archive_kept[] =
     "{\"version\":1,\"data\":\"D\",\"notes\":[],\"archives\":[{\"category\":"
     "\"schedule\",\"note\":\"one アーカイブ\"}]}";
+static const char archive_kept_renamed[] =
+    "{\"version\":1,\"data\":\"D\",\"notes\":[],\"archives\":[{\"category\":"
+    "\"schedule\",\"note\":\"二 アーカイブ\"}]}";
 static const char archive_kept_beside[] =
     "{\"version\":1,\"data\":\"D\",\"notes\":[],\"archives\":[{\"category\":"
     "\"schedule\",\"note\":\"beside\"}]}";
@@ -21397,6 +21400,8 @@ static void discovery_settle(struct folio_window *_Nonnull window,
 static void discovery_query(struct folio_window *_Nonnull window,
                             struct folio_state *_Nonnull state, const wchar_t *_Nonnull query);
 static void body_discovery_mode(struct folio_window *_Nonnull window, size_t mode);
+static void discovery_choose(struct folio_window *_Nonnull window, size_t at);
+static struct accessible_item discovery_row(struct folio_window *_Nonnull window, size_t at);
 
 static struct accessible_view archive_row(struct folio_window *_Nonnull window,
                                           const struct folio_state *_Nonnull state, size_t note,
@@ -21680,6 +21685,172 @@ static void archive_unmarked_close(struct native_fixture *_Nonnull fixture, bool
     folio_window_destroy(window);
 }
 
+/* #1545 / ADR0137 decision 11: the row after a search's results that says the archives match too.
+ * No width is compared: the row is read as the drawer draws it (one source for the ink and the
+ * name), and the counts come from the state. */
+static struct accessible_view archive_search_row(struct folio_window *_Nonnull window,
+                                                 const struct folio_state *_Nonnull state,
+                                                 HRESULT *_Nonnull read)
+{
+    struct accessible_item item = index_row(state, ACCESSIBLE_ARCHIVES, (struct note_ref){0, 0});
+    struct accessible_view view = {0};
+    *read = folio_window_accessible_read(window, &item, &view);
+    return view;
+}
+
+/* The line `id` with `count`, as the three languages word it. */
+static bool archive_search_named(const struct folio_state *_Nonnull state, enum ui_text id,
+                                 size_t count, const wchar_t *_Nonnull name)
+{
+    const struct ui_text_request request = {
+        .id = id, .language = folio_state_language(state), .n = count};
+    char line[128];
+    wchar_t wide[128];
+    return ui_text_format(&request, line, sizeof line) == UI_TEXT_FORMAT_READY &&
+           MultiByteToWideChar(CP_UTF8, 0, line, -1, wide, 128) > 1 && wcscmp(wide, name) == 0;
+}
+
+static void archive_search_filter(struct folio_window *_Nonnull window,
+                                  const struct folio_state *_Nonnull state,
+                                  const wchar_t *_Nonnull term)
+{
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_FILTER);
+    require(SetWindowTextW(input, term), "the search's term");
+    pump(window);
+    finish_filter_work(window, state);
+}
+
+/* The row is in the window and named as it is drawn, in each language. */
+static void archive_search_languages(struct native_fixture *_Nonnull fixture,
+                                     struct folio_window *_Nonnull window, enum ui_text id)
+{
+    const enum folio_language languages[] = {FOLIO_LANGUAGE_EN, FOLIO_LANGUAGE_ZH_HANS,
+                                             FOLIO_LANGUAGE_JA};
+    for (size_t at = 0; at < sizeof languages / sizeof languages[0]; ++at)
+    {
+        require(folio_state_set_language(fixture->state, languages[at]) == FOLIO_STATE_READY,
+                "the row's language");
+        pump(window);
+        HRESULT read = E_FAIL;
+        struct accessible_view row = archive_search_row(window, fixture->state, &read);
+        require(read == S_OK && !row.offscreen && !IsRectEmpty(&row.bounds) &&
+                    archive_search_named(fixture->state, id,
+                                         folio_state_archive_hits(fixture->state), row.name),
+                "the row is in the drawer and named as it is drawn");
+    }
+}
+
+/* Enter leaves the term for the list; ↓ reaches the row after the last result, and Enter there
+ * opens the archives or closes them. */
+static void archive_search_keys(struct native_fixture *_Nonnull fixture,
+                                struct folio_window *_Nonnull window)
+{
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_FILTER);
+    (void)native_key_input_to(window, input, VK_RETURN, 0);
+    enum folio_cursor_kind kind = FOLIO_CURSOR_NOTE;
+    struct note_ref cursor = {0, 0};
+    for (size_t step = 0; step < 16; ++step)
+    {
+        if (folio_state_cursor(fixture->state, &kind, &cursor) && kind == FOLIO_CURSOR_ARCHIVES)
+            break;
+        (void)native_key_input_to(window, GetFocus(), VK_DOWN, 0);
+    }
+    require(folio_state_cursor(fixture->state, &kind, &cursor) && kind == FOLIO_CURSOR_ARCHIVES,
+            "↓ from the results reaches the row");
+    bool listed = folio_state_archives_listed(fixture->state);
+    (void)native_key_input_to(window, GetFocus(), VK_RETURN, 0);
+    require(folio_state_archives_listed(fixture->state) == !listed, "Enter on it opens or closes");
+    (void)native_key_input_to(window, GetFocus(), VK_RETURN, 0);
+    require(folio_state_archives_listed(fixture->state) == listed, "and Enter again puts it back");
+}
+
+static void archive_search_drawer(struct native_fixture *_Nonnull fixture,
+                                  struct folio_window *_Nonnull window)
+{
+    HRESULT read = S_OK;
+    (void)archive_search_row(window, fixture->state, &read);
+    require(read != S_OK && !archive_is_row(fixture, window, "二 アーカイブ"),
+            "without a search the drawer has neither the row nor the archive");
+    struct accessible_request focus = {.item = {.kind = ACCESSIBLE_FILTER},
+                                       .action = ACCESSIBLE_ACTION_FOCUS};
+    require(folio_window_accessible_action(window, &focus) == S_OK, "the search's input");
+    archive_search_filter(window, fixture->state, L"アーカイブ");
+    struct accessible_view row = archive_search_row(window, fixture->state, &read);
+    require(read == S_OK && !row.expanded && folio_state_archive_hits(fixture->state) != 0 &&
+                !archive_is_row(fixture, window, "二 アーカイブ"),
+            "a term the archive matches has the row, closed; the archive is still no row");
+    archive_search_languages(fixture, window, UI_TEXT_ARCHIVES_OFFERED);
+    struct accessible_request press = {
+        .item = index_row(fixture->state, ACCESSIBLE_ARCHIVES, (struct note_ref){0, 0}),
+        .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &press) == S_OK, "a press on the row");
+    pump(window);
+    row = archive_search_row(window, fixture->state, &read);
+    require(read == S_OK && row.expanded && folio_state_archives_listed(fixture->state) &&
+                archive_is_row(fixture, window, "二 アーカイブ") &&
+                folio_state_document_kind(fixture->state) == FOLIO_DOCUMENT_NONE,
+            "it lists the archive under it, and opens no note");
+    archive_search_languages(fixture, window, UI_TEXT_ARCHIVES_LISTED);
+    archive_search_keys(fixture, window);
+    archive_search_filter(window, fixture->state, L"");
+    (void)archive_search_row(window, fixture->state, &read);
+    require(read != S_OK && !folio_state_archives_listed(fixture->state) &&
+                !archive_is_row(fixture, window, "二 アーカイブ"),
+            "clearing the term takes the row and the archive away");
+}
+
+/* The same row in 「ノートを探す」: after the results, named as drawn; a press lists the archives.
+ */
+static void archive_search_finder(struct native_fixture *_Nonnull fixture,
+                                  struct folio_window *_Nonnull window)
+{
+    require(native_key_input(window, 'O', FCONTROL), "Ctrl+O opens the finder");
+    pump(window);
+    discovery_settle(window, fixture->state);
+    discovery_query(window, fixture->state, L"アーカイブ");
+    struct discovery_summary summary = folio_state_discovery_summary(fixture->state);
+    require(summary.phase == DISCOVERY_READY && summary.archived != 0 &&
+                summary.rows == summary.shown + 1 && !summary.archives_listed,
+            "the finder has the row after its results");
+    struct accessible_item item = discovery_row(window, summary.shown);
+    struct accessible_view row = {0};
+    require(folio_window_accessible_read(window, &item, &row) == S_OK &&
+                archive_search_named(fixture->state, UI_TEXT_ARCHIVES_OFFERED, summary.archived,
+                                     row.name),
+            "it is named as it is drawn");
+    struct accessible_request press = {.item = item, .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &press) == S_OK, "a press on the finder's row");
+    pump(window);
+    discovery_settle(window, fixture->state);
+    struct discovery_summary listed = folio_state_discovery_summary(fixture->state);
+    require(listed.archives_listed && listed.rows == summary.rows + summary.archived &&
+                listed.selected == summary.shown,
+            "the archives are rows under it, and the row is the selection");
+    item = discovery_row(window, summary.shown);
+    require(folio_window_accessible_read(window, &item, &row) == S_OK &&
+                archive_search_named(fixture->state, UI_TEXT_ARCHIVES_LISTED, summary.archived,
+                                     row.name),
+            "open, it says how many archives are listed");
+    discovery_choose(window, summary.shown + 1);
+    require(folio_state_discovery_summary(fixture->state).selected == summary.shown + 1,
+            "an archive's row is chosen as a note's");
+    discovery_query(window, fixture->state, L"");
+    require(!folio_state_discovery_summary(fixture->state).archives_listed &&
+                folio_state_discovery_summary(fixture->state).archived == 0,
+            "clearing the query closes it");
+    (void)native_key_input_to(window, GetFocus(), VK_ESCAPE, 0);
+    pump(window);
+}
+
+/* The archive is the one the rename above left (二 アーカイブ), kept under that name. */
+static void archive_search(struct native_fixture *_Nonnull fixture)
+{
+    struct folio_window *window = archive_start(fixture, archive_kept_renamed);
+    archive_search_drawer(fixture, window);
+    archive_search_finder(fixture, window);
+    folio_window_destroy(window);
+}
+
 static void archive_pane(struct native_fixture *_Nonnull fixture)
 {
     archive_forget(fixture);
@@ -21697,6 +21868,7 @@ static void archive_pane(struct native_fixture *_Nonnull fixture)
     archive_keyboard(fixture, window);
     archive_renamed(fixture, window);
     folio_window_destroy(window);
+    archive_search(fixture);
     archive_opened_returns(fixture);
     archive_found_returns(fixture);
     archive_unmarked_close(fixture, false);
@@ -21704,6 +21876,7 @@ static void archive_pane(struct native_fixture *_Nonnull fixture)
     archive_forget(fixture);
     printf(
         "archive: hidden from the start, the note's menu, back and forward, Ex, focus, a rename, "
+        "the row after a search's results, "
         "and a name kept by mistake that opening, finding and closing take out at %u checks\n",
         checks);
     fflush(stdout);

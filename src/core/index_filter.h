@@ -36,8 +36,17 @@ index_filter_finish(struct index_filter_build *_Nullable *_Nonnull build,
 /* そのカテゴリに見えるノートが 1 つでもあるか（配置はこのカテゴリだけを展開して並べる）。 */
 [[nodiscard]] bool index_filter_category(const struct index_filter *_Nonnull filter,
                                          size_t category);
-/* 見えるノートの総数。 */
+/* 見えるノートの総数。NAMES / BODY では、別に並べるアーカイブ（下の 3 つ）を入れない。 */
 [[nodiscard]] size_t index_filter_count(const struct index_filter *_Nonnull filter);
+/* #1545 / ADR 0137 の決定 11。NAMES / BODY だけ: 語に当たったアーカイブのノートの数と、その
+ * うち並べる分（index_ranked_limit まで。ほかのノートと同じ順位の付け方）。語が無ければ
+ * アーカイブは当たらない。NAME_BODY はアーカイブを見分けず、どれも 0（左の欄は drawer_source が
+ * 名前の控えで見分ける）。archived_ranked は index < archived_ranked_count であること。
+ * index_filter_note / index_filter_category は、当たったアーカイブも「ある」と答える。 */
+[[nodiscard]] size_t index_filter_archived_count(const struct index_filter *_Nonnull filter);
+[[nodiscard]] size_t index_filter_archived_ranked_count(const struct index_filter *_Nonnull filter);
+[[nodiscard]] struct index_ranked_note
+index_filter_archived_ranked(const struct index_filter *_Nonnull filter, size_t index);
 /* NAMES only: up to 200 completed results, independent of the full membership count.
  * NAME_BODY returns zero. ranked requires index < ranked_count. */
 [[nodiscard]] size_t index_filter_ranked_count(const struct index_filter *_Nonnull filter);
