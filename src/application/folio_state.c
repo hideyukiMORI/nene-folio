@@ -219,7 +219,7 @@ struct folio_state
     /* trueならNAMEDかつcorpus_loaded。対象は現在文書の保存先で、state.bodyは保存済み正本。
      * 文書/保存先を変える前の共通同期で修復するため、別の本文・名前・添字を所有しない（#219）。 */
     bool copy_pending;
-    /* #1545 / ADR0137 の決定 11: 検索の結果の末尾の「アーカイブにも n 件」を開いているか。
+    /* #1545 / ADR0137 の決定 12: 検索の結果の末尾の「アーカイブにも n 件」を開いているか。
      * 左の欄の検索と「ノートを探す」で別々に持ち、どちらも語を消すと閉じる。 */
     bool archives_listed;
     bool discovery_archives_listed;
@@ -1343,7 +1343,7 @@ static enum folio_cursor_kind kind_of(struct drawer_cursor cursor)
     return FOLIO_CURSOR_NOTE;
 }
 
-/* #1545 / ADR0137 の決定 11: 検索に当たったアーカイブの数（末尾の行に出す数）と、その行の下に
+/* #1545 / ADR0137 の決定 12: 検索に当たったアーカイブの数（末尾の行に出す数）と、その行の下に
  * 並んでいるノートか。どちらも配置と同じ 1 つの入力（source_of）から答える。 */
 static size_t archive_hits(const struct folio_state *_Nonnull state)
 {
@@ -1695,7 +1695,7 @@ static enum folio_state_outcome refresh_filter(struct folio_state *_Nonnull stat
     return FOLIO_STATE_READY;
 }
 
-/* #1545 / ADR0137 の決定 11: 当たったアーカイブを末尾に出すのは、語で探しているあいだだけ
+/* #1545 / ADR0137 の決定 12: 当たったアーカイブを末尾に出すのは、語で探しているあいだだけ
  * （タグ・お気に入りだけの絞り込みでは出さない）。開いたかどうかは語を消すまで覚えている。 */
 static enum drawer_archives archives_section(const struct folio_state *_Nonnull state)
 {
@@ -9314,7 +9314,7 @@ static struct index_filter_query discovery_query(const struct folio_state *_Nonn
         .favorites_first = state->discovery_order == NOTE_ORDER_FAVORITES_FIRST};
 }
 
-/* #1545 / ADR0137 decision 11: the rows of the list. The notes that are no archives, then the
+/* #1545 / ADR0137 decision 12: the rows of the list. The notes that are no archives, then the
  * row that says the archives match too, then (while it is open) the archives. */
 static size_t discovery_shown(const struct folio_state *_Nonnull state)
 {

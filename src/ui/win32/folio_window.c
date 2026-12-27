@@ -15409,7 +15409,7 @@ static enum folio_state_outcome expand_category(struct folio_window *_Nonnull se
     return outcome;
 }
 
-/* #1545 / ADR0137 decision 11: open or close the archives under the row at the end of a search's
+/* #1545 / ADR0137 decision 12: open or close the archives under the row at the end of a search's
  * results. The cursor goes to that row and is brought into view; the open note stays. Without
  * the row nothing happens. */
 static HRESULT list_archives(struct folio_window *_Nonnull self, bool listed)
@@ -29067,7 +29067,7 @@ static void discovery_open_note(struct folio_window *_Nonnull self, struct note_
     focus_pane(self);
 }
 
-/* #1545 / ADR0137 decision 11: the row after the results that says the archives match too. */
+/* #1545 / ADR0137 decision 12: the row after the results that says the archives match too. */
 static bool discovery_archives_row(const struct folio_window *_Nonnull self, size_t index)
 {
     struct discovery_summary summary = folio_state_discovery_summary(self->state);
@@ -29686,7 +29686,7 @@ static int draw_discovery_box(const struct folio_window *_Nonnull self, HDC devi
     return box.right + scale(8, dpi);
 }
 
-/* #1545 / ADR0137 decision 11: the row that says the archives match too. One line in the middle
+/* #1545 / ADR0137 decision 12: the row that says the archives match too. One line in the middle
  * of a row as tall as a note's: a rule along the top, the box, 「アーカイブにも n 件」 (「アーカ
  * イブ n 件」 while open), and what a press does at the right, when the count keeps room. */
 static void draw_discovery_archives(const struct folio_window *_Nonnull self, HDC device, RECT row,

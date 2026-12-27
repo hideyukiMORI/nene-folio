@@ -1,4 +1,4 @@
-/* 検索に当たったアーカイブのノートを、左の欄の末尾にどう出すか（#1545 / ADR 0137 の決定 11）。
+/* 検索に当たったアーカイブのノートを、左の欄の末尾にどう出すか（#1545 / ADR 0137 の決定 12）。
  * 閉じた集合（C-002）。語で探していないあいだは HIDDEN で、行も数も出ない。 */
 #ifndef NENEFOLIO_DRAWER_ARCHIVES_H
 #define NENEFOLIO_DRAWER_ARCHIVES_H

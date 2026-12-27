@@ -373,7 +373,7 @@ enum ui_text : unsigned short
     UI_TEXT_FAILURE_TASK_LIMIT,
     /* #1518 / ADR0137 decision 4: the agenda, its dates and weekdays. */
     UI_TEXT_COMMAND_OPEN_ARCHIVE, /* #1543 */
-    /* #1545 / ADR0137 decision 11: the row at the end of the results of a search that says the
+    /* #1545 / ADR0137 decision 12: the row at the end of the results of a search that says the
      * archives match too ({n}: how many), its two states and what pressing it does, and the part
      * added to the status line of "find notes". */
     UI_TEXT_ARCHIVES_OFFERED,

@@ -27,7 +27,7 @@ struct drawer_source
     /* #1543 / ADR0137 の決定 9: いつも並べないノートの名前。隠すのは shown_note の 1 か所だけで、
      * 台帳の位置・順・★は変えない。 */
     const struct archive_names *_Nullable archives;
-    /* #1545 / ADR0137 の決定 11: 絞り込みに当たったアーカイブを末尾にどう出すか。filter が
+    /* #1545 / ADR0137 の決定 12: 絞り込みに当たったアーカイブを末尾にどう出すか。filter が
      * 無ければ読まれない。カテゴリの下の行は、どの値でもアーカイブを並べない。 */
     enum drawer_archives section;
 };

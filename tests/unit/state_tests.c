@@ -12485,7 +12485,7 @@ static void verify_archive_filters(void)
     folio_state_destroy(state);
 }
 
-/* #1545 / ADR0137 decision 11. B's and A's 「one アーカイブ」 are archives, C's is an ordinary
+/* #1545 / ADR0137 decision 12. B's and A's 「one アーカイブ」 are archives, C's is an ordinary
  * note with another body. */
 static struct folio_state *_Nonnull searched_archives(struct persistence_adapter *_Nonnull adapter)
 {
@@ -12654,7 +12654,7 @@ static void verify_archive_discovery(void)
     folio_state_destroy(state);
 }
 
-/* #1545 / ADR0137 decision 11: the finder's row after its results, and the archives under it. */
+/* #1545 / ADR0137 decision 12: the finder's row after its results, and the archives under it. */
 static void verify_archive_discovery_row(void)
 {
     struct persistence_adapter adapter;

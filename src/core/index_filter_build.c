@@ -663,7 +663,7 @@ static void begin_entry(struct index_filter_build *_Nonnull build,
                         const struct index_filter_entry *_Nonnull entry)
 {
     build->matched = false;
-    /* #1545 / ADR0137 decision 11: an archive is found by a term only, and listed apart. */
+    /* #1545 / ADR0137 decision 12: an archive is found by a term only, and listed apart. */
     build->archived = ranked_scope(build->scope) && entry->archived;
     build->kind = INDEX_MATCH_ALL;
     build->source = SOURCE_NAME;

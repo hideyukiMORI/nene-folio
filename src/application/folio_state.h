@@ -141,7 +141,7 @@ folio_state_discovery_row_kind(const struct folio_state *_Nonnull state, size_t 
  * Row names remain ledger-owned. */
 [[nodiscard]] struct index_ranked_note
 folio_state_discovery_row(const struct folio_state *_Nonnull state, size_t index);
-/* #1545 / ADR0137 decision 11: open (true) or close (false) the row that says the archives match
+/* #1545 / ADR0137 decision 12: open (true) or close (false) the row that says the archives match
  * too, and select that row. NO_SUCH_NOTE without that row (not READY, or no archive matches);
  * nothing changes then. An empty query and closing the surface close it. */
 [[nodiscard]] enum folio_state_outcome
@@ -813,7 +813,7 @@ folio_state_continue_index_filter(struct folio_state *_Nonnull state);
     const struct folio_state *_Nonnull state);
 /* いま索引に見えているノートの数。絞り込んでいなければ索引の総数。 */
 [[nodiscard]] size_t folio_state_index_filter_count(const struct folio_state *_Nonnull state);
-/* #1545 / ADR 0137 の決定 11: 左の欄の検索に当たったアーカイブのノートの数。1 つ以上のとき、
+/* #1545 / ADR 0137 の決定 12: 左の欄の検索に当たったアーカイブのノートの数。1 つ以上のとき、
  * 一覧の末尾に「アーカイブにも n 件」の行（DRAWER_ROW_ARCHIVES・カーソルは
  * FOLIO_CURSOR_ARCHIVES）が出る。語で探していない（タグ・お気に入りだけの絞り込み、準備中も）
  * あいだは 0。数えるのは、確定した絞り込みに入っていて、アーカイブと分かっていて、表示の範囲

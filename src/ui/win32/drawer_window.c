@@ -1295,32 +1295,22 @@ static void archives_line(const struct drawer_window *_Nonnull self, struct draw
         out[0] = '\0';
 }
 
-/* その行の右の「表示 ›」／「隠す ‹」。タスクの件数と同じ所（名前の欄の右端）に右寄せで置き、
- * 名前に残す右端を返す。名前の欄が base_name_floor を割るなら出さない。 */
-static int draw_archives_action(const struct drawer_window *_Nonnull self, HDC device,
-                                struct drawer_row row, RECT bounds)
+/* その行の右の「表示 ›」／「隠す ‹」。行の上の線の右端に右寄せで置き、その左端を返す。
+ * 左に room（数の字と間）が残らない幅なら出さず、右端をそのまま返す: 数の字を先に残す。 */
+static int draw_archives_action(HDC device, const char *_Nonnull action, RECT bounds, int room)
 {
-    char16_t units[draw_unit_limit];
-    int count =
-        wide_units(ui_text_line(row.expanded ? UI_TEXT_ARCHIVES_HIDE : UI_TEXT_ARCHIVES_SHOW,
-                                folio_state_language(self->state)),
-                   units);
-    RECT measured = {0, 0, 0, 0};
-    DrawTextW(device, (const wchar_t *)units, count, &measured,
-              DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
-    UINT dpi = GetDpiForWindow(self->handle);
-    int left = bounds.right - measured.right;
-    if (count == 0 || left - scale(base_count_gap, dpi) - bounds.left < scale(base_name_floor, dpi))
+    int left = bounds.right - utf8_width(device, action);
+    if (left - bounds.left < room)
         return bounds.right;
-    DrawTextW(device, (const wchar_t *)units, count, &bounds,
-              DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
-    return left - scale(base_count_gap, dpi);
+    RECT place = {left, bounds.top, bounds.right, bounds.bottom};
+    draw_utf8(device, action, place, 0);
+    return left;
 }
 
-/* #1545 / ADR0137 decision 11: the row at the end of a search's results that says the archives
+/* #1545 / ADR0137 decision 12: the row at the end of a search's results that says the archives
  * match too. A rule in the gap above it, the box, the count, and what a press does at the right.
- * The ink is the header's quiet one: the row is no note. The cursor's square is where a note's
- * is. */
+ * The ink is the header's quiet one and the letters are the chips' small ones: the row is no
+ * note. The cursor's square is left of the box. */
 static void draw_archives(const struct drawer_window *_Nonnull self, HDC device,
                           struct drawer_row row, int width)
 {
@@ -1330,18 +1320,25 @@ static void draw_archives(const struct drawer_window *_Nonnull self, HDC device,
     RECT rule = {scale(base_header_indent, dpi), rule_top, width - inset, rule_top + scale(1, dpi)};
     fill_rect(device, rule, self->palette.border);
     COLORREF ink = self->palette.header_text;
-    RECT bounds = {draw_archive_mark(self, device, row, ink), row.top,
-                   width - scale(base_text_right, dpi), row.top + row.height};
-    SelectObject(device, self->note_font);
+    RECT bounds = {draw_archive_mark(self, device, row, ink), row.top, width - inset,
+                   row.top + row.height};
+    /* 札と同じ小さい字: ノートの行でないことが分かり、最小の幅でも数の字が入る。 */
+    SelectObject(device, self->unit_font);
     SetTextColor(device, ink);
-    bounds.right = draw_archives_action(self, device, row, bounds);
     char line[archives_line_capacity];
     archives_line(self, row, line, sizeof line);
+    const char *_Nonnull action =
+        ui_text_line(row.expanded ? UI_TEXT_ARCHIVES_HIDE : UI_TEXT_ARCHIVES_SHOW,
+                     folio_state_language(self->state));
+    int gap = scale(base_count_gap, dpi);
+    int left = draw_archives_action(device, action, bounds, utf8_width(device, line) + gap);
+    bounds.right = left == bounds.right ? left : left - gap;
     draw_utf8(device, line, bounds, DT_END_ELLIPSIS);
     if (row.cursor)
     {
+        /* 右は「表示 ›」が使うので、カーソルの角は箱の印のすぐ左に置く。 */
         row.color = (struct rgb_color){GetRValue(ink), GetGValue(ink), GetBValue(ink)};
-        draw_cursor_mark(self, device, row, width - inset - toggle_room(dpi));
+        draw_cursor_mark(self, device, row, row.indent - scale(base_mark_gap, dpi));
     }
 }
 

@@ -9,7 +9,7 @@ void discovery_text_match(const struct folio_state *_Nonnull state, size_t index
                           char *_Nonnull out, size_t capacity);
 void discovery_text_name(const struct folio_state *_Nonnull state, size_t index, char *_Nonnull out,
                          size_t capacity);
-/* #1545 / ADR0137 decision 11: the row that says the archives match too: 「アーカイブにも n 件」,
+/* #1545 / ADR0137 decision 12: the row that says the archives match too: 「アーカイブにも n 件」,
  * or 「アーカイブ n 件」 while it is open. Empty when no archive matches. The three above answer
  * for that row as well: its row and name are this line, and it has no match line. */
 void discovery_text_archives(const struct folio_state *_Nonnull state, char *_Nonnull out,

@@ -14,7 +14,7 @@ struct discovery_summary
     enum folio_state_outcome notice;
     size_t total; /* Matching notes that are no archives. */
     size_t shown; /* Of total, how many are listed. */
-    /* #1545 / ADR0137 decision 11: every row of the list: shown, then one row that says the
+    /* #1545 / ADR0137 decision 12: every row of the list: shown, then one row that says the
      * archives match too when archived is not zero, then the archives listed while that row is
      * open. selected counts in these rows. */
     size_t rows;

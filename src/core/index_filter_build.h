@@ -46,7 +46,7 @@ index_filter_build_ref(const struct index_filter_build *_Nonnull sealed, size_t 
 index_filter_build_ranked_count(const struct index_filter_build *_Nonnull sealed);
 [[nodiscard]] struct index_ranked_note
 index_filter_build_ranked(const struct index_filter_build *_Nonnull sealed, size_t index);
-/* #1545 / ADR0137 decision 11. READY is required. NAMES and BODY keep the archives that match a
+/* #1545 / ADR0137 decision 12. READY is required. NAMES and BODY keep the archives that match a
  * term among count (an archive never matches without a term), count them here, and project at
  * most index_ranked_limit of them apart, in the same rank order, after the others. NAME_BODY does
  * not tell archives apart: zero. archived_ranked requires index < archived_ranked_count. */

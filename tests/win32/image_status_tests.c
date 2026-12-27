@@ -21685,7 +21685,7 @@ static void archive_unmarked_close(struct native_fixture *_Nonnull fixture, bool
     folio_window_destroy(window);
 }
 
-/* #1545 / ADR0137 decision 11: the row after a search's results that says the archives match too.
+/* #1545 / ADR0137 decision 12: the row after a search's results that says the archives match too.
  * No width is compared: the row is read as the drawer draws it (one source for the ink and the
  * name), and the counts come from the state. */
 static struct accessible_view archive_search_row(struct folio_window *_Nonnull window,
