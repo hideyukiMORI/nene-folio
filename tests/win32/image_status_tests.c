@@ -20921,6 +20921,47 @@ static void task_round(struct native_fixture *_Nonnull fixture,
             "the caret stays on the task's line after a change from the reading view");
 }
 
+/* #1563: a tag attached or removed from the reading view goes through the editor the same way
+ * (edit, one replacement, the common save), and the body shows no editor on the way either. */
+static void tag_round(struct native_fixture *_Nonnull fixture, struct folio_window *_Nonnull window,
+                      bool attach)
+{
+    tags_open(window, ACCESSIBLE_TAG_EDIT);
+    tags_settle(window, fixture->state);
+    if (attach)
+        tags_type(window, L"quiet");
+    round_streams = 0;
+    round_paints = 0;
+    round_state = fixture->state;
+    if (attach)
+        favorite_key(window, VK_RETURN);
+    else
+        tags_toggle(window, L"quiet");
+    pump(window);
+    round_state = nullptr;
+    printf("tag round: %u editor texts drawn, %u editor paints\n", round_streams, round_paints);
+    fflush(stdout);
+    require(round_streams == 0, "the body draws nothing while the editor takes the tag");
+    require(round_paints == 0, "the editor's text is never painted during a tag change");
+    require(task_saved_has(fixture, "quiet") == attach, "the tag change is in the saved note");
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW,
+            "the tag change ends in the reading view");
+    tags_close(window);
+}
+
+/* A removed tag leaves an empty "tags:" line in the front matter, which would move the lines the
+ * later cases name. The note goes back to the fixture's text the way an outside change does. */
+static void tag_rounds(struct native_fixture *_Nonnull fixture,
+                       struct folio_window *_Nonnull window)
+{
+    tag_round(fixture, window, true);
+    tag_round(fixture, window, false);
+    outside_write(fixture, "one", task_gallery);
+    outside_return(window);
+    require(task_saved_has(fixture, "---\ntasks: true\n---\n"),
+            "the task list is the fixture's text again");
+}
+
 /* #1553: a change from the reading view shows no editor and leaves the keyboard where it was
  * (hide's check of 2026-12-27: it went to the list, where h j k l then changed the note). */
 static void task_view_stays(struct native_fixture *_Nonnull fixture)
@@ -20944,6 +20985,7 @@ static void task_view_stays(struct native_fixture *_Nonnull fixture)
                "Ctrl+Enter in the wide reading view makes the task done");
     task_round(fixture, window, "- [ ] 進行中のタスク @2026-12-22\n",
                "and Ctrl+Enter again puts it back in progress");
+    tag_rounds(fixture, window);
     folio_window_destroy(window);
 }
 
@@ -21646,13 +21688,20 @@ static void archive_found_returns(struct native_fixture *_Nonnull fixture)
     pump(window);
     discovery_settle(window, fixture->state);
     body_discovery_mode(window, 1);
+    /* #1566: a body read before the search writes the mark it shows at once (with an empty data
+     * folder the renamed archive is read first and is written beside the old name). Whether that
+     * happens depends on what an earlier run left in the data folder, so the writes are counted
+     * from here: collecting the bodies writes the file once. */
+    size_t before = 0;
+    (void)test_window_file_task_counts(&before);
     discovery_query(window, fixture->state, L"ほかのノート");
     require(folio_state_discovery_summary(fixture->state).shown == 1 &&
                 archive_is_row(fixture, window, "beside"),
             "the body that was read is a match, and its note is a row again");
     size_t stores = 0;
-    require(strstr(test_window_file_task_counts(&stores), "beside") == nullptr && stores == 1,
-            "the file is written without it");
+    require(strstr(test_window_file_task_counts(&stores), "beside") == nullptr &&
+                stores == before + 1,
+            "the file is written without it, once for the collection");
     (void)native_key_input_to(window, GetFocus(), VK_ESCAPE, 0);
     pump(window);
     folio_window_destroy(window);
