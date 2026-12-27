@@ -14469,6 +14469,11 @@ static enum folio_state_outcome replace_in_editor(struct folio_window *_Nonnull 
     size_t start = 0;
     size_t end = 0;
     bool kept = !viewing && note_pane_selection(self->pane, &start, &end);
+    /* #1553: 閲覧のキャレットは流し直しで先頭へ戻る。同じ位置へ戻して、続けて次の行を変えられる
+     * ようにする（印と @done(…) は行の中で入れ替わるだけなので、その行の位置は動かない）。 */
+    size_t seen_start = 0;
+    size_t seen_end = 0;
+    bool seen = viewing && note_pane_selection(self->pane, &seen_start, &seen_end);
     enum folio_state_outcome outcome = enter_edit(self);
     if (outcome != FOLIO_STATE_READY)
         return outcome;
@@ -14481,6 +14486,8 @@ static enum folio_state_outcome replace_in_editor(struct folio_window *_Nonnull 
                                       place_after_edit(end, span, replace_edit_length(edit))});
     if (viewing)
         outcome = finish_edit(self);
+    if (outcome == FOLIO_STATE_READY && seen)
+        note_pane_restore_selection(self->pane, (struct note_search_span){seen_start, seen_end});
     if (outcome == FOLIO_STATE_READY && scrolled)
         note_pane_scroll_pixels(self->pane, view.first);
     return outcome;

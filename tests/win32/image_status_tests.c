@@ -20880,6 +20880,11 @@ static void task_round(struct native_fixture *_Nonnull fixture,
             "the change ends in the reading view");
     require(GetFocus() == folio_window_accessible_window(window, ACCESSIBLE_BODY),
             "the keyboard stays in the body after a change from the reading view");
+    CHARRANGE caret = {0, 0};
+    SendMessageW(folio_window_accessible_window(window, ACCESSIBLE_BODY), EM_EXGETSEL, 0,
+                 (LPARAM)&caret);
+    require(caret.cpMin == text + 2 && caret.cpMax == text + 2,
+            "the caret stays on the task's line after a change from the reading view");
 }
 
 /* #1553: a change from the reading view shows no editor and leaves the keyboard where it was
