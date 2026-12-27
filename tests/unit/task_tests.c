@@ -234,6 +234,8 @@ static void states_and_numbers(void)
         require(task_lines_at(lines, index).state == states[index] &&
                     task_lines_number(lines, index) == numbers[index],
                 "state and source line (LF, CRLF and a lone CR each end one line)");
+    struct task_tally tally = task_lines_tally(lines);
+    require(tally.open + tally.held + tally.done == 5, "every line is counted in one state");
     struct task_line first = task_lines_at(lines, 0);
     const char *source = note_text_bytes(body);
     require(source[first.mark] == ' ' && source[first.mark - 1] == '[' &&

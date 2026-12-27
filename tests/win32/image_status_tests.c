@@ -20132,11 +20132,32 @@ static void task_edit_key(struct native_fixture *_Nonnull fixture,
 }
 
 /* The note stops being a task list: its marks are no parts to press and `[-]` is plain text. */
+/* #1554: whether the part's name holds the word. */
+static bool part_name_has(struct folio_window *_Nonnull window, enum accessible_kind kind,
+                          const wchar_t *_Nonnull word)
+{
+    struct accessible_view view = header_part(window, kind);
+    return !view.offscreen && wcsstr((const wchar_t *)view.name, word) != nullptr;
+}
+
+/* #1554 / ADR0137 decision 10: a task list says so beside its name (the badge, in the breadcrumb's
+ * name and bounds), and the status line counts its tasks by state. */
+static int task_badge_shown(struct folio_window *_Nonnull window)
+{
+    require(part_name_has(window, ACCESSIBLE_BREADCRUMB, L"（タスク）"),
+            "a task list's breadcrumb name carries the badge's word");
+    return breadcrumb_width(window);
+}
+
 static void task_list_off(struct native_fixture *_Nonnull fixture,
                           struct folio_window *_Nonnull window)
 {
+    int badged = task_badge_shown(window);
     invoke_operation(window, FOLIO_COMMAND_TOGGLE_TASK_LIST);
     pump(window);
+    require(!part_name_has(window, ACCESSIBLE_BREADCRUMB, L"タスク）") &&
+                breadcrumb_width(window) < badged,
+            "an ordinary note has no badge beside its name");
     require(task_saved_has(fixture, "tasks: false"), "the list mark becomes tasks: false");
     expect_notice(window, L"このノートをふつうのノートに戻しました。");
     HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
@@ -20152,6 +20173,9 @@ static void task_list_off(struct native_fixture *_Nonnull fixture,
     pump(window);
     require(task_saved_has(fixture, "tasks: true"), "and becomes a task list again");
     expect_notice(window, L"このノートをタスクの一覧にしました。");
+    require(part_name_has(window, ACCESSIBLE_BREADCRUMB, L"（タスク）") &&
+                breadcrumb_width(window) == badged,
+            "and the badge is back beside its name");
 }
 
 /* #1517 review: Ctrl+Enter held down (the repeat bit of WM_KEYDOWN). Returns whether the window
@@ -20588,6 +20612,127 @@ static void task_marks_painted(HWND _Nonnull body, enum task_mark_view view,
     code_copy_frame_end(&frame);
 }
 
+/* #1549: what RichEdit itself leaves on the window's surface when its WM_PAINT returns, before
+ * the pane does anything more. The screen and a capture of the window can show that moment. */
+static WNDPROC mark_native_procedure;
+static bool mark_watching;
+static unsigned mark_paints;
+static unsigned mark_exposed;
+/* #1553: what the body shows while a change made in the reading view goes through the editor. */
+static struct folio_state *_Nullable round_state; /* watched while not null */
+static bool round_drawing = true;
+static unsigned round_streams; /* the editor's text poured while the body draws */
+static unsigned round_paints;  /* paints of the body while the note is being edited */
+
+static bool mark_whole(HWND _Nonnull body, LONG at)
+{
+    RECT band = mark_band(body, at);
+    RECT client;
+    GetClientRect(body, &client);
+    return band.left >= 0 && band.top >= 0 && band.right <= client.right &&
+           band.bottom <= client.bottom;
+}
+
+static void mark_look(HWND _Nonnull body)
+{
+    static const wchar_t *const glyphs[] = {L"\u2610", L"\u25E7", L"\u2611"};
+    struct code_copy_frame frame = mark_surface_begin(body);
+    for (size_t index = 0; index < 3; ++index)
+    {
+        FINDTEXTW wanted = {.chrg = {0, -1}, .lpstrText = glyphs[index]};
+        LONG at = (LONG)SendMessageW(body, EM_FINDTEXTW, FR_DOWN, (LPARAM)&wanted);
+        if (at < 0 || !mark_whole(body, at))
+            continue;
+        mark_paints += 1;
+        mark_exposed += mark_band_inked(&frame, body, at);
+    }
+    code_copy_frame_end(&frame);
+}
+
+static LRESULT CALLBACK mark_native_observe(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+    if (message == WM_SETREDRAW)
+        round_drawing = wparam != 0;
+    if (round_state != nullptr && folio_state_pane_mode(round_state) == PANE_MODE_EDIT)
+    {
+        round_streams += message == EM_STREAMIN && round_drawing ? 1 : 0;
+        round_paints += message == WM_PAINT ? 1 : 0;
+    }
+    LRESULT result = CallWindowProcW(mark_native_procedure, window, message, wparam, lparam);
+    if (message == WM_PAINT && mark_watching)
+    {
+        mark_watching = false;
+        mark_look(window);
+        mark_watching = true;
+    }
+    return result;
+}
+
+/* The class's procedure, so the observer sits under the pane's own (which subclasses the window
+ * it makes). Only a window made in between has it; `restore` puts the class back. */
+static void mark_native_class(WNDPROC _Nonnull procedure)
+{
+    require(LoadLibraryW(L"Msftedit.dll") != nullptr, "the RichEdit library");
+    HWND probe = CreateWindowExW(0, L"RICHEDIT50W", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr,
+                                 GetModuleHandleW(nullptr), nullptr);
+    require(probe != nullptr, "a window of the RichEdit class");
+    WNDPROC previous = (WNDPROC)SetClassLongPtrW(probe, GCLP_WNDPROC, (LONG_PTR)procedure);
+    require(previous != nullptr, "the RichEdit class's procedure");
+    if (procedure == mark_native_observe)
+        mark_native_procedure = previous;
+    DestroyWindow(probe);
+}
+
+static void mark_watch_begin(void)
+{
+    mark_paints = 0;
+    mark_exposed = 0;
+    mark_watching = true;
+}
+
+static void mark_watch_end(const char *_Nonnull message)
+{
+    mark_watching = false;
+    require(mark_paints != 0, "RichEdit painted the marks");
+    require(mark_exposed == 0, message);
+}
+
+static void task_mark_window(HWND _Nonnull root, int width, int height)
+{
+    require(SetWindowPos(root, nullptr, 20, 20, MulDiv(width, (int)GetDpiForWindow(root), 96),
+                         MulDiv(height, (int)GetDpiForWindow(root), 96),
+                         SWP_NOZORDER | SWP_NOACTIVATE),
+            "the task mark window's size");
+}
+
+/* A whole repaint, a repaint after the window is resized, and one after a scroll. */
+static void task_mark_unexposed(struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    mark_watch_begin();
+    InvalidateRect(body, nullptr, TRUE);
+    UpdateWindow(body);
+    mark_watch_end("a whole repaint never shows a mark's underline on the surface");
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    mark_watch_begin();
+    task_mark_window(root, 700, 540);
+    pump(window);
+    UpdateWindow(body);
+    mark_watch_end("a resized body never shows a mark's underline on the surface");
+    task_mark_window(root, 620, 480);
+    pump(window);
+    zoom_wheel(window, 5 * WHEEL_DELTA, 150);
+    POINT scroll = {0, 20};
+    mark_watch_begin();
+    SendMessageW(body, EM_SETSCROLLPOS, 0, (LPARAM)&scroll);
+    InvalidateRect(body, nullptr, TRUE);
+    UpdateWindow(body);
+    mark_watch_end("an enlarged, scrolled body never shows a mark's underline on the surface");
+    scroll.y = 0;
+    SendMessageW(body, EM_SETSCROLLPOS, 0, (LPARAM)&scroll);
+    zoom_wheel(window, -5 * WHEEL_DELTA, 100);
+    pump(window);
+}
+
 /* Only the first mark's line is painted again (a partial repaint); both paths stay plain. */
 static void task_mark_partial(struct folio_window *_Nonnull window, HWND _Nonnull body)
 {
@@ -20671,14 +20816,6 @@ static void task_mark_scrolled(struct folio_window *_Nonnull window, HWND _Nonnu
     zoom_wheel(window, 600, 100);
 }
 
-static void task_mark_window(HWND _Nonnull root, int width, int height)
-{
-    require(SetWindowPos(root, nullptr, 20, 20, MulDiv(width, (int)GetDpiForWindow(root), 96),
-                         MulDiv(height, (int)GetDpiForWindow(root), 96),
-                         SWP_NOZORDER | SWP_NOACTIVATE),
-            "the task mark window's size");
-}
-
 /* Resized, enlarged to 150% and scrolled, the marks stay plain. */
 static void task_mark_resized(struct folio_window *_Nonnull window, HWND _Nonnull body)
 {
@@ -20706,17 +20843,24 @@ static void task_mark_underline_look(struct native_fixture *_Nonnull fixture,
     task_ink = ((DWORD)text.red << 16) | ((DWORD)text.green << 8) | text.blue;
     folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_NOTE);
     struct folio_window *window = nullptr;
+    mark_native_class(mark_native_observe);
     require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
                 FOLIO_WINDOW_CREATED,
             "task mark window");
+    mark_native_class(mark_native_procedure);
+    mark_watch_begin();
     task_mark_window(folio_window_accessible_window(window, ACCESSIBLE_WINDOW), 620, 480);
     pump(window);
     HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
     UpdateWindow(body);
+    mark_watch_end("the first paints never show a mark's underline on the surface");
     task_marks_painted(body, TASK_MARK_VIEW_WITH_LINK, "a painted mark has no underline");
+    mark_watch_begin();
     task_mark_reference(fixture, window);
     body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
     UpdateWindow(body);
+    mark_watch_end("a body poured again never shows a mark's underline on the surface");
+    task_mark_unexposed(window, body);
     task_marks_painted(body, TASK_MARK_VIEW_WITH_LINK,
                        "a mark has no underline after the body is poured again");
     task_mark_partial(window, body);
@@ -20735,9 +20879,68 @@ static void task_mark_underline(struct native_fixture *_Nonnull fixture)
             "the task fixture follows the system palette again");
 }
 
+/* One Ctrl+Enter on the first task from the reading view of the wide layout. */
+static void task_round(struct native_fixture *_Nonnull fixture,
+                       struct folio_window *_Nonnull window, const char *_Nonnull saved,
+                       const char *_Nonnull message)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    LONG text = footnote_find(body, L"進行中のタスク", 0);
+    SendMessageW(body, EM_SETSEL, (WPARAM)(text + 2), text + 2);
+    SetFocus(body);
+    require(GetFocus() == body, "the keyboard is in the body before the change");
+    round_streams = 0;
+    round_paints = 0;
+    round_state = fixture->state;
+    native_key_input(window, VK_RETURN, FCONTROL);
+    pump(window);
+    round_state = nullptr;
+    printf("task round: %u editor texts drawn, %u editor paints\n", round_streams, round_paints);
+    fflush(stdout);
+    require(round_streams == 0, "the body draws nothing while the editor takes the change");
+    require(round_paints == 0, "the editor's text is never painted during the change");
+    require(task_saved_has(fixture, saved), message);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW,
+            "the change ends in the reading view");
+    require(GetFocus() == folio_window_accessible_window(window, ACCESSIBLE_BODY),
+            "the keyboard stays in the body after a change from the reading view");
+    CHARRANGE caret = {0, 0};
+    SendMessageW(folio_window_accessible_window(window, ACCESSIBLE_BODY), EM_EXGETSEL, 0,
+                 (LPARAM)&caret);
+    require(caret.cpMin == text + 2 && caret.cpMax == text + 2,
+            "the caret stays on the task's line after a change from the reading view");
+}
+
+/* #1553: a change from the reading view shows no editor and leaves the keyboard where it was
+ * (hide's check of 2026-12-27: it went to the list, where h j k l then changed the note). */
+static void task_view_stays(struct native_fixture *_Nonnull fixture)
+{
+    require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
+            "task round language");
+    folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_BOTH);
+    struct folio_window *window = nullptr;
+    mark_native_class(mark_native_observe);
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "task round window");
+    mark_native_class(mark_native_procedure);
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    require(SetWindowPos(root, nullptr, 20, 20, MulDiv(900, (int)GetDpiForWindow(root), 96),
+                         MulDiv(480, (int)GetDpiForWindow(root), 96),
+                         SWP_NOZORDER | SWP_NOACTIVATE),
+            "a wide task window");
+    pump(window);
+    task_round(fixture, window, "- [x] 進行中のタスク @2026-12-22 @done(2026-12-19)",
+               "Ctrl+Enter in the wide reading view makes the task done");
+    task_round(fixture, window, "- [ ] 進行中のタスク @2026-12-22\n",
+               "and Ctrl+Enter again puts it back in progress");
+    folio_window_destroy(window);
+}
+
 static void task_toggle(struct native_fixture *_Nonnull fixture)
 {
     task_mark_underline(fixture);
+    task_view_stays(fixture);
     require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
             "task fixture language");
     folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_NOTE);
@@ -20751,6 +20954,8 @@ static void task_toggle(struct native_fixture *_Nonnull fixture)
                          SWP_NOZORDER | SWP_NOACTIVATE),
             "a task window");
     pump(window);
+    require(part_name_has(window, ACCESSIBLE_NOTICE, L"タスク  進行中 1  保留 1  完了 1"),
+            "the status line counts the task list's tasks by state");
     task_click(fixture, window, folio_window_accessible_window(window, ACCESSIBLE_BODY));
     task_list_off(fixture, window);
     task_menu(fixture, window, folio_window_accessible_window(window, ACCESSIBLE_BODY));

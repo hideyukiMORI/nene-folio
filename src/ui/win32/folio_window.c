@@ -356,6 +356,7 @@ struct folio_window
     /* #1365: 編集中のノートの外の変更を、面で聞いて「続ける」と答えられた（同じノートでは、保存が
      * 断られるまで聞き直さない）。外の変更で保存が断られた（静かな回に面で聞く）。 */
     bool outside_asked;
+    bool quiet_round; /* #1553: 閲覧からの書き換えが編集を通っている間 */
     bool outside_ask_due;
     char *_Nullable queued_link; /* 預かった「開く」依頼。メッセージの待ちの先頭で開く */
     size_t queued_length;
@@ -794,6 +795,12 @@ constexpr int base_breadcrumb_note = 48;
 constexpr int base_breadcrumb_height = 24;
 constexpr int base_breadcrumb_padding = 8;
 constexpr int base_breadcrumb_tip = 10;
+/* ノート名の右の「タスク」の札（#1554・ADR0137 の決定 10）。 */
+constexpr int base_task_badge_gap = 12;
+constexpr int base_task_badge_padding = 7;
+constexpr int base_task_badge_icon = 12;
+constexpr int base_task_badge_icon_gap = 4;
+constexpr int base_task_badge_inset = 1;
 constexpr int base_breadcrumb_compact_width = 320;
 constexpr int base_breadcrumb_compact_padding = 4;
 constexpr int base_breadcrumb_compact_tip = 6;
@@ -3482,7 +3489,8 @@ static void refresh_gutter(const struct folio_window *_Nonnull self, bool immedi
         accessibility_host_schedule(self->accessibility);
     }
     track_outline(self);
-    if (immediate)
+    /* #1553: 閲覧からの書き換えが編集を通るあいだは、途中の姿を描かない（終わりに 1 回描く）。 */
+    if (immediate && !self->quiet_round)
     {
         UpdateWindow(self->handle);
     }
@@ -4589,6 +4597,30 @@ static int unsaved_mark_room(const struct folio_window *_Nonnull self)
                : 0;
 }
 
+/* 「タスク」の札の字の幅（言葉の書体を選んだ device で測る）。タスクの一覧でなければ 0。 */
+static int task_badge_label(const struct folio_window *_Nonnull self, HDC device)
+{
+    if (!folio_state_note_tasks(self->state).listed)
+        return 0;
+    return measure_utf8(device,
+                        ui_text_line(UI_TEXT_TASK_LIST_BADGE, folio_state_language(self->state)));
+}
+
+/* ノート名の区画のすぐ右。右の限界までに入らなければ出さない（ノート名を先に残す）。 */
+static RECT task_badge_rect(const struct folio_window *_Nonnull self, RECT name, int padding,
+                            int label)
+{
+    UINT dpi = GetDpiForWindow(self->handle);
+    int right = breadcrumb_limit(self);
+    int left = name.right - padding + scale(base_task_badge_gap, dpi);
+    int width = scale(base_task_badge_padding, dpi) * 2 + scale(base_task_badge_icon, dpi) +
+                scale(base_task_badge_icon_gap, dpi) + label;
+    if (label == 0 || left + width > right)
+        return (RECT){0};
+    int inset = scale(base_task_badge_inset, dpi);
+    return (RECT){left, name.top + inset, left + width, name.bottom - inset};
+}
+
 static struct breadcrumb_layout breadcrumb_cells(const struct folio_window *_Nonnull self,
                                                  HDC device, struct pane_title_view title,
                                                  RECT caption)
@@ -4609,6 +4641,7 @@ static struct breadcrumb_layout breadcrumb_cells(const struct folio_window *_Non
         measure_utf8(device, breadcrumb_category(title, folio_state_language(self->state)));
     int note = measure_utf8(device, breadcrumb_note(title, folio_state_language(self->state))) +
                unsaved_mark_room(self);
+    int badge = task_badge_label(self, device);
     SelectObject(device, mono);
     int budget = available - ordinal - padding * 4 - tip * 2;
     breadcrumb_room(budget < 0 ? 0 : budget, scale(base_breadcrumb_note, dpi), &category, &note);
@@ -4623,7 +4656,8 @@ static struct breadcrumb_layout breadcrumb_cells(const struct folio_window *_Non
     RECT number = {caption.left, top, caption.left + ordinal, top + height};
     RECT group = {number.right, top, number.right + category_width, top + height};
     RECT name = {group.right, top, group.right + note + padding * 2 + tip, top + height};
-    return (struct breadcrumb_layout){number, group, name, padding, tip};
+    return (struct breadcrumb_layout){
+        number, group, name, task_badge_rect(self, name, padding, badge), padding, tip};
 }
 
 /* 右へ矢じりを延ばす同じ多角形。左の区画を後から重ね、右の区画へつなぐ。 */
@@ -4685,7 +4719,31 @@ static void draw_breadcrumb_note(const struct folio_window *_Nonnull self, HDC d
                       (label.top + label.bottom) / 2);
 }
 
-/* パンくずの描いた範囲（UIA の Text の矩形）。番号からノート名の区画の右端まで。 */
+static void frame_settings_rect(HDC device, RECT bounds, COLORREF color);
+
+/* ノート名の右の「タスク」の札（#1554）: 枠・チェックの絵・字。字と絵は本文の題と同じ色。 */
+static void draw_task_badge(const struct folio_window *_Nonnull self, HDC device, RECT badge)
+{
+    if (badge.right <= badge.left)
+        return;
+    UINT dpi = GetDpiForWindow(self->handle);
+    frame_settings_rect(device, badge,
+                        self->palette.contrast == FOLIO_CONTRAST_HIGH
+                            ? self->palette.current_text
+                            : self->palette.breadcrumb_background);
+    int size = scale(base_task_badge_icon, dpi);
+    int left = badge.left + scale(base_task_badge_padding, dpi);
+    int top = (badge.top + badge.bottom - size) / 2;
+    icon_paint_fill(device, (RECT){left, top, left + size, top + size}, ICON_PAINT_CHECK,
+                    self->palette.current_text);
+    RECT label = badge;
+    label.left = left + size + scale(base_task_badge_icon_gap, dpi);
+    SetTextColor(device, self->palette.current_text);
+    draw_utf8(device, ui_text_line(UI_TEXT_TASK_LIST_BADGE, folio_state_language(self->state)),
+              label);
+}
+
+/* パンくずの描いた範囲（UIA の Text の矩形）。番号からノート名の区画（札があれば札）の右端まで。 */
 static RECT breadcrumb_rect(const struct folio_window *_Nonnull self)
 {
     struct pane_title_view title = folio_state_pane_title(self->state);
@@ -4708,8 +4766,9 @@ static RECT breadcrumb_rect(const struct folio_window *_Nonnull self)
     SelectObject(device, previous);
     ReleaseDC(self->handle, device);
     int right = breadcrumb_limit(self);
-    return (RECT){cells.ordinal.left, cells.ordinal.top,
-                  cells.note.right < right ? cells.note.right : right, cells.ordinal.bottom};
+    int end = cells.badge.right > cells.note.right ? cells.badge.right : cells.note.right;
+    return (RECT){cells.ordinal.left, cells.ordinal.top, end < right ? end : right,
+                  cells.ordinal.bottom};
 }
 
 /* 色面と文字は既存の幅割当を共有し、右の操作領域へ出さない（ADR 0017）。書体は、番号が等幅、
@@ -4755,6 +4814,7 @@ static void draw_breadcrumb(const struct folio_window *_Nonnull self, HDC device
                              : self->palette.current_text);
     draw_breadcrumb_note(self, device, breadcrumb_note(title, folio_state_language(self->state)),
                          &cells);
+    draw_task_badge(self, device, cells.badge);
     RestoreDC(device, saved);
 }
 
@@ -8795,6 +8855,46 @@ static void status_note_text(const struct folio_window *_Nonnull self, enum ui_t
         out[0] = '\0';
 }
 
+/* #1554 / ADR0137 decision 10: 開いているノートがタスクの一覧のときの件数。marked のときは数に印を
+ * 付ける。一覧でないノートと、数えられなかった一覧は空。 */
+static void status_tasks_text(const struct folio_window *_Nonnull self, char *_Nonnull out,
+                              bool marked)
+{
+    out[0] = '\0';
+    struct note_tasks_view tasks = folio_state_note_tasks(self->state);
+    if (!tasks.listed || !tasks.counted)
+        return;
+    char counts[3][24];
+    char values[3][32];
+    (void)snprintf(counts[0], sizeof counts[0], "%zu", tasks.tally.open);
+    (void)snprintf(counts[1], sizeof counts[1], "%zu", tasks.tally.held);
+    (void)snprintf(counts[2], sizeof counts[2], "%zu", tasks.tally.done);
+    struct ui_text_request request = {.id = UI_TEXT_STATUS_TASKS,
+                                      .language = folio_state_language(self->state),
+                                      .from = status_value(counts[0], values[0], marked),
+                                      .to = status_value(counts[1], values[1], marked),
+                                      .name = status_value(counts[2], values[2], marked)};
+    if (ui_text_format(&request, out, draw_unit_limit) != UI_TEXT_FORMAT_READY)
+        out[0] = '\0';
+}
+
+/* 日時の行に、タスクの件数を続ける。件数が無ければ日時の行のまま。 */
+static void status_note_line(const struct folio_window *_Nonnull self, enum ui_text id,
+                             char *_Nonnull out, bool marked)
+{
+    char note[draw_unit_limit];
+    char tasks[draw_unit_limit];
+    status_note_text(self, id, note, marked);
+    status_tasks_text(self, tasks, marked);
+    struct ui_text_request request = {.id = UI_TEXT_STATUS_WITH_TASKS,
+                                      .language = folio_state_language(self->state),
+                                      .name = note,
+                                      .from = tasks};
+    if (note[0] == '\0' || tasks[0] == '\0' ||
+        ui_text_format(&request, out, draw_unit_limit) != UI_TEXT_FORMAT_READY)
+        (void)bounded_text_copy(out, draw_unit_limit, note);
+}
+
 /* The tooltip and UIA retain full information even when the painted row is narrower. */
 static void status_text(const struct folio_window *_Nonnull self, char *_Nonnull out)
 {
@@ -8810,7 +8910,7 @@ static void status_text(const struct folio_window *_Nonnull self, char *_Nonnull
     }
     char note[draw_unit_limit];
     char keys[draw_unit_limit];
-    status_note_text(self, UI_TEXT_STATUS_NOTE_TIMES, note, false);
+    status_note_line(self, UI_TEXT_STATUS_NOTE_TIMES, note, false);
     help_hint(language, UI_TEXT_STATUS_KEYS, keys, false);
     if (note[0] == '\0')
     {
@@ -8896,11 +8996,14 @@ static void draw_status_information(const struct folio_window *_Nonnull self, HD
     enum folio_language language = folio_state_language(self->state);
     char note[draw_unit_limit];
     char keys[draw_unit_limit];
-    status_note_text(self, UI_TEXT_STATUS_NOTE_TIMES, note, true);
+    status_note_line(self, UI_TEXT_STATUS_NOTE_TIMES, note, true);
     help_hint(language, UI_TEXT_STATUS_KEYS, keys, true);
     int gap = scale(24, GetDpiForWindow(self->handle));
     int width = bounds.right - bounds.left;
     int key_width = status_line(self, device, keys, nullptr);
+    /* 入らないときは、作成の日時、タスクの件数、キーの案内の順に引っ込める（#1554）。 */
+    if (status_line(self, device, note, nullptr) + key_width + gap > width)
+        status_note_line(self, UI_TEXT_STATUS_NOTE_UPDATED, note, true);
     if (status_line(self, device, note, nullptr) + key_width + gap > width)
         status_note_text(self, UI_TEXT_STATUS_NOTE_UPDATED, note, true);
     if (status_line(self, device, note, nullptr) + key_width + gap > width)
@@ -9519,8 +9622,8 @@ static enum folio_state_outcome enter_edit(struct folio_window *_Nonnull self)
     return outcome;
 }
 
-/* 編集中なら保存して閲覧へ戻す。閲覧中なら何もしない（「閲覧」の札だけが使う）。 */
-static enum folio_state_outcome flush_edit(struct folio_window *_Nonnull self)
+/* 編集中なら保存して閲覧へ戻す。閲覧中なら何もしない。フォーカスは動かさない（#1553）。 */
+static enum folio_state_outcome finish_edit(struct folio_window *_Nonnull self)
 {
     if (folio_state_pane_mode(self->state) == PANE_MODE_VIEW)
     {
@@ -9548,9 +9651,18 @@ static enum folio_state_outcome flush_edit(struct folio_window *_Nonnull self)
          * 呼び手（リンクで開く・検索の一致）が古い本文で選んだ箇所を消してしまう。 */
         if (outcome == FOLIO_STATE_READY)
             show_outside_change(self);
-        /* NOTEでは可視pane、それ以外は従来の索引へ戻す（ADR0047）。 */
-        SetFocus(surface_return_target(self, self->handle));
     }
+    return outcome;
+}
+
+/* 編集を終える操作（「閲覧」の札など）の保存。編集から閲覧へ戻ったときだけ、NOTEでは可視pane、
+ * それ以外は従来の索引へフォーカスを戻す（ADR0047）。 */
+static enum folio_state_outcome flush_edit(struct folio_window *_Nonnull self)
+{
+    bool editing = folio_state_pane_mode(self->state) == PANE_MODE_EDIT;
+    enum folio_state_outcome outcome = finish_edit(self);
+    if (editing && outcome == FOLIO_STATE_READY)
+        SetFocus(surface_return_target(self, self->handle));
     return outcome;
 }
 
@@ -14453,19 +14565,22 @@ static size_t place_after_edit(size_t place, struct note_search_span span, size_
     return place - span.start < length ? place : span.start + length;
 }
 
-/* #1517 / ADR0137 decision 3: one replacement into the note, the way a tag change goes in. While
- * editing it is one Undo unit and the caret stays on its text. While viewing, the editor of the
- * same source takes it and the common save returns to viewing at the same scroll; a failed save
- * keeps the change in the editor. */
-static enum folio_state_outcome apply_note_edit(struct folio_window *_Nonnull self,
-                                                const struct replace_edit *_Nonnull edit)
+/* The replacement itself, in the editor; from the reading view the common save follows and the
+ * view comes back at the same scroll. */
+static enum folio_state_outcome replace_in_editor(struct folio_window *_Nonnull self,
+                                                  const struct replace_edit *_Nonnull edit,
+                                                  bool viewing)
 {
-    bool viewing = folio_state_pane_mode(self->state) == PANE_MODE_VIEW;
     struct note_pane_geometry view = {0};
     bool scrolled = viewing && note_pane_viewport(self->pane, &view);
     size_t start = 0;
     size_t end = 0;
     bool kept = !viewing && note_pane_selection(self->pane, &start, &end);
+    /* #1553: 閲覧のキャレットは流し直しで先頭へ戻る。同じ位置へ戻して、続けて次の行を変えられる
+     * ようにする（印と @done(…) は行の中で入れ替わるだけなので、その行の位置は動かない）。 */
+    size_t seen_start = 0;
+    size_t seen_end = 0;
+    bool seen = viewing && note_pane_selection(self->pane, &seen_start, &seen_end);
     enum folio_state_outcome outcome = enter_edit(self);
     if (outcome != FOLIO_STATE_READY)
         return outcome;
@@ -14477,9 +14592,29 @@ static enum folio_state_outcome apply_note_edit(struct folio_window *_Nonnull se
             (struct note_search_span){place_after_edit(start, span, replace_edit_length(edit)),
                                       place_after_edit(end, span, replace_edit_length(edit))});
     if (viewing)
-        outcome = flush_edit(self);
+        outcome = finish_edit(self);
+    if (outcome == FOLIO_STATE_READY && seen)
+        note_pane_restore_selection(self->pane, (struct note_search_span){seen_start, seen_end});
     if (outcome == FOLIO_STATE_READY && scrolled)
         note_pane_scroll_pixels(self->pane, view.first);
+    return outcome;
+}
+
+/* #1517 / ADR0137 decision 3: one replacement into the note, the way a tag change goes in. While
+ * editing it is one Undo unit and the caret stays on its text. While viewing, the editor of the
+ * same source takes it and the common save returns to viewing at the same scroll; a failed save
+ * keeps the change in the editor. #1553: from the reading view the round trip is not drawn and
+ * the keyboard stays where it was. */
+static enum folio_state_outcome apply_note_edit(struct folio_window *_Nonnull self,
+                                                const struct replace_edit *_Nonnull edit)
+{
+    bool viewing = folio_state_pane_mode(self->state) == PANE_MODE_VIEW;
+    bool held = viewing && self->pane != nullptr && note_pane_hold_paint(self->pane);
+    self->quiet_round = held;
+    enum folio_state_outcome outcome = replace_in_editor(self, edit, viewing);
+    self->quiet_round = false;
+    if (held)
+        note_pane_release_paint(self->pane);
     InvalidateRect(self->handle, nullptr, FALSE);
     return outcome;
 }
@@ -24151,7 +24286,16 @@ static bool breadcrumb_name(const struct folio_window *_Nonnull self, struct pan
                                       .language = language,
                                       .name = breadcrumb_note(title, language),
                                       .from = breadcrumb_category(title, language)};
-    return ui_text_format(&request, out, 1024) == UI_TEXT_FORMAT_READY;
+    if (!folio_state_note_tasks(self->state).listed)
+        return ui_text_format(&request, out, 1024) == UI_TEXT_FORMAT_READY;
+    /* タスクの一覧は、札の言葉を名前の後ろに足す（#1554）。 */
+    char plain[1024];
+    struct ui_text_request badged = {.id = UI_TEXT_ACCESSIBLE_WITH_BADGE,
+                                     .language = language,
+                                     .name = plain,
+                                     .from = ui_text_line(UI_TEXT_TASK_LIST_BADGE, language)};
+    return ui_text_format(&request, plain, sizeof plain) == UI_TEXT_FORMAT_READY &&
+           ui_text_format(&badged, out, 1024) == UI_TEXT_FORMAT_READY;
 }
 
 static enum ui_text surface_input_label(const struct folio_window *_Nonnull self)

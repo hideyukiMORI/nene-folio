@@ -173,6 +173,27 @@ size_t task_lines_level(const struct task_lines *_Nonnull lines, size_t index)
     return lines->entries[index].level;
 }
 
+struct task_tally task_lines_tally(const struct task_lines *_Nonnull lines)
+{
+    struct task_tally tally = {0};
+    for (size_t index = 0; index < lines->count; ++index)
+    {
+        switch (lines->entries[index].line.state)
+        {
+        case TASK_STATE_IN_PROGRESS:
+            ++tally.open;
+            break;
+        case TASK_STATE_ON_HOLD:
+            ++tally.held;
+            break;
+        case TASK_STATE_DONE:
+            ++tally.done;
+            break;
+        }
+    }
+    return tally;
+}
+
 /* A state from outside is checked before it is used (C-007): a cast can make any value. */
 static bool known_state(enum task_state state)
 {

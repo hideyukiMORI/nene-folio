@@ -5,6 +5,7 @@
 #include "task_change_outcome.h"
 #include "task_line.h"
 #include "task_lines_outcome.h"
+#include "task_tally.h"
 #include <stddef.h>
 /* #1521 / ADR0137 decisions 1 to 3: the task lines of one note, in source order. Only a note whose
  * front matter says `tasks: true` (note_metadata_tasks) has any: every other note has none, and its
@@ -31,6 +32,8 @@ constexpr size_t task_lines_max_count = 1024;
 [[nodiscard]] struct note_byte_span task_lines_item(const struct task_lines *_Nonnull lines,
                                                     size_t index);
 [[nodiscard]] size_t task_lines_level(const struct task_lines *_Nonnull lines, size_t index);
+/* #1554: how many of the lines are in each state. */
+[[nodiscard]] struct task_tally task_lines_tally(const struct task_lines *_Nonnull lines);
 /* One native editor replacement (CR paragraphs, UTF-16 units, the same as a tag change) that
  * gives the line the state: its mark becomes ` `, `-` or `x`; becoming done adds ` @done(today)`
  * after the last word of the line unless it has a `@done(…)` already, and leaving done removes
