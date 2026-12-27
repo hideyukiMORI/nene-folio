@@ -3,6 +3,8 @@
  * 台帳を書く意図の後でディスクの index.json を読んで、外の変更が消えていないことを確かめる。
  * 窓は作らない。保存先は本物のアダプタで、data/ はこの試験の実行ファイルの隣に閉じる。 */
 #include "appearance_adapter.h"
+#include "archive_name.h"
+#include "archive_names.h"
 #include "category_ledger.h"
 #include "category_name.h"
 #include "category_rename_target.h"
@@ -21,6 +23,7 @@
 #include "storage_adapter.h"
 #include "storage_native_path.h"
 #include "storage_state.h"
+#include "task_counts.h"
 #include "test_clock.h"
 #include "test_window_file.h"
 #include "transfer_adapter.h"
@@ -299,8 +302,8 @@ static void open_storage(struct fixture *_Nonnull fixture)
             "the data folder is this test's own");
 }
 
-/* The adapters and the application state on the data folder as it is. */
-static void open_adapters(struct fixture *_Nonnull fixture)
+/* The adapters and the application state on the data folder as it is. What the start says. */
+static enum folio_state_outcome start_state(struct fixture *_Nonnull fixture)
 {
     require(persistence_adapter_create(storage_state_directory(fixture->location),
                                        &fixture->files) == PERSISTENCE_ADAPTER_CREATED,
@@ -329,7 +332,13 @@ static void open_adapters(struct fixture *_Nonnull fixture)
                                 .transfer = &transfer,
                                 .images = &images,
                                 .calendar = &calendar};
-    require(folio_state_create(&ports, &fixture->state) == FOLIO_STATE_READY, "application state");
+    fixture->state = nullptr;
+    return folio_state_create(&ports, &fixture->state);
+}
+
+static void open_adapters(struct fixture *_Nonnull fixture)
+{
+    require(start_state(fixture) == FOLIO_STATE_READY, "application state");
     require(folio_state_set_note_order(fixture->state, NOTE_ORDER_MANUAL) == FOLIO_STATE_READY,
             "manual order, so that a category with stars can be reordered");
 }
@@ -995,6 +1004,23 @@ static bool journal_exists(const struct fixture *_Nonnull fixture)
     return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
 }
 
+/* The names a start is told (the file of kept counts and archives): this one archive. */
+static struct task_counts *_Nonnull kept_archive(const char *_Nonnull category,
+                                                 const char *_Nonnull note)
+{
+    struct archive_names *names = nullptr;
+    struct task_counts *counts = nullptr;
+    require(
+        archive_names_create(&names) == ARCHIVE_NAMES_READY &&
+            archive_names_add(names, (struct archive_name){.category = category, .note = note}) ==
+                ARCHIVE_NAMES_READY &&
+            task_counts_with_archives(nullptr, names, &counts) == TASK_COUNTS_READY &&
+            counts != nullptr,
+        "kept archive names");
+    archive_names_destroy(names);
+    return counts;
+}
+
 /* Another program that keeps a note's file from being renamed or moved. */
 static HANDLE hold_note(const struct fixture *_Nonnull fixture, const wchar_t *_Nonnull category,
                         const wchar_t *_Nonnull leaf)
@@ -1018,7 +1044,7 @@ static void verify_archive_rename_refused(struct fixture *_Nonnull fixture)
     wchar_t stray[storage_native_capacity];
     compose(fixture, nullptr, L".history\\todo\\chores アーカイブ", stray);
     require(CreateDirectoryW(stray, nullptr) != 0, "history left under the archive's new name");
-    require(rename_open(fixture, "chores") == FOLIO_STATE_NAME_TAKEN &&
+    require(rename_open(fixture, "chores") == FOLIO_STATE_ARCHIVE_NAME_LEFT &&
                 pair_entries(fixture, L"todo", L"list") == whole &&
                 pair_entries(fixture, L"todo", L"chores") == 8u && !journal_exists(fixture),
             "history under the archive's new name refuses both before the record");
@@ -1069,6 +1095,117 @@ static void verify_archive_renamed(struct fixture *_Nonnull fixture)
                 pair_entries(fixture, L"todo", L"jobs") == 0u && !journal_exists(fixture),
             "the next start finishes the rename of both from the record");
     expect_disk(fixture, L"todo", "work/work アーカイブ", "and writes the ledger");
+    /* #1551 review 3: the names kept from before the stop still have the archive's old name. */
+    folio_state_adopt_task_counts(fixture->state, kept_archive("todo", "jobs アーカイブ"));
+    struct note_ref row = {0};
+    struct note_ref archive = {0};
+    size_t todo = category_at(fixture, "todo");
+    require(!find_note(fixture, todo, "work アーカイブ", &row) &&
+                folio_state_archive_of(fixture->state, note_at(fixture, "todo", "work"),
+                                       &archive) == FOLIO_STATE_READY,
+            "the archive is no row under its new name, and is the note's archive, before any read");
+}
+
+static void move_outside(const struct fixture *_Nonnull fixture, const wchar_t *_Nonnull from,
+                         const wchar_t *_Nonnull to)
+{
+    wchar_t source[storage_native_capacity];
+    wchar_t target[storage_native_capacity];
+    compose(fixture, nullptr, from, source);
+    compose(fixture, nullptr, to, target);
+    require(MoveFileW(source, target) != 0, "another program moves the file");
+}
+
+/* #1551 review 4: the archive's own file cannot be moved; then the archive is found in a state
+ * the record does not allow (both names, neither, another file under the new name). Each stops
+ * with the record kept and the note under its old name, and goes on once the folder is as the
+ * record left it. Starts from todo\work (open) and its archive. */
+static void verify_archive_recovery_halts(struct fixture *_Nonnull fixture)
+{
+    unsigned whole = pair_entries(fixture, L"todo", L"work");
+    struct note_ref work = note_at(fixture, "todo", "work");
+    require(folio_state_select_note(fixture->state, work.category, work.note,
+                                    FOLIO_UNTITLED_DISCARD) == FOLIO_STATE_READY,
+            "work is open");
+    HANDLE held = hold_note(fixture, L"todo", L"work アーカイブ.md");
+    enum folio_state_outcome stopped = rename_open(fixture, "a1");
+    CloseHandle(held);
+    require(stopped == FOLIO_STATE_RENAME_PENDING && journal_exists(fixture) &&
+                file_exists(fixture, L"todo", L"work アーカイブ.md") &&
+                file_exists(fixture, L"todo", L"work.md") &&
+                (pair_entries(fixture, L"todo", L"a1") & 5u) == 0u,
+            "an archive that cannot be moved stops before the note");
+    require(folio_state_retry_rename(fixture->state) == FOLIO_STATE_READY &&
+                pair_entries(fixture, L"todo", L"a1") == whole && !journal_exists(fixture),
+            "and the retry finishes both");
+    held = hold_note(fixture, L"todo", L"a1.md");
+    stopped = rename_open(fixture, "a2");
+    CloseHandle(held);
+    require(stopped == FOLIO_STATE_RENAME_PENDING &&
+                file_exists(fixture, L"todo", L"a2 アーカイブ.md"),
+            "stopped after the archive");
+    write_file(fixture, L"todo", L"a1 アーカイブ.md", "# both\n");
+    require(folio_state_retry_rename(fixture->state) == FOLIO_STATE_RENAME_HALTED,
+            "the archive under both names halts");
+    delete_file(fixture, L"todo", L"a1 アーカイブ.md");
+    move_outside(fixture, L"todo\\a2 アーカイブ.md", L"aside.tmp");
+    require(folio_state_retry_rename(fixture->state) == FOLIO_STATE_RENAME_HALTED,
+            "the archive under neither name halts");
+    write_file(fixture, L"todo", L"a2 アーカイブ.md", "# another file\n");
+    require(folio_state_retry_rename(fixture->state) == FOLIO_STATE_RENAME_HALTED &&
+                journal_exists(fixture) && file_exists(fixture, L"todo", L"a1.md") &&
+                !file_exists(fixture, L"todo", L"a2.md"),
+            "another file under the archive's new name halts; the note and the record stay");
+    delete_file(fixture, L"todo", L"a2 アーカイブ.md");
+    move_outside(fixture, L"aside.tmp", L"todo\\a2 アーカイブ.md");
+    require(folio_state_retry_rename(fixture->state) == FOLIO_STATE_READY &&
+                pair_entries(fixture, L"todo", L"a2") == whole &&
+                pair_entries(fixture, L"todo", L"a1") == 0u && !journal_exists(fixture),
+            "with the folder as the record left it, the retry finishes");
+}
+
+/* #1551 review 4: all four entries moved and the ledger cannot be written; a version 3 record
+ * that cannot be read refuses the start and is kept. Ends with todo\work and its archive again. */
+static void verify_archive_recovery_ends(struct fixture *_Nonnull fixture)
+{
+    static const char broken[] =
+        "{\"version\":3,\"kind\":\"note\",\"rename\":{\"category\":\"todo\",\"from\":\"a3\","
+        "\"to\":\"a4\",\"ledger\":{\"version\":2,\"notes\":[\"a4\",\"a3 アーカイブ\"],"
+        "\"favorites\":[]}},\"fileId\":\"0123456789abcdef0123456789abcdef0123456789abcdef\","
+        "\"historyId\":\"\",\"companionFileId\":"
+        "\"0123456789abcdef0123456789abcdef0123456789abcdef\",\"companionHistoryId\":\"\"}";
+    unsigned whole = pair_entries(fixture, L"todo", L"a2");
+    HANDLE held = hold_note(fixture, L"todo", L"index.json");
+    enum folio_state_outcome stopped = rename_open(fixture, "a3");
+    CloseHandle(held);
+    require(stopped == FOLIO_STATE_RENAME_PENDING && journal_exists(fixture) &&
+                pair_entries(fixture, L"todo", L"a3") == whole &&
+                pair_entries(fixture, L"todo", L"a2") == 0u,
+            "all four are moved and the ledger waits");
+    expect_disk(fixture, L"todo", "a2/a2 アーカイブ", "the ledger on disk is the old one");
+    require(folio_state_retry_rename(fixture->state) == FOLIO_STATE_READY &&
+                !journal_exists(fixture),
+            "the retry writes the ledger and removes the record");
+    expect_disk(fixture, L"todo", "a3/a3 アーカイブ", "both new names");
+    close_state(fixture);
+    open_storage(fixture);
+    write_file(fixture, nullptr, L".rename.json", broken);
+    enum folio_state_outcome refused = start_state(fixture);
+    require(refused == FOLIO_STATE_RENAME_JOURNAL_BROKEN && journal_exists(fixture) &&
+                pair_entries(fixture, L"todo", L"a3") == whole,
+            "a version 3 record without the archive's names refuses the start and is kept");
+    close_state(fixture);
+    wchar_t journal[storage_native_capacity];
+    compose(fixture, nullptr, L".rename.json", journal);
+    require(DeleteFileW(journal) != 0, "the broken record is taken away by hand");
+    open_storage(fixture);
+    open_adapters(fixture);
+    struct note_ref note = note_at(fixture, "todo", "a3");
+    require(folio_state_select_note(fixture->state, note.category, note.note,
+                                    FOLIO_UNTITLED_DISCARD) == FOLIO_STATE_READY &&
+                rename_open(fixture, "work") == FOLIO_STATE_READY &&
+                pair_entries(fixture, L"todo", L"work") == whole,
+            "and the next start works as before");
 }
 
 /* 別のカテゴリへの移動: アーカイブが一緒に移る。履歴は移動元に残る（ADR 0012 のまま）。 */
@@ -1149,6 +1286,8 @@ int main(void)
     puts("ledger refresh: archive follows");
     verify_archive_rename_refused(&fixture);
     verify_archive_renamed(&fixture);
+    verify_archive_recovery_halts(&fixture);
+    verify_archive_recovery_ends(&fixture);
     verify_archive_moved(&fixture);
     close_state(&fixture);
     puts("ledger refresh: passed");

@@ -138,6 +138,9 @@ struct folio_state
     /* 記録を公開したまま完了していない改名の意図。1 つだけ持つ（ADR 0022 の決定 2 / 7） */
     struct rename_plan *_Nullable rename;
     size_t rename_category;
+    /* #1551: the rename the start finished from its record (ADR0022 decision 6), kept until the
+     * names that are told after the start (the kept archives) have followed it too. */
+    struct rename_plan *_Nullable recovered;
     /* CATEGORY意図に結び付いた空corpus。公開前に確保し、完了時に交換する（ADR0041）。 */
     struct note_corpus *_Nullable rename_corpus;
     /* ノート内検索の語（UTF-8）と直前の方向。絞り込みの語とは別（ADR 0023 の決定 3） */
@@ -726,6 +729,8 @@ static enum folio_state_outcome from_rename(enum rename_outcome outcome)
         return FOLIO_STATE_RENAME_UNLOCKED;
     case RENAME_NAME_TAKEN:
         return FOLIO_STATE_NAME_TAKEN;
+    case RENAME_COMPANION_TAKEN:
+        return FOLIO_STATE_ARCHIVE_NAME_LEFT;
     case RENAME_UNSUPPORTED:
         return FOLIO_STATE_RENAME_UNSUPPORTED;
     case RENAME_IDENTITY_FAILED:
@@ -862,6 +867,43 @@ static void follow_category_rename(struct folio_state *_Nonnull state,
     enum bookmark_list_outcome made = bookmark_list_recategorized(
         state->bookmarks, rename_plan_from(intent), rename_plan_to(intent), &changed);
     follow_bookmarks(state, made, changed);
+}
+
+/* #1551: a rename that the start finished from its record renamed files this session never knew
+ * under their old names. What is kept by name follows it as after a rename of this session: the
+ * bookmarks once they are loaded, the kept archives once they are told. */
+static void follow_recovered_places(struct folio_state *_Nonnull state)
+{
+    const struct rename_plan *_Nullable intent = state->recovered;
+    if (intent == nullptr)
+        return;
+    switch (rename_plan_kind(intent))
+    {
+    case RENAME_KIND_NOTE:
+        follow_note_rename(state, intent);
+        return;
+    case RENAME_KIND_CATEGORY:
+        follow_category_rename(state, intent);
+        return;
+    }
+}
+
+static void follow_recovered_archives(struct folio_state *_Nonnull state)
+{
+    struct rename_plan *_Nullable intent = state->recovered;
+    if (intent == nullptr)
+        return;
+    state->recovered = nullptr;
+    switch (rename_plan_kind(intent))
+    {
+    case RENAME_KIND_NOTE:
+        follow_renamed_archives(state, intent);
+        break;
+    case RENAME_KIND_CATEGORY:
+        follow_archives_category(state, rename_plan_from(intent), rename_plan_to(intent));
+        break;
+    }
+    rename_plan_destroy(intent);
 }
 
 static enum folio_state_outcome adopt_note_rename(struct folio_state *_Nonnull state)
@@ -1280,7 +1322,7 @@ enum folio_state_outcome folio_state_create(const struct folio_ports *_Nonnull p
     }
     /* カテゴリ・ノートの走査より先に、前回の改名を終わらせる（ADR 0022 の決定 6）。 */
     enum folio_state_outcome outcome =
-        from_rename(persistence->recover_rename(persistence->adapter));
+        from_rename(persistence->recover_rename(persistence->adapter, &state->recovered));
     if (outcome == FOLIO_STATE_READY)
     {
         static const char *const none[] = {""};
@@ -1307,6 +1349,7 @@ enum folio_state_outcome folio_state_create(const struct folio_ports *_Nonnull p
         folio_state_destroy(state);
         return outcome;
     }
+    follow_recovered_places(state);
     *out = state;
     return FOLIO_STATE_READY;
 }
@@ -6527,6 +6570,7 @@ void folio_state_adopt_task_counts(struct folio_state *_Nonnull state,
     state->task_counts_shown = counts != nullptr && task_counts_count(counts) != 0;
     state->task_counts_due = false;
     state->task_counts_stored = counts != nullptr;
+    follow_recovered_archives(state);
     remark_open_note(state);
 }
 
@@ -7725,6 +7769,8 @@ static const enum ui_text failure_lines[] = {
     [FOLIO_STATE_ARCHIVE_PLACE_TAKEN] = UI_TEXT_FAILURE_ARCHIVE_PLACE_TAKEN,
     [FOLIO_STATE_ARCHIVE_NAME_INVALID] = UI_TEXT_FAILURE_ARCHIVE_NAME_INVALID,
     [FOLIO_STATE_ARCHIVE_PARTED] = UI_TEXT_FAILURE_ARCHIVE_PARTED,
+    [FOLIO_STATE_ARCHIVE_UNREADABLE] = UI_TEXT_FAILURE_ARCHIVE_UNREADABLE,
+    [FOLIO_STATE_ARCHIVE_NAME_LEFT] = UI_TEXT_FAILURE_ARCHIVE_NAME_LEFT,
     [FOLIO_STATE_TASKS_OFF] = UI_TEXT_FAILURE_TASKS_OFF,
     [FOLIO_STATE_TASKS_UNREADABLE] = UI_TEXT_FAILURE_TASKS_UNREADABLE,
     [FOLIO_STATE_TASKS_UNAVAILABLE] = UI_TEXT_FAILURE_TASKS_UNAVAILABLE,
@@ -7757,6 +7803,7 @@ void folio_state_destroy(struct folio_state *_Nullable state)
     note_file_times_destroy(state->file_times);
     /* 未完了の意図は永続的な記録の側に残る。ここで捨てるのはメモリだけ（ADR 0022 の決定 7）。 */
     rename_plan_destroy(state->rename);
+    rename_plan_destroy(state->recovered);
     note_corpus_destroy(state->rename_corpus);
     category_ledger_destroy(state->categories);
     discard_view(state);
@@ -10003,8 +10050,16 @@ static enum folio_state_outcome marked_body(struct folio_state *_Nonnull state,
  * the first of folio_state_archive_of's names that a note of its category has and whose file is
  * marked now, as find_shelf looks for the one to put away into. The kept names are not asked: an
  * archive they do not know yet follows too. *follows is false with none (place is then of no
- * note). A file that cannot be read is the reason returned: nothing is renamed or moved without
- * knowing whether an archive is left behind. */
+ * note). A file that cannot be read refuses (ARCHIVE_UNREADABLE: it is not the note itself that
+ * could not be read): nothing is renamed or moved without knowing whether an archive is left
+ * behind. */
+static enum folio_state_outcome archive_read(enum folio_state_outcome read)
+{
+    return read == FOLIO_STATE_NOTE_UNREADABLE || read == FOLIO_STATE_NOTE_MALFORMED
+               ? FOLIO_STATE_ARCHIVE_UNREADABLE
+               : read;
+}
+
 static enum folio_state_outcome following_archive(struct folio_state *_Nonnull state,
                                                   struct note_ref note, size_t *_Nonnull place,
                                                   bool *_Nonnull follows)
@@ -10025,7 +10080,7 @@ static enum folio_state_outcome following_archive(struct folio_state *_Nonnull s
         *follows = body != nullptr;
         note_text_destroy(body);
         if (read != FOLIO_STATE_READY || *follows)
-            return read;
+            return archive_read(read);
     }
     return FOLIO_STATE_READY;
 }

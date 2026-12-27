@@ -1348,6 +1348,7 @@ static enum rename_outcome after_publication(enum rename_outcome outcome)
     case RENAME_NONE:
     case RENAME_UNLOCKED:
     case RENAME_NAME_TAKEN:
+    case RENAME_COMPANION_TAKEN:
     case RENAME_UNSUPPORTED:
     case RENAME_IDENTITY_FAILED:
     case RENAME_JOURNAL_BROKEN:
@@ -1474,6 +1475,10 @@ static enum rename_outcome inspect_companion(const struct persistence_adapter *_
         return RENAME_UNSUPPORTED;
     }
     enum rename_outcome outcome = targets_absent(&paths);
+    if (outcome == RENAME_NAME_TAKEN)
+    {
+        return RENAME_COMPANION_TAKEN; /* the name asked for is free: it is the archive's */
+    }
     return outcome == RENAME_COMPLETED ? source_identities(&paths, file_id, history_id) : outcome;
 }
 
@@ -1557,7 +1562,8 @@ static enum rename_outcome apply_rename(struct persistence_adapter *_Nonnull ada
     return outcome;
 }
 
-static enum rename_outcome recover_rename(struct persistence_adapter *_Nonnull adapter)
+static enum rename_outcome recover_rename(struct persistence_adapter *_Nonnull adapter,
+                                          struct rename_plan *_Nullable *_Nonnull finished)
 {
     struct rename_journal *_Nullable journal = nullptr;
     enum rename_outcome read = read_journal(adapter, &journal);
@@ -1568,6 +1574,10 @@ static enum rename_outcome recover_rename(struct persistence_adapter *_Nonnull a
     /* 記録があって錠が無ければ生成の時点で断っているので、ここは持っている（決定 3 の補正）。 */
     enum rename_outcome outcome =
         adapter->lock == nullptr ? RENAME_UNLOCKED : resume_journal(adapter, journal);
+    if (outcome == RENAME_COMPLETED)
+    {
+        *finished = rename_journal_take_rename(journal);
+    }
     rename_journal_destroy(journal);
     return outcome;
 }

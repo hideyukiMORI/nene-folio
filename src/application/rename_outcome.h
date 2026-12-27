@@ -16,6 +16,8 @@ enum rename_outcome : unsigned char
     /* ここから下は「記録を公開する前」の拒否。data/ は何も変わっていない。 */
     RENAME_UNLOCKED,   /* data/ のロックが無いので書けない */
     RENAME_NAME_TAKEN, /* 移動先の本体か履歴が既にある（大小文字だけ違う名前を含む） */
+    /* #1551: 付いて行くノート（アーカイブ）の移動先の本体か履歴が既にある */
+    RENAME_COMPANION_TAKEN,
     /* ローカル NTFS でない・照会できない・シンボリックリンク／junction（2026-09-17 の補正） */
     RENAME_UNSUPPORTED,
     RENAME_IDENTITY_FAILED, /* 元の本体 / 履歴の識別子を取れない */

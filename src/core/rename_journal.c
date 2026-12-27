@@ -300,6 +300,13 @@ struct rename_journal_ids rename_journal_identities(const struct rename_journal 
                                        .companion_history = journal->companion_history_id};
 }
 
+struct rename_plan *_Nonnull rename_journal_take_rename(struct rename_journal *_Nonnull journal)
+{
+    struct rename_plan *_Nonnull rename = journal->rename;
+    journal->rename = nullptr;
+    return rename;
+}
+
 void rename_journal_destroy(struct rename_journal *_Nullable journal)
 {
     if (journal == nullptr)

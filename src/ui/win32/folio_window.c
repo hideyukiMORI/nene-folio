@@ -10046,6 +10046,8 @@ static const bool inline_outcomes[] = {
     [FOLIO_STATE_ARCHIVE_PLACE_TAKEN] = true,
     [FOLIO_STATE_ARCHIVE_NAME_INVALID] = true,
     [FOLIO_STATE_ARCHIVE_PARTED] = false,
+    [FOLIO_STATE_ARCHIVE_UNREADABLE] = true,
+    [FOLIO_STATE_ARCHIVE_NAME_LEFT] = true,
     [FOLIO_STATE_TASKS_OFF] = true,
     [FOLIO_STATE_TASKS_UNREADABLE] = true,
     [FOLIO_STATE_TASKS_UNAVAILABLE] = true,
@@ -28399,7 +28401,9 @@ static bool move_navigate(struct folio_window *_Nonnull self, WPARAM key)
 static bool move_refused(enum folio_state_outcome outcome)
 {
     return outcome == FOLIO_STATE_FILTERED || outcome == FOLIO_STATE_NAME_TAKEN ||
-           outcome == FOLIO_STATE_NO_SUCH_CATEGORY || outcome == FOLIO_STATE_NO_SUCH_NOTE;
+           outcome == FOLIO_STATE_NO_SUCH_CATEGORY || outcome == FOLIO_STATE_NO_SUCH_NOTE ||
+           /* #1551: the note's archive cannot go with it, found out before either moved. */
+           outcome == FOLIO_STATE_ARCHIVE_PLACE_TAKEN || outcome == FOLIO_STATE_ARCHIVE_UNREADABLE;
 }
 
 /* The move itself is the application's one path (the drag uses it too). A refusal stays on the

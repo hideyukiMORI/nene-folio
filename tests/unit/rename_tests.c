@@ -648,6 +648,14 @@ static void verify_accompanied_refusals(void)
     companion.index = 0;
     require(rename_plan_create_note("A", ledger, &target, &rename) == RENAME_PLAN_INVALID,
             "the note is not its own companion");
+    struct note_name *fresh = nullptr;
+    require(note_name_create("fresh", 5, &fresh) == NOTE_NAME_ACCEPTED, "a name no note has");
+    companion.name = fresh;
+    require(rename_plan_create_note("A", ledger, &target, &rename) == RENAME_PLAN_INVALID &&
+                rename == nullptr,
+            "nor under a name that is free (#1551 review: the same place twice)");
+    note_name_destroy(fresh);
+    companion.name = other;
     companion.index = 1;
     require(rename_plan_create_note("A", ledger, &target, &rename) == RENAME_PLAN_INVALID,
             "a companion is not renamed to a name another note has");

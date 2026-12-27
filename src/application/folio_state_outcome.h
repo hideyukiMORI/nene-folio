@@ -182,7 +182,12 @@ enum folio_state_outcome : unsigned char
     FOLIO_STATE_ARCHIVE_NAME_INVALID,
     /* 別のカテゴリへ、アーカイブは移したがノートを移せず、アーカイブを戻すこともできなかった。
      * アーカイブは移動先にある。ノートをもう一度そこへ移すと揃う */
-    FOLIO_STATE_ARCHIVE_PARTED
+    FOLIO_STATE_ARCHIVE_PARTED,
+    /* 付いて行くアーカイブかどうかを確かめるファイルが読めない。ノートもアーカイブも変えていない */
+    FOLIO_STATE_ARCHIVE_UNREADABLE,
+    /* 付いて行くアーカイブの新しい名前の md か履歴が、台帳に無いまま保存先に残っている。ノートも
+     * アーカイブも変えていない */
+    FOLIO_STATE_ARCHIVE_NAME_LEFT
 };
 
 #endif

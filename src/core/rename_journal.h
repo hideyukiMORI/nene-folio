@@ -30,5 +30,9 @@ rename_journal_write(const struct rename_plan *_Nonnull rename,
  * companion の 2 つは空。 */
 [[nodiscard]] struct rename_journal_ids
 rename_journal_identities(const struct rename_journal *_Nonnull journal);
+/* The record's intent, handed over once: the journal has none afterwards and only destroy may be
+ * called on it (#1551: a rename finished at start is told to the application). */
+[[nodiscard]] struct rename_plan *_Nonnull rename_journal_take_rename(
+    struct rename_journal *_Nonnull journal);
 void rename_journal_destroy(struct rename_journal *_Nullable journal);
 #endif

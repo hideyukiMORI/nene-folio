@@ -25706,6 +25706,69 @@ static void move_category_rows(struct folio_window *_Nonnull window,
             "and back");
 }
 
+static void move_archive_delete(const struct native_fixture *_Nonnull fixture,
+                                const wchar_t *_Nonnull category)
+{
+    wchar_t folder[storage_native_capacity];
+    wchar_t path[storage_native_capacity];
+    size_t length = 0;
+    require(storage_native_path_fill(storage_state_directory(fixture->location), folder, &length) &&
+                swprintf_s(path, storage_native_capacity, L"%ls\\%ls\\two アーカイブ.md", folder,
+                           category) > 0,
+            "archive path fits");
+    (void)DeleteFileW(path);
+}
+
+static void move_archive_make(struct native_fixture *_Nonnull fixture,
+                              const char *_Nonnull category, const char *_Nonnull text)
+{
+    struct persistence_port disk = persistence_adapter_port(fixture->files);
+    struct note_text *body = nullptr;
+    require(note_text_create(text, strlen(text), &body) == NOTE_TEXT_ACCEPTED &&
+                disk.create_note(disk.adapter, category, "two アーカイブ", body) ==
+                    PERSISTENCE_STORED,
+            "a note named as two's archive");
+    note_text_destroy(body);
+}
+
+/* The fixture's folder outlives a run, and a run that failed half way leaves the two files. */
+static void move_archive_clear(struct native_fixture *_Nonnull fixture)
+{
+    bool changed = false;
+    move_archive_delete(fixture, L"schedule");
+    move_archive_delete(fixture, L"target");
+    require(folio_state_refresh_lists(fixture->state, &changed) == FOLIO_STATE_READY,
+            "the fixture's lists are without the archives");
+}
+
+/* #1551 review 6: schedule/two has an archive, and target has a note of the archive's name. The
+ * move is refused before either moved, so the picker stays open with the reason. */
+static void move_category_archive(struct folio_window *_Nonnull window,
+                                  struct native_fixture *_Nonnull fixture)
+{
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    bool changed = false;
+    move_archive_make(fixture, "schedule", "---\narchive: true\n---\n- [x] done\n");
+    move_archive_make(fixture, "target", "# theirs\n");
+    require(folio_state_refresh_lists(fixture->state, &changed) == FOLIO_STATE_READY && changed,
+            "both are listed");
+    move_category_open(window, (struct note_ref){0, 1});
+    SendMessageW(input, WM_KEYDOWN, VK_RETURN, 0);
+    pump(window);
+    struct accessible_view status = tags_view(window, ACCESSIBLE_SURFACE_STATUS, 0);
+    printf("move with archive refused: %ls\n", status.name);
+    fflush(stdout);
+    require(!move_category_closed(window) &&
+                wcsstr(status.name, L"アーカイブが付いて行けません。") != nullptr &&
+                move_category_stored(fixture, "schedule", "two") &&
+                move_category_stored(fixture, "schedule", "two アーカイブ") &&
+                !move_category_stored(fixture, "target", "two"),
+            "the picker stays with the reason and nothing moved");
+    SendMessageW(input, WM_KEYDOWN, VK_ESCAPE, 0);
+    require(move_category_closed(window), "Esc closes it");
+    move_archive_clear(fixture);
+}
+
 static void move_category(struct folio_window *_Nonnull window,
                           struct native_fixture *_Nonnull fixture)
 {
@@ -25720,9 +25783,11 @@ static void move_category(struct folio_window *_Nonnull window,
     require(folio_state_set_note_order(fixture->state, NOTE_ORDER_FAVORITES_FIRST) ==
                 FOLIO_STATE_READY,
             "favorites first");
+    move_archive_clear(fixture);
     move_category_picker(window, fixture);
     move_category_keys(window, fixture);
     move_category_rows(window, fixture);
+    move_category_archive(window, fixture);
     require(folio_state_set_note_order(fixture->state, order) == FOLIO_STATE_READY,
             "the shared fixture gets its order back");
     if (!starred)
