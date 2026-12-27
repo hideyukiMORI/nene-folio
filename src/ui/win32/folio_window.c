@@ -356,6 +356,7 @@ struct folio_window
     /* #1365: 編集中のノートの外の変更を、面で聞いて「続ける」と答えられた（同じノートでは、保存が
      * 断られるまで聞き直さない）。外の変更で保存が断られた（静かな回に面で聞く）。 */
     bool outside_asked;
+    bool quiet_round; /* #1553: 閲覧からの書き換えが編集を通っている間 */
     bool outside_ask_due;
     char *_Nullable queued_link; /* 預かった「開く」依頼。メッセージの待ちの先頭で開く */
     size_t queued_length;
@@ -3482,7 +3483,8 @@ static void refresh_gutter(const struct folio_window *_Nonnull self, bool immedi
         accessibility_host_schedule(self->accessibility);
     }
     track_outline(self);
-    if (immediate)
+    /* #1553: 閲覧からの書き換えが編集を通るあいだは、途中の姿を描かない（終わりに 1 回描く）。 */
+    if (immediate && !self->quiet_round)
     {
         UpdateWindow(self->handle);
     }
@@ -9519,8 +9521,8 @@ static enum folio_state_outcome enter_edit(struct folio_window *_Nonnull self)
     return outcome;
 }
 
-/* 編集中なら保存して閲覧へ戻す。閲覧中なら何もしない（「閲覧」の札だけが使う）。 */
-static enum folio_state_outcome flush_edit(struct folio_window *_Nonnull self)
+/* 編集中なら保存して閲覧へ戻す。閲覧中なら何もしない。フォーカスは動かさない（#1553）。 */
+static enum folio_state_outcome finish_edit(struct folio_window *_Nonnull self)
 {
     if (folio_state_pane_mode(self->state) == PANE_MODE_VIEW)
     {
@@ -9548,9 +9550,18 @@ static enum folio_state_outcome flush_edit(struct folio_window *_Nonnull self)
          * 呼び手（リンクで開く・検索の一致）が古い本文で選んだ箇所を消してしまう。 */
         if (outcome == FOLIO_STATE_READY)
             show_outside_change(self);
-        /* NOTEでは可視pane、それ以外は従来の索引へ戻す（ADR0047）。 */
-        SetFocus(surface_return_target(self, self->handle));
     }
+    return outcome;
+}
+
+/* 編集を終える操作（「閲覧」の札など）の保存。編集から閲覧へ戻ったときだけ、NOTEでは可視pane、
+ * それ以外は従来の索引へフォーカスを戻す（ADR0047）。 */
+static enum folio_state_outcome flush_edit(struct folio_window *_Nonnull self)
+{
+    bool editing = folio_state_pane_mode(self->state) == PANE_MODE_EDIT;
+    enum folio_state_outcome outcome = finish_edit(self);
+    if (editing && outcome == FOLIO_STATE_READY)
+        SetFocus(surface_return_target(self, self->handle));
     return outcome;
 }
 
@@ -14447,19 +14458,22 @@ static size_t place_after_edit(size_t place, struct note_search_span span, size_
     return place - span.start < length ? place : span.start + length;
 }
 
-/* #1517 / ADR0137 decision 3: one replacement into the note, the way a tag change goes in. While
- * editing it is one Undo unit and the caret stays on its text. While viewing, the editor of the
- * same source takes it and the common save returns to viewing at the same scroll; a failed save
- * keeps the change in the editor. */
-static enum folio_state_outcome apply_note_edit(struct folio_window *_Nonnull self,
-                                                const struct replace_edit *_Nonnull edit)
+/* The replacement itself, in the editor; from the reading view the common save follows and the
+ * view comes back at the same scroll. */
+static enum folio_state_outcome replace_in_editor(struct folio_window *_Nonnull self,
+                                                  const struct replace_edit *_Nonnull edit,
+                                                  bool viewing)
 {
-    bool viewing = folio_state_pane_mode(self->state) == PANE_MODE_VIEW;
     struct note_pane_geometry view = {0};
     bool scrolled = viewing && note_pane_viewport(self->pane, &view);
     size_t start = 0;
     size_t end = 0;
     bool kept = !viewing && note_pane_selection(self->pane, &start, &end);
+    /* #1553: 閲覧のキャレットは流し直しで先頭へ戻る。同じ位置へ戻して、続けて次の行を変えられる
+     * ようにする（印と @done(…) は行の中で入れ替わるだけなので、その行の位置は動かない）。 */
+    size_t seen_start = 0;
+    size_t seen_end = 0;
+    bool seen = viewing && note_pane_selection(self->pane, &seen_start, &seen_end);
     enum folio_state_outcome outcome = enter_edit(self);
     if (outcome != FOLIO_STATE_READY)
         return outcome;
@@ -14471,9 +14485,29 @@ static enum folio_state_outcome apply_note_edit(struct folio_window *_Nonnull se
             (struct note_search_span){place_after_edit(start, span, replace_edit_length(edit)),
                                       place_after_edit(end, span, replace_edit_length(edit))});
     if (viewing)
-        outcome = flush_edit(self);
+        outcome = finish_edit(self);
+    if (outcome == FOLIO_STATE_READY && seen)
+        note_pane_restore_selection(self->pane, (struct note_search_span){seen_start, seen_end});
     if (outcome == FOLIO_STATE_READY && scrolled)
         note_pane_scroll_pixels(self->pane, view.first);
+    return outcome;
+}
+
+/* #1517 / ADR0137 decision 3: one replacement into the note, the way a tag change goes in. While
+ * editing it is one Undo unit and the caret stays on its text. While viewing, the editor of the
+ * same source takes it and the common save returns to viewing at the same scroll; a failed save
+ * keeps the change in the editor. #1553: from the reading view the round trip is not drawn and
+ * the keyboard stays where it was. */
+static enum folio_state_outcome apply_note_edit(struct folio_window *_Nonnull self,
+                                                const struct replace_edit *_Nonnull edit)
+{
+    bool viewing = folio_state_pane_mode(self->state) == PANE_MODE_VIEW;
+    bool held = viewing && self->pane != nullptr && note_pane_hold_paint(self->pane);
+    self->quiet_round = held;
+    enum folio_state_outcome outcome = replace_in_editor(self, edit, viewing);
+    self->quiet_round = false;
+    if (held)
+        note_pane_release_paint(self->pane);
     InvalidateRect(self->handle, nullptr, FALSE);
     return outcome;
 }
