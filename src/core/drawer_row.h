@@ -23,6 +23,10 @@ struct drawer_row
     bool selected;          /* 選択中のノートの行か（面を敷く） */
     bool cursor;            /* 索引のカーソルの行か（角の印を置く・ADR 0015 の決定 8） */
     bool favorite;          /* ★の付いたノートの行か。カテゴリ行では false（落とし先の段に要る） */
+    /* #1545: 「アーカイブにも n 件」の行では当たりの数、ほかの行では 0。その行の expanded は
+     * 下にアーカイブのノートを並べているか。 */
+    size_t archives;
+    bool archived; /* その行の下に並べたアーカイブのノートの行か（箱の印を付ける） */
 };
 
 #endif

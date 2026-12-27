@@ -9,7 +9,10 @@
 #include <stdlib.h>
 
 constexpr size_t rank_kinds = 9;
-constexpr size_t rank_buckets = rank_kinds * 2;
+/* #1545: the archives that match are ranked the same way in buckets of their own, after the
+ * others, so that they are projected apart. */
+constexpr size_t listed_buckets = rank_kinds * 2;
+constexpr size_t rank_buckets = listed_buckets * 2;
 
 struct index_filter_build
 {
@@ -41,6 +44,9 @@ struct index_filter_build
     size_t tails[rank_buckets];
     size_t projected[index_ranked_limit];
     size_t ranked_count;
+    size_t archived_projected[index_ranked_limit];
+    size_t archived_ranked;
+    size_t archived_count; /* among count */
     size_t project_bucket;
     size_t project_at;
     const char *_Nullable term;
@@ -72,6 +78,7 @@ struct index_filter_build
         SOURCE_CATEGORY
     } source;
     bool matched;
+    bool archived; /* the entry being matched is an archive of a ranked scope */
 };
 
 static void prefix_destroy(size_t *_Nullable prefix)
@@ -287,8 +294,13 @@ static void append_rank(struct index_filter_build *_Nonnull build, enum index_ma
     size_t bucket = rank_of(kind);
     if (build->favorites_first && !favorite)
         bucket += rank_kinds;
-    ranks[build->count] = (struct index_filter_rank){
-        .kind = kind, .favorite = favorite, .next = SIZE_MAX, .match = build->match};
+    if (build->archived)
+        bucket += listed_buckets;
+    ranks[build->count] = (struct index_filter_rank){.kind = kind,
+                                                     .favorite = favorite,
+                                                     .archived = build->archived,
+                                                     .next = SIZE_MAX,
+                                                     .match = build->match};
     if (build->heads[bucket] == SIZE_MAX)
         build->heads[bucket] = build->count;
     else
@@ -303,6 +315,7 @@ static void admit(struct index_filter_build *_Nonnull build, struct note_ref ref
     build->notes[build->count] = ref.note;
     if (ranked_scope(build->scope))
         append_rank(build, kind, favorite);
+    build->archived_count += build->archived ? 1 : 0;
     build->count += 1;
 }
 
@@ -330,11 +343,22 @@ static void project_one(struct index_filter_build *_Nonnull build)
         return;
     }
     const struct index_filter_rank *_Nonnull ranks = build->ranks;
-    build->projected[build->ranked_count] = build->project_at;
-    build->ranked_count += 1;
+    bool archives = build->project_bucket >= listed_buckets;
+    size_t *_Nonnull count = archives ? &build->archived_ranked : &build->ranked_count;
+    size_t *_Nonnull projected = archives ? build->archived_projected : build->projected;
+    projected[*count] = build->project_at;
+    *count += 1;
     build->project_at = ranks[build->project_at].next;
-    if (build->ranked_count == index_ranked_limit)
+    if (*count != index_ranked_limit)
+        return;
+    if (archives)
+    {
         seal(build);
+        return;
+    }
+    /* The shown notes are full: the archives' own rows come next. */
+    build->project_bucket = listed_buckets;
+    build->project_at = build->heads[listed_buckets];
 }
 
 static void finish_entry(struct index_filter_build *_Nonnull build,
@@ -639,14 +663,15 @@ static void begin_entry(struct index_filter_build *_Nonnull build,
                         const struct index_filter_entry *_Nonnull entry)
 {
     build->matched = false;
+    /* #1545 / ADR0137 decision 12: an archive is found by a term only, and listed apart. */
+    build->archived = ranked_scope(build->scope) && entry->archived;
     build->kind = INDEX_MATCH_ALL;
     build->source = SOURCE_NAME;
     build->name_length = 0;
     build->match = (struct note_source_match){0};
     if ((build->scope != INDEX_MATCH_NAMES && entry->body == nullptr) ||
         (build->tags != nullptr && entry->tags == nullptr) ||
-        (build->favorites_only && !entry->favorite) ||
-        (ranked_scope(build->scope) && entry->archived))
+        (build->favorites_only && !entry->favorite) || (build->archived && build->term_length == 0))
     {
         build->phase = BUILD_DONE;
         return;
@@ -763,20 +788,41 @@ struct note_ref index_filter_build_ref(const struct index_filter_build *_Nonnull
     return (struct note_ref){.category = sealed->categories[index], .note = sealed->notes[index]};
 }
 
+size_t index_filter_build_archived_count(const struct index_filter_build *_Nonnull sealed)
+{
+    return sealed->archived_count;
+}
+
 size_t index_filter_build_ranked_count(const struct index_filter_build *_Nonnull sealed)
 {
     return sealed->ranked_count;
 }
 
-struct index_ranked_note index_filter_build_ranked(const struct index_filter_build *_Nonnull sealed,
-                                                   size_t index)
+size_t index_filter_build_archived_ranked_count(const struct index_filter_build *_Nonnull sealed)
 {
-    size_t at = sealed->projected[index];
+    return sealed->archived_ranked;
+}
+
+static struct index_ranked_note ranked_at(const struct index_filter_build *_Nonnull sealed,
+                                          size_t at)
+{
     const struct index_filter_rank *_Nonnull ranks = sealed->ranks;
     return (struct index_ranked_note){.ref = index_filter_build_ref(sealed, at),
                                       .kind = ranks[at].kind,
                                       .favorite = ranks[at].favorite,
                                       .match = ranks[at].match};
+}
+
+struct index_ranked_note index_filter_build_ranked(const struct index_filter_build *_Nonnull sealed,
+                                                   size_t index)
+{
+    return ranked_at(sealed, sealed->projected[index]);
+}
+
+struct index_ranked_note
+index_filter_build_archived_ranked(const struct index_filter_build *_Nonnull sealed, size_t index)
+{
+    return ranked_at(sealed, sealed->archived_projected[index]);
 }
 
 static void copy_match(struct index_filter_build *_Nonnull removed,
@@ -790,6 +836,7 @@ static void copy_match(struct index_filter_build *_Nonnull removed,
         const struct index_filter_rank *_Nonnull ranks = sealed->ranks;
         kind = ranks[index].kind;
         favorite = ranks[index].favorite;
+        removed->archived = ranks[index].archived;
         removed->match = ranks[index].match;
     }
     admit(removed, ref, kind, favorite);

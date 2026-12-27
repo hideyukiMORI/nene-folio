@@ -3332,6 +3332,10 @@ static void cursor_name(const struct folio_state *_Nonnull state, char *_Nonnull
     case FOLIO_CURSOR_CATEGORY:
         out[0] = 'c';
         break;
+    case FOLIO_CURSOR_ARCHIVES: /* #1545: the row at the end of a search's results */
+        out[0] = 'a';
+        out[1] = '\0';
+        break;
     case FOLIO_CURSOR_NOTE:
         out[0] = 'n';
         out[2] = '.';
@@ -12337,7 +12341,18 @@ static struct task_counts *_Nonnull kept_archives(const struct archive_name *_No
 }
 
 /* The drawer's rows as "B/one/two"; a row that is painted as the open note's has a '*' before it,
- * the cursor's a '>'. */
+ * the cursor's a '>'. The row that says the archives match too (#1545) is "(2)", "[2]" while it is
+ * open, and an archive listed under it has a '~' before its name. */
+static size_t drawer_row_text(struct drawer_row row, char *_Nonnull out, size_t capacity)
+{
+    int length = snprintf(out, capacity, "%s%s%s%s", row.selected ? "*" : "", row.cursor ? ">" : "",
+                          row.archived ? "~" : "", row.text);
+    if (row.kind == DRAWER_ROW_ARCHIVES)
+        length += snprintf(out + length, capacity - (size_t)length,
+                           row.expanded ? "[%zu]" : "(%zu)", row.archives);
+    return (size_t)length;
+}
+
 static const char *_Nonnull drawer_rows(const struct folio_state *_Nonnull state)
 {
     static char text[1024];
@@ -12348,9 +12363,10 @@ static const char *_Nonnull drawer_rows(const struct folio_state *_Nonnull state
     for (size_t index = 0; index < drawer_layout_row_count(layout); ++index)
     {
         struct drawer_row row = drawer_layout_row(layout, index);
-        length +=
-            (size_t)snprintf(text + length, sizeof text - length, "%s%s%s%s", index == 0 ? "" : "/",
-                             row.selected ? "*" : "", row.cursor ? ">" : "", row.text);
+        char one[256];
+        require(drawer_row_text(row, one, sizeof one) < sizeof one, "a row fits");
+        length += (size_t)snprintf(text + length, sizeof text - length, "%s%s",
+                                   index == 0 ? "" : "/", one);
         require(length < sizeof text, "the rows fit");
     }
     drawer_layout_destroy(layout);
@@ -12525,9 +12541,206 @@ static void verify_archive_filters(void)
             "nor listed; a category whose stars are all archives is left out");
     folio_state_set_note_scope(state, NOTE_SCOPE_ALL);
     require(test_index_filter_complete(state, u"アーカイブ", 5) == FOLIO_STATE_READY &&
-                same_text(drawer_rows(state), "C/one アーカイブ") &&
+                same_text(drawer_rows(state), "C/one アーカイブ/(2)") &&
                 folio_state_index_filter_count(state) == 1,
-            "a search leaves the archives out, and the categories only they match in");
+            "a search leaves the archives out, and the categories only they match in; a row "
+            "after the results says how many of them match (#1545)");
+    folio_state_destroy(state);
+}
+
+/* #1545 / ADR0137 decision 12. B's and A's 「one アーカイブ」 are archives, C's is an ordinary
+ * note with another body. */
+static struct folio_state *_Nonnull searched_archives(struct persistence_adapter *_Nonnull adapter)
+{
+    *adapter = archive_adapter();
+    adapter->saved_count = 1;
+    memcpy(adapter->saved_categories[0], "C", sizeof "C");
+    memcpy(adapter->saved_notes[0], "one アーカイブ", sizeof "one アーカイブ");
+    memcpy(adapter->saved_bodies[0], "# C", sizeof "# C");
+    struct folio_state *state = ready_state(adapter);
+    const struct archive_name two[] = {{.category = "B", .note = "one アーカイブ"},
+                                       {.category = "A", .note = "one アーカイブ"}};
+    folio_state_adopt_task_counts(state, kept_archives(two, 2));
+    return state;
+}
+
+/* The row is there only while a term is searched and an archive matches it; it opens and closes,
+ * stays open across terms, and closes when the term is cleared. */
+static void verify_archive_search_row(void)
+{
+    struct persistence_adapter adapter;
+    struct folio_state *state = searched_archives(&adapter);
+    require(folio_state_archive_hits(state) == 0 && !folio_state_archives_listed(state) &&
+                folio_state_list_archives(state, true) == FOLIO_STATE_NO_SUCH_NOTE,
+            "without a search there is no row to open");
+    folio_state_set_note_scope(state, NOTE_SCOPE_FAVORITES);
+    require(folio_state_archive_hits(state) == 0, "nor with only the starred notes listed");
+    folio_state_set_note_scope(state, NOTE_SCOPE_ALL);
+    require(test_index_filter_complete(state, u"two", 3) == FOLIO_STATE_READY &&
+                same_text(drawer_rows(state), "B/two/A/two/C/two") &&
+                folio_state_archive_hits(state) == 0 &&
+                folio_state_list_archives(state, true) == FOLIO_STATE_NO_SUCH_NOTE &&
+                !folio_state_archives_listed(state),
+            "a term no archive matches has no row");
+    require(test_index_filter_complete(state, u"one", 3) == FOLIO_STATE_READY &&
+                same_text(drawer_rows(state), "B/one/A/one/C/one/one アーカイブ/(2)") &&
+                folio_state_archive_hits(state) == 2 && folio_state_index_filter_count(state) == 4,
+            "the row comes after the results and counts the archives that match");
+    require(folio_state_list_archives(state, true) == FOLIO_STATE_READY &&
+                folio_state_archives_listed(state) &&
+                same_text(drawer_rows(state), "B/one/A/one/C/one/one アーカイブ/>[2]/~one "
+                                              "アーカイブ/~one アーカイブ") &&
+                folio_state_document_kind(state) == FOLIO_DOCUMENT_NONE,
+            "opened, the archives are rows under it; the cursor is on it and no note is opened");
+    require(
+        test_index_filter_complete(state, u"アーカイブ", 5) == FOLIO_STATE_READY &&
+            folio_state_archives_listed(state) &&
+            same_text(drawer_rows(state), "C/one アーカイブ/>[2]/~one アーカイブ/~one アーカイブ"),
+        "another term keeps it open");
+    require(folio_state_list_archives(state, false) == FOLIO_STATE_READY &&
+                same_text(drawer_rows(state), "C/one アーカイブ/>(2)"),
+            "it closes again");
+    require(
+        folio_state_list_archives(state, true) == FOLIO_STATE_READY &&
+            test_index_filter_complete(state, u"", 0) == FOLIO_STATE_READY &&
+            !folio_state_archives_listed(state) && folio_state_archive_hits(state) == 0 &&
+            same_text(drawer_rows(state), ">B/one/two/three/A/C/one/one アーカイブ/two/three"),
+        "clearing the term closes it and takes the row away; its cursor falls to the first row");
+    require(test_index_filter_complete(state, u"one", 3) == FOLIO_STATE_READY &&
+                same_text(drawer_rows(state), ">B/one/A/one/C/one/one アーカイブ/(2)"),
+            "the next search starts closed");
+    folio_state_destroy(state);
+}
+
+/* Down from the last result is the row; opened, down goes on into the archives and opens them as
+ * any note; up comes back. */
+static void verify_archive_search_steps(void)
+{
+    struct persistence_adapter adapter;
+    struct folio_state *state = searched_archives(&adapter);
+    require(test_index_filter_complete(state, u"アーカイブ", 5) == FOLIO_STATE_READY &&
+                folio_state_select_note(state, 2, 1, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                same_text(drawer_rows(state), "C/*>one アーカイブ/(2)"),
+            "the only result is open");
+    require(folio_state_select_adjacent(state, FOLIO_STEP_NEXT, FOLIO_UNTITLED_PROTECT) ==
+                    FOLIO_STATE_READY &&
+                same_text(drawer_rows(state), "C/*one アーカイブ/>(2)"),
+            "down from the last result is the row; the open note stays");
+    expect_cursor(state, "a", "the cursor is the row's");
+    require(folio_state_select_adjacent(state, FOLIO_STEP_NEXT, FOLIO_UNTITLED_PROTECT) ==
+                    FOLIO_STATE_READY &&
+                same_text(drawer_rows(state), "C/*one アーカイブ/>(2)"),
+            "closed, it is the last stop");
+    require(folio_state_list_archives(state, true) == FOLIO_STATE_READY &&
+                folio_state_select_adjacent(state, FOLIO_STEP_NEXT, FOLIO_UNTITLED_PROTECT) ==
+                    FOLIO_STATE_READY &&
+                same_text(drawer_rows(state),
+                          "C/one アーカイブ/[2]/*>~one アーカイブ/~one アーカイブ") &&
+                folio_state_document_category(state) == 0,
+            "opened, down opens the first archive (B's)");
+    require(folio_state_select_adjacent(state, FOLIO_STEP_NEXT, FOLIO_UNTITLED_PROTECT) ==
+                    FOLIO_STATE_READY &&
+                same_text(drawer_rows(state),
+                          "C/one アーカイブ/[2]/~one アーカイブ/*>~one アーカイブ") &&
+                folio_state_document_category(state) == 1,
+            "then the next (A's)");
+    require(
+        folio_state_select_adjacent(state, FOLIO_STEP_PREVIOUS, FOLIO_UNTITLED_PROTECT) ==
+                FOLIO_STATE_READY &&
+            folio_state_select_adjacent(state, FOLIO_STEP_PREVIOUS, FOLIO_UNTITLED_PROTECT) ==
+                FOLIO_STATE_READY &&
+            same_text(drawer_rows(state), "C/one アーカイブ/>[2]/*~one アーカイブ/~one アーカイブ"),
+        "up twice is the row again");
+    require(
+        folio_state_select_adjacent(state, FOLIO_STEP_PREVIOUS, FOLIO_UNTITLED_PROTECT) ==
+                FOLIO_STATE_READY &&
+            same_text(drawer_rows(state), "C/*>one アーカイブ/[2]/~one アーカイブ/~one アーカイブ"),
+        "and up from it is the last result");
+    require(folio_state_focus_cursor(state, FOLIO_CURSOR_ARCHIVES, at(0, 0)) == FOLIO_STATE_READY &&
+                folio_state_list_archives(state, false) == FOLIO_STATE_READY &&
+                same_text(drawer_rows(state), "C/*one アーカイブ/>(2)"),
+            "a reader's focus reaches the row");
+    folio_state_destroy(state);
+}
+
+/* A term only archives match leaves the row alone, with the cursor on it. */
+static void verify_archive_search_alone(void)
+{
+    struct persistence_adapter adapter;
+    struct folio_state *state = searched_archives(&adapter);
+    require(test_index_filter_complete(state, u"done", 4) == FOLIO_STATE_READY &&
+                same_text(drawer_rows(state), "(2)") && folio_state_index_filter_count(state) == 0,
+            "only the row is left");
+    require(folio_state_select_adjacent(state, FOLIO_STEP_NEXT, FOLIO_UNTITLED_PROTECT) ==
+                    FOLIO_STATE_READY &&
+                same_text(drawer_rows(state), ">(2)") &&
+                folio_state_list_archives(state, true) == FOLIO_STATE_READY &&
+                same_text(drawer_rows(state), ">[2]/~one アーカイブ/~one アーカイブ"),
+            "a step reaches it, and it opens");
+    require(folio_state_focus_cursor(state, FOLIO_CURSOR_ARCHIVES, at(0, 0)) == FOLIO_STATE_READY &&
+                test_index_filter_complete(state, u"two", 3) == FOLIO_STATE_READY &&
+                same_text(drawer_rows(state), ">B/two/A/two/C/two"),
+            "when the row goes away, its cursor falls to the first row");
+    folio_state_destroy(state);
+}
+
+/* Review of #1545: the row is no category's. With no note open, the commands that act on the
+ * cursor's category have none, as the window finds none. */
+static void verify_archive_search_commands(void)
+{
+    struct persistence_adapter adapter;
+    struct folio_state *state = searched_archives(&adapter);
+    require(test_index_filter_complete(state, u"done", 4) == FOLIO_STATE_READY &&
+                folio_state_select_adjacent(state, FOLIO_STEP_NEXT, FOLIO_UNTITLED_PROTECT) ==
+                    FOLIO_STATE_READY &&
+                same_text(drawer_rows(state), ">(2)") &&
+                folio_state_document_kind(state) == FOLIO_DOCUMENT_NONE,
+            "the cursor is on the row and no note is open");
+    require(folio_state_command_availability(state, FOLIO_COMMAND_EXPORT_CATEGORY,
+                                             FOLIO_COMMAND_TARGET_CURRENT,
+                                             at(0, 0)) == FOLIO_STATE_CATEGORY_NOT_SELECTED &&
+                folio_state_command_availability(state, FOLIO_COMMAND_REVEAL_CATEGORY,
+                                                 FOLIO_COMMAND_TARGET_CURRENT,
+                                                 at(0, 0)) == FOLIO_STATE_CATEGORY_NOT_SELECTED,
+            "the row is no category: the category's commands have no target");
+    require(folio_state_list_archives(state, true) == FOLIO_STATE_READY &&
+                folio_state_select_adjacent(state, FOLIO_STEP_NEXT, FOLIO_UNTITLED_PROTECT) ==
+                    FOLIO_STATE_READY &&
+                folio_state_focus_cursor(state, FOLIO_CURSOR_ARCHIVES, at(0, 0)) ==
+                    FOLIO_STATE_READY &&
+                folio_state_command_availability(state, FOLIO_COMMAND_EXPORT_CATEGORY,
+                                                 FOLIO_COMMAND_TARGET_CURRENT,
+                                                 at(0, 0)) == FOLIO_STATE_READY,
+            "with a note open they act on its category");
+    folio_state_destroy(state);
+}
+
+/* Review of #1545: a search that fails after the term was taken leaves no listing open for the
+ * next search. */
+static void verify_archive_search_failure(void)
+{
+    struct persistence_adapter adapter;
+    struct folio_state *state = searched_archives(&adapter);
+    require(test_index_filter_complete(state, u"one", 3) == FOLIO_STATE_READY &&
+                folio_state_list_archives(state, true) == FOLIO_STATE_READY &&
+                folio_state_archives_listed(state),
+            "the archives are listed");
+    require(folio_state_open_discovery(state) == FOLIO_STATE_READY &&
+                folio_state_set_discovery_mode(state, DISCOVERY_MODE_BODY) == FOLIO_STATE_READY &&
+                folio_state_query_discovery(state, u"done", 4) == FOLIO_STATE_READY &&
+                folio_state_continue_discovery(state) == FOLIO_STATE_READY,
+            "the finder starts to read the bodies again");
+    folio_state_close_discovery(state);
+    adapter.note_outcome = PERSISTENCE_OUT_OF_MEMORY;
+    require(folio_state_set_index_filter(state, u"two", 3) == FOLIO_STATE_READY, "another term");
+    require(finish_test_index_filter(state) == FOLIO_STATE_OUT_OF_MEMORY,
+            "the search fails while it reads the notes again");
+    require(!folio_state_filtering(state) && !folio_state_index_filter_pending(state),
+            "and nothing is searched");
+    adapter.note_outcome = PERSISTENCE_LOADED;
+    require(test_index_filter_complete(state, u"one", 3) == FOLIO_STATE_READY &&
+                folio_state_archive_hits(state) == 2 && !folio_state_archives_listed(state),
+            "the search after it starts closed");
     folio_state_destroy(state);
 }
 
@@ -12561,6 +12774,100 @@ static void verify_archive_discovery(void)
     adapter.rare_note = "one アーカイブ";
     require(discovered(state, DISCOVERY_MODE_BODY) == 0,
             "once the bodies are read, their marks say it: no archive is a candidate");
+    folio_state_destroy(state);
+}
+
+/* #1545 / ADR0137 decision 12: the finder's row after its results, and the archives under it. */
+static void verify_archive_discovery_row(void)
+{
+    struct persistence_adapter adapter;
+    struct folio_state *state = searched_archives(&adapter);
+    require(discovered(state, DISCOVERY_MODE_NAMES) == 1, "one ordinary note matches");
+    struct discovery_summary summary = folio_state_discovery_summary(state);
+    require(summary.shown == 1 && summary.archived == 2 && summary.rows == 2 &&
+                !summary.archives_listed && summary.selected == 0 &&
+                folio_state_discovery_row_kind(state, 0) == DISCOVERY_ROW_NOTE &&
+                folio_state_discovery_row_kind(state, 1) == DISCOVERY_ROW_ARCHIVES,
+            "the row follows the results and counts the archives");
+    require(folio_state_select_discovery(state, 1) == FOLIO_STATE_READY &&
+                folio_state_discovery_summary(state).selected == 1 &&
+                folio_state_discovery_excerpt(state) == nullptr,
+            "it can be selected; it has no preview");
+    require(folio_state_list_discovery_archives(state, true) == FOLIO_STATE_READY, "open it");
+    summary = folio_state_discovery_summary(state);
+    require(summary.rows == 4 && summary.shown == 1 && summary.total == 1 &&
+                summary.archives_listed && summary.selected == 1 && summary.archives_shown == 2 &&
+                folio_state_discovery_row_kind(state, 2) == DISCOVERY_ROW_ARCHIVED_NOTE &&
+                folio_state_discovery_row_kind(state, 3) == DISCOVERY_ROW_ARCHIVED_NOTE &&
+                folio_state_discovery_row(state, 2).ref.category == 0 &&
+                folio_state_discovery_row(state, 2).ref.note == 1 &&
+                folio_state_discovery_row(state, 3).ref.category == 1,
+            "the archives are rows under it; the counts of the results stay");
+    require(folio_state_select_discovery(state, 3) == FOLIO_STATE_READY &&
+                folio_state_discovery_summary(state).selected == 3 &&
+                folio_state_select_discovery(state, 4) != FOLIO_STATE_READY,
+            "an archive's row is selected as a note's");
+    require(folio_state_list_discovery_archives(state, false) == FOLIO_STATE_READY, "close it");
+    summary = folio_state_discovery_summary(state);
+    require(summary.rows == 2 && !summary.archives_listed && summary.selected == 1,
+            "closed, the selection is the row");
+    folio_state_destroy(state);
+}
+
+/* Review of #1545: results made again keep the selection on the row, as on a note's row. */
+static void verify_archive_discovery_keeps_row(void)
+{
+    struct persistence_adapter adapter;
+    struct folio_state *state = searched_archives(&adapter);
+    require(discovered(state, DISCOVERY_MODE_NAMES) == 1 &&
+                folio_state_select_discovery(state, 1) == FOLIO_STATE_READY &&
+                folio_state_query_discovery(state, u"アーカイ", 4) == FOLIO_STATE_READY,
+            "the row is selected, and the query changes");
+    for (size_t step = 0; folio_state_discovery_work_pending(state) && step < 64; ++step)
+        require(folio_state_continue_discovery(state) == FOLIO_STATE_READY, "find");
+    struct discovery_summary summary = folio_state_discovery_summary(state);
+    require(summary.phase == DISCOVERY_READY && summary.rows == 2 && summary.selected == 1 &&
+                folio_state_discovery_row_kind(state, 1) == DISCOVERY_ROW_ARCHIVES,
+            "the row is still the selection");
+    require(folio_state_query_discovery(state, u"two", 3) == FOLIO_STATE_READY, "no archive");
+    for (size_t step = 0; folio_state_discovery_work_pending(state) && step < 64; ++step)
+        require(folio_state_continue_discovery(state) == FOLIO_STATE_READY, "find");
+    summary = folio_state_discovery_summary(state);
+    require(summary.archived == 0 && summary.rows == 3 && summary.selected == 0,
+            "without the row the selection is the first result");
+    folio_state_destroy(state);
+}
+
+/* What closes the finder's row: an empty query, and closing the finder. */
+static void verify_archive_discovery_closes(void)
+{
+    struct persistence_adapter adapter;
+    struct folio_state *state = searched_archives(&adapter);
+    require(discovered(state, DISCOVERY_MODE_NAMES) == 1 &&
+                folio_state_list_discovery_archives(state, true) == FOLIO_STATE_READY &&
+                folio_state_query_discovery(state, u"", 0) == FOLIO_STATE_READY,
+            "open, then clear the query");
+    for (size_t step = 0; folio_state_discovery_work_pending(state) && step < 64; ++step)
+        require(folio_state_continue_discovery(state) == FOLIO_STATE_READY, "find");
+    struct discovery_summary summary = folio_state_discovery_summary(state);
+    require(summary.archived == 0 && !summary.archives_listed && summary.rows == summary.shown &&
+                folio_state_list_discovery_archives(state, true) == FOLIO_STATE_NO_SUCH_NOTE,
+            "an empty query lists no archive and closes the row");
+    folio_state_close_discovery(state);
+    require(discovered(state, DISCOVERY_MODE_NAMES) == 1 &&
+                folio_state_list_discovery_archives(state, true) == FOLIO_STATE_READY,
+            "open it once more");
+    folio_state_close_discovery(state);
+    require(discovered(state, DISCOVERY_MODE_NAMES) == 1 &&
+                !folio_state_discovery_summary(state).archives_listed &&
+                folio_state_discovery_summary(state).rows == 2,
+            "closing the finder closes the row");
+    folio_state_close_discovery(state);
+    require(discovered(state, DISCOVERY_MODE_BODY) == 0 &&
+                folio_state_discovery_summary(state).archived == 2 &&
+                folio_state_discovery_summary(state).rows == 1 &&
+                folio_state_discovery_row_kind(state, 0) == DISCOVERY_ROW_ARCHIVES,
+            "a body search only archives match shows the row alone");
     folio_state_destroy(state);
 }
 
@@ -13467,8 +13774,9 @@ static void verify_tidy_followers(void)
     require(same_text(drawer_rows(state), "B/*>one/two/three/A/one/two/three/C/one/two/three"),
             "every list has a done task");
     require(put_away(state) == FOLIO_STATE_READY &&
-                same_text(drawer_rows(state), ">B/two/three/A/one/two/three/C/one/two/three"),
-            "the search no longer finds the note, nor shows the archive");
+                same_text(drawer_rows(state), ">B/two/three/A/one/two/three/C/one/two/three/(1)"),
+            "the search no longer finds the note; the archive, which the term now matches, is "
+            "counted in the row after the results (#1545) and is no row itself");
     reads = adapter.note_reads;
     drain_agenda(state);
     require(folio_state_agenda_revision(state) > revision && adapter.note_reads == reads,
@@ -13916,7 +14224,15 @@ void run_archive_state_tests(void)
     verify_archive_drops();
     verify_archive_categories();
     verify_archive_filters();
+    verify_archive_search_row();
+    verify_archive_search_steps();
+    verify_archive_search_alone();
+    verify_archive_search_commands();
+    verify_archive_search_failure();
     verify_archive_discovery();
+    verify_archive_discovery_row();
+    verify_archive_discovery_keeps_row();
+    verify_archive_discovery_closes();
     verify_archive_follows();
     verify_archive_saves();
     verify_archive_opened();

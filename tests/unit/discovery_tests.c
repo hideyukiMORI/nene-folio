@@ -263,6 +263,83 @@ static void capped_and_removed(void)
     index_filter_destroy(result);
 }
 
+/* #1545 / ADR0137 decision 12: the archives a term matches are ranked apart, after the others. */
+static struct index_filter_entry archive(size_t index, const char *_Nonnull name, bool favorite)
+{
+    struct index_filter_entry entry = named(index, name, nullptr, favorite);
+    entry.archived = true;
+    return entry;
+}
+
+/* Both lists are cut at 200 on their own, and the stars come first in each. */
+static void archives_capped(void)
+{
+    struct index_filter_entry entries[410];
+    for (size_t index = 0; index < 410; ++index)
+        entries[index] = index % 2 == 0 ? named(index, "same", nullptr, index == 408)
+                                        : archive(index, "same", index == 409);
+    struct index_filter_query request = query("same");
+    request.favorites_first = true;
+    struct index_filter *result = filtered(&request, entries, 410, 1);
+    require(index_filter_count(result) == 205 && index_filter_ranked_count(result) == 200 &&
+                index_filter_ranked(result, 0).ref.note == 408 &&
+                index_filter_ranked(result, 1).ref.note == 0 &&
+                index_filter_ranked(result, 199).ref.note == 396,
+            "the notes that are no archives are counted and cut without the archives");
+    require(index_filter_archived_count(result) == 205 &&
+                index_filter_archived_ranked_count(result) == 200 &&
+                index_filter_archived_ranked(result, 0).ref.note == 409 &&
+                index_filter_archived_ranked(result, 1).ref.note == 1 &&
+                index_filter_archived_ranked(result, 199).ref.note == 397,
+            "the archives are counted whole, cut at 200, the starred one first");
+    require(index_filter_note(result, (struct note_ref){0, 407}) &&
+                index_filter_note(result, (struct note_ref){0, 406}),
+            "an archive past the cut is still a member");
+    index_filter_destroy(result);
+}
+
+/* Fewer than the cut, ranked as the others; a copy without one note keeps which are archives;
+ * without a term no archive is listed. */
+static void archives_ranked_and_removed(void)
+{
+    const struct index_filter_entry entries[] = {
+        archive(0, "xx plan xx", false), named(1, "plan", nullptr, false),
+        archive(2, "plan", false),       named(3, "other", nullptr, false),
+        archive(4, "planning", true),    named(5, "a plan", nullptr, false)};
+    struct index_filter_query request = query("plan");
+    struct index_filter *result = filtered(&request, entries, 6, 1);
+    require(index_filter_count(result) == 2 && index_filter_ranked_count(result) == 2 &&
+                index_filter_ranked(result, 0).ref.note == 1 &&
+                index_filter_ranked(result, 1).ref.note == 5,
+            "the others, in their rank order");
+    require(index_filter_archived_count(result) == 3 &&
+                index_filter_archived_ranked_count(result) == 3 &&
+                index_filter_archived_ranked(result, 0).ref.note == 2 &&
+                index_filter_archived_ranked(result, 1).ref.note == 4 &&
+                index_filter_archived_ranked(result, 2).ref.note == 0,
+            "the archives, in the same rank order: exact, prefix, contains");
+    struct index_filter *removed = nullptr;
+    require(index_filter_removed(result, (struct note_ref){0, 1}, &removed) ==
+                INDEX_FILTER_ACCEPTED,
+            "a copy without the first of the others");
+    require(index_filter_count(removed) == 1 && index_filter_ranked(removed, 0).ref.note == 4 &&
+                index_filter_archived_count(removed) == 3 &&
+                index_filter_archived_ranked(removed, 0).ref.note == 1 &&
+                index_filter_archived_ranked(removed, 1).ref.note == 3 &&
+                index_filter_archived_ranked(removed, 2).ref.note == 0,
+            "the copy keeps which notes are archives, and their order");
+    index_filter_destroy(removed);
+    index_filter_destroy(result);
+    request = query("");
+    result = filtered(&request, entries, 6, 1);
+    require(index_filter_count(result) == 3 && index_filter_ranked_count(result) == 3 &&
+                index_filter_archived_count(result) == 0 &&
+                index_filter_archived_ranked_count(result) == 0 &&
+                !index_filter_note(result, (struct note_ref){0, 0}),
+            "without a term the archives are left out");
+    index_filter_destroy(result);
+}
+
 static void empty_and_sealed(void)
 {
     struct index_filter_query request = query("");
@@ -476,6 +553,8 @@ void run_discovery_tests(void)
     scalar_oracle();
     byte_subsequence_counterexamples();
     capped_and_removed();
+    archives_capped();
+    archives_ranked_and_removed();
     empty_and_sealed();
     excerpt_basics();
     excerpt_limits();

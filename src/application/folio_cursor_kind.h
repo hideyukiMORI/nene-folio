@@ -5,8 +5,11 @@
 
 enum folio_cursor_kind : unsigned char
 {
-    FOLIO_CURSOR_NOTE,    /* 選択中のノートの行。カーソルは選択そのもの */
-    FOLIO_CURSOR_CATEGORY /* 見えるノート行を持たないカテゴリ行（折り畳み・ノート 0 本） */
+    FOLIO_CURSOR_NOTE,     /* 選択中のノートの行。カーソルは選択そのもの */
+    FOLIO_CURSOR_CATEGORY, /* 見えるノート行を持たないカテゴリ行（折り畳み・ノート 0 本） */
+    /* 検索の結果の末尾の「アーカイブにも n 件」の行（#1545 / ADR 0137 の決定 12）。行参照の
+     * カテゴリとノートは使わない（0）。 */
+    FOLIO_CURSOR_ARCHIVES
 };
 
 #endif

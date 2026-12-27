@@ -40,6 +40,39 @@ static void measure_category(const struct drawer_source *_Nonnull source, size_t
     }
 }
 
+/* 1 カテゴリぶんの、末尾に並べるアーカイブのノートの行（#1545）。 */
+static void measure_listed(const struct drawer_source *_Nonnull source, size_t category,
+                           size_t *_Nonnull rows, size_t *_Nonnull bytes)
+{
+    size_t notes_count = note_ledger_count(source->notes[category]);
+    for (size_t note = 0; note < notes_count; ++note)
+    {
+        if (drawer_source_listed_archive(source,
+                                         (struct note_ref){.category = category, .note = note}))
+        {
+            *rows += 1;
+            *bytes += strlen(note_ledger_name(source->notes[category], note)) + 1;
+        }
+    }
+}
+
+/* 末尾の「アーカイブにも n 件」の行と、その下に並べるアーカイブのノートの行（#1545）。 */
+static void measure_archives(const struct drawer_source *_Nonnull source, size_t *_Nonnull rows,
+                             size_t *_Nonnull bytes)
+{
+    if (drawer_source_archive_hits(source) == 0)
+    {
+        return;
+    }
+    *rows += 1;
+    *bytes += 1;
+    size_t categories_count = category_ledger_count(source->categories);
+    for (size_t category = 0; category < categories_count; ++category)
+    {
+        measure_listed(source, category, rows, bytes);
+    }
+}
+
 /* 行数と名前の総バイト数（終端込み）を数える。 */
 static void measure(const struct drawer_source *_Nonnull source, size_t *_Nonnull rows,
                     size_t *_Nonnull bytes)
@@ -52,6 +85,7 @@ static void measure(const struct drawer_source *_Nonnull source, size_t *_Nonnul
             measure_category(source, category, rows, bytes);
         }
     }
+    measure_archives(source, rows, bytes);
 }
 
 /* 行を 1 つ書き、名前を texts へ写す。次の書き込み位置を返す。 */
@@ -132,6 +166,57 @@ static size_t fill_category(struct drawer_layout *_Nonnull layout,
     return offset;
 }
 
+/* 1 カテゴリぶんの、末尾に並べるアーカイブのノートの行。色と番号はそのカテゴリのもの。 */
+static size_t fill_listed(struct drawer_layout *_Nonnull layout,
+                          const struct drawer_source *_Nonnull source, size_t category,
+                          size_t offset)
+{
+    struct drawer_row head = category_row(layout, layout->metrics, source, category);
+    size_t notes_count = note_ledger_count(source->notes[category]);
+    for (size_t position = 0; position < notes_count; ++position)
+    {
+        size_t note = note_ledger_ordered(source->notes[category], source->order, position);
+        if (!drawer_source_listed_archive(source,
+                                          (struct note_ref){.category = category, .note = note}))
+        {
+            continue;
+        }
+        struct drawer_row line = note_row(layout, layout->metrics, head, note);
+        line.text = note_ledger_name(source->notes[category], note);
+        line.favorite = note_ledger_favorite(source->notes[category], note);
+        line.archived = true;
+        offset = place(layout, offset, line);
+    }
+    return offset;
+}
+
+/* 「アーカイブにも n 件」の行を、カテゴリ行と同じ間を空けて末尾に置く。開いていれば、その下に
+ * 当たったアーカイブのノートを、カテゴリの順・その中はいつもの順で並べる（#1545）。 */
+static void fill_archives(struct drawer_layout *_Nonnull layout,
+                          const struct drawer_source *_Nonnull source, size_t offset)
+{
+    size_t hits = drawer_source_archive_hits(source);
+    if (hits == 0)
+    {
+        return;
+    }
+    struct drawer_row row = {
+        .kind = DRAWER_ROW_ARCHIVES,
+        .top = layout->bottom + layout->metrics.category_gap,
+        .height = layout->metrics.row_height,
+        .indent = layout->metrics.note_indent,
+        .text = "",
+        .expanded = source->section == DRAWER_ARCHIVES_LISTED,
+        .archives = hits,
+    };
+    offset = place(layout, offset, row);
+    size_t categories_count = category_ledger_count(source->categories);
+    for (size_t category = 0; row.expanded && category < categories_count; ++category)
+    {
+        offset = fill_listed(layout, source, category, offset);
+    }
+}
+
 static void fill(struct drawer_layout *_Nonnull layout, const struct drawer_source *_Nonnull source)
 {
     size_t offset = 0;
@@ -145,6 +230,7 @@ static void fill(struct drawer_layout *_Nonnull layout, const struct drawer_sour
             offset = fill_category(layout, source, category, offset);
         }
     }
+    fill_archives(layout, source, offset);
 }
 
 enum drawer_layout_outcome drawer_layout_create(const struct drawer_source *_Nonnull source,
@@ -186,6 +272,7 @@ static bool holds_cursor(const struct drawer_row *_Nonnull row,
     switch (row->kind)
     {
     case DRAWER_ROW_CATEGORY:
+    case DRAWER_ROW_ARCHIVES:
         return true;
     case DRAWER_ROW_NOTE:
         return row->note == cursor->ref.note;
@@ -474,6 +561,7 @@ static struct drop_target inner_drop(const struct drawer_layout *_Nonnull layout
     switch (source.kind)
     {
     case DRAWER_ROW_CATEGORY:
+    case DRAWER_ROW_ARCHIVES: /* 絞り込みのあいだだけある行で、並び替えは始まらない */
         return category_drop(layout, source, y);
     case DRAWER_ROW_NOTE:
         return note_drop(layout, source_row, y);

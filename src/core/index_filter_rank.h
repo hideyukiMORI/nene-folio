@@ -8,6 +8,7 @@ struct index_filter_rank
 {
     enum index_match_kind kind;
     bool favorite;
+    bool archived; /* #1545: listed apart, after the notes that are no archives */
     size_t next;
     struct note_source_match match;
 };

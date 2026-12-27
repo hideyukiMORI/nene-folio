@@ -15,4 +15,9 @@ void icon_paint_stop(ULONG_PTR token);
 
 void icon_paint_fill(HDC _Nonnull device, RECT bounds, enum icon_paint_kind kind, COLORREF color);
 
+/* #1545: アーカイブの箱の印（ICON_PAINT_ARCHIVE）を行の字の前に置くときの、升目の辺と字との間
+ * （96 DPI の論理 px）。左の欄と「ノートを探す」が同じ値を使う。 */
+constexpr int icon_paint_archive_size = 14;
+constexpr int icon_paint_archive_gap = 8;
+
 #endif

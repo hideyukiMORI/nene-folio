@@ -604,6 +604,8 @@ static const struct
                              ACCESSIBLE_MAIN_NONE},
     [ACCESSIBLE_NOTE] = {ACCESSIBLE_CATEGORY, UI_TEXT_EMPTY, true, UI_TEXT_EMPTY,
                          ACCESSIBLE_MAIN_NONE},
+    [ACCESSIBLE_ARCHIVES] = {ACCESSIBLE_TREE, UI_TEXT_EMPTY, true, UI_TEXT_EMPTY,
+                             ACCESSIBLE_MAIN_NONE},
     [ACCESSIBLE_FILTER] = {ACCESSIBLE_WINDOW, UI_TEXT_PLACEHOLDER_FILTER, true, UI_TEXT_EMPTY,
                            ACCESSIBLE_MAIN_NONE},
     [ACCESSIBLE_BODY] = {ACCESSIBLE_WINDOW, UI_TEXT_ACCESSIBLE_BODY, true, UI_TEXT_EMPTY,
@@ -1408,6 +1410,8 @@ static bool discovery_focus_visible(const struct folio_window *_Nonnull self,
 static bool discovery_tab(struct folio_window *_Nonnull self);
 static bool discovery_return(struct folio_window *_Nonnull self);
 static void discovery_select(struct folio_window *_Nonnull self, size_t index);
+static bool discovery_archives_row(const struct folio_window *_Nonnull self, size_t index);
+static void discovery_list_archives(struct folio_window *_Nonnull self);
 static void discovery_motion_settle(struct folio_window *_Nonnull self);
 static void discovery_motion_reset(struct folio_window *_Nonnull self);
 static void discovery_motion_sync(struct folio_window *_Nonnull self);
@@ -1644,7 +1648,7 @@ static int command_surface_rows(const struct folio_window *_Nonnull self)
     case COMMAND_SURFACE_TAG_MANAGE:
         return (int)tag_matches_count(self);
     case COMMAND_SURFACE_DISCOVERY:
-        return (int)folio_state_discovery_summary(self->state).shown;
+        return (int)folio_state_discovery_summary(self->state).rows;
     case COMMAND_SURFACE_BOOKMARKS:
     case COMMAND_SURFACE_HISTORY:
         return history_surface_rows(self);
@@ -13281,7 +13285,8 @@ static bool category_command_target(const struct folio_window *_Nonnull self,
 {
     enum folio_cursor_kind kind = FOLIO_CURSOR_CATEGORY;
     struct note_ref cursor = {.category = 0, .note = 0};
-    if (folio_state_cursor(self->state, &kind, &cursor))
+    /* 「アーカイブにも n 件」の行（#1545）はどのカテゴリのものでもない: 現在文書の宛先を使う。 */
+    if (folio_state_cursor(self->state, &kind, &cursor) && kind != FOLIO_CURSOR_ARCHIVES)
     {
         *category = cursor.category;
         return true;
@@ -15859,10 +15864,29 @@ static enum folio_state_outcome expand_category(struct folio_window *_Nonnull se
     return outcome;
 }
 
+/* #1545 / ADR0137 decision 12: open or close the archives under the row at the end of a search's
+ * results. The cursor goes to that row and is brought into view; the open note stays. Without
+ * the row nothing happens. */
+static HRESULT list_archives(struct folio_window *_Nonnull self, bool listed)
+{
+    if (folio_state_list_archives(self->state, listed) != FOLIO_STATE_READY)
+        return accessibility_node_unavailable;
+    if (self->drawer != nullptr)
+        drawer_window_reveal_cursor(self->drawer);
+    redraw_drawer(self);
+    accessibility_host_schedule(self->accessibility);
+    return S_OK;
+}
+
 static void expand_cursor(struct folio_window *_Nonnull self, bool expanded)
 {
     enum folio_cursor_kind kind = FOLIO_CURSOR_NOTE;
     struct note_ref cursor = {.category = 0, .note = 0};
+    if (folio_state_cursor(self->state, &kind, &cursor) && kind == FOLIO_CURSOR_ARCHIVES)
+    {
+        (void)list_archives(self, expanded); /* l opens the archives, h closes them */
+        return;
+    }
     if (!folio_state_cursor(self->state, &kind, &cursor) || folio_state_filtering(self->state))
     {
         return;
@@ -22705,7 +22729,7 @@ static HRESULT surface_row_count(const struct folio_window *_Nonnull self, size_
         *out = tag_matches_count(self);
         return S_OK;
     case COMMAND_SURFACE_DISCOVERY:
-        *out = folio_state_discovery_summary(self->state).shown;
+        *out = folio_state_discovery_summary(self->state).rows;
         return S_OK;
     case COMMAND_SURFACE_THEMES:
     {
@@ -24303,6 +24327,18 @@ static HRESULT tag_row_action(struct folio_window *_Nonnull self,
     return S_OK;
 }
 
+/* #1545: a reader's Invoke on the row that says the archives match too opens or closes them, as a
+ * press does; its Select only moves the selection there, as on a note's row. */
+static void discovery_row_action(struct folio_window *_Nonnull self,
+                                 const struct accessible_request *_Nonnull request)
+{
+    if (request->action == ACCESSIBLE_ACTION_INVOKE &&
+        discovery_archives_row(self, request->item.slot))
+        discovery_list_archives(self);
+    else
+        discovery_select(self, request->item.slot);
+}
+
 static HRESULT surface_row_action(struct folio_window *_Nonnull self,
                                   const struct accessible_request *_Nonnull request)
 {
@@ -24312,7 +24348,7 @@ static HRESULT surface_row_action(struct folio_window *_Nonnull self,
     struct accessible_item item = request->item;
     if (discovery_surface(self))
     {
-        discovery_select(self, item.slot);
+        discovery_row_action(self, request);
         return S_OK;
     }
     if (tag_surface(self))
@@ -25396,6 +25432,20 @@ HRESULT folio_window_accessible_selected(struct folio_window *_Nonnull self,
     return result == accessibility_node_unavailable ? S_FALSE : result;
 }
 
+static enum accessible_kind cursor_item_kind(enum folio_cursor_kind kind)
+{
+    switch (kind)
+    {
+    case FOLIO_CURSOR_NOTE:
+        return ACCESSIBLE_NOTE;
+    case FOLIO_CURSOR_CATEGORY:
+        return ACCESSIBLE_CATEGORY;
+    case FOLIO_CURSOR_ARCHIVES:
+        return ACCESSIBLE_ARCHIVES;
+    }
+    return ACCESSIBLE_NOTE;
+}
+
 static struct accessible_item accessible_cursor(const struct folio_window *_Nonnull self)
 {
     struct accessible_item item = {.kind = ACCESSIBLE_TREE};
@@ -25403,8 +25453,7 @@ static struct accessible_item accessible_cursor(const struct folio_window *_Nonn
     struct note_ref ref;
     if (folio_state_cursor(self->state, &kind, &ref))
     {
-        item = (struct accessible_item){.kind = kind == FOLIO_CURSOR_CATEGORY ? ACCESSIBLE_CATEGORY
-                                                                              : ACCESSIBLE_NOTE,
+        item = (struct accessible_item){.kind = cursor_item_kind(kind),
                                         .ref = ref,
                                         .revision = folio_state_row_revision(self->state)};
     }
@@ -25850,6 +25899,8 @@ static HRESULT accessible_row_focus(struct folio_window *_Nonnull self, struct a
 {
     enum folio_cursor_kind kind =
         item.kind == ACCESSIBLE_CATEGORY ? FOLIO_CURSOR_CATEGORY : FOLIO_CURSOR_NOTE;
+    if (item.kind == ACCESSIBLE_ARCHIVES)
+        kind = FOLIO_CURSOR_ARCHIVES;
     enum folio_state_outcome result = folio_state_focus_cursor(self->state, kind, item.ref);
     if (result != FOLIO_STATE_READY)
     {
@@ -26062,6 +26113,22 @@ static HRESULT outline_activate(struct folio_window *_Nonnull self, struct acces
     return S_OK;
 }
 
+/* The rows of the drawer that Enter acts on by themselves (a category's opens its menu). */
+static bool activated_row(enum accessible_kind kind)
+{
+    return kind == ACCESSIBLE_NOTE || kind == ACCESSIBLE_ARCHIVES;
+}
+
+/* A note's row is opened. #1545: on the row that says the archives match too, Enter, or a
+ * reader's Invoke, opens the archives under it or closes them. */
+static HRESULT accessible_row_activate(struct folio_window *_Nonnull self,
+                                       const struct accessible_request *_Nonnull request)
+{
+    if (request->item.kind == ACCESSIBLE_ARCHIVES)
+        return list_archives(self, !folio_state_archives_listed(self->state));
+    return accessible_select_note(self, request);
+}
+
 static HRESULT accessible_activate(struct folio_window *_Nonnull self,
                                    const struct accessible_request *_Nonnull request)
 {
@@ -26094,9 +26161,9 @@ static HRESULT accessible_activate(struct folio_window *_Nonnull self,
         invoke_shell(self, request->item.kind);
         return S_OK;
     }
-    if (request->item.kind == ACCESSIBLE_NOTE)
+    if (activated_row(request->item.kind))
     {
-        return accessible_select_note(self, request);
+        return accessible_row_activate(self, request);
     }
     if (accessible_item_menu(request->item.kind))
     {
@@ -26120,6 +26187,10 @@ static HRESULT accessible_expand(struct folio_window *_Nonnull self,
             show_part_menu(self, request->item.kind);
         }
         return S_OK;
+    }
+    if (request->item.kind == ACCESSIBLE_ARCHIVES)
+    {
+        return list_archives(self, request->action == ACCESSIBLE_ACTION_EXPAND);
     }
     if (request->item.kind != ACCESSIBLE_CATEGORY || folio_state_filtering(self->state))
     {
@@ -29515,12 +29586,60 @@ static void discovery_open_note(struct folio_window *_Nonnull self, struct note_
     focus_pane(self);
 }
 
+/* #1545 / ADR0137 decision 12: the row after the results that says the archives match too. */
+static bool discovery_archives_row(const struct folio_window *_Nonnull self, size_t index)
+{
+    struct discovery_summary summary = folio_state_discovery_summary(self->state);
+    if (summary.phase != DISCOVERY_READY || index >= summary.rows)
+        return false;
+    switch (folio_state_discovery_row_kind(self->state, index))
+    {
+    case DISCOVERY_ROW_ARCHIVES:
+        return true;
+    case DISCOVERY_ROW_NOTE:
+    case DISCOVERY_ROW_ARCHIVED_NOTE:
+        return false;
+    }
+    return false;
+}
+
+/* A row of an archive listed under that row: it has the box before its name. */
+static bool discovery_archived_row(const struct folio_window *_Nonnull self, size_t index)
+{
+    switch (folio_state_discovery_row_kind(self->state, index))
+    {
+    case DISCOVERY_ROW_ARCHIVED_NOTE:
+        return true;
+    case DISCOVERY_ROW_NOTE:
+    case DISCOVERY_ROW_ARCHIVES:
+        return false;
+    }
+    return false;
+}
+
+/* Open the archives under that row, or close them. The selection goes to the row, and the focus
+ * stays where it is (the input, or the list). */
+static void discovery_list_archives(struct folio_window *_Nonnull self)
+{
+    if (self->command_composing)
+        return;
+    bool listed = folio_state_discovery_summary(self->state).archives_listed;
+    self->command_failure = folio_state_list_discovery_archives(self->state, !listed);
+    discovery_refresh(self);
+    reveal_command_selection(self);
+}
+
 /* Enter, or Ctrl+Enter / the editing button when `edit`. */
 static void discovery_open_selected(struct folio_window *_Nonnull self, bool edit)
 {
     struct discovery_summary summary = folio_state_discovery_summary(self->state);
-    if (self->command_composing || summary.phase != DISCOVERY_READY || summary.shown == 0)
+    if (self->command_composing || summary.phase != DISCOVERY_READY || summary.rows == 0)
         return;
+    if (discovery_archives_row(self, summary.selected))
+    {
+        discovery_list_archives(self); /* Enter on that row opens the archives, not a note */
+        return;
+    }
     struct note_ref ref = folio_state_discovery_row(self->state, summary.selected).ref;
     bool body = summary.mode == DISCOVERY_MODE_BODY;
     if (body && edit)
@@ -29584,8 +29703,10 @@ static bool discovery_button_enabled(const struct folio_window *_Nonnull self, s
         return false;
     if (slot != ACCESSIBLE_SURFACE_DISCOVERY_OPEN && slot != ACCESSIBLE_SURFACE_DISCOVERY_EDIT)
         return true;
+    /* The two buttons open a note: not while the row that opens the archives is selected. */
     struct discovery_summary summary = folio_state_discovery_summary(self->state);
-    return summary.phase == DISCOVERY_READY && summary.shown != 0;
+    return summary.phase == DISCOVERY_READY && summary.rows != 0 &&
+           !discovery_archives_row(self, summary.selected);
 }
 
 static enum ui_text discovery_button_label(const struct folio_window *_Nonnull self, size_t slot)
@@ -29690,8 +29811,8 @@ static bool discovery_navigate(struct folio_window *_Nonnull self, WPARAM key)
     if (key != VK_UP && key != VK_DOWN && key != VK_PRIOR && key != VK_NEXT)
         return false;
     struct discovery_summary summary = folio_state_discovery_summary(self->state);
-    if (summary.phase == DISCOVERY_READY && summary.shown != 0)
-        discovery_pick(self, tag_next_row(self, key, summary.shown), typing);
+    if (summary.phase == DISCOVERY_READY && summary.rows != 0)
+        discovery_pick(self, tag_next_row(self, key, summary.rows), typing);
     return true;
 }
 
@@ -29771,7 +29892,7 @@ static bool discovery_focus_visible(const struct folio_window *_Nonnull self,
     if (focus == DISCOVERY_FOCUS_ROWS)
     {
         RECT rows = discovery_geometry(self).rows;
-        return folio_state_discovery_summary(self->state).shown != 0 && !IsRectEmpty(&rows);
+        return folio_state_discovery_summary(self->state).rows != 0 && !IsRectEmpty(&rows);
     }
     size_t slot = discovery_focus_slot(focus);
     return surface_button_visible(self, slot) && discovery_button_enabled(self, slot);
@@ -30071,6 +30192,44 @@ static void draw_discovery_motion(const struct folio_window *_Nonnull self, HDC 
     }
 }
 
+/* #1545: the archive's box at the left of `line`, as tall as the left column's (14). Returns where
+ * the text after it starts. */
+static int draw_discovery_box(const struct folio_window *_Nonnull self, HDC device, RECT line,
+                              COLORREF ink)
+{
+    UINT dpi = GetDpiForWindow(self->handle);
+    int size = scale(icon_paint_archive_size, dpi);
+    int top = (line.top + line.bottom - size) / 2;
+    RECT box = {line.left, top, line.left + size, top + size};
+    icon_paint_fill(device, box, ICON_PAINT_ARCHIVE, ink);
+    return box.right + scale(icon_paint_archive_gap, dpi);
+}
+
+/* #1545 / ADR0137 decision 12: the row that says the archives match too. One line in the middle
+ * of a row as tall as a note's: a rule along the top, the box, 「アーカイブにも n 件」 (「アーカ
+ * イブ n 件」 while open), and what a press does at the right, when the count keeps room. */
+static void draw_discovery_archives(const struct folio_window *_Nonnull self, HDC device, RECT row,
+                                    COLORREF ink)
+{
+    UINT dpi = GetDpiForWindow(self->handle);
+    RECT rule = {row.left, row.top, row.right, row.top + scale(1, dpi)};
+    fill_settings_rect(device, rule, self->palette.dialog_border);
+    InflateRect(&row, -scale(8, dpi), 0);
+    row.left = draw_discovery_box(self, device, row, ink);
+    bool listed = folio_state_discovery_summary(self->state).archives_listed;
+    const char *_Nonnull action = ui_text_line(
+        listed ? UI_TEXT_ARCHIVES_HIDE : UI_TEXT_ARCHIVES_SHOW, folio_state_language(self->state));
+    char text[draw_unit_limit];
+    discovery_text_archives(self->state, text, sizeof text);
+    int count = measure_utf8(device, text);
+    if (measure_utf8(device, action) <= row.right - row.left - count - scale(8, dpi))
+    {
+        (void)draw_units(device, action, row, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_RIGHT);
+        row.right = row.left + count;
+    }
+    draw_utf8(device, text, row);
+}
+
 static void draw_discovery_row(const struct folio_window *_Nonnull self, HDC device, size_t at)
 {
     RECT row = discovery_row_rect(self, at);
@@ -30087,11 +30246,19 @@ static void draw_discovery_row(const struct folio_window *_Nonnull self, HDC dev
                                             (self->focus_cues || self->focus_cues_always)};
     struct ui_part_ink ink = ui_part_draw(device, &self->palette, &part);
     SetTextColor(device, ink.text);
+    if (discovery_archives_row(self, at))
+    {
+        draw_discovery_archives(self, device, row, ink.text);
+        return;
+    }
     InflateRect(&row, -scale(8, part.dpi), 0);
     row.bottom = row.top + scale(22, part.dpi);
     char text[draw_unit_limit];
     discovery_text_name(self->state, at, text, sizeof text);
-    draw_utf8(device, text, row);
+    RECT name = row;
+    if (discovery_archived_row(self, at)) /* #1545: an archive's row has the box */
+        name.left = draw_discovery_box(self, device, row, ink.text);
+    draw_utf8(device, text, name);
     OffsetRect(&row, 0, scale(22, part.dpi));
     discovery_text_match(self->state, at, text, sizeof text);
     draw_utf8(device, text, row);
@@ -30206,7 +30373,7 @@ static void draw_discovery(const struct folio_window *_Nonnull self, HDC device,
     if (RectVisible(device, &layout.input))
         draw_input_field(self, device, self->command_input, layout.input);
     draw_discovery_status(self, device, &layout);
-    size_t count = folio_state_discovery_summary(self->state).shown;
+    size_t count = folio_state_discovery_summary(self->state).rows;
     for (size_t at = self->command_first; at < count; ++at)
         draw_discovery_row(self, device, at);
     draw_discovery_preview(self, device, &layout);
@@ -30221,15 +30388,17 @@ static void click_discovery(struct folio_window *_Nonnull self, POINT point)
 {
     if (self->command_composing)
         return;
-    size_t count = folio_state_discovery_summary(self->state).shown;
+    size_t count = folio_state_discovery_summary(self->state).rows;
     for (size_t at = self->command_first; at < count; ++at)
     {
         RECT row = discovery_row_rect(self, at);
-        if (PtInRect(&row, point))
-        {
-            discovery_select(self, at);
-            return;
-        }
+        if (!PtInRect(&row, point))
+            continue;
+        discovery_select(self, at);
+        if (discovery_archives_row(self,
+                                   at)) /* #1545: a press opens the archives, or closes them */
+            discovery_list_archives(self);
+        return;
     }
 }
 

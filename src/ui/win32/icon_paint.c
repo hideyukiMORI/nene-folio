@@ -355,6 +355,28 @@ static const float fold_closed[] = {9.0f, 6.0f, 16.0f, 12.0f, 9.0f, 18.0f};
 static const float bookmark_ribbon[] = {6.0f,  3.6f,  18.0f, 3.6f, 18.0f,
                                         20.4f, 12.0f, 15.6f, 6.0f, 20.4f};
 
+/* アーカイブの箱（#1545）。模式図の 13×12 の線画（ふた・胴・取っ手の線）を、升目の中央に
+ * 幅 20 で置き、線幅 1.8 の面へ畳んだ。ふたと胴は外周と内周で、内周は Alternate で抜ける。胴の
+ * 上の辺はふたの下の辺が兼ねる。取っ手は胴の中の横棒。 */
+static const float archive_lid_outer[] = {2.0f, 3.8f, 22.0f, 3.8f, 22.0f, 9.4f, 2.0f, 9.4f};
+static const float archive_lid_inner[] = {3.8f, 5.6f, 20.2f, 5.6f, 20.2f, 7.6f, 3.8f, 7.6f};
+static const float archive_body_outer[] = {3.6f, 9.4f, 20.4f, 9.4f, 20.4f, 20.6f, 3.6f, 20.6f};
+static const float archive_body_inner[] = {5.4f, 9.4f, 18.6f, 9.4f, 18.6f, 18.8f, 5.4f, 18.8f};
+static const float archive_handle[] = {9.0f, 12.2f, 15.0f, 12.2f, 15.0f, 14.0f, 9.0f, 14.0f};
+
+static int add_archive_path(struct GpPath *_Nonnull path)
+{
+    int status = add_polygon(path, archive_lid_outer, sizeof archive_lid_outer / sizeof(float));
+    status = first_failure(
+        status, add_polygon(path, archive_lid_inner, sizeof archive_lid_inner / sizeof(float)));
+    status = first_failure(
+        status, add_polygon(path, archive_body_outer, sizeof archive_body_outer / sizeof(float)));
+    status = first_failure(
+        status, add_polygon(path, archive_body_inner, sizeof archive_body_inner / sizeof(float)));
+    return first_failure(status,
+                         add_polygon(path, archive_handle, sizeof archive_handle / sizeof(float)));
+}
+
 /* コピー（ADR0098）。設計の16単位の線画（前の紙の輪郭と、後ろの紙のL字）を1.5倍して、線幅2.1の
  * 面へ畳んだ。前の紙は外周と内周で、内周は Alternate で抜ける。後ろの紙のL字は重ならない。 */
 static const float copy_front_outer[] = {7.2f, 7.2f, 21.3f, 7.2f, 21.3f, 21.3f, 7.2f, 21.3f};
@@ -500,6 +522,13 @@ static int add_chevron_path(struct GpPath *_Nonnull path, bool up)
     return add_polygon(path, up ? rise : down, sizeof down / sizeof down[0]);
 }
 
+/* 畳む印。2 つの三角は点の数が同じ。 */
+static int add_fold_path(struct GpPath *_Nonnull path, enum icon_paint_kind kind)
+{
+    return add_polygon(path, kind == ICON_PAINT_FOLD_COLLAPSE ? fold_open : fold_closed,
+                       sizeof fold_open / sizeof(float));
+}
+
 /* 形ごとに割る（全値の switch・default は書かない・C-002）。 */
 static int build_path(struct GpPath *_Nonnull path, enum icon_paint_kind kind)
 {
@@ -523,9 +552,8 @@ static int build_path(struct GpPath *_Nonnull path, enum icon_paint_kind kind)
     case ICON_PAINT_SETTINGS:
         return add_settings_path(path);
     case ICON_PAINT_FOLD_COLLAPSE:
-        return add_polygon(path, fold_open, sizeof fold_open / sizeof(float));
     case ICON_PAINT_FOLD_EXPAND:
-        return add_polygon(path, fold_closed, sizeof fold_closed / sizeof(float));
+        return add_fold_path(path, kind);
     case ICON_PAINT_ADD:
         return add_plus_path(path);
     case ICON_PAINT_NEW_NOTE:
@@ -547,9 +575,8 @@ static int build_path(struct GpPath *_Nonnull path, enum icon_paint_kind kind)
     case ICON_PAINT_CHECK:
         return add_check_path(path);
     case ICON_PAINT_CHEVRON_UP:
-        return add_chevron_path(path, true);
     case ICON_PAINT_CHEVRON_DOWN:
-        return add_chevron_path(path, false);
+        return add_chevron_path(path, kind == ICON_PAINT_CHEVRON_UP);
     case ICON_PAINT_ARROW_LEFT:
         return add_arrow_path(path, true);
     case ICON_PAINT_ARROW_RIGHT:
@@ -560,6 +587,8 @@ static int build_path(struct GpPath *_Nonnull path, enum icon_paint_kind kind)
         return add_tag_hash_path(path);
     case ICON_PAINT_BOOKMARK:
         return add_polygon(path, bookmark_ribbon, sizeof bookmark_ribbon / sizeof(float));
+    case ICON_PAINT_ARCHIVE:
+        return add_archive_path(path);
     }
     return gdiplus_ok;
 }
@@ -599,6 +628,7 @@ static int fill_mode_for(enum icon_paint_kind kind)
     case ICON_PAINT_COPY:
     case ICON_PAINT_CHECK:
     case ICON_PAINT_TAG_LABEL:
+    case ICON_PAINT_ARCHIVE:
         return gdiplus_fill_alternate;
     }
     return gdiplus_fill_winding;

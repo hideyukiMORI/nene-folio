@@ -36,9 +36,45 @@ static enum ui_text rank_label(enum index_match_kind kind)
     return UI_TEXT_EMPTY;
 }
 
+/* The row that opens the archives is no note: it has no rank, snippet or names. */
+static bool archives_row(const struct folio_state *_Nonnull state, size_t index)
+{
+    switch (folio_state_discovery_row_kind(state, index))
+    {
+    case DISCOVERY_ROW_ARCHIVES:
+        return true;
+    case DISCOVERY_ROW_NOTE:
+    case DISCOVERY_ROW_ARCHIVED_NOTE:
+        return false;
+    }
+    return false;
+}
+
+void discovery_text_archives(const struct folio_state *_Nonnull state, char *_Nonnull out,
+                             size_t capacity)
+{
+    struct discovery_summary summary = folio_state_discovery_summary(state);
+    /* Open, and more match than are listed: the row says so, as the status line does for the
+     * other results (review of #1545). */
+    enum ui_text listed = summary.archives_shown < summary.archived ? UI_TEXT_ARCHIVES_LISTED_CUT
+                                                                    : UI_TEXT_ARCHIVES_LISTED;
+    const struct ui_text_request request = {
+        .id = summary.archives_listed ? listed : UI_TEXT_ARCHIVES_OFFERED,
+        .language = folio_state_language(state),
+        .k = summary.archives_shown,
+        .n = summary.archived};
+    if (summary.archived == 0 || ui_text_format(&request, out, capacity) != UI_TEXT_FORMAT_READY)
+        out[0] = '\0';
+}
+
 void discovery_text_row(const struct folio_state *_Nonnull state, size_t index, char *_Nonnull out,
                         size_t capacity)
 {
+    if (archives_row(state, index))
+    {
+        discovery_text_archives(state, out, capacity);
+        return;
+    }
     struct index_ranked_note row = folio_state_discovery_row(state, index);
     enum folio_language language = folio_state_language(state);
     char match[1024];
@@ -56,6 +92,11 @@ void discovery_text_row(const struct folio_state *_Nonnull state, size_t index, 
 void discovery_text_match(const struct folio_state *_Nonnull state, size_t index,
                           char *_Nonnull out, size_t capacity)
 {
+    if (archives_row(state, index))
+    {
+        out[0] = '\0';
+        return;
+    }
     struct index_ranked_note row = folio_state_discovery_row(state, index);
     if (row.kind == INDEX_MATCH_BODY_FIRST)
     {
@@ -84,6 +125,11 @@ void discovery_text_match(const struct folio_state *_Nonnull state, size_t index
 void discovery_text_name(const struct folio_state *_Nonnull state, size_t index, char *_Nonnull out,
                          size_t capacity)
 {
+    if (archives_row(state, index))
+    {
+        discovery_text_archives(state, out, capacity);
+        return;
+    }
     struct note_ref ref = folio_state_discovery_row(state, index).ref;
     const struct ui_text_request request = {.id = UI_TEXT_DISCOVERY_PREVIEW_TITLE,
                                             .language = folio_state_language(state),
@@ -125,6 +171,27 @@ static enum ui_text cut_label(const struct folio_state *_Nonnull state,
                                                                        : UI_TEXT_DISCOVERY_RANKED;
 }
 
+constexpr size_t status_tail_capacity = 384;
+
+/* What follows the counts: the archives that match too (#1545), then what could not be read. */
+static void status_tail(const struct discovery_summary *_Nonnull summary,
+                        enum folio_language language,
+                        char out[_Nonnull static status_tail_capacity])
+{
+    size_t used = 0;
+    const struct ui_text_request archived = {
+        .id = UI_TEXT_DISCOVERY_ARCHIVED, .language = language, .n = summary->archived};
+    if (summary->phase == DISCOVERY_READY && summary->archived != 0 &&
+        ui_text_format(&archived, out, status_tail_capacity) == UI_TEXT_FORMAT_READY)
+        used = strlen(out);
+    const struct ui_text_request unknown = {.id = UI_TEXT_DISCOVERY_INCOMPLETE,
+                                            .language = language,
+                                            .k = summary->unreadable,
+                                            .n = summary->unsupported};
+    if (summary->unreadable != 0 || summary->unsupported != 0)
+        (void)ui_text_format(&unknown, out + used, status_tail_capacity - used);
+}
+
 void discovery_text_status(const struct folio_state *_Nonnull state, char *_Nonnull out,
                            size_t capacity)
 {
@@ -135,13 +202,8 @@ void discovery_text_status(const struct folio_state *_Nonnull state, char *_Nonn
         (void)bounded_text_copy(out, capacity, folio_state_failure_line(summary.notice, language));
         return;
     }
-    char missing[256] = "";
-    const struct ui_text_request unknown = {.id = UI_TEXT_DISCOVERY_INCOMPLETE,
-                                            .language = language,
-                                            .k = summary.unreadable,
-                                            .n = summary.unsupported};
-    if (summary.unreadable != 0 || summary.unsupported != 0)
-        (void)ui_text_format(&unknown, missing, sizeof missing);
+    char missing[status_tail_capacity] = "";
+    status_tail(&summary, language, missing);
     enum ui_text phase = summary.phase == DISCOVERY_MATCHING && summary.mode == DISCOVERY_MODE_BODY
                              ? UI_TEXT_DISCOVERY_BODY_MATCHING
                              : phase_label(summary.phase);
@@ -291,7 +353,8 @@ void discovery_text_title(const struct folio_state *_Nonnull state, char *_Nonnu
 {
     struct discovery_summary summary = folio_state_discovery_summary(state);
     out[0] = '\0';
-    if (summary.phase != DISCOVERY_READY || summary.shown == 0)
+    if (summary.phase != DISCOVERY_READY || summary.rows == 0 ||
+        archives_row(state, summary.selected))
         return;
     struct note_ref ref = folio_state_discovery_row(state, summary.selected).ref;
     const struct ui_text_request request = {.id = UI_TEXT_DISCOVERY_PREVIEW_TITLE,

@@ -38,7 +38,9 @@ enum icon_paint_kind : unsigned char
     ICON_PAINT_TAG_LABEL,
     ICON_PAINT_TAG_HASH,
     /* しおり（#1426 / ADR 0132 の決定 16）。升目の横の中央の半分を使う、下に切れ込みのある帯。 */
-    ICON_PAINT_BOOKMARK
+    ICON_PAINT_BOOKMARK,
+    /* アーカイブの箱（#1545）。ふたと、取っ手のある胴。輪郭だけで、中は抜く。 */
+    ICON_PAINT_ARCHIVE
 };
 
 #endif

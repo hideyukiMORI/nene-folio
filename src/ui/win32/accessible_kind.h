@@ -60,6 +60,9 @@ enum accessible_kind : unsigned char
     ACCESSIBLE_TREE,
     ACCESSIBLE_CATEGORY,
     ACCESSIBLE_NOTE,
+    /* #1545: 検索の結果の末尾の「アーカイブにも n 件」の行。一覧の子で、カテゴリの後。開くと、
+     * 当たったアーカイブのノート（ACCESSIBLE_NOTE）が子になる。 */
+    ACCESSIBLE_ARCHIVES,
     ACCESSIBLE_FILTER,
     ACCESSIBLE_BODY,
     ACCESSIBLE_OUTLINE,
