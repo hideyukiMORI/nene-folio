@@ -138,6 +138,9 @@ struct folio_state
     /* 記録を公開したまま完了していない改名の意図。1 つだけ持つ（ADR 0022 の決定 2 / 7） */
     struct rename_plan *_Nullable rename;
     size_t rename_category;
+    /* #1551: the rename the start finished from its record (ADR0022 decision 6), kept until the
+     * names that are told after the start (the kept archives) have followed it too. */
+    struct rename_plan *_Nullable recovered;
     /* CATEGORY意図に結び付いた空corpus。公開前に確保し、完了時に交換する（ADR0041）。 */
     struct note_corpus *_Nullable rename_corpus;
     /* ノート内検索の語（UTF-8）と直前の方向。絞り込みの語とは別（ADR 0023 の決定 3） */
@@ -311,6 +314,11 @@ static void follow_archive(struct folio_state *_Nonnull state, struct archive_na
                            const struct archive_name *_Nullable to);
 static void follow_archives_category(struct folio_state *_Nonnull state, const char *_Nonnull from,
                                      const char *_Nonnull to);
+/* #1551 / ADR0137 decision 13: the archive that goes with a note Folio renames or moves (defined
+ * with the putting away, which finds its archive the same way). */
+static enum folio_state_outcome following_archive(struct folio_state *_Nonnull state,
+                                                  struct note_ref note, size_t *_Nonnull place,
+                                                  bool *_Nonnull follows);
 static enum folio_state_outcome prepare_tag_management_note(struct folio_state *_Nonnull state);
 static void invalidate_discovery(struct folio_state *_Nonnull state);
 static void refresh_discovery(struct folio_state *_Nonnull state);
@@ -721,6 +729,8 @@ static enum folio_state_outcome from_rename(enum rename_outcome outcome)
         return FOLIO_STATE_RENAME_UNLOCKED;
     case RENAME_NAME_TAKEN:
         return FOLIO_STATE_NAME_TAKEN;
+    case RENAME_COMPANION_TAKEN:
+        return FOLIO_STATE_ARCHIVE_NAME_LEFT;
     case RENAME_UNSUPPORTED:
         return FOLIO_STATE_RENAME_UNSUPPORTED;
     case RENAME_IDENTITY_FAILED:
@@ -747,9 +757,16 @@ static enum folio_state_outcome recopy_rename(struct folio_state *_Nonnull state
     {
         return FOLIO_STATE_READY;
     }
-    if (note_corpus_rename(
-            state->corpus, category_ledger_name(state->categories, state->rename_category),
-            rename_plan_from(intent), rename_plan_to(intent)) != NOTE_CORPUS_ACCEPTED)
+    const char *_Nonnull category = category_ledger_name(state->categories, state->rename_category);
+    enum note_corpus_outcome copied = note_corpus_rename(
+        state->corpus, category, rename_plan_from(intent), rename_plan_to(intent));
+    if (copied == NOTE_CORPUS_ACCEPTED && rename_plan_accompanied(intent))
+    {
+        /* #1551: the archive that was renamed with the note. */
+        copied = note_corpus_rename(state->corpus, category, rename_plan_companion_from(intent),
+                                    rename_plan_companion_to(intent));
+    }
+    if (copied != NOTE_CORPUS_ACCEPTED)
     {
         state->corpus_loaded = false;
         return FOLIO_STATE_OUT_OF_MEMORY;
@@ -815,6 +832,29 @@ static void follow_note_rename(struct folio_state *_Nonnull state,
     struct bookmark_entry to = {
         .category = category, .note = rename_plan_to(intent), .line = 0, .text = ""};
     retarget_bookmarks(state, &from, &to);
+    if (!rename_plan_accompanied(intent))
+        return;
+    /* #1551: bookmarks and visited places in the archive that was renamed with the note. */
+    from.note = rename_plan_companion_from(intent);
+    to.note = rename_plan_companion_to(intent);
+    retarget_bookmarks(state, &from, &to);
+}
+
+/* The known archives follow the names of a finished note rename: the note's own, and with it the
+ * archive's that was renamed in the same intent (#1551 / ADR0137 decision 13). */
+static void follow_renamed_archives(struct folio_state *_Nonnull state,
+                                    const struct rename_plan *_Nonnull intent)
+{
+    const char *_Nonnull category = rename_plan_category(intent);
+    follow_archive(state,
+                   (struct archive_name){.category = category, .note = rename_plan_from(intent)},
+                   &(struct archive_name){.category = category, .note = rename_plan_to(intent)});
+    if (!rename_plan_accompanied(intent))
+        return;
+    follow_archive(
+        state,
+        (struct archive_name){.category = category, .note = rename_plan_companion_from(intent)},
+        &(struct archive_name){.category = category, .note = rename_plan_companion_to(intent)});
 }
 
 static void follow_category_rename(struct folio_state *_Nonnull state,
@@ -829,6 +869,43 @@ static void follow_category_rename(struct folio_state *_Nonnull state,
     follow_bookmarks(state, made, changed);
 }
 
+/* #1551: a rename that the start finished from its record renamed files this session never knew
+ * under their old names. What is kept by name follows it as after a rename of this session: the
+ * bookmarks once they are loaded, the kept archives once they are told. */
+static void follow_recovered_places(struct folio_state *_Nonnull state)
+{
+    const struct rename_plan *_Nullable intent = state->recovered;
+    if (intent == nullptr)
+        return;
+    switch (rename_plan_kind(intent))
+    {
+    case RENAME_KIND_NOTE:
+        follow_note_rename(state, intent);
+        return;
+    case RENAME_KIND_CATEGORY:
+        follow_category_rename(state, intent);
+        return;
+    }
+}
+
+static void follow_recovered_archives(struct folio_state *_Nonnull state)
+{
+    struct rename_plan *_Nullable intent = state->recovered;
+    if (intent == nullptr)
+        return;
+    state->recovered = nullptr;
+    switch (rename_plan_kind(intent))
+    {
+    case RENAME_KIND_NOTE:
+        follow_renamed_archives(state, intent);
+        break;
+    case RENAME_KIND_CATEGORY:
+        follow_archives_category(state, rename_plan_from(intent), rename_plan_to(intent));
+        break;
+    }
+    rename_plan_destroy(intent);
+}
+
 static enum folio_state_outcome adopt_note_rename(struct folio_state *_Nonnull state)
 {
     enum folio_state_outcome copied = recopy_rename(state);
@@ -838,10 +915,7 @@ static enum folio_state_outcome adopt_note_rename(struct folio_state *_Nonnull s
     note_ledger_destroy(state->notes[state->rename_category]);
     state->notes[state->rename_category] = renamed;
     index_changed(state);
-    const char *_Nonnull category = rename_plan_category(intent);
-    follow_archive(state,
-                   (struct archive_name){.category = category, .note = rename_plan_from(intent)},
-                   &(struct archive_name){.category = category, .note = rename_plan_to(intent)});
+    follow_renamed_archives(state, intent);
     state->rename = nullptr;
     rename_plan_destroy(intent);
     folio_state_refresh_note_times(state);
@@ -1248,7 +1322,7 @@ enum folio_state_outcome folio_state_create(const struct folio_ports *_Nonnull p
     }
     /* カテゴリ・ノートの走査より先に、前回の改名を終わらせる（ADR 0022 の決定 6）。 */
     enum folio_state_outcome outcome =
-        from_rename(persistence->recover_rename(persistence->adapter));
+        from_rename(persistence->recover_rename(persistence->adapter, &state->recovered));
     if (outcome == FOLIO_STATE_READY)
     {
         static const char *const none[] = {""};
@@ -1275,6 +1349,7 @@ enum folio_state_outcome folio_state_create(const struct folio_ports *_Nonnull p
         folio_state_destroy(state);
         return outcome;
     }
+    follow_recovered_places(state);
     *out = state;
     return FOLIO_STATE_READY;
 }
@@ -3123,24 +3198,14 @@ static void follow_transfer(struct folio_state *_Nonnull state, struct note_ref 
     retarget_bookmarks(state, &old, &moved);
 }
 
-static enum folio_state_outcome transfer_note(struct folio_state *_Nonnull state,
-                                              struct note_ref from, struct note_ref to)
+/* One note, on lists just read again (refresh_transfer). *moved says whether its file is in the
+ * destination now: what is returned after that is about the lists and the copy, not the move. */
+static enum folio_state_outcome transfer_fresh(struct folio_state *_Nonnull state,
+                                               struct note_ref from, struct note_ref to,
+                                               bool *_Nonnull moved)
 {
-    /* Only the places are asked of the lists in memory. Whether the name is free in the
-     * destination is asked after both lists were read again: a note of that name deleted
-     * outside must not keep refusing the move (review of #1069, stage 4). */
-    if (from.note >= note_ledger_count(state->notes[from.category]) ||
-        to.note > note_ledger_count(state->notes[to.category]))
-    {
-        return FOLIO_STATE_NO_SUCH_NOTE;
-    }
-    enum folio_state_outcome outcome = refresh_transfer(state, &from, &to);
-    if (outcome != FOLIO_STATE_READY)
-    {
-        return outcome;
-    }
     struct note_ledger *_Nullable pair[2] = {nullptr, nullptr};
-    outcome = transfer_ledgers(state, from, to, pair);
+    enum folio_state_outcome outcome = transfer_ledgers(state, from, to, pair);
     if (outcome != FOLIO_STATE_READY)
     {
         return outcome;
@@ -3152,6 +3217,7 @@ static enum folio_state_outcome transfer_note(struct folio_state *_Nonnull state
         note_ledger_destroy(pair[0]);
         return outcome;
     }
+    *moved = true;
     if (state->document == FOLIO_DOCUMENT_NAMED && state->selected_category == from.category &&
         state->selected_note == from.note)
         image_origin_changed(state);
@@ -3163,13 +3229,13 @@ static enum folio_state_outcome transfer_note(struct folio_state *_Nonnull state
     state->notes[to.category] = pair[1];
     index_changed(state);
     renumber_selection(state, from, to);
-    const char *_Nonnull moved = note_ledger_name(state->notes[to.category], to.note);
+    const char *_Nonnull name = note_ledger_name(state->notes[to.category], to.note);
     follow_archive(
         state,
         (struct archive_name){.category = category_ledger_name(state->categories, from.category),
-                              .note = moved},
+                              .note = name},
         &(struct archive_name){.category = category_ledger_name(state->categories, to.category),
-                               .note = moved});
+                               .note = name});
     /* Once the moved note is known as an archive, or not, under its new place. */
     settle_cursor(state);
     folio_state_refresh_note_times(state);
@@ -3177,6 +3243,80 @@ static enum folio_state_outcome transfer_note(struct folio_state *_Nonnull state
     state->pending_category = from.category;
     enum folio_state_outcome stored = published_index(synchronize_index(state));
     return stored != FOLIO_STATE_READY ? stored : copied;
+}
+
+/* The note could not follow its archive: the archive, found by its name in the category it was
+ * moved to, goes back to its place. False when it is still there. */
+static bool return_archive(struct folio_state *_Nonnull state, struct note_ref home,
+                           size_t category, const char *_Nonnull name)
+{
+    struct note_ref now = {.category = category, .note = 0};
+    bool moved = false;
+    if (!note_ledger_find(state->notes[category], name, &now.note))
+        return false;
+    size_t count = note_ledger_count(state->notes[home.category]);
+    if (home.note > count)
+        home.note = count;
+    if (refresh_transfer(state, &now, &home) != FOLIO_STATE_READY)
+        return false;
+    enum folio_state_outcome back = transfer_fresh(state, now, home, &moved);
+    (void)back; /* the reason told is why the note was not moved */
+    return moved;
+}
+
+/* #1551 / ADR0137 decision 13: a note that has an archive goes to another category with it. The
+ * archive goes first, to the end of the destination, by the steps of any move; then the note. When
+ * the archive cannot go, nothing has changed. When the note cannot follow, the archive is taken
+ * back, and if that fails too it is told (ARCHIVE_PARTED): moving the note there again joins
+ * them, as after a stop between the two steps. */
+static enum folio_state_outcome transfer_pair(struct folio_state *_Nonnull state,
+                                              struct note_ref from, struct note_ref to,
+                                              size_t archive)
+{
+    char name[archive_names_name_limit + 1];
+    const char *_Nonnull held = note_ledger_name(state->notes[from.category], archive);
+    memcpy(name, held, strlen(held) + 1); /* found to be an archive by this name: it fits */
+    if (holds_name(state->notes[to.category], name))
+        return FOLIO_STATE_ARCHIVE_PLACE_TAKEN;
+    struct note_ref home = {.category = from.category, .note = archive};
+    struct note_ref end = {.category = to.category,
+                           .note = note_ledger_count(state->notes[to.category])};
+    bool moved = false;
+    enum folio_state_outcome first = transfer_fresh(state, home, end, &moved);
+    if (!moved)
+        return first;
+    if (archive < from.note)
+        from.note -= 1;
+    moved = false;
+    enum folio_state_outcome outcome = refresh_transfer(state, &from, &to);
+    if (outcome == FOLIO_STATE_READY)
+        outcome = transfer_fresh(state, from, to, &moved);
+    if (moved)
+        return outcome != FOLIO_STATE_READY ? outcome : first;
+    return return_archive(state, home, to.category, name) ? outcome : FOLIO_STATE_ARCHIVE_PARTED;
+}
+
+static enum folio_state_outcome transfer_note(struct folio_state *_Nonnull state,
+                                              struct note_ref from, struct note_ref to)
+{
+    /* Only the places are asked of the lists in memory. Whether the name is free in the
+     * destination is asked after both lists were read again: a note of that name deleted
+     * outside must not keep refusing the move (review of #1069, stage 4). */
+    if (from.note >= note_ledger_count(state->notes[from.category]) ||
+        to.note > note_ledger_count(state->notes[to.category]))
+    {
+        return FOLIO_STATE_NO_SUCH_NOTE;
+    }
+    size_t archive = 0;
+    bool follows = false;
+    bool moved = false;
+    enum folio_state_outcome outcome = refresh_transfer(state, &from, &to);
+    if (outcome == FOLIO_STATE_READY)
+        outcome = following_archive(state, from, &archive, &follows);
+    if (outcome != FOLIO_STATE_READY)
+        return outcome;
+    return follows ? transfer_pair(state, from, to, archive)
+                   : transfer_fresh(state, from, to, &moved);
 }
 
 enum folio_state_outcome folio_state_move_note(struct folio_state *_Nonnull state,
@@ -4713,16 +4853,60 @@ static enum folio_state_outcome apply_prepared_rename(struct folio_state *_Nonnu
     return from_rename(moved);
 }
 
-/* 副作用の前に意図を確保し、ポートへ渡す。公開前の拒否では意図を残さない（決定 2）。 */
+/* #1551 / ADR0137 decision 13: the name the open note's archive (at `archive` in its list) gets
+ * when the note becomes `stem`: the new name, then what followed the old one (the space and the
+ * word, whatever language it was made in). Refused when no note can have that name, or one has. */
+static enum folio_state_outcome renamed_archive(const struct folio_state *_Nonnull state,
+                                                size_t archive, const char *_Nonnull stem,
+                                                struct note_name *_Nullable *_Nonnull out)
+{
+    const struct note_ledger *_Nonnull notes = state->notes[state->selected_category];
+    const char *_Nonnull tail =
+        note_ledger_name(notes, archive) + strlen(note_ledger_name(notes, state->selected_note));
+    char name[2 * (archive_names_name_limit + 1)]; /* two names of a list always fit */
+    size_t length = strlen(stem);
+    size_t tail_size = strlen(tail) + 1;
+    memcpy(name, stem, length);
+    memcpy(name + length, tail, tail_size);
+    if (holds_folded_name(notes, name))
+        return FOLIO_STATE_ARCHIVE_PLACE_TAKEN;
+    switch (note_name_create(name, length + tail_size - 1, out))
+    {
+    case NOTE_NAME_ACCEPTED:
+        return FOLIO_STATE_READY;
+    case NOTE_NAME_INVALID:
+        return FOLIO_STATE_ARCHIVE_NAME_INVALID;
+    case NOTE_NAME_OUT_OF_MEMORY:
+        break;
+    }
+    return FOLIO_STATE_OUT_OF_MEMORY;
+}
+
+/* 副作用の前に意図を確保し、ポートへ渡す。公開前の拒否では意図を残さない（決定 2）。
+ * #1551: the open note's archive is renamed in the same intent, so that one record covers both
+ * files and a stop between them is resumed as any rename (ADR0022). */
 static enum folio_state_outcome rename_selected(struct folio_state *_Nonnull state,
                                                 const struct note_name *_Nonnull name)
 {
     size_t category = state->selected_category;
-    struct note_rename_target target = {.index = state->selected_note, .name = name};
-    struct rename_plan *_Nullable intent = nullptr;
+    struct note_rename_target archive = {.index = 0, .name = name, .companion = nullptr};
+    struct note_name *_Nullable archive_name = nullptr;
+    bool follows = false;
     enum folio_state_outcome prepared =
+        following_archive(state, located(category, state->selected_note), &archive.index, &follows);
+    if (prepared == FOLIO_STATE_READY && follows)
+        prepared = renamed_archive(state, archive.index, note_name_stem(name), &archive_name);
+    if (prepared != FOLIO_STATE_READY)
+        return prepared;
+    if (archive_name != nullptr)
+        archive.name = archive_name;
+    struct note_rename_target target = {
+        .index = state->selected_note, .name = name, .companion = follows ? &archive : nullptr};
+    struct rename_plan *_Nullable intent = nullptr;
+    prepared =
         from_note_rename(rename_plan_create_note(category_ledger_name(state->categories, category),
                                                  state->notes[category], &target, &intent));
+    note_name_destroy(archive_name);
     return prepared == FOLIO_STATE_READY ? apply_prepared_rename(state, intent, category)
                                          : prepared;
 }
@@ -6386,6 +6570,7 @@ void folio_state_adopt_task_counts(struct folio_state *_Nonnull state,
     state->task_counts_shown = counts != nullptr && task_counts_count(counts) != 0;
     state->task_counts_due = false;
     state->task_counts_stored = counts != nullptr;
+    follow_recovered_archives(state);
     remark_open_note(state);
 }
 
@@ -7581,6 +7766,11 @@ static const enum ui_text failure_lines[] = {
     [FOLIO_STATE_TIDY_UNDO_CHANGED] = UI_TEXT_FAILURE_TIDY_UNDO_CHANGED,
     [FOLIO_STATE_ARCHIVE_NAME_TAKEN] = UI_TEXT_FAILURE_ARCHIVE_NAME_TAKEN,
     [FOLIO_STATE_TIDY_NO_UNDO] = UI_TEXT_FAILURE_TIDY_NO_UNDO,
+    [FOLIO_STATE_ARCHIVE_PLACE_TAKEN] = UI_TEXT_FAILURE_ARCHIVE_PLACE_TAKEN,
+    [FOLIO_STATE_ARCHIVE_NAME_INVALID] = UI_TEXT_FAILURE_ARCHIVE_NAME_INVALID,
+    [FOLIO_STATE_ARCHIVE_PARTED] = UI_TEXT_FAILURE_ARCHIVE_PARTED,
+    [FOLIO_STATE_ARCHIVE_UNREADABLE] = UI_TEXT_FAILURE_ARCHIVE_UNREADABLE,
+    [FOLIO_STATE_ARCHIVE_NAME_LEFT] = UI_TEXT_FAILURE_ARCHIVE_NAME_LEFT,
     [FOLIO_STATE_TASKS_OFF] = UI_TEXT_FAILURE_TASKS_OFF,
     [FOLIO_STATE_TASKS_UNREADABLE] = UI_TEXT_FAILURE_TASKS_UNREADABLE,
     [FOLIO_STATE_TASKS_UNAVAILABLE] = UI_TEXT_FAILURE_TASKS_UNAVAILABLE,
@@ -7613,6 +7803,7 @@ void folio_state_destroy(struct folio_state *_Nullable state)
     note_file_times_destroy(state->file_times);
     /* 未完了の意図は永続的な記録の側に残る。ここで捨てるのはメモリだけ（ADR 0022 の決定 7）。 */
     rename_plan_destroy(state->rename);
+    rename_plan_destroy(state->recovered);
     note_corpus_destroy(state->rename_corpus);
     category_ledger_destroy(state->categories);
     discard_view(state);
@@ -9852,6 +10043,45 @@ static enum folio_state_outcome marked_body(struct folio_state *_Nonnull state,
         *out = body;
     else
         note_text_destroy(body);
+    return FOLIO_STATE_READY;
+}
+
+/* #1551 / ADR0137 decision 13: the archive that goes with `note` when Folio renames or moves it:
+ * the first of folio_state_archive_of's names that a note of its category has and whose file is
+ * marked now, as find_shelf looks for the one to put away into. The kept names are not asked: an
+ * archive they do not know yet follows too. *follows is false with none (place is then of no
+ * note). A file that cannot be read refuses (ARCHIVE_UNREADABLE: it is not the note itself that
+ * could not be read): nothing is renamed or moved without knowing whether an archive is left
+ * behind. */
+static enum folio_state_outcome archive_read(enum folio_state_outcome read)
+{
+    return read == FOLIO_STATE_NOTE_UNREADABLE || read == FOLIO_STATE_NOTE_MALFORMED
+               ? FOLIO_STATE_ARCHIVE_UNREADABLE
+               : read;
+}
+
+static enum folio_state_outcome following_archive(struct folio_state *_Nonnull state,
+                                                  struct note_ref note, size_t *_Nonnull place,
+                                                  bool *_Nonnull follows)
+{
+    const struct note_ledger *_Nonnull notes = state->notes[note.category];
+    *follows = false;
+    for (size_t language = 0; language < folio_language_count; ++language)
+    {
+        char name[archive_names_name_limit + 1];
+        struct note_text *_Nullable body = nullptr;
+        const char *_Nonnull word =
+            ui_text_line(UI_TEXT_ARCHIVE_NAME_WORD, (enum folio_language)language);
+        if (!archive_name_with(note_ledger_name(notes, note.note), word, name) ||
+            !note_ledger_find(notes, name, place))
+            continue;
+        enum folio_state_outcome read =
+            marked_body(state, name_at(state, located(note.category, *place)), &body);
+        *follows = body != nullptr;
+        note_text_destroy(body);
+        if (read != FOLIO_STATE_READY || *follows)
+            return archive_read(read);
+    }
     return FOLIO_STATE_READY;
 }
 

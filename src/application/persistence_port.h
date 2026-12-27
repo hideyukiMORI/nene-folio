@@ -113,7 +113,11 @@ struct persistence_port
                                                  enum rename_attempt attempt);
     /* 起動時に data/.rename.json を読み、あれば同じ処理で終わらせる（ADR 0022 の決定 6）。
      * 記録が無ければ NONE。記録が読めない・形が違う・実体と合わないなら消さずに理由を返す。 */
-    enum rename_outcome (*_Nonnull recover_rename)(struct persistence_adapter *_Nonnull adapter);
+    /* #1551: finished が受け取るのは、この呼び出しで記録から終わらせた改名の意図（COMPLETED のとき
+     * だけ。呼び出し側が rename_plan_destroy する）。それ以外では触らない。 */
+    enum rename_outcome (*_Nonnull recover_rename)(
+        struct persistence_adapter *_Nonnull adapter,
+        struct rename_plan *_Nullable *_Nonnull finished);
     /* data/<category>/index.json。無ければ ABSENT。 */
     enum persistence_outcome (*_Nonnull read_note_ledger)(
         struct persistence_adapter *_Nonnull adapter, const char *_Nonnull category,

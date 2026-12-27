@@ -912,6 +912,22 @@ static bool compose_history_note(const struct persistence_adapter *_Nonnull adap
            append_utf8_name(out, &length, category) && append_utf8_name(out, &length, note);
 }
 
+/* #1551 / ADR0137 の決定 13: 意図に付いて行くノート（アーカイブ）の 4 つの道。NOTE の意図だけが
+ * 持ち、カテゴリは本体と同じ。 */
+static bool compose_companion_paths(const struct persistence_adapter *_Nonnull adapter,
+                                    const struct rename_plan *_Nonnull plan,
+                                    struct rename_paths *_Nonnull out)
+{
+    const char *_Nonnull category = rename_plan_category(plan);
+    const char *_Nonnull from = rename_plan_companion_from(plan);
+    const char *_Nonnull to = rename_plan_companion_to(plan);
+    out->body_directory = false;
+    return compose_note_path(adapter, category, from, out->body_from) &&
+           compose_note_path(adapter, category, to, out->body_to) &&
+           compose_history_note(adapter, category, from, out->history_from) &&
+           compose_history_note(adapter, category, to, out->history_to);
+}
+
 static bool compose_rename_paths(const struct persistence_adapter *_Nonnull adapter,
                                  const struct rename_plan *_Nonnull plan,
                                  struct rename_paths *_Nonnull out)
@@ -1250,8 +1266,7 @@ static enum rename_outcome source_identities(const struct rename_paths *_Nonnull
 /* 種別付き版 2 の記録を新規公開し、flush が終わってからだけ実体を動かす（決定 5）。 */
 static enum rename_outcome publish_journal(const struct persistence_adapter *_Nonnull adapter,
                                            const struct rename_plan *_Nonnull plan,
-                                           const char *_Nonnull file_id,
-                                           const char *_Nonnull history_id)
+                                           const struct rename_journal_ids *_Nonnull ids)
 {
     wchar_t path[path_capacity];
     if (!compose(adapter, nullptr, journal_leaf, path))
@@ -1263,7 +1278,7 @@ static enum rename_outcome publish_journal(const struct persistence_adapter *_No
     {
         return RENAME_OUT_OF_MEMORY;
     }
-    enum rename_journal_outcome written = rename_journal_write(plan, file_id, history_id, writer);
+    enum rename_journal_outcome written = rename_journal_write(plan, ids, writer);
     enum rename_outcome outcome = RENAME_JOURNAL_FAILED;
     if (written == RENAME_JOURNAL_OUT_OF_MEMORY)
     {
@@ -1333,6 +1348,7 @@ static enum rename_outcome after_publication(enum rename_outcome outcome)
     case RENAME_NONE:
     case RENAME_UNLOCKED:
     case RENAME_NAME_TAKEN:
+    case RENAME_COMPANION_TAKEN:
     case RENAME_UNSUPPORTED:
     case RENAME_IDENTITY_FAILED:
     case RENAME_JOURNAL_BROKEN:
@@ -1341,22 +1357,51 @@ static enum rename_outcome after_publication(enum rename_outcome outcome)
     return RENAME_HALTED;
 }
 
-/* 記録の公開後の段。履歴 → md → index.json → 記録の削除の順にだけ進む（決定 5 / 6）。 */
+/* 1 つの実体（ノートかカテゴリ）の履歴 → 本体。 */
+static enum rename_outcome advance_paths(const struct rename_paths *_Nonnull paths,
+                                         const char *_Nonnull file_id,
+                                         const char *_Nonnull history_id)
+{
+    enum rename_outcome outcome =
+        advance_entry(paths->history_from, paths->history_to, true, history_id);
+    return outcome == RENAME_COMPLETED
+               ? advance_entry(paths->body_from, paths->body_to, paths->body_directory, file_id)
+               : outcome;
+}
+
+/* #1551 / ADR0137 の決定 13: 付いて行くノート（アーカイブ）を、本体より先に移す。無い意図では
+ * 何もしない。どの段も旧・新の存在と識別子で決まるので、途中から何度でも同じに進む。 */
+static enum rename_outcome advance_companion(const struct persistence_adapter *_Nonnull adapter,
+                                             const struct rename_plan *_Nonnull plan,
+                                             const struct rename_journal_ids *_Nonnull ids)
+{
+    if (!rename_plan_accompanied(plan))
+    {
+        return RENAME_COMPLETED;
+    }
+    struct rename_paths paths;
+    if (!compose_companion_paths(adapter, plan, &paths))
+    {
+        return RENAME_UNSUPPORTED;
+    }
+    return advance_paths(&paths, ids->companion_file, ids->companion_history);
+}
+
+/* 記録の公開後の段。（付いて行くノートの履歴 → md →）履歴 → md → index.json → 記録の削除の順に
+ * だけ進む（決定 5 / 6）。 */
 static enum rename_outcome advance_rename(struct persistence_adapter *_Nonnull adapter,
                                           const struct rename_plan *_Nonnull plan,
-                                          const char *_Nonnull file_id,
-                                          const char *_Nonnull history_id)
+                                          const struct rename_journal_ids *_Nonnull ids)
 {
     struct rename_paths paths;
     if (!compose_rename_paths(adapter, plan, &paths))
     {
         return RENAME_UNSUPPORTED;
     }
-    enum rename_outcome outcome =
-        advance_entry(paths.history_from, paths.history_to, true, history_id);
+    enum rename_outcome outcome = advance_companion(adapter, plan, ids);
     if (outcome == RENAME_COMPLETED)
     {
-        outcome = advance_entry(paths.body_from, paths.body_to, paths.body_directory, file_id);
+        outcome = advance_paths(&paths, ids->file, ids->history);
     }
     return outcome == RENAME_COMPLETED ? finish_rename(adapter, plan) : outcome;
 }
@@ -1405,12 +1450,36 @@ static enum rename_outcome resume_journal(struct persistence_adapter *_Nonnull a
     enum rename_outcome outcome = guard_parents(adapter, plan, &guards);
     if (outcome == RENAME_COMPLETED)
     {
-        outcome = advance_rename(adapter, plan, rename_journal_file_id(journal),
-                                 rename_journal_history_id(journal));
+        struct rename_journal_ids ids = rename_journal_identities(journal);
+        outcome = advance_rename(adapter, plan, &ids);
     }
     release_guards(&guards);
     /* 記録がある時点で公開後なので、親の確認の失敗も 2 値に写す。 */
     return after_publication(outcome);
+}
+
+/* #1551 / ADR0137 の決定 13: 付いて行くノート（アーカイブ）も、記録の前に本体と同じに確かめる:
+ * 移動先の md と履歴の両不在、元の md と履歴の識別子。無い意図では何もしない（識別子は空のまま）。
+ * 親は本体と同じカテゴリなので、守るハンドルは増えない。 */
+static enum rename_outcome inspect_companion(const struct persistence_adapter *_Nonnull adapter,
+                                             const struct rename_plan *_Nonnull plan,
+                                             char *_Nonnull file_id, char *_Nonnull history_id)
+{
+    if (!rename_plan_accompanied(plan))
+    {
+        return RENAME_COMPLETED;
+    }
+    struct rename_paths paths;
+    if (!compose_companion_paths(adapter, plan, &paths))
+    {
+        return RENAME_UNSUPPORTED;
+    }
+    enum rename_outcome outcome = targets_absent(&paths);
+    if (outcome == RENAME_NAME_TAKEN)
+    {
+        return RENAME_COMPANION_TAKEN; /* the name asked for is free: it is the archive's */
+    }
+    return outcome == RENAME_COMPLETED ? source_identities(&paths, file_id, history_id) : outcome;
 }
 
 /* 新しい意図。移動先の不在・親と対象の健全さ・識別子を確かめてから記録を公開する（決定 4 / 5）。 */
@@ -1423,8 +1492,11 @@ static enum rename_outcome start_rename(struct persistence_adapter *_Nonnull ada
         return RENAME_UNSUPPORTED;
     }
     struct rename_guards guards = {.items = {nullptr}, .count = 0};
-    char file_id[rename_journal_id_length + 1] = {'\0'};
-    char history_id[rename_journal_id_length + 1] = {'\0'};
+    char identities[4][rename_journal_id_length + 1] = {{'\0'}, {'\0'}, {'\0'}, {'\0'}};
+    struct rename_journal_ids ids = {.file = identities[0],
+                                     .history = identities[1],
+                                     .companion_file = identities[2],
+                                     .companion_history = identities[3]};
     enum rename_outcome outcome = targets_absent(&paths);
     if (outcome == RENAME_COMPLETED)
     {
@@ -1432,16 +1504,20 @@ static enum rename_outcome start_rename(struct persistence_adapter *_Nonnull ada
     }
     if (outcome == RENAME_COMPLETED)
     {
-        outcome = source_identities(&paths, file_id, history_id);
+        outcome = source_identities(&paths, identities[0], identities[1]);
     }
     if (outcome == RENAME_COMPLETED)
     {
-        outcome = publish_journal(adapter, plan, file_id, history_id);
+        outcome = inspect_companion(adapter, plan, identities[2], identities[3]);
+    }
+    if (outcome == RENAME_COMPLETED)
+    {
+        outcome = publish_journal(adapter, plan, &ids);
     }
     if (outcome == RENAME_COMPLETED)
     {
         /* ここから先は記録が公開されている。以後のどの失敗も 2 値で返す（決定 2）。 */
-        outcome = after_publication(advance_rename(adapter, plan, file_id, history_id));
+        outcome = after_publication(advance_rename(adapter, plan, &ids));
     }
     release_guards(&guards);
     return outcome;
@@ -1486,7 +1562,8 @@ static enum rename_outcome apply_rename(struct persistence_adapter *_Nonnull ada
     return outcome;
 }
 
-static enum rename_outcome recover_rename(struct persistence_adapter *_Nonnull adapter)
+static enum rename_outcome recover_rename(struct persistence_adapter *_Nonnull adapter,
+                                          struct rename_plan *_Nullable *_Nonnull finished)
 {
     struct rename_journal *_Nullable journal = nullptr;
     enum rename_outcome read = read_journal(adapter, &journal);
@@ -1497,6 +1574,10 @@ static enum rename_outcome recover_rename(struct persistence_adapter *_Nonnull a
     /* 記録があって錠が無ければ生成の時点で断っているので、ここは持っている（決定 3 の補正）。 */
     enum rename_outcome outcome =
         adapter->lock == nullptr ? RENAME_UNLOCKED : resume_journal(adapter, journal);
+    if (outcome == RENAME_COMPLETED)
+    {
+        *finished = rename_journal_take_rename(journal);
+    }
     rename_journal_destroy(journal);
     return outcome;
 }

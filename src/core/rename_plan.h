@@ -28,6 +28,13 @@ void rename_plan_write(const struct rename_plan *_Nonnull plan,
 [[nodiscard]] enum rename_kind rename_plan_kind(const struct rename_plan *_Nonnull plan);
 [[nodiscard]] const char *_Nonnull rename_plan_from(const struct rename_plan *_Nonnull plan);
 [[nodiscard]] const char *_Nonnull rename_plan_to(const struct rename_plan *_Nonnull plan);
+/* #1551 / ADR0137 の決定 13: NOTE の意図が、同じカテゴリのもう 1 つのノート（アーカイブ）の改名を
+ * 一緒に持つか。CATEGORY はいつも偽。companion の 2 つは、真のときだけ呼ぶ。 */
+[[nodiscard]] bool rename_plan_accompanied(const struct rename_plan *_Nonnull plan);
+[[nodiscard]] const char *_Nonnull rename_plan_companion_from(
+    const struct rename_plan *_Nonnull plan);
+[[nodiscard]] const char *_Nonnull rename_plan_companion_to(
+    const struct rename_plan *_Nonnull plan);
 /* 種別を網羅してから呼ぶ。category/note_ledger は NOTE、category_ledger は CATEGORY 限定。
  * 借用は plan が生きていて take を呼ぶ前だけ有効。異種の getter/take を呼んではならない。 */
 [[nodiscard]] const char *_Nonnull rename_plan_category(const struct rename_plan *_Nonnull plan);

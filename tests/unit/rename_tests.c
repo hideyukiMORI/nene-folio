@@ -79,11 +79,22 @@ static void verify_refusals(void)
     note_ledger_destroy(ledger);
 }
 
+/* A record of an intent that takes no other note with it (versions 1 and 2). */
+static enum rename_journal_outcome write_plain(const struct rename_plan *_Nonnull rename,
+                                               const char *_Nonnull file,
+                                               const char *_Nonnull history,
+                                               struct json_writer *_Nonnull writer)
+{
+    struct rename_journal_ids ids = {
+        .file = file, .history = history, .companion_file = "", .companion_history = ""};
+    return rename_journal_write(rename, &ids, writer);
+}
+
 static void round_trip(const struct rename_plan *_Nonnull rename, const char *_Nonnull history)
 {
     struct json_writer *writer = nullptr;
     require(json_writer_create(&writer) == JSON_WRITER_ACCEPTED, "journal writer");
-    require(rename_journal_write(rename, file_id, history, writer) == RENAME_JOURNAL_ACCEPTED,
+    require(write_plain(rename, file_id, history, writer) == RENAME_JOURNAL_ACCEPTED,
             "complete versioned journal");
     struct rename_journal *journal = nullptr;
     require(rename_journal_parse(json_writer_text(writer), json_writer_length(writer), &journal) ==
@@ -102,7 +113,7 @@ void run_bom_rename_tests(void)
     struct rename_plan *rename = plan();
     struct json_writer *writer = nullptr;
     require(json_writer_create(&writer) == JSON_WRITER_ACCEPTED, "BOM journal writer");
-    require(rename_journal_write(rename, file_id, history_id, writer) == RENAME_JOURNAL_ACCEPTED &&
+    require(write_plain(rename, file_id, history_id, writer) == RENAME_JOURNAL_ACCEPTED &&
                 json_writer_finish(writer) == JSON_WRITER_ACCEPTED,
             "BOM journal serialized");
     char raw[4096];
@@ -129,9 +140,9 @@ static void verify_journal(void)
     round_trip(rename, history_id);
     struct json_writer *writer = nullptr;
     require(json_writer_create(&writer) == JSON_WRITER_ACCEPTED, "invalid-id writer");
-    require(rename_journal_write(rename, "", "", writer) == RENAME_JOURNAL_INVALID &&
-                rename_journal_write(rename, "not-an-id", "", writer) == RENAME_JOURNAL_INVALID &&
-                rename_journal_write(rename, file_id, "missing", writer) == RENAME_JOURNAL_INVALID,
+    require(write_plain(rename, "", "", writer) == RENAME_JOURNAL_INVALID &&
+                write_plain(rename, "not-an-id", "", writer) == RENAME_JOURNAL_INVALID &&
+                write_plain(rename, file_id, "missing", writer) == RENAME_JOURNAL_INVALID,
             "only the optional history identity may be empty");
     json_writer_destroy(writer);
     rename_plan_destroy(rename);
@@ -450,7 +461,7 @@ static void verify_v1_read(void)
             "v1 normalizes to NOTE");
     struct json_writer *writer = nullptr;
     require(json_writer_create(&writer) == JSON_WRITER_ACCEPTED, "v1 to v2 writer");
-    require(rename_journal_write(rename_journal_rename(journal), file_id, "", writer) ==
+    require(write_plain(rename_journal_rename(journal), file_id, "", writer) ==
                     RENAME_JOURNAL_ACCEPTED &&
                 strstr(json_writer_text(writer), "\"version\": 2") != nullptr &&
                 strstr(json_writer_text(writer), "\"kind\": \"note\"") != nullptr,
@@ -525,7 +536,7 @@ static void verify_complete_v2_rejections(void)
     struct rename_plan *rename = category_plan(category_source, "new");
     struct json_writer *writer = nullptr;
     require(json_writer_create(&writer) == JSON_WRITER_ACCEPTED &&
-                rename_journal_write(rename, file_id, "", writer) == RENAME_JOURNAL_ACCEPTED,
+                write_plain(rename, file_id, "", writer) == RENAME_JOURNAL_ACCEPTED,
             "complete record for strict rejection tests");
     const char *text = json_writer_text(writer);
     reject_changed_journal(text, "\"kind\": \"category\"", "\"kind\": \"note\"");
@@ -563,7 +574,7 @@ static void verify_bad_journals(void)
                     journal == nullptr,
                 "bad journal is refused");
     }
-    const char *future = "{\"version\":3}";
+    const char *future = "{\"version\":4}";
     struct rename_journal *journal = nullptr;
     require(rename_journal_parse(future, strlen(future), &journal) ==
                 RENAME_JOURNAL_UNSUPPORTED_VERSION,
@@ -574,8 +585,177 @@ static void verify_bad_journals(void)
             "nested ledger codec rejects a key with an embedded NUL suffix");
 }
 
+/* #1551 / ADR0137 decision 13: a note rename that takes the note's archive with it. */
+static struct rename_plan *_Nonnull accompanied_plan(void)
+{
+    const char *text = "{\"version\":2,\"notes\":[\"one\",\"source\",\"source Archive\"],"
+                       "\"favorites\":[\"source Archive\"]}";
+    struct note_ledger *ledger = nullptr;
+    struct note_name *name = nullptr;
+    struct note_name *archive = nullptr;
+    require(note_ledger_parse(text, strlen(text), &ledger) == NOTE_LEDGER_ACCEPTED &&
+                note_name_create("target", 6, &name) == NOTE_NAME_ACCEPTED &&
+                note_name_create("target Archive", 14, &archive) == NOTE_NAME_ACCEPTED,
+            "accompanied rename input");
+    struct note_rename_target companion = {.index = 2, .name = archive};
+    struct note_rename_target target = {.index = 1, .name = name, .companion = &companion};
+    struct rename_plan *rename = nullptr;
+    require(rename_plan_create_note("A", ledger, &target, &rename) == RENAME_PLAN_ACCEPTED,
+            "prepared accompanied rename");
+    note_name_destroy(archive);
+    note_name_destroy(name);
+    note_ledger_destroy(ledger);
+    return rename;
+}
+
+static void verify_accompanied_plan(void)
+{
+    struct rename_plan *rename = accompanied_plan();
+    struct rename_plan *alone = plan();
+    require(rename_plan_accompanied(rename) && !rename_plan_accompanied(alone) &&
+                same_text(rename_plan_from(rename), "source") &&
+                same_text(rename_plan_to(rename), "target") &&
+                same_text(rename_plan_companion_from(rename), "source Archive") &&
+                same_text(rename_plan_companion_to(rename), "target Archive"),
+            "the plan owns both pairs of names");
+    const struct note_ledger *ledger = rename_plan_note_ledger(rename);
+    require(note_ledger_count(ledger) == 3 && same_text(note_ledger_name(ledger, 0), "one") &&
+                same_text(note_ledger_name(ledger, 1), "target") &&
+                same_text(note_ledger_name(ledger, 2), "target Archive") &&
+                note_ledger_favorite(ledger, 2) && note_ledger_favorite_count(ledger) == 1,
+            "both names change in place in the one finished ledger, stars kept");
+    require(!rename_plan_equals(rename, alone) && rename_plan_equals(rename, rename),
+            "an intent with an archive is not one without");
+    rename_plan_destroy(alone);
+    rename_plan_destroy(rename);
+}
+
+static void verify_accompanied_refusals(void)
+{
+    const char *text = "{\"version\":1,\"notes\":[\"one\",\"two\",\"three\"]}";
+    struct note_ledger *ledger = nullptr;
+    struct note_name *name = nullptr;
+    struct note_name *other = nullptr;
+    require(note_ledger_parse(text, strlen(text), &ledger) == NOTE_LEDGER_ACCEPTED &&
+                note_name_create("new", 3, &name) == NOTE_NAME_ACCEPTED &&
+                note_name_create("three", 5, &other) == NOTE_NAME_ACCEPTED,
+            "accompanied refusal input");
+    struct note_rename_target companion = {.index = 3, .name = other};
+    struct note_rename_target target = {.index = 0, .name = name, .companion = &companion};
+    struct rename_plan *rename = nullptr;
+    require(rename_plan_create_note("A", ledger, &target, &rename) == RENAME_PLAN_INVALID,
+            "a companion outside the ledger is refused");
+    companion.index = 0;
+    require(rename_plan_create_note("A", ledger, &target, &rename) == RENAME_PLAN_INVALID,
+            "the note is not its own companion");
+    struct note_name *fresh = nullptr;
+    require(note_name_create("fresh", 5, &fresh) == NOTE_NAME_ACCEPTED, "a name no note has");
+    companion.name = fresh;
+    require(rename_plan_create_note("A", ledger, &target, &rename) == RENAME_PLAN_INVALID &&
+                rename == nullptr,
+            "nor under a name that is free (#1551 review: the same place twice)");
+    note_name_destroy(fresh);
+    companion.name = other;
+    companion.index = 1;
+    require(rename_plan_create_note("A", ledger, &target, &rename) == RENAME_PLAN_INVALID,
+            "a companion is not renamed to a name another note has");
+    companion.name = name;
+    require(rename_plan_create_note("A", ledger, &target, &rename) == RENAME_PLAN_INVALID &&
+                rename == nullptr,
+            "both do not get the same name");
+    note_name_destroy(other);
+    note_name_destroy(name);
+    note_ledger_destroy(ledger);
+}
+
+static void verify_accompanied_journal(void)
+{
+    struct rename_plan *rename = accompanied_plan();
+    struct rename_journal_ids ids = {
+        .file = file_id, .history = "", .companion_file = history_id, .companion_history = ""};
+    struct json_writer *writer = nullptr;
+    require(json_writer_create(&writer) == JSON_WRITER_ACCEPTED &&
+                rename_journal_write(rename, &ids, writer) == RENAME_JOURNAL_ACCEPTED,
+            "accompanied journal");
+    const char *text = json_writer_text(writer);
+    require(strstr(text, "\"version\": 3") != nullptr &&
+                strstr(text, "\"companion\": {") != nullptr &&
+                strstr(text, "\"companionFileId\": \"fedcba") != nullptr &&
+                strstr(text, "\"companionHistoryId\": \"\"") != nullptr,
+            "an intent with an archive is written as version 3 with both identities");
+    struct rename_journal *journal = nullptr;
+    require(rename_journal_parse(text, json_writer_length(writer), &journal) ==
+                RENAME_JOURNAL_ACCEPTED,
+            "accompanied journal round trip");
+    struct rename_journal_ids read = rename_journal_identities(journal);
+    require(rename_plan_equals(rename, rename_journal_rename(journal)) &&
+                same_text(read.file, file_id) && same_text(read.history, "") &&
+                same_text(read.companion_file, history_id) && same_text(read.companion_history, ""),
+            "the decoded journal owns both pairs of names and the four identities");
+    rename_journal_destroy(journal);
+    reject_changed_journal(text, "\"version\": 3", "\"version\": 2");
+    reject_changed_journal(text, "\"companionFileId\"", "\"companionId\"");
+    reject_changed_journal(text, "\"companionFileId\": \"fedcba", "\"companionFileId\": \"");
+    reject_changed_journal(text, "\"to\": \"target Archive\"", "\"to\": \"absent\"");
+    reject_changed_journal(text, "\"from\": \"source Archive\"", "\"from\": \"one\"");
+    reject_changed_journal(text, "\"companion\": {", "\"companion\": [");
+    reject_changed_journal(text, "\"from\": \"source Archive\"", "\"form\": \"source Archive\"");
+    json_writer_destroy(writer);
+    require(json_writer_create(&writer) == JSON_WRITER_ACCEPTED, "accompanied id writer");
+    ids.companion_file = "";
+    require(rename_journal_write(rename, &ids, writer) == RENAME_JOURNAL_INVALID,
+            "the archive's file identity is not optional");
+    ids.companion_file = history_id;
+    ids.companion_history = "missing";
+    require(rename_journal_write(rename, &ids, writer) == RENAME_JOURNAL_INVALID,
+            "the archive's history identity is empty or an identity");
+    ids.companion_history = history_id;
+    require(rename_journal_write(rename, &ids, writer) == RENAME_JOURNAL_ACCEPTED,
+            "the archive's history identity is written when it has one");
+    json_writer_destroy(writer);
+    rename_plan_destroy(rename);
+}
+
+/* Records an intent without an archive must not hold: the parts of version 3. */
+static void verify_unaccompanied_journal(void)
+{
+    struct rename_plan *rename = plan();
+    struct rename_journal_ids ids = {
+        .file = file_id, .history = "", .companion_file = history_id, .companion_history = ""};
+    struct json_writer *writer = nullptr;
+    require(json_writer_create(&writer) == JSON_WRITER_ACCEPTED &&
+                rename_journal_write(rename, &ids, writer) == RENAME_JOURNAL_INVALID,
+            "an intent without an archive takes no identity of one");
+    ids.companion_file = "";
+    ids.companion_history = history_id;
+    require(rename_journal_write(rename, &ids, writer) == RENAME_JOURNAL_INVALID,
+            "nor the identity of its history");
+    ids.companion_history = "";
+    require(rename_journal_write(rename, &ids, writer) == RENAME_JOURNAL_ACCEPTED,
+            "plain record for the version tests");
+    const char *text = json_writer_text(writer);
+    require(strstr(text, "\"version\": 2") != nullptr && strstr(text, "companion") == nullptr,
+            "an intent without an archive is written as version 2, as before");
+    reject_changed_journal(text, "\"version\": 2", "\"version\": 3");
+    json_writer_destroy(writer);
+    rename_plan_destroy(rename);
+    const char *category =
+        "{\"version\":3,\"kind\":\"category\",\"rename\":{\"from\":\"A\",\"to\":\"B\","
+        "\"companion\":{\"from\":\"C\",\"to\":\"D\"},\"ledger\":{\"version\":1,"
+        "\"categories\":[]}},\"fileId\":\"0123456789abcdef0123456789abcdef0123456789abcdef\","
+        "\"historyId\":\"\"}";
+    struct rename_journal *journal = nullptr;
+    require(rename_journal_parse(category, strlen(category), &journal) == RENAME_JOURNAL_INVALID &&
+                journal == nullptr,
+            "a category rename takes no note with it");
+}
+
 void run_rename_tests(void)
 {
+    verify_accompanied_plan();
+    verify_accompanied_refusals();
+    verify_accompanied_journal();
+    verify_unaccompanied_journal();
     verify_plan();
     verify_refusals();
     verify_journal();

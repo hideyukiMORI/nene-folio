@@ -1249,6 +1249,34 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
     [UI_TEXT_FAILURE_TIDY_NO_UNDO] = {"元に戻せる片付けはありません。",
                                       "There is no move of done tasks to undo.",
                                       "没有可以撤销的整理。"},
+    [UI_TEXT_FAILURE_ARCHIVE_PLACE_TAKEN] =
+        {"アーカイブが付いて行けません。行き先に同じ名前のノートがあります（隠れたアーカイブは検索"
+         "の末尾から開けます）。何も変えていません。",
+         "The archive cannot follow: its name is taken there, perhaps by a hidden archive (search "
+         "lists those last). Nothing changed.",
+         "归档无法跟随：目标处已有同名笔记（隐藏的归档可从搜索结果末尾打开）。未作任何更改。"},
+    [UI_TEXT_FAILURE_ARCHIVE_NAME_INVALID] =
+        {"この名前にすると、アーカイブの名前が長くなりすぎます。ノートもアーカイブも変えていません"
+         "。短い名前にしてください。",
+         "With this name the archive's name would be too long. Neither was changed. Please use a "
+         "shorter name.",
+         "使用此名称时，归档的名称会过长。笔记和归档均未更改。请使用较短的名称。"},
+    [UI_TEXT_FAILURE_ARCHIVE_PARTED] =
+        {"ノートを移動できず、先に移したアーカイブも戻せませんでした。アーカイブは移動先にあります"
+         "。ノートをもう一度移動すると揃います。",
+         "The note was not moved, and its archive could not be moved back. It is in the "
+         "destination: move the note there again.",
+         "笔记未移动，先移动的归档也未能移回。归档在目标分类中。请再次把笔记移动到该分类。"},
+    [UI_TEXT_FAILURE_ARCHIVE_UNREADABLE] =
+        {"このノートのアーカイブを読めないため、名前の変更も移動もしていません。",
+         "This note's archive could not be read, so the note was not renamed or moved.",
+         "无法读取此笔记的归档，因此未重命名也未移动。"},
+    [UI_TEXT_FAILURE_ARCHIVE_NAME_LEFT] =
+        {"変えた後のアーカイブの名前のファイルか履歴が、保存先に残っています。別の名前にしてくださ"
+         "い。何も変えていません。",
+         "A file or history under the archive's new name is left in the data folder. Use another "
+         "name. Nothing was changed.",
+         "数据文件夹中留有归档新名称的文件或历史。请使用其他名称。未作任何更改。"},
     [UI_TEXT_COMMAND_TIDY_TASKS] = {"完了を片付ける", "Put done tasks away", "整理已完成的任务"},
     [UI_TEXT_COMMAND_UNDO_TIDY] = {"片付けを元に戻す", "Undo putting done tasks away", "撤销整理"},
     [UI_TEXT_TIDY_CONFIRM] = {"完了した {k} 件（{n} 行）を、このノートのアーカイブへ移します。",
