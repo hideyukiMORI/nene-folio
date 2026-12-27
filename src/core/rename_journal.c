@@ -10,9 +10,13 @@ struct rename_journal
     struct rename_plan *_Nullable rename;
     char file_id[rename_journal_id_length + 1];
     char history_id[rename_journal_id_length + 1];
+    char companion_file_id[rename_journal_id_length + 1];
+    char companion_history_id[rename_journal_id_length + 1];
 };
 
 constexpr uint32_t journal_version = 2;
+/* #1551: 付いて行くノートを持つ意図だけが使う版。 */
+constexpr uint32_t accompanied_version = 3;
 
 static const char *_Nonnull kind_text(enum rename_kind kind)
 {
@@ -57,27 +61,54 @@ static enum rename_journal_outcome from_writer(enum json_writer_outcome outcome)
     return RENAME_JOURNAL_INVALID;
 }
 
+/* 本体の識別子は必ずあり、履歴の識別子は空でもよい。 */
+static bool valid_pair(const char *_Nonnull file_id, const char *_Nonnull history_id)
+{
+    return valid_id(file_id, strlen(file_id)) &&
+           (history_id[0] == '\0' || valid_id(history_id, strlen(history_id)));
+}
+
+static bool valid_ids(const struct rename_plan *_Nonnull rename,
+                      const struct rename_journal_ids *_Nonnull ids)
+{
+    if (!valid_pair(ids->file, ids->history))
+    {
+        return false;
+    }
+    if (rename_plan_accompanied(rename))
+    {
+        return valid_pair(ids->companion_file, ids->companion_history);
+    }
+    return ids->companion_file[0] == '\0' && ids->companion_history[0] == '\0';
+}
+
 enum rename_journal_outcome rename_journal_write(const struct rename_plan *_Nonnull rename,
-                                                 const char *_Nonnull file_id,
-                                                 const char *_Nonnull history_id,
+                                                 const struct rename_journal_ids *_Nonnull ids,
                                                  struct json_writer *_Nonnull writer)
 {
-    if (!valid_id(file_id, strlen(file_id)) ||
-        (history_id[0] != '\0' && !valid_id(history_id, strlen(history_id))))
+    if (!valid_ids(rename, ids))
     {
         return RENAME_JOURNAL_INVALID;
     }
+    bool accompanied = rename_plan_accompanied(rename);
     json_writer_object_begin(writer);
     json_writer_key(writer, "version");
-    json_writer_unsigned(writer, journal_version);
+    json_writer_unsigned(writer, accompanied ? accompanied_version : journal_version);
     json_writer_key(writer, "kind");
     json_writer_string(writer, kind_text(rename_plan_kind(rename)));
     json_writer_key(writer, "rename");
     rename_plan_write(rename, writer);
     json_writer_key(writer, "fileId");
-    json_writer_string(writer, file_id);
+    json_writer_string(writer, ids->file);
     json_writer_key(writer, "historyId");
-    json_writer_string(writer, history_id);
+    json_writer_string(writer, ids->history);
+    if (accompanied)
+    {
+        json_writer_key(writer, "companionFileId");
+        json_writer_string(writer, ids->companion_file);
+        json_writer_key(writer, "companionHistoryId");
+        json_writer_string(writer, ids->companion_history);
+    }
     json_writer_object_end(writer);
     return from_writer(json_writer_finish(writer));
 }
@@ -136,7 +167,8 @@ static enum rename_journal_outcome read_kind(struct json_reader *_Nonnull reader
 }
 
 static enum rename_journal_outcome read_header(struct json_reader *_Nonnull reader,
-                                               enum rename_kind *_Nonnull out)
+                                               enum rename_kind *_Nonnull out,
+                                               uint32_t *_Nonnull found)
 {
     if (json_reader_next(reader) != JSON_TOKEN_OBJECT_BEGIN || !key(reader, "version") ||
         json_reader_next(reader) != JSON_TOKEN_UNSIGNED)
@@ -144,12 +176,13 @@ static enum rename_journal_outcome read_header(struct json_reader *_Nonnull read
         return unexpected(reader);
     }
     uint32_t version = json_reader_unsigned(reader);
-    if (version != 1 && version != journal_version)
+    if (version != 1 && version != journal_version && version != accompanied_version)
     {
         return RENAME_JOURNAL_UNSUPPORTED_VERSION;
     }
+    *found = version;
     *out = RENAME_KIND_NOTE;
-    if (version == journal_version)
+    if (version != 1)
     {
         enum rename_journal_outcome outcome = read_kind(reader, out);
         if (outcome != RENAME_JOURNAL_ACCEPTED)
@@ -164,11 +197,31 @@ static enum rename_journal_outcome read_header(struct json_reader *_Nonnull read
     return RENAME_JOURNAL_ACCEPTED;
 }
 
+static enum rename_journal_outcome read_ids(struct json_reader *_Nonnull reader,
+                                            struct rename_journal *_Nonnull journal,
+                                            bool accompanied)
+{
+    enum rename_journal_outcome outcome = read_id(reader, "fileId", false, journal->file_id);
+    if (outcome == RENAME_JOURNAL_ACCEPTED)
+    {
+        outcome = read_id(reader, "historyId", true, journal->history_id);
+    }
+    if (outcome != RENAME_JOURNAL_ACCEPTED || !accompanied)
+    {
+        return outcome;
+    }
+    outcome = read_id(reader, "companionFileId", false, journal->companion_file_id);
+    return outcome == RENAME_JOURNAL_ACCEPTED
+               ? read_id(reader, "companionHistoryId", true, journal->companion_history_id)
+               : outcome;
+}
+
 static enum rename_journal_outcome read_document(struct json_reader *_Nonnull reader,
                                                  struct rename_journal *_Nonnull journal)
 {
     enum rename_kind kind = RENAME_KIND_NOTE;
-    enum rename_journal_outcome header = read_header(reader, &kind);
+    uint32_t version = 0;
+    enum rename_journal_outcome header = read_header(reader, &kind, &version);
     if (header != RENAME_JOURNAL_ACCEPTED)
     {
         return header;
@@ -179,11 +232,13 @@ static enum rename_journal_outcome read_document(struct json_reader *_Nonnull re
         return parsed == RENAME_PLAN_OUT_OF_MEMORY ? RENAME_JOURNAL_OUT_OF_MEMORY
                                                    : RENAME_JOURNAL_INVALID;
     }
-    enum rename_journal_outcome outcome = read_id(reader, "fileId", false, journal->file_id);
-    if (outcome == RENAME_JOURNAL_ACCEPTED)
+    /* 版3は付いて行くノートを持つ意図だけ、版1・2は持たない意図だけ（#1551）。 */
+    bool accompanied = rename_plan_accompanied(journal->rename);
+    if (accompanied != (version == accompanied_version))
     {
-        outcome = read_id(reader, "historyId", true, journal->history_id);
+        return RENAME_JOURNAL_INVALID;
     }
+    enum rename_journal_outcome outcome = read_ids(reader, journal, accompanied);
     if (outcome != RENAME_JOURNAL_ACCEPTED)
     {
         return outcome;
@@ -235,6 +290,21 @@ const char *_Nonnull rename_journal_file_id(const struct rename_journal *_Nonnul
 const char *_Nonnull rename_journal_history_id(const struct rename_journal *_Nonnull journal)
 {
     return journal->history_id;
+}
+
+struct rename_journal_ids rename_journal_identities(const struct rename_journal *_Nonnull journal)
+{
+    return (struct rename_journal_ids){.file = journal->file_id,
+                                       .history = journal->history_id,
+                                       .companion_file = journal->companion_file_id,
+                                       .companion_history = journal->companion_history_id};
+}
+
+struct rename_plan *_Nonnull rename_journal_take_rename(struct rename_journal *_Nonnull journal)
+{
+    struct rename_plan *_Nonnull rename = journal->rename;
+    journal->rename = nullptr;
+    return rename;
 }
 
 void rename_journal_destroy(struct rename_journal *_Nullable journal)

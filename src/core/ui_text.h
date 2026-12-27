@@ -373,6 +373,13 @@ enum ui_text : unsigned short
     UI_TEXT_FAILURE_TIDY_UNDO_CHANGED,
     UI_TEXT_FAILURE_ARCHIVE_NAME_TAKEN,
     UI_TEXT_FAILURE_TIDY_NO_UNDO,
+    /* #1551 / ADR0137 decision 13: why a note was not renamed or moved together with its archive.
+     */
+    UI_TEXT_FAILURE_ARCHIVE_PLACE_TAKEN,
+    UI_TEXT_FAILURE_ARCHIVE_NAME_INVALID,
+    UI_TEXT_FAILURE_ARCHIVE_PARTED,
+    UI_TEXT_FAILURE_ARCHIVE_UNREADABLE,
+    UI_TEXT_FAILURE_ARCHIVE_NAME_LEFT,
     /* #1544 / ADR0137 decision 11: the commands, the confirmation below the body ({k} done tasks,
      * {n} lines; {offset} done tasks that stay because a task under them is not done), its two
      * buttons and the lines that say what was done. */
