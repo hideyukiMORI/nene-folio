@@ -173,7 +173,16 @@ enum folio_state_outcome : unsigned char
     /* アーカイブの名前のノートがあるが、archive: true の印が無い。何も書いていない */
     FOLIO_STATE_ARCHIVE_NAME_TAKEN,
     /* 元に戻せる片付けが無い（していない・もう戻せない）。何も変えていない */
-    FOLIO_STATE_TIDY_NO_UNDO
+    FOLIO_STATE_TIDY_NO_UNDO,
+    /* #1551 / ADR0137 の決定 13: 名前の変更・移動に付いて行くアーカイブの、変えた後の名前（移動なら
+     * 移動先の同じ名前）のノートが既にある。ノートもアーカイブも変えていない */
+    FOLIO_STATE_ARCHIVE_PLACE_TAKEN,
+    /* 付いて行くアーカイブの新しい名前（新しい名前＋空白＋付ける語）が、ノートの名前にできない
+     * （長すぎる）。ノートもアーカイブも変えていない */
+    FOLIO_STATE_ARCHIVE_NAME_INVALID,
+    /* 別のカテゴリへ、アーカイブは移したがノートを移せず、アーカイブを戻すこともできなかった。
+     * アーカイブは移動先にある。ノートをもう一度そこへ移すと揃う */
+    FOLIO_STATE_ARCHIVE_PARTED
 };
 
 #endif

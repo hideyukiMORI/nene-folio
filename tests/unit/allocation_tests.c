@@ -919,7 +919,11 @@ static bool journal_under_probe(const struct rename_plan *_Nonnull rename)
         return false;
     }
     const char *identity = "0123456789abcdef0123456789abcdef0123456789abcdef";
-    enum rename_journal_outcome outcome = rename_journal_write(rename, identity, identity, writer);
+    enum rename_journal_outcome outcome = rename_journal_write(
+        rename,
+        &(struct rename_journal_ids){
+            .file = identity, .history = identity, .companion_file = "", .companion_history = ""},
+        writer);
     struct rename_journal *journal = nullptr;
     if (outcome == RENAME_JOURNAL_ACCEPTED)
     {

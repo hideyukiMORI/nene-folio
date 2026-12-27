@@ -157,7 +157,10 @@ struct persistence_adapter
     const char *_Nullable ledger_category; /* 最後に索引を書かれたカテゴリ名 */
     char ledger_order[512];                /* 最後に書かれた索引の名前（'/' 区切り） */
     enum persistence_outcome move_outcome;
-    size_t moves;                    /* move_note が呼ばれた回数 */
+    size_t moves; /* move_note が呼ばれた回数 */
+    /* #1551: the moves from this one on (from 1; 0: not used), move_fail_count of them, fail. */
+    size_t move_fail_at;
+    size_t move_fail_count;
     const char *_Nullable move_from; /* 最後の移動元のカテゴリ名 */
     /* 最後に移されたノート名。名前は移動元の台帳が持っており、意図の中で捨てられるので複製する。 */
     char moved_note[64];
@@ -902,6 +905,11 @@ static enum persistence_outcome fake_move_note(struct persistence_adapter *_Nonn
     memcpy(adapter->moved_note, note, length + 1);
     adapter->move_to = to_category;
     record_call(adapter, "move");
+    if (adapter->move_fail_at != 0 && adapter->moves >= adapter->move_fail_at &&
+        adapter->moves < adapter->move_fail_at + adapter->move_fail_count)
+    {
+        return PERSISTENCE_UNWRITABLE;
+    }
     if (adapter->move_outcome == PERSISTENCE_STORED)
     {
         if (folder_holds(folder_of(adapter, to_category), note))
@@ -937,6 +945,12 @@ static void complete_rename(struct persistence_adapter *_Nonnull adapter,
     {
         folder_remove(adapter, rename_plan_category(plan), rename_plan_from(plan));
         folder_add(adapter, rename_plan_category(plan), rename_plan_to(plan));
+        if (rename_plan_accompanied(plan))
+        {
+            /* #1551: the archive renamed by the same intent. */
+            folder_remove(adapter, rename_plan_category(plan), rename_plan_companion_from(plan));
+            folder_add(adapter, rename_plan_category(plan), rename_plan_companion_to(plan));
+        }
         store_ledger(adapter, rename_plan_category(plan), rename_plan_note_ledger(plan));
         return;
     }
@@ -4295,6 +4309,15 @@ static const char *_Nonnull const expected_failure_lines[] = {
     [FOLIO_STATE_ARCHIVE_NAME_TAKEN] = "アーカイブと同じ名前のノートがありますが、アーカイブの印（a"
                                        "rchive: true）が無いので、片付けていません。",
     [FOLIO_STATE_TIDY_NO_UNDO] = "元に戻せる片付けはありません。",
+    [FOLIO_STATE_ARCHIVE_PLACE_TAKEN] =
+        "このノートのアーカイブを一緒に変えられません。変えた後のアーカイブと同じ名前のノートが既に"
+        "あります。ノートもアーカイブも変えていません。",
+    [FOLIO_STATE_ARCHIVE_NAME_INVALID] = "この名前にすると、アーカイブの名前が長くなりすぎます。ノ"
+                                         "ートもアーカイブも変えていません。短い名前にしてください"
+                                         "。",
+    [FOLIO_STATE_ARCHIVE_PARTED] =
+        "ノートを移動できず、先に移したアーカイブも戻せませんでした。アーカイブは移動先のカテゴリに"
+        "あります。ノートをもう一度同じカテゴリへ移動すると揃います。",
     [FOLIO_STATE_TASKS_OFF] = "このノートはタスクの一覧ではありません。",
     [FOLIO_STATE_TASKS_UNREADABLE] =
         "前書きの tasks が true でも false でもないので、印を変えません。原文を確認してください。",
@@ -13536,6 +13559,356 @@ static void run_tidy_state_tests(void)
     }
 }
 
+/* #1551 / ADR0137 decision 13: B holds one / one アーカイブ / two / three (the archive marked in
+ * its file, no kept names), A holds four / five, C as B. */
+static struct folio_state *_Nonnull follow_state(struct persistence_adapter *_Nonnull adapter)
+{
+    static const char *const alt_scanned[] = {"four", "five", nullptr};
+    test_adapter_second_notes(adapter, "A", "{\"version\": 1, \"notes\": [\"four\", \"five\"]}",
+                              alt_scanned);
+    return ready_state(adapter);
+}
+
+/* Whether a category's list begins with these names, given as "one/two". */
+static bool lists(const struct folio_state *_Nonnull state, size_t category,
+                  const char *_Nonnull names)
+{
+    size_t note = 0;
+    for (const char *name = names; *name != '\0'; ++note)
+    {
+        size_t length = strcspn(name, "/");
+        const char *_Nonnull held = folio_state_note_name(state, at(category, note));
+        if (strlen(held) != length || memcmp(held, name, length) != 0)
+            return false;
+        name += length + (name[length] == '/' ? 1 : 0);
+    }
+    return true;
+}
+
+static bool in_folder(struct persistence_adapter *_Nonnull adapter, const char *_Nonnull category,
+                      const char *_Nonnull note)
+{
+    return folder_holds(folder_of(adapter, category), note);
+}
+
+static enum folio_state_outcome rename_open(struct folio_state *_Nonnull state,
+                                            const char *_Nonnull to)
+{
+    struct note_name *name = accepted_note_name(to);
+    enum folio_state_outcome outcome = folio_state_rename_note(state, name, u"", 0);
+    note_name_destroy(name);
+    return outcome;
+}
+
+static void verify_rename_takes_archive(void)
+{
+    struct persistence_adapter adapter = archive_adapter();
+    struct folio_state *state = follow_state(&adapter);
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                test_index_filter_complete(state, u"Hello", 5) == FOLIO_STATE_READY &&
+                test_index_filter_complete(state, u"", 0) == FOLIO_STATE_READY,
+            "open one, with the bodies copied for a search");
+    require(rename_open(state, "uno") == FOLIO_STATE_READY && adapter.renames == 1 &&
+                adapter.last_attempt == RENAME_START,
+            "one intent");
+    require(lists(state, 0, "uno/uno アーカイブ/two/three") && in_folder(&adapter, "B", "uno") &&
+                in_folder(&adapter, "B", "uno アーカイブ") && !in_folder(&adapter, "B", "one") &&
+                !in_folder(&adapter, "B", "one アーカイブ"),
+            "the archive is renamed with its note, in place, the word kept");
+    struct note_ref archive = at(9, 9);
+    require(folio_state_archive_of(state, at(0, 0), &archive) == FOLIO_STATE_READY &&
+                archive.category == 0 && archive.note == 1,
+            "it is still the note's archive");
+    const struct archive_names *due = due_archives(state);
+    require(archive_names_contains(
+                due, (struct archive_name){.category = "B", .note = "uno アーカイブ"}) &&
+                !archive_names_contains(
+                    due, (struct archive_name){.category = "B", .note = "one アーカイブ"}),
+            "the kept names follow, though the archive was only known from its file");
+    require(lists(state, 2, "one/one アーカイブ/two/three"),
+            "another category's notes of the same names stay");
+    folio_state_destroy(state);
+}
+
+/* The archive follows whatever word it was made with; with several, the one "open the archive"
+ * opens. A note of the archive's name that is not marked is no archive. */
+static void verify_rename_archive_words(void)
+{
+    static const char *const folder[] = {"one", "one Archive", "one アーカイブ", "two"};
+    struct persistence_adapter adapter = archive_adapter();
+    adapter.notes_text =
+        "{\"version\": 1, \"notes\": [\"one\", \"one Archive\", \"one アーカイブ\", \"two\"]}";
+    adapter.scanned_notes = folder;
+    adapter.scanned_note_count = 4;
+    adapter.rare_note = "one Archive";
+    struct folio_state *state = follow_state(&adapter);
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                rename_open(state, "uno") == FOLIO_STATE_READY &&
+                lists(state, 0, "uno/uno Archive/one アーカイブ/two"),
+            "the English archive follows; the unmarked note of the Japanese name stays");
+    folio_state_destroy(state);
+    adapter = archive_adapter();
+    adapter.notes_text =
+        "{\"version\": 1, \"notes\": [\"one\", \"one Archive\", \"one アーカイブ\", \"two\"]}";
+    adapter.scanned_notes = folder;
+    adapter.scanned_note_count = 4;
+    adapter.saved_count = 1; /* both are marked */
+    memcpy(adapter.saved_categories[0], "B", sizeof "B");
+    memcpy(adapter.saved_notes[0], "one Archive", sizeof "one Archive");
+    memcpy(adapter.saved_bodies[0], archive_body, sizeof archive_body);
+    state = follow_state(&adapter);
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                rename_open(state, "uno") == FOLIO_STATE_READY &&
+                lists(state, 0, "uno/one Archive/uno アーカイブ/two"),
+            "of two archives the Japanese one, which is the one opened, follows");
+    folio_state_destroy(state);
+    adapter = archive_adapter();
+    adapter.rare_note = nullptr;
+    state = follow_state(&adapter);
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                rename_open(state, "uno") == FOLIO_STATE_READY &&
+                lists(state, 0, "uno/one アーカイブ/two/three") &&
+                folio_state_take_due_task_counts(state) == nullptr,
+            "an ordinary note that only has the name does not follow");
+    folio_state_destroy(state);
+}
+
+static void verify_rename_archive_refused(void)
+{
+    struct persistence_adapter adapter = archive_adapter();
+    struct folio_state *state = follow_state(&adapter);
+    folder_add(&adapter, "B", "UNO アーカイブ");
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                rename_open(state, "uno") == FOLIO_STATE_ARCHIVE_PLACE_TAKEN &&
+                adapter.renames == 0 &&
+                lists(state, 0, "one/one アーカイブ/two/three/UNO アーカイブ"),
+            "a note that has the archive's new name (also in another case) refuses both");
+    char longest[241];
+    memset(longest, 'x', sizeof longest - 1);
+    longest[sizeof longest - 1] = '\0';
+    require(rename_open(state, longest) == FOLIO_STATE_ARCHIVE_NAME_INVALID &&
+                adapter.renames == 0 && same_text(folio_state_note_name(state, at(0, 0)), "one"),
+            "a name the archive's would be too long with refuses both");
+    adapter.note_outcome = PERSISTENCE_UNREADABLE;
+    require(rename_open(state, "uno") == FOLIO_STATE_NOTE_UNREADABLE && adapter.renames == 0,
+            "an archive that cannot be read is not left behind unknowingly");
+    adapter.note_outcome = PERSISTENCE_LOADED;
+    adapter.rename_outcome = RENAME_NAME_TAKEN;
+    require(rename_open(state, "dos") == FOLIO_STATE_NAME_TAKEN && adapter.renames == 1 &&
+                !folio_state_rename_pending(state, &(struct rename_view){.from = "", .to = ""}) &&
+                lists(state, 0, "one/one アーカイブ/two/three/UNO アーカイブ"),
+            "a refusal before the record keeps both names and no intent");
+    folio_state_destroy(state);
+}
+
+/* A stop after the record: neither name changes in memory until the same intent is finished. */
+static void verify_rename_archive_resumed(void)
+{
+    struct persistence_adapter adapter = archive_adapter();
+    struct folio_state *state = follow_state(&adapter);
+    adapter.rename_outcome = RENAME_PENDING;
+    struct rename_view view = {.kind = RENAME_KIND_CATEGORY, .from = "", .to = ""};
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                rename_open(state, "uno") == FOLIO_STATE_RENAME_PENDING &&
+                folio_state_rename_pending(state, &view) && same_text(view.from, "one") &&
+                same_text(view.to, "uno") && lists(state, 0, "one/one アーカイブ/two/three"),
+            "the intent is kept");
+    adapter.rename_outcome = RENAME_COMPLETED;
+    require(folio_state_retry_rename(state) == FOLIO_STATE_READY &&
+                adapter.last_attempt == RENAME_RESUME && adapter.renames == 2 &&
+                lists(state, 0, "uno/uno アーカイブ/two/three") &&
+                archive_names_contains(
+                    due_archives(state),
+                    (struct archive_name){.category = "B", .note = "uno アーカイブ"}),
+            "the same intent, resumed, renames both");
+    folio_state_destroy(state);
+}
+
+/* Bookmarks in the archive follow its new name and its new category. */
+static void verify_archive_bookmarks_follow(void)
+{
+    struct persistence_adapter adapter = archive_adapter();
+    struct folio_state *state = follow_state(&adapter);
+    bool now = false;
+    struct bookmark_entry entry = {.category = "", .note = "", .line = 0, .text = ""};
+    require(folio_state_select_note(state, 0, 1, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_toggle_bookmark(state, 4, &now) == FOLIO_STATE_READY && now &&
+                folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                rename_open(state, "uno") == FOLIO_STATE_READY &&
+                folio_state_bookmark_at(state, 0, &entry) &&
+                same_text(entry.note, "uno アーカイブ"),
+            "a bookmark in the archive follows the rename");
+    require(folio_state_move_note_to_category(state, at(0, 0), 1) == FOLIO_STATE_READY &&
+                folio_state_bookmark_at(state, 0, &entry) && same_text(entry.category, "A") &&
+                same_text(entry.note, "uno アーカイブ"),
+            "and the move");
+    folio_state_destroy(state);
+}
+
+static void verify_move_takes_archive(void)
+{
+    struct persistence_adapter adapter = archive_adapter();
+    struct folio_state *state = follow_state(&adapter);
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_move_note_to_category(state, at(0, 0), 1) == FOLIO_STATE_READY &&
+                adapter.moves == 2 && same_text(adapter.moved_note, "one"),
+            "two moves, the note's last");
+    require(lists(state, 0, "two/three") && lists(state, 1, "four/five/one/one アーカイブ") &&
+                in_folder(&adapter, "A", "one") && in_folder(&adapter, "A", "one アーカイブ") &&
+                !in_folder(&adapter, "B", "one") && !in_folder(&adapter, "B", "one アーカイブ"),
+            "the archive goes to the end of the other category with its note");
+    struct note_ref archive = at(9, 9);
+    struct pane_title_view title = folio_state_pane_title(state);
+    require(same_text(title.category, "A") && same_text(title.note, "one") &&
+                folio_state_archive_of(state, at(1, 2), &archive) == FOLIO_STATE_READY &&
+                archive.category == 1 && archive.note == 3 &&
+                archive_names_contains(
+                    due_archives(state),
+                    (struct archive_name){.category = "A", .note = "one アーカイブ"}),
+            "the open note is followed, and the archive is still its archive");
+    require(folio_state_move_note_to_category(state, at(1, 0), 0) == FOLIO_STATE_READY &&
+                adapter.moves == 3 && lists(state, 0, "two/three/four"),
+            "a note without an archive moves alone");
+    folio_state_destroy(state);
+}
+
+/* A drop before a note, and an archive listed before its note. */
+static void verify_drop_takes_archive(void)
+{
+    static const char *const folder[] = {"two", "one アーカイブ", "one"};
+    struct persistence_adapter adapter = archive_adapter();
+    adapter.notes_text = "{\"version\": 1, \"notes\": [\"two\", \"one アーカイブ\", \"one\"]}";
+    adapter.scanned_notes = folder;
+    adapter.scanned_note_count = 3;
+    struct folio_state *state = follow_state(&adapter);
+    require(folio_state_select_note(state, 0, 1, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_move_note(state, at(0, 2), at(1, 1)) == FOLIO_STATE_READY &&
+                lists(state, 0, "two") && lists(state, 1, "four/one/five/one アーカイブ"),
+            "the note lands where it was dropped, its archive at the end");
+    struct pane_title_view title = folio_state_pane_title(state);
+    require(same_text(title.category, "A") && same_text(title.note, "one アーカイブ"),
+            "the open archive is followed to its new category");
+    folio_state_destroy(state);
+}
+
+static void verify_move_archive_refused(void)
+{
+    struct persistence_adapter adapter = archive_adapter();
+    struct folio_state *state = follow_state(&adapter);
+    folder_add(&adapter, "A", "one アーカイブ");
+    size_t writes = adapter.ledger_writes;
+    require(folio_state_move_note_to_category(state, at(0, 0), 1) ==
+                    FOLIO_STATE_ARCHIVE_PLACE_TAKEN &&
+                adapter.moves == 0 && adapter.ledger_writes == writes &&
+                lists(state, 0, "one/one アーカイブ/two/three"),
+            "a note of the archive's name in the destination refuses both, before any write");
+    folder_remove(&adapter, "A", "one アーカイブ");
+    adapter.note_outcome = PERSISTENCE_UNREADABLE;
+    require(folio_state_move_note_to_category(state, at(0, 0), 1) == FOLIO_STATE_NOTE_UNREADABLE &&
+                adapter.moves == 0,
+            "an archive that cannot be read is not left behind unknowingly");
+    adapter.note_outcome = PERSISTENCE_LOADED;
+    adapter.move_fail_at = 1;
+    adapter.move_fail_count = 1;
+    require(folio_state_move_note_to_category(state, at(0, 0), 1) == FOLIO_STATE_STORE_FAILED &&
+                adapter.moves == 1 && lists(state, 0, "one/one アーカイブ/two/three") &&
+                lists(state, 1, "four/five"),
+            "when the archive cannot go, nothing has moved");
+    folio_state_destroy(state);
+}
+
+/* The note cannot follow: the archive is taken back; when that fails too it is said, and moving
+ * the note again joins them. */
+static void verify_move_archive_returned(void)
+{
+    struct persistence_adapter adapter = archive_adapter();
+    struct folio_state *state = follow_state(&adapter);
+    adapter.move_fail_at = 2;
+    adapter.move_fail_count = 1;
+    require(folio_state_move_note_to_category(state, at(0, 0), 1) == FOLIO_STATE_STORE_FAILED &&
+                adapter.moves == 3 && same_text(adapter.moved_note, "one アーカイブ") &&
+                lists(state, 0, "one/one アーカイブ/two/three") && lists(state, 1, "four/five") &&
+                in_folder(&adapter, "B", "one アーカイブ") &&
+                !in_folder(&adapter, "A", "one アーカイブ"),
+            "the archive is back at its place and the reason is the note's");
+    adapter.moves = 0;
+    adapter.move_fail_count = 2;
+    require(folio_state_move_note_to_category(state, at(0, 0), 1) == FOLIO_STATE_ARCHIVE_PARTED &&
+                adapter.moves == 3 && lists(state, 0, "one/two/three") &&
+                lists(state, 1, "four/five/one アーカイブ") && in_folder(&adapter, "B", "one") &&
+                in_folder(&adapter, "A", "one アーカイブ"),
+            "an archive that could not be taken back is said to be in the destination");
+    adapter.move_fail_at = 0;
+    struct note_ref archive = at(9, 9);
+    require(folio_state_move_note_to_category(state, at(0, 0), 1) == FOLIO_STATE_READY &&
+                adapter.moves == 4 && lists(state, 0, "two/three") &&
+                lists(state, 1, "four/five/one アーカイブ/one") &&
+                folio_state_archive_of(state, at(1, 3), &archive) == FOLIO_STATE_READY &&
+                archive.note == 2,
+            "moving the note there again joins them");
+    folio_state_destroy(state);
+}
+
+/* The nth allocation of a rename or a move with an archive fails: the two are never parted, and
+ * READY is said only when both were done. True once none failed. */
+static bool follow_allocation(size_t nth, bool move)
+{
+    struct persistence_adapter adapter = archive_adapter();
+    struct folio_state *state = follow_state(&adapter);
+    require(folio_state_select_note(state, 0, 0, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                test_index_filter_complete(state, u"Hello", 5) == FOLIO_STATE_READY &&
+                test_index_filter_complete(state, u"", 0) == FOLIO_STATE_READY,
+            "open one, with the bodies copied");
+    allocation_probe_fail_at(nth);
+    enum folio_state_outcome outcome =
+        move ? folio_state_move_note_to_category(state, at(0, 0), 1) : rename_open(state, "uno");
+    bool reached = allocation_probe_calls() >= nth;
+    allocation_probe_fail_at(0);
+    const char *_Nonnull to = move ? "A" : "B";
+    const char *_Nonnull note = move ? "one" : "uno";
+    const char *_Nonnull archive = move ? "one アーカイブ" : "uno アーカイブ";
+    bool done = in_folder(&adapter, to, note);
+    require(done == in_folder(&adapter, to, archive) &&
+                done != in_folder(&adapter, "B", "one アーカイブ"),
+            "the note and its archive are in the same place under matching names");
+    require(done || (outcome != FOLIO_STATE_READY && outcome != FOLIO_STATE_LEDGER_STALE),
+            "what is said is what was done");
+    require(same_text(folio_state_note_name(state, at(move && done ? 1 : 0, move && done ? 2 : 0)),
+                      done ? note : "one"),
+            "the list has the note where its file is");
+    folio_state_destroy(state);
+    return !reached;
+}
+
+static void follow_allocation_sweep(void)
+{
+    if (!core_allocations_probed())
+        return;
+    for (int move = 0; move < 2; ++move)
+    {
+        size_t nth = 1;
+        while (nth < 8192 && !follow_allocation(nth, move == 1))
+            ++nth;
+        printf("archive follows a %s: %zu allocation failures\n", move == 1 ? "move" : "rename",
+               nth - 1);
+        require(nth > 1 && nth < 8192, "every allocation of taking the archive along is failed");
+    }
+}
+
+static void run_archive_follow_tests(void)
+{
+    verify_rename_takes_archive();
+    verify_rename_archive_words();
+    verify_rename_archive_refused();
+    verify_rename_archive_resumed();
+    verify_archive_bookmarks_follow();
+    verify_move_takes_archive();
+    verify_drop_takes_archive();
+    verify_move_archive_refused();
+    verify_move_archive_returned();
+    follow_allocation_sweep();
+}
+
 void run_archive_state_tests(void)
 {
     verify_archives_hidden();
@@ -13559,6 +13932,7 @@ void run_archive_state_tests(void)
     verify_archive_of();
     archive_allocation_sweep();
     run_tidy_state_tests();
+    run_archive_follow_tests();
 }
 
 void run_task_state_tests(void)

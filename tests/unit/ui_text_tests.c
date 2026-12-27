@@ -911,6 +911,15 @@ static const char *_Nonnull const expected[] = {
         "アーカイブと同じ名前のノートがありますが、アーカイブの印（a"
         "rchive: true）が無いので、片付けていません。",
     [UI_TEXT_FAILURE_TIDY_NO_UNDO] = "元に戻せる片付けはありません。",
+    [UI_TEXT_FAILURE_ARCHIVE_PLACE_TAKEN] =
+        "このノートのアーカイブを一緒に変えられません。変えた後のアーカイブと同じ名前のノートが既に"
+        "あります。ノートもアーカイブも変えていません。",
+    [UI_TEXT_FAILURE_ARCHIVE_NAME_INVALID] = "この名前にすると、アーカイブの名前が長くなりすぎます"
+                                             "。ノートもアーカイブも変えていません。短い名前にして"
+                                             "ください。",
+    [UI_TEXT_FAILURE_ARCHIVE_PARTED] =
+        "ノートを移動できず、先に移したアーカイブも戻せませんでした。アーカイブは移動先のカテゴリに"
+        "あります。ノートをもう一度同じカテゴリへ移動すると揃います。",
     [UI_TEXT_COMMAND_TIDY_TASKS] = "完了を片付ける",
     [UI_TEXT_COMMAND_UNDO_TIDY] = "片付けを元に戻す",
     [UI_TEXT_TIDY_CONFIRM] = "完了した {k} 件（{n} 行）を、このノートのアーカイブへ移します。",
