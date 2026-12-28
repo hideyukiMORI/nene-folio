@@ -14677,23 +14677,16 @@ static enum folio_state_outcome prepare_tag_apply(struct folio_window *_Nonnull 
     return outcome;
 }
 
-/* 付け外しを本文へ入れる。入ったら真（面は閉じている）。 */
-static bool tag_apply_round(struct folio_window *_Nonnull self)
+/* 用意できた付け外しを本文へ入れる。編集へ移れたら *entered（面は閉じている）。知らせは出さない
+ * （呼び手が、本文の描画を離してから出す・#1578）。 */
+static enum folio_state_outcome tag_apply_round(struct folio_window *_Nonnull self,
+                                                const struct replace_edit *_Nullable edit,
+                                                bool *_Nonnull entered)
 {
-    struct replace_edit *_Nullable edit = nullptr;
-    enum folio_state_outcome outcome = prepare_tag_apply(self, &edit);
-    if (outcome == FOLIO_STATE_READY && edit != nullptr)
-        outcome = enter_edit(self);
+    enum folio_state_outcome outcome = edit != nullptr ? enter_edit(self) : FOLIO_STATE_READY;
     if (outcome != FOLIO_STATE_READY)
-    {
-        replace_edit_destroy(edit);
-        /* 入らなかった付け外しを、面の選択に残さない（行の印が本文と食い違う）。本文から
-         * 取り直す。取り直せなければ、選択を閉じる（次の操作は「古い」と断られる）。 */
-        if (prepare_tag_surface(self, COMMAND_SURFACE_TAG_EDIT) != FOLIO_STATE_READY)
-            folio_state_close_tag_edit(self->state);
-        tag_action_finished(self, outcome);
-        return false;
-    }
+        return outcome;
+    *entered = true;
     bool viewing = self->tag_origin_mode == PANE_MODE_VIEW;
     if (hide_command_surface(self) && edit != nullptr)
     {
@@ -14701,25 +14694,49 @@ static bool tag_apply_round(struct folio_window *_Nonnull self)
         if (viewing)
             outcome = flush_edit(self);
     }
+    return outcome;
+}
+
+/* 入らなかった付け外しを、面の選択に残さない（行の印が本文と食い違う）。本文から取り直す。
+ * 取り直せなければ、選択を閉じる（次の操作は「古い」と断られる）。 */
+static void tag_apply_refused(struct folio_window *_Nonnull self, enum folio_state_outcome outcome)
+{
+    if (prepare_tag_surface(self, COMMAND_SURFACE_TAG_EDIT) != FOLIO_STATE_READY)
+        folio_state_close_tag_edit(self->state);
+    tag_action_finished(self, outcome);
+}
+
+/* 付け外しを本文へ入れる。入ったら真（面は閉じている）。
+ * #1563: 閲覧からの付け外しも、編集へ移って共通の保存で戻る。その往復を本文の窓へ描かない
+ * （タスクの状態と同じ・#1553）。保存に失敗して編集に残ったときは、離すときに編集の姿を描く。
+ * #1578: 止めるのは本文へ入れるものがあるときだけ。失敗の知らせは、離してから出す。 */
+static bool tag_apply(struct folio_window *_Nonnull self)
+{
+    bool viewing = folio_state_pane_mode(self->state) == PANE_MODE_VIEW;
+    struct replace_edit *_Nullable edit = nullptr;
+    enum folio_state_outcome outcome = prepare_tag_apply(self, &edit);
+    bool held = outcome == FOLIO_STATE_READY && edit != nullptr && viewing &&
+                self->pane != nullptr && note_pane_hold_paint(self->pane);
+    if (held)
+        self->quiet_round = true;
+    bool entered = false;
+    if (outcome == FOLIO_STATE_READY)
+        outcome = tag_apply_round(self, edit, &entered);
     replace_edit_destroy(edit);
+    if (held)
+    {
+        self->quiet_round = false;
+        note_pane_release_paint(self->pane);
+    }
+    if (!entered)
+    {
+        tag_apply_refused(self, outcome);
+        return false;
+    }
     if (outcome != FOLIO_STATE_READY)
         report_outcome(self, outcome);
     InvalidateRect(self->handle, nullptr, FALSE);
     return outcome == FOLIO_STATE_READY;
-}
-
-/* #1563: 閲覧からの付け外しも、編集へ移って共通の保存で戻る。その往復を本文の窓へ描かない
- * （タスクの状態と同じ・#1553）。保存に失敗して編集に残ったときは、離すときに編集の姿を描く。 */
-static bool tag_apply(struct folio_window *_Nonnull self)
-{
-    bool viewing = folio_state_pane_mode(self->state) == PANE_MODE_VIEW;
-    bool held = viewing && self->pane != nullptr && note_pane_hold_paint(self->pane);
-    self->quiet_round = held;
-    bool applied = tag_apply_round(self);
-    self->quiet_round = false;
-    if (held)
-        note_pane_release_paint(self->pane);
-    return applied;
 }
 
 /* #1517: a caret place after one replacement: before it, kept; inside, kept up to the new end;
