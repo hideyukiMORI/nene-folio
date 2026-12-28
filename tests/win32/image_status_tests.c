@@ -7936,9 +7936,28 @@ struct failure_probe
     unsigned ticks;
     unsigned closed;
     const wchar_t *expected;
+    struct folio_window *_Nullable watched; /* #1578: its body is looked at while the box is up */
+    bool body_drawing;                      /* the body's redraw was on at that moment */
+    bool body_painted;                      /* and a paint asked then reached the editor */
 };
 
 static struct failure_probe failure;
+/* #1553: defined with the body's observer (mark_native_observe), far below. */
+static bool round_drawing;
+static unsigned round_paints;
+
+/* #1578: the failure is told after the body draws again. A paint asked while the box is up reaches
+ * the editor's own window; a body still held swallows it before the observer under the pane. */
+static void failure_body_look(void)
+{
+    if (failure.watched == nullptr)
+        return;
+    HWND body = folio_window_accessible_window(failure.watched, ACCESSIBLE_BODY);
+    unsigned before = round_paints;
+    RedrawWindow(body, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+    failure.body_drawing = round_drawing;
+    failure.body_painted = round_paints != before;
+}
 
 static BOOL CALLBACK close_history_failure(HWND dialog, LPARAM parameter)
 {
@@ -7962,6 +7981,7 @@ static BOOL CALLBACK close_history_failure(HWND dialog, LPARAM parameter)
     }
     failure.timer = 0;
     ++failure.closed;
+    failure_body_look();
     SendMessageW(accept, BM_CLICK, 0, 0);
     return FALSE;
 }
@@ -20631,8 +20651,10 @@ static unsigned mark_exposed;
 /* #1553: what the body shows while a change made in the reading view goes through the editor. */
 static struct folio_state *_Nullable round_state; /* watched while not null */
 static bool round_drawing = true;
-static unsigned round_streams; /* the editor's text poured while the body draws */
-static unsigned round_paints;  /* paints of the body while the note is being edited */
+static unsigned round_streams;     /* the editor's text poured while the body draws */
+static unsigned round_paints;      /* paints of the body while the note is being edited */
+static unsigned round_holds;       /* #1578: times the body's drawing was turned off or on */
+static unsigned round_body_paints; /* #1578: paints of the body in either mode */
 
 static bool mark_whole(HWND _Nonnull body, LONG at)
 {
@@ -20659,15 +20681,24 @@ static void mark_look(HWND _Nonnull body)
     code_copy_frame_end(&frame);
 }
 
-static LRESULT CALLBACK mark_native_observe(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+/* What the watched round counts of one message to the body. */
+static void round_count(UINT message, WPARAM wparam)
 {
     if (message == WM_SETREDRAW)
         round_drawing = wparam != 0;
-    if (round_state != nullptr && folio_state_pane_mode(round_state) == PANE_MODE_EDIT)
-    {
-        round_streams += message == EM_STREAMIN && round_drawing ? 1 : 0;
-        round_paints += message == WM_PAINT ? 1 : 0;
-    }
+    if (round_state == nullptr)
+        return;
+    round_holds += message == WM_SETREDRAW ? 1 : 0;
+    round_body_paints += message == WM_PAINT ? 1 : 0;
+    if (folio_state_pane_mode(round_state) != PANE_MODE_EDIT)
+        return;
+    round_streams += message == EM_STREAMIN && round_drawing ? 1 : 0;
+    round_paints += message == WM_PAINT ? 1 : 0;
+}
+
+static LRESULT CALLBACK mark_native_observe(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+    round_count(message, wparam);
     LRESULT result = CallWindowProcW(mark_native_procedure, window, message, wparam, lparam);
     if (message == WM_PAINT && mark_watching)
     {
@@ -20949,13 +20980,72 @@ static void tag_round(struct native_fixture *_Nonnull fixture, struct folio_wind
     tags_close(window);
 }
 
+/* #1578: a tag that is attached already, attached again from the reading view. Nothing goes into
+ * the note, so the body is not held, and so not drawn again when it is let go. The paints are
+ * printed only: the surface closing and opening again draws the body once either way. */
+static void tag_round_unchanged(struct native_fixture *_Nonnull fixture,
+                                struct folio_window *_Nonnull window)
+{
+    tags_open(window, ACCESSIBLE_TAG_EDIT);
+    tags_settle(window, fixture->state);
+    tags_type(window, L"quiet");
+    round_holds = 0;
+    round_body_paints = 0;
+    round_state = fixture->state;
+    favorite_key(window, VK_RETURN);
+    pump(window);
+    round_state = nullptr;
+    printf("tag round unchanged: %u holds, %u body paints\n", round_holds, round_body_paints);
+    fflush(stdout);
+    require(round_holds == 0, "a tag change that leaves the note as it is does not hold the body");
+    require(task_saved_has(fixture, "quiet") &&
+                folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW,
+            "the attached tag stays and the note stays in the reading view");
+    tags_close(window);
+}
+
+/* #1578: the save of a tag change refused. The box comes up after the body draws again, over the
+ * editor that keeps the change (not over the reading view's old picture). */
+static void tag_round_refused(struct native_fixture *_Nonnull fixture,
+                              struct folio_window *_Nonnull window)
+{
+    tags_open(window, ACCESSIBLE_TAG_EDIT);
+    tags_settle(window, fixture->state);
+    tags_type(window, L"loud");
+    HANDLE locked = lock_native_note(fixture);
+    begin_history_failure(window);
+    failure.watched = window;
+    round_state = fixture->state;
+    favorite_key(window, VK_RETURN);
+    pump(window);
+    round_state = nullptr;
+    end_history_failure();
+    require(CloseHandle(locked), "release the task note's lock");
+    printf("tag round refused: box %u, drawing %d, painted %d\n", failure.closed,
+           failure.body_drawing, failure.body_painted);
+    fflush(stdout);
+    require(failure.closed == 1 && folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT,
+            "a refused tag save reports once and keeps the changed editor");
+    require(failure.body_drawing, "the body draws again before the failure box comes up");
+    require(failure.body_painted, "the editor paints under the failure box");
+    require(!task_saved_has(fixture, "loud"), "the refused tag is not in the saved note");
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    require(SendMessageW(body, EM_UNDO, 0, 0), "the refused tag change is one Undo");
+    pump(window);
+    action(window, ACCESSIBLE_VIEW);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_VIEW,
+            "the note is back in the reading view");
+}
+
 /* A removed tag leaves an empty "tags:" line in the front matter, which would move the lines the
  * later cases name. The note goes back to the fixture's text the way an outside change does. */
 static void tag_rounds(struct native_fixture *_Nonnull fixture,
                        struct folio_window *_Nonnull window)
 {
     tag_round(fixture, window, true);
+    tag_round_unchanged(fixture, window);
     tag_round(fixture, window, false);
+    tag_round_refused(fixture, window);
     outside_write(fixture, "one", task_gallery);
     outside_return(window);
     require(task_saved_has(fixture, "---\ntasks: true\n---\n"),
