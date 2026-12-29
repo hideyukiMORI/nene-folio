@@ -1342,6 +1342,67 @@ static void draw_archives(const struct drawer_window *_Nonnull self, HDC device,
     }
 }
 
+/* The category of a listed archive, after its name: the chips' small letters on the name's
+ * baseline. */
+static void draw_archive_place(const struct drawer_window *_Nonnull self, HDC device,
+                               const char *_Nonnull place, RECT bounds)
+{
+    TEXTMETRICW name = {0};
+    TEXTMETRICW lesser = {0};
+    SelectObject(device, self->note_font);
+    GetTextMetricsW(device, &name);
+    SelectObject(device, self->unit_font);
+    GetTextMetricsW(device, &lesser);
+    bounds.top +=
+        (bounds.bottom - bounds.top - name.tmHeight) / 2 + name.tmAscent - lesser.tmAscent;
+    bounds.bottom = bounds.top + lesser.tmHeight;
+    draw_utf8(device, place, bounds, 0);
+}
+
+/* The room kept for the category at the right of a listed archive's name, its gap included: as
+ * with the open count, the category stays and the name is cut, and it is left out only when the
+ * name would keep less than base_name_floor (#1591). */
+static int archive_place_room(const struct drawer_window *_Nonnull self, HDC device,
+                              struct drawer_row row, RECT bounds)
+{
+    if (row.place == nullptr)
+        return 0;
+    UINT dpi = GetDpiForWindow(self->handle);
+    SelectObject(device, self->unit_font);
+    int room = utf8_width(device, (const char *_Nonnull)row.place) + scale(base_count_gap, dpi);
+    return bounds.right - bounds.left - room < scale(base_name_floor, dpi) ? 0 : room;
+}
+
+/* #1584 / ADR0137 decision 12: an archive listed at the end of a search's results shows its
+ * note's name (the box says it is the archive) and then its category, in the header's quiet ink.
+ * What the name is and which category were chosen by the layout. */
+static void draw_listed_archive(const struct drawer_window *_Nonnull self, HDC device,
+                                struct drawer_row row, RECT bounds)
+{
+    char name[draw_unit_limit];
+    size_t length = row.origin_bytes < sizeof name ? row.origin_bytes : sizeof name - 1;
+    memcpy(name, row.text, length);
+    name[length] = '\0';
+    COLORREF ink = GetTextColor(device);
+    int room = archive_place_room(self, device, row, bounds);
+    SelectObject(device, self->note_font);
+    int written = utf8_width(device, name);
+    RECT letters = bounds;
+    letters.right -= room;
+    if (letters.left + written < letters.right)
+        letters.right = letters.left + written;
+    if (room != 0)
+    {
+        RECT after = {letters.right + scale(base_count_gap, GetDpiForWindow(self->handle)),
+                      bounds.top, bounds.right, bounds.bottom};
+        SetTextColor(device, row.selected ? ink : self->palette.header_text);
+        draw_archive_place(self, device, (const char *_Nonnull)row.place, after);
+    }
+    SetTextColor(device, ink);
+    SelectObject(device, self->note_font);
+    draw_utf8(device, name, letters, DT_END_ELLIPSIS);
+}
+
 static void draw_note(const struct drawer_window *_Nonnull self, HDC device, struct drawer_row row,
                       int width)
 {
@@ -1366,7 +1427,11 @@ static void draw_note(const struct drawer_window *_Nonnull self, HDC device, str
     SetTextColor(device, ink);
     bounds.right = draw_open_count(self, device, row, bounds);
     if (row.archived) /* #1545: an archive listed under the row at the end has the box */
+    {
         bounds.left = draw_archive_mark(self, device, row, ink);
+        draw_listed_archive(self, device, row, bounds);
+        return;
+    }
     SelectObject(device, self->note_font);
     draw_utf8(device, row.text, bounds, DT_END_ELLIPSIS);
 }

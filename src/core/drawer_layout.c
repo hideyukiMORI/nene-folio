@@ -3,6 +3,7 @@
 #include "category_ledger.h"
 #include "index_filter.h"
 #include "note_ledger.h"
+#include "ui_text.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -166,6 +167,25 @@ static size_t fill_category(struct drawer_layout *_Nonnull layout,
     return offset;
 }
 
+/* #1584 / ADR0137 decision 12: the bytes of an archive's name before the space and the archive's
+ * word of any display language: its note's name. The whole name when it ends with none. */
+static size_t origin_bytes(const char *_Nonnull name)
+{
+    size_t length = strlen(name);
+    for (size_t language = 0; language < folio_language_count; ++language)
+    {
+        const char *_Nonnull word =
+            ui_text_line(UI_TEXT_ARCHIVE_NAME_WORD, (enum folio_language)language);
+        size_t tail = strlen(word) + 1;
+        if (length > tail && name[length - tail] == ' ' &&
+            strcmp(name + length - tail + 1, word) == 0)
+        {
+            return length - tail;
+        }
+    }
+    return length;
+}
+
 /* 1 カテゴリぶんの、末尾に並べるアーカイブのノートの行。色と番号はそのカテゴリのもの。 */
 static size_t fill_listed(struct drawer_layout *_Nonnull layout,
                           const struct drawer_source *_Nonnull source, size_t category,
@@ -185,6 +205,8 @@ static size_t fill_listed(struct drawer_layout *_Nonnull layout,
         line.text = note_ledger_name(source->notes[category], note);
         line.favorite = note_ledger_favorite(source->notes[category], note);
         line.archived = true;
+        line.origin_bytes = origin_bytes(line.text);
+        line.place = head.text;
         offset = place(layout, offset, line);
     }
     return offset;

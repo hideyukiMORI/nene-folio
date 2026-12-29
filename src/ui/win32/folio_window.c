@@ -782,7 +782,7 @@ constexpr int base_drawer_window_width = 320;
 constexpr int base_layout_button_width = 56; /* 表示3択の区画（4 の倍数・ADR0060 の決定 2） */
 /* 一覧のみ（最小幅 560 未満）ではヘルプ「?」のぶん区画を 44 に縮める（ADR0060 の決定 10）。 */
 constexpr int base_layout_button_compact_width = 44;
-/* 閲覧/編集の区画。Read/Edit・閲覧/編集・查看/编辑 の字＋左右 12 が収まる 4 の倍数の固定値。 */
+/* 閲覧/編集の区画。Read/Edit・閲覧/編集・阅读/编辑 の字＋左右 12 が収まる 4 の倍数の固定値。 */
 constexpr int base_mode_item_width = 56;
 /* 未保存印（ノート名の直後の chip_background の丸・ADR0060 の決定 8）とノート名との間。 */
 constexpr int base_unsaved_mark = 8;
@@ -10048,6 +10048,8 @@ static const bool inline_outcomes[] = {
     [FOLIO_STATE_ARCHIVE_PARTED] = false,
     [FOLIO_STATE_ARCHIVE_UNREADABLE] = true,
     [FOLIO_STATE_ARCHIVE_NAME_LEFT] = true,
+    [FOLIO_STATE_TRASH_ARCHIVE_ONLY] = false,
+    [FOLIO_STATE_CATEGORY_HOLDS_ARCHIVES] = true,
     [FOLIO_STATE_TASKS_OFF] = true,
     [FOLIO_STATE_TASKS_UNREADABLE] = true,
     [FOLIO_STATE_TASKS_UNAVAILABLE] = true,
@@ -13133,13 +13135,23 @@ static void release_removal_input(struct folio_window *_Nonnull self, bool enabl
     activate_tooltip(self);
 }
 
+/* #1575 / ADR0137 decision 14: the document held goes to the bin with `target`: it is that note,
+ * or the archive that goes with it (an open archive is always a known one). */
+static bool trash_takes_document(const struct folio_window *_Nonnull self, struct note_ref target)
+{
+    struct note_ref archive = {0};
+    return holds_document(self, target) ||
+           (folio_state_archive_of(self->state, target, &archive) == FOLIO_STATE_READY &&
+            holds_document(self, archive));
+}
+
 /* 同期の Shell 境界で入力を止める。元の面とフォーカスは別文書の操作では保つ。 */
 static enum folio_state_outcome run_trash_note(struct folio_window *_Nonnull self,
                                                struct note_ref target)
 {
     const char16_t *units = u"";
     size_t count = 0;
-    if (holds_document(self, target) && folio_state_pane_mode(self->state) == PANE_MODE_EDIT)
+    if (trash_takes_document(self, target) && folio_state_pane_mode(self->state) == PANE_MODE_EDIT)
     {
         enum folio_state_outcome outcome = take_text(self, &units, &count);
         if (outcome != FOLIO_STATE_READY)
@@ -13169,6 +13181,17 @@ static void notify_note_removed(struct folio_window *_Nonnull self,
                                   (struct accessible_item){.kind = ACCESSIBLE_WINDOW}, units);
 }
 
+/* #1575 / ADR0137 decision 14: the archive went with the note. The line below the body says so
+ * (the reader hears the same words). */
+static void say_trashed_pair(struct folio_window *_Nonnull self, const char *_Nonnull removed_name)
+{
+    struct ui_text_request said = {.id = UI_TEXT_TRASHED_WITH_ARCHIVE,
+                                   .language = folio_state_language(self->state),
+                                   .name = removed_name};
+    if (ui_text_format(&said, self->result_line, sizeof self->result_line) == UI_TEXT_FORMAT_READY)
+        show_result_line(self);
+}
+
 /* After removal of the held document, retire the face before rendering the empty pane. */
 [[nodiscard]] static bool reflect_removed_document(struct folio_window *_Nonnull self)
 {
@@ -13186,6 +13209,27 @@ static void notify_note_removed(struct folio_window *_Nonnull self,
     return true;
 }
 
+/* What went to the bin is off the lists; the pane is emptied when the document held went with it
+ * (the kept names may take for an archive a note whose file says otherwise: that one stays open).
+ * False when the empty pane could not be shown. */
+static bool reflect_trash(struct folio_window *_Nonnull self, bool held)
+{
+    if (held && folio_state_document_kind(self->state) == FOLIO_DOCUMENT_NONE &&
+        !reflect_removed_document(self))
+        return false;
+    redraw_drawer(self);
+    InvalidateRect(self->handle, nullptr, FALSE);
+    return true;
+}
+
+static void say_trashed(struct folio_window *_Nonnull self, const char *_Nonnull removed_name)
+{
+    if (folio_state_trash_took_archive(self->state))
+        say_trashed_pair(self, removed_name);
+    else
+        notify_note_removed(self, removed_name);
+}
+
 static void trash_note_at(struct folio_window *_Nonnull self, struct note_ref target)
 {
     if (self->removal_running)
@@ -13195,28 +13239,32 @@ static void trash_note_at(struct folio_window *_Nonnull self, struct note_ref ta
     char removed_name[draw_unit_limit];
     (void)bounded_text_copy(removed_name, sizeof removed_name,
                             folio_state_note_name(self->state, target));
-    bool current = holds_document(self, target);
+    bool held = trash_takes_document(self, target);
     HWND focus = GetFocus();
     enum folio_state_outcome outcome = run_trash_note(self, target);
+    if (outcome == FOLIO_STATE_TRASH_ARCHIVE_ONLY)
+    {
+        (void)reflect_trash(self, held); /* the archive went, and was perhaps the document */
+    }
     if (outcome != FOLIO_STATE_READY && outcome != FOLIO_STATE_LEDGER_STALE)
     {
         report_outcome(self, outcome);
         return;
     }
-    if (current && !reflect_removed_document(self))
+    if (!reflect_trash(self, held))
+    {
         return;
-    redraw_drawer(self);
-    InvalidateRect(self->handle, nullptr, FALSE);
+    }
     if (outcome == FOLIO_STATE_LEDGER_STALE)
     {
         report_outcome(self, outcome);
-        if (!current)
+        if (!held)
         {
             restore_valid_focus(self, focus);
         }
         return;
     }
-    notify_note_removed(self, removed_name);
+    say_trashed(self, removed_name);
 }
 
 static void execute_trash_note_command(struct folio_window *_Nonnull self,
