@@ -19,7 +19,7 @@ search shows them at the end of its results. The settings file moves to version 
 cannot read.
 See the [1.8.0 changes and update instructions](docs/release/1.8.0.md) (Japanese) and the
 [verification and publication record](docs/quality/2026-12-29-release-1.8.0.md).
-The Microsoft Store update to 1.8.0 was submitted for certification on December 29.
+The Microsoft Store update to 1.8.0 passed certification and was published on December 29.
 The source on `main` may be ahead of the latest release, so this README and
 [docs/MARKDOWN.md](docs/MARKDOWN.md) on `main` may describe more than it does;
 the files at the [`v1.8.0` tag](https://github.com/hideyukiMORI/nene-folio/tree/v1.8.0) match that release.
