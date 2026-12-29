@@ -136,8 +136,9 @@ struct persistence_adapter
     size_t trashes;
     char trashed_category[64];
     char trashed_note[256];
-    char created_category[64];               /* 最後に作るよう求められたカテゴリ名（複製） */
-    char written_body[256];                  /* 最後に書かれた本文（終端付き） */
+    const char *_Nullable busy_note; /* #1575: この名前のノートだけ、ごみ箱へ送れない（BUSY） */
+    char created_category[64];       /* 最後に作るよう求められたカテゴリ名（複製） */
+    char written_body[256];          /* 最後に書かれた本文（終端付き） */
     const char *_Nullable request_bodies[4]; /* data/.requests の依頼のファイル（古い順） */
     size_t request_count;
     size_t requests_taken;
@@ -795,6 +796,8 @@ static enum trash_outcome fake_trash_note(struct persistence_adapter *_Nonnull a
     require(strlen(note) < sizeof adapter->trashed_note, "trashed note fits");
     memcpy(adapter->trashed_category, category, strlen(category) + 1);
     memcpy(adapter->trashed_note, note, strlen(note) + 1);
+    if (adapter->busy_note != nullptr && strcmp(adapter->busy_note, note) == 0)
+        return TRASH_BUSY;
     if (adapter->trash_outcome == TRASH_TRASHED || adapter->trash_outcome == TRASH_ABSENT)
         folder_remove(adapter, category, note);
     return adapter->trash_outcome;
@@ -4344,8 +4347,13 @@ static const char *_Nonnull const expected_failure_lines[] = {
     [FOLIO_STATE_ARCHIVE_PARTED] =
         "ノートを移動できず、先に移したアーカイブも戻せませんでした。アーカイブは移動先にあります。"
         "ノートをもう一度移動すると揃います。",
-    [FOLIO_STATE_ARCHIVE_UNREADABLE] =
-        "このノートのアーカイブを読めないため、名前の変更も移動もしていません。",
+    [FOLIO_STATE_ARCHIVE_UNREADABLE] = "このノートのアーカイブを読めないため、何も変えていません。",
+    [FOLIO_STATE_TRASH_ARCHIVE_ONLY] =
+        "アーカイブだけをごみ箱へ移しました。ノートは移せていません。もう一度ごみ箱へ移すか、"
+        "Windows のごみ箱からアーカイブを戻してください。",
+    [FOLIO_STATE_CATEGORY_HOLDS_ARCHIVES] =
+        "このカテゴリには隠れたアーカイブが残っているので、削除していません。"
+        "検索で名前を探すと、結果の末尾から開けます。",
     [FOLIO_STATE_ARCHIVE_NAME_LEFT] = "変えた後のアーカイブの名前のファイルか履歴が、保存先に残って"
                                       "います。別の名前にしてください。何も変えていません。",
     [FOLIO_STATE_TASKS_OFF] = "このノートはタスクの一覧ではありません。",
@@ -12541,8 +12549,11 @@ static void verify_archive_categories(void)
                     FOLIO_STATE_READY &&
                 same_text(folio_state_pane_title(state).note, "one アーカイブ"),
             "opening one with no row opens nothing");
-    require(folio_state_delete_category(state, 2) == FOLIO_STATE_CATEGORY_NOT_EMPTY,
-            "it still holds notes: it is not deleted as an empty one");
+    require(folio_state_delete_category(state, 2) == FOLIO_STATE_CATEGORY_HOLDS_ARCHIVES &&
+                adapter.category_removes == 0,
+            "it still holds notes: it is not deleted as an empty one, and says what it holds");
+    require(folio_state_delete_category(state, 0) == FOLIO_STATE_CATEGORY_NOT_EMPTY,
+            "a category with a note that is a row keeps the ordinary refusal");
     folio_state_destroy(state);
 }
 
@@ -13934,6 +13945,143 @@ static enum folio_state_outcome rename_open(struct folio_state *_Nonnull state,
     return outcome;
 }
 
+/* #1575 / ADR0137 decision 14: a note goes to the bin with its archive, the archive first. The
+ * archive is the one found by its file, as for a rename: no kept names are needed. */
+static void verify_trash_takes_archive(void)
+{
+    struct persistence_adapter adapter = archive_adapter();
+    struct folio_state *state = follow_state(&adapter);
+    require(folio_state_trash_note(state, at(0, 0), u"", 0) == FOLIO_STATE_READY &&
+                adapter.trashes == 2 && same_text(adapter.trashed_note, "one") &&
+                folio_state_trash_took_archive(state),
+            "two go to the bin, the note last");
+    require(lists(state, 0, "two/three") && same_text(adapter.ledger_order, "two/three") &&
+                !in_folder(&adapter, "B", "one") && !in_folder(&adapter, "B", "one アーカイブ"),
+            "neither is listed or in the folder");
+    require(lists(state, 2, "one/one アーカイブ/two/three"),
+            "another category's notes of the same names stay");
+    require(folio_state_trash_note(state, at(0, 0), u"", 0) == FOLIO_STATE_READY &&
+                adapter.trashes == 3 && !folio_state_trash_took_archive(state),
+            "a note without an archive goes alone, and is not told as two");
+    require(folio_state_trash_note(state, at(0, 0), u"", 0) == FOLIO_STATE_READY &&
+                folio_state_delete_category(state, 0) == FOLIO_STATE_READY,
+            "the category emptied this way holds no hidden archive: it can be deleted");
+    folio_state_destroy(state);
+}
+
+/* The archive stands before its note in the list: the note's place moves up when it has gone. */
+static void verify_trash_takes_archive_above(void)
+{
+    static const char *const folder[] = {"one アーカイブ", "one", "two", "three"};
+    struct persistence_adapter adapter = archive_adapter();
+    adapter.notes_text =
+        "{\"version\": 1, \"notes\": [\"one アーカイブ\", \"one\", \"two\", \"three\"]}";
+    adapter.scanned_notes = folder;
+    struct folio_state *state = follow_state(&adapter);
+    require(folio_state_trash_note(state, at(0, 1), u"", 0) == FOLIO_STATE_READY &&
+                adapter.trashes == 2 && same_text(adapter.trashed_note, "one") &&
+                lists(state, 0, "two/three") && folio_state_trash_took_archive(state),
+            "the note is found again after its archive left the list");
+    folio_state_destroy(state);
+}
+
+/* When the archive cannot go, nothing has changed. When the note cannot follow, that is told, and
+ * the note is still a row to try again from. An archive that cannot be read refuses both. */
+static void verify_trash_archive_failures(void)
+{
+    struct persistence_adapter adapter = archive_adapter();
+    struct folio_state *state = follow_state(&adapter);
+    adapter.trash_outcome = TRASH_BUSY;
+    require(folio_state_trash_note(state, at(0, 0), u"", 0) == FOLIO_STATE_TRASH_BUSY &&
+                adapter.trashes == 1 && same_text(adapter.trashed_note, "one アーカイブ") &&
+                lists(state, 0, "one/one アーカイブ/two/three") &&
+                !folio_state_trash_took_archive(state),
+            "the archive is tried first; it stays, and so does the note");
+    adapter.trash_outcome = TRASH_TRASHED;
+    adapter.busy_note = "one";
+    require(folio_state_trash_note(state, at(0, 0), u"", 0) == FOLIO_STATE_TRASH_ARCHIVE_ONLY &&
+                adapter.trashes == 3 && lists(state, 0, "one/two/three") &&
+                in_folder(&adapter, "B", "one") && !in_folder(&adapter, "B", "one アーカイブ") &&
+                !folio_state_trash_took_archive(state),
+            "the archive has gone and the note has not: told as that, the note still listed");
+    adapter.busy_note = nullptr;
+    require(folio_state_trash_note(state, at(0, 0), u"", 0) == FOLIO_STATE_READY &&
+                adapter.trashes == 4 && lists(state, 0, "two/three") &&
+                !folio_state_trash_took_archive(state),
+            "trying again bins the note alone");
+    folio_state_destroy(state);
+    adapter = archive_adapter();
+    state = follow_state(&adapter);
+    adapter.note_outcome = PERSISTENCE_UNREADABLE;
+    require(folio_state_trash_note(state, at(0, 0), u"", 0) == FOLIO_STATE_ARCHIVE_UNREADABLE &&
+                adapter.trashes == 0 && lists(state, 0, "one/one アーカイブ/two/three"),
+            "without knowing whether an archive is left behind, nothing goes");
+    adapter.note_outcome = PERSISTENCE_LOADED;
+    require(folio_state_trash_note(state, at(0, 2), u"", 0) == FOLIO_STATE_READY &&
+                adapter.trashes == 1 && lists(state, 0, "one/one アーカイブ/three"),
+            "a note that has no archive goes as before, and takes none");
+    require(folio_state_trash_note(state, at(0, 1), u"", 0) == FOLIO_STATE_READY &&
+                adapter.trashes == 2 && lists(state, 0, "one/three") &&
+                !folio_state_trash_took_archive(state),
+            "the archive itself can be binned alone; its note stays");
+    folio_state_destroy(state);
+}
+
+/* The archive is the note being edited when its note is binned: the editor's text is saved first,
+ * as for the note itself, and the document is emptied. */
+static void verify_trash_saves_open_archive(void)
+{
+    struct persistence_adapter adapter = archive_adapter();
+    struct folio_state *state = follow_state(&adapter);
+    require(folio_state_select_note(state, 0, 1, FOLIO_UNTITLED_PROTECT) == FOLIO_STATE_READY &&
+                folio_state_begin_edit(state) == FOLIO_STATE_READY,
+            "the archive is open in the editor");
+    size_t writes = adapter.note_writes;
+    require(folio_state_trash_note(state, at(0, 0), u"---\narchive: true\n---\nmine\n", 27) ==
+                    FOLIO_STATE_READY &&
+                adapter.note_writes == writes + 1 && adapter.trashes == 2 &&
+                folio_state_document_kind(state) == FOLIO_DOCUMENT_NONE &&
+                folio_state_pane_mode(state) == PANE_MODE_VIEW && lists(state, 0, "two/three"),
+            "the edits are saved before both go; no document is left open");
+    folio_state_destroy(state);
+}
+
+/* One try at binning a note with its archive, the nth allocation failing: nothing has gone and
+ * the reason is typed, or the archive only and that is told, or both. The list says what is in the
+ * folder. True when no allocation was the nth. */
+static bool trash_pair_allocation(size_t nth)
+{
+    struct persistence_adapter adapter = archive_adapter();
+    struct folio_state *state = follow_state(&adapter);
+    allocation_probe_fail_at(nth);
+    enum folio_state_outcome outcome = folio_state_trash_note(state, at(0, 0), u"", 0);
+    bool reached = allocation_probe_calls() >= nth;
+    allocation_probe_fail_at(0);
+    bool note = in_folder(&adapter, "B", "one");
+    bool archive = in_folder(&adapter, "B", "one アーカイブ");
+    bool gone = outcome == FOLIO_STATE_READY || outcome == FOLIO_STATE_LEDGER_STALE;
+    require(note || !archive, "the note never goes before its archive");
+    require(lists(state, 0,
+                  archive ? "one/one アーカイブ/two"
+                  : note  ? "one/two"
+                          : "two/three"),
+            "the list says what is left in the folder");
+    require(gone == !note && folio_state_trash_took_archive(state) == !note &&
+                (outcome == FOLIO_STATE_TRASH_ARCHIVE_ONLY) == (note && !archive),
+            "what is said is what was done");
+    folio_state_destroy(state);
+    return !reached;
+}
+
+static void verify_trash_pair_allocations(void)
+{
+    size_t nth = 1;
+    while (nth < 8192 && !trash_pair_allocation(nth))
+        ++nth;
+    printf("trash with an archive: %zu allocation failures\n", nth - 1);
+    require(nth > 1 && nth < 8192, "every allocation of binning the two is failed once");
+}
+
 static void verify_rename_takes_archive(void)
 {
     struct persistence_adapter adapter = archive_adapter();
@@ -14438,6 +14586,12 @@ static void run_archive_follow_tests(void)
     verify_rename_half_done_folder();
     verify_recovered_names_follow();
     verify_rename_takes_archive();
+    verify_trash_takes_archive();
+    verify_trash_takes_archive_above();
+    verify_trash_archive_failures();
+    verify_trash_saves_open_archive();
+    if (core_allocations_probed())
+        verify_trash_pair_allocations();
     verify_rename_archive_words();
     verify_rename_archive_refused();
     verify_rename_archive_resumed();
