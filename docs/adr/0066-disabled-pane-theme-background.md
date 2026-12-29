@@ -40,6 +40,21 @@ native WM_ENABLEを通した後にWS_EX_TRANSPARENTをdisabledの間だけ設定
    nativeのdisabled状態はプログラムによる文書書換えAPI全体の禁止を意味しない。独立probeでは通常のdisabled
    RichEditでもUIA Value.SetValueが成功する。今回この既存native挙動を新たな保証として扱わない。
 
+## 補正（2026-12-29、#1593）
+
+決定1のWS_EX_TRANSPARENTには、決めたときに書いていなかった働きがある。親のWS_CLIPCHILDRENは、
+WS_EX_TRANSPARENTの付いた子の場所を描画の対象から除かない。無効な間に主窓が本文の場所を含む矩形を描くと、
+主窓の地が本文の上に載る。本文の窓は無効化されていないので描き直さず、面を閉じて有効に戻るまで空のままになる。
+hideの実機確認（2026-12-29）で、「予定」の件数を集めた後に閲覧表示からタグを付けると起きることが分かった
+（タグの保存の後に件数の更新が主窓を描き直す）。画面の実物でだけ起き、PrintWindowの絵には出ない。
+
+6. 主窓のWM_PAINTは、本文の窓が見えていて無効な間、本文の場所を描画の対象から除く（ExcludeClipRect）。
+   その場所の地と文字は決定3のとおり本文の窓が描く。有効な間はWS_CLIPCHILDRENが同じ場所を除くので、
+   主窓が本文の場所に描かないことは、有効・無効で変わらない。
+   本文の描画を止めている間（WM_SETREDRAW、ADR0137の`note_pane_hold_paint`）は、本文は見えない窓として扱われるので除かない。
+   再開のときに本文を地から描き直す。
+   固定: 実窓の試験`task_toggle_native`が、面を開いたまま主窓を描き直し、本文の字の画素が減らないことを確かめる。
+
 ## 検証
 
 製品の専用desktop fixtureで通常/設定/テーマ/native名前面の画素と画像、disabled/復帰のnativeUIA・MSAA・focus、
