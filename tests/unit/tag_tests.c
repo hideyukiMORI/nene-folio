@@ -351,6 +351,18 @@ static void edits(void)
     edit("---\ntags: [a, a] # keep\n---\nBody", empty, (struct note_search_span){10, 16}, u"[]");
     edit("---\ntags:\n  - a # remove\n# keep\n---\nBody", empty, (struct note_search_span){4, 25},
          u"tags:\r");
+    /* #1573 / ADR0092: the last tag off a header that holds nothing but Folio's own tag lines
+     * takes the header with it, whatever the line break, also at the end of the note. */
+    edit("---\ntags:\n  - a\n  - \"b\"\n---\nBody", empty, (struct note_search_span){0, 28}, u"");
+    edit("---\r\ntags:\r\n  - a\r\n---\r\nBody", empty, (struct note_search_span){0, 20}, u"");
+    edit("---\ntags:\n  - a\n---", empty, (struct note_search_span){0, 19}, u"");
+    /* Another key, a comment on the key's line, or a body that would then read as a header keeps
+     * it, with the bare key. */
+    edit("---\ntags:\n  - a\nother: 1\n---\nBody", empty, (struct note_search_span){4, 16},
+         u"tags:\r");
+    edit("---\ntags: # mine\n  - a\n---\nBody", empty, (struct note_search_span){4, 23},
+         u"tags: # mine\r");
+    edit("---\ntags:\n  - a\n---\n---\nx", empty, (struct note_search_span){4, 16}, u"tags:\r");
     struct note_text *same = text("---\ntags: [\"keep\", 'new tag', keep]\n---\nBody");
     struct replace_edit *unchanged = nullptr;
     require(note_metadata_edit(note_text_metadata(same), desired, &unchanged) ==

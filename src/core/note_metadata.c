@@ -712,10 +712,55 @@ static void inserted(const struct note_metadata *_Nonnull metadata,
     }
 }
 
-static struct note_byte_span edit_range(const struct note_metadata *_Nonnull metadata)
+static bool reads(const struct note_metadata *_Nonnull metadata, size_t at,
+                  const char *_Nonnull text)
+{
+    size_t length = strlen(text);
+    return at <= metadata->length && metadata->length - at >= length &&
+           memcmp(metadata->source + at, text, length) == 0;
+}
+
+/* The lines from `tags:` to the closer are the key alone and then its items, nothing between. */
+static bool only_tag_lines(const struct note_metadata *_Nonnull metadata)
+{
+    const char *_Nonnull newline = line_break(metadata);
+    size_t at = metadata->tag_start + strlen("tags:");
+    if (!reads(metadata, metadata->tag_start, "tags:") || !reads(metadata, at, newline))
+        return false;
+    at += strlen(newline);
+    for (size_t index = 0; index < metadata->item_count; ++index)
+    {
+        if (metadata->items[index].start != at)
+            return false;
+        at = metadata->items[index].end;
+    }
+    return at == metadata->tag_end && at == metadata->closing;
+}
+
+/* #1573 / ADR0092: no tag is to stay, and the header is nothing but what Folio writes for tags
+ * (the opener, `tags:`, the items, the closer). Then the whole header goes: taking the last tag
+ * off gives the note back as it was before the first was put on. A comment, another key, or a
+ * body that would itself read as a header keeps the header (with the bare `tags:`). */
+static bool header_dropped(const struct note_metadata *_Nonnull metadata,
+                           const struct note_tags *_Nonnull desired)
+{
+    const char *_Nonnull newline = line_break(metadata);
+    if (metadata->status != NOTE_METADATA_SUPPORTED || metadata->style != TAGS_BLOCK ||
+        note_tags_count(desired) != 0)
+        return false;
+    if (!reads(metadata, 0, "---") || !reads(metadata, strlen("---"), newline) ||
+        metadata->tag_start != strlen("---") + strlen(newline))
+        return false;
+    return only_tag_lines(metadata) && !reads(metadata, metadata->body, "---");
+}
+
+static struct note_byte_span edit_range(const struct note_metadata *_Nonnull metadata,
+                                        const struct note_tags *_Nonnull desired)
 {
     if (metadata->status == NOTE_METADATA_NONE)
         return (struct note_byte_span){0, 0};
+    if (header_dropped(metadata, desired))
+        return (struct note_byte_span){0, metadata->body};
     switch (metadata->style)
     {
     case TAGS_ABSENT:
@@ -759,12 +804,16 @@ static enum note_tag_edit_outcome rewrite(const struct note_metadata *_Nonnull m
                                           struct note_text *_Nullable *_Nonnull out)
 {
     struct note_text *_Nullable body = nullptr;
-    enum note_tag_edit_outcome outcome = patched(metadata, edit_range(metadata), patch, &body);
+    enum note_tag_edit_outcome outcome =
+        patched(metadata, edit_range(metadata, desired), patch, &body);
     if (outcome != NOTE_TAG_EDIT_READY)
         return outcome;
-    /* Every changed candidate starts with the metadata opener, not a body FEFF. */
+    /* Every changed candidate starts with the metadata opener, not a body FEFF; unless the whole
+     * header went (#1573), which leaves a note without one. */
     const struct note_metadata *_Nonnull parsed = note_text_metadata(body);
-    if (parsed->status != NOTE_METADATA_SUPPORTED || !note_tags_equal(parsed->tags, desired))
+    enum note_metadata_status left =
+        header_dropped(metadata, desired) ? NOTE_METADATA_NONE : NOTE_METADATA_SUPPORTED;
+    if (parsed->status != left || !note_tags_equal(parsed->tags, desired))
     {
         note_text_destroy(body);
         return NOTE_TAG_EDIT_LIMIT;
@@ -809,7 +858,8 @@ static enum note_tag_edit_outcome prepare_patch(const struct note_metadata *_Non
         inserted(metadata, desired, patch);
         break;
     case TAGS_BLOCK:
-        block_changed(metadata, desired, patch);
+        if (!header_dropped(metadata, desired)) /* #1573: else nothing is put in its place */
+            block_changed(metadata, desired, patch);
         break;
     case TAGS_FLOW:
         flow_changed(metadata, desired, patch);
@@ -835,7 +885,7 @@ enum note_tag_edit_outcome note_metadata_edit(const struct note_metadata *_Nonnu
     struct note_text *_Nullable body = nullptr;
     outcome = rewrite(metadata, patch, desired, &body);
     if (outcome == NOTE_TAG_EDIT_READY)
-        outcome = native_edit(metadata, edit_range(metadata), patch, out);
+        outcome = native_edit(metadata, edit_range(metadata, desired), patch, out);
     note_text_destroy(body);
     text_buffer_destroy(patch);
     return outcome;
