@@ -21037,6 +21037,66 @@ static void tag_round_refused(struct native_fixture *_Nonnull fixture,
             "the note is back in the reading view");
 }
 
+/* #1593: the body's pixels that are not its ground, on a coarse grid of its own picture, outside
+ * the surface that lies over it. */
+static unsigned body_ink(struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    RECT client;
+    GetClientRect(body, &client);
+    RECT over = {0, 0, 0, 0};
+    HWND input = folio_window_accessible_window(window, ACCESSIBLE_COMMAND_INPUT);
+    HWND layer = input == nullptr ? nullptr : GetParent(input);
+    if (layer != nullptr && IsWindowVisible(layer))
+    {
+        GetWindowRect(layer, &over);
+        MapWindowPoints(nullptr, body, (POINT *)&over, 2);
+    }
+    HDC dc = GetDC(body);
+    COLORREF ground = GetPixel(dc, client.right - 3, client.bottom - 3);
+    unsigned count = 0;
+    for (LONG y = 2; y < client.bottom; y += 2)
+        for (LONG x = 2; x < client.right; x += 2)
+            count += !PtInRect(&over, (POINT){x, y}) && GetPixel(dc, x, y) != ground;
+    ReleaseDC(body, dc);
+    return count;
+}
+
+/* #1593 (hide's check of 2026-12-29): while a surface is up the body is disabled, and the window
+ * painting itself again (as it does when the task counts come in after a tag's save) left the
+ * body's place blank until the surface closed. The body's lines reach beside the surface here. */
+static void body_survives_window_paint(struct native_fixture *_Nonnull fixture,
+                                       struct folio_window *_Nonnull window)
+{
+    static char tall[8192];
+    size_t used = (size_t)snprintf(tall, sizeof tall, "%s", task_gallery);
+    for (int line = 0; line < 40 && used + 96 < sizeof tall; ++line)
+        used +=
+            (size_t)snprintf(tall + used, sizeof tall - used,
+                             "\nwwwwwwwwww wwwwwwwwww wwwwwwwwww wwwwwwwwww wwwwwwwwww %d\n", line);
+    outside_write(fixture, "one", tall);
+    outside_return(window);
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    tags_open(window, ACCESSIBLE_TAG_EDIT);
+    tags_settle(window, fixture->state);
+    pump(window);
+    unsigned opened = body_ink(window, body);
+    RedrawWindow(body, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
+    unsigned before = body_ink(window, body);
+    require(!IsWindowEnabled(body) && before > 0,
+            "the body is disabled under the surface and its text shows beside it");
+    RedrawWindow(root, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+    pump(window);
+    unsigned after = body_ink(window, body);
+    printf(
+        "body under a surface: ink %u as opened, %u drawn by itself, %u after the window paints\n",
+        opened, before, after);
+    fflush(stdout);
+    require(opened == before, "the surface opens over the body's text as the body draws it");
+    require(after == before, "the window painting itself leaves the disabled body's text");
+    tags_close(window);
+}
+
 /* A removed tag leaves an empty "tags:" line in the front matter, which would move the lines the
  * later cases name. The note goes back to the fixture's text the way an outside change does. */
 static void tag_rounds(struct native_fixture *_Nonnull fixture,
@@ -21046,6 +21106,7 @@ static void tag_rounds(struct native_fixture *_Nonnull fixture,
     tag_round_unchanged(fixture, window);
     tag_round(fixture, window, false);
     tag_round_refused(fixture, window);
+    body_survives_window_paint(fixture, window);
     outside_write(fixture, "one", task_gallery);
     outside_return(window);
     require(task_saved_has(fixture, "---\ntasks: true\n---\n"),

@@ -9636,11 +9636,30 @@ static void check_pane_inset(const struct folio_window *_Nonnull self)
     }
 }
 
+/* 面が開いている間の本文は無効で、WS_EX_TRANSPARENT が付く（ADR 0066 の決定 1）。その間は主窓の
+ * WS_CLIPCHILDREN が本文の場所を除かないので、主窓が描くと本文の上を塗る。本文は無効化されて
+ * いないから描き直されず、面を閉じるまで空になる（#1593）。本文の場所は、本文の窓が自分の地から
+ * 描く（同 決定 3）。主窓は、有効なときと同じに、そこを描かない。
+ * 描画を止めている間（note_pane_hold_paint）の本文は見えない窓なので、除かない。再開が描き直す。 */
+static void spare_disabled_body(const struct folio_window *_Nonnull self, HDC target)
+{
+    HWND body = self->pane == nullptr ? nullptr : note_pane_handle(self->pane);
+    if (body == nullptr || IsWindowEnabled(body) || !IsWindowVisible(body))
+    {
+        return;
+    }
+    RECT place;
+    GetWindowRect(body, &place);
+    MapWindowPoints(nullptr, self->handle, (POINT *)&place, 2);
+    ExcludeClipRect(target, place.left, place.top, place.right, place.bottom);
+}
+
 /* 毎回 client 全体を作り直さず、OS が壊れたと言う矩形だけを描く（ADR 0026 の決定 1）。 */
 static void paint_pane(struct folio_window *_Nonnull self)
 {
     PAINTSTRUCT painting;
     HDC target = BeginPaint(self->handle, &painting);
+    spare_disabled_body(self, target);
     RECT client;
     GetClientRect(self->handle, &client);
     if (!IsRectEmpty(&painting.rcPaint))
