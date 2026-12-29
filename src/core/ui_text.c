@@ -1268,9 +1268,24 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
          "destination: move the note there again.",
          "笔记未移动，先移动的归档也未能移回。归档在目标分类中。请再次把笔记移动到该分类。"},
     [UI_TEXT_FAILURE_ARCHIVE_UNREADABLE] =
-        {"このノートのアーカイブを読めないため、名前の変更も移動もしていません。",
-         "This note's archive could not be read, so the note was not renamed or moved.",
-         "无法读取此笔记的归档，因此未重命名也未移动。"},
+        {"このノートのアーカイブを読めないため、何も変えていません。",
+         "This note's archive could not be read, so nothing was changed.",
+         "无法读取此笔记的归档，因此未作任何更改。"},
+    [UI_TEXT_TRASHED_WITH_ARCHIVE] = {"「{name}」とアーカイブをごみ箱へ移しました。",
+                                      "Moved {name} and its archive to the Recycle Bin.",
+                                      "已将“{name}”及其归档移到回收站。"},
+    [UI_TEXT_FAILURE_TRASH_ARCHIVE_ONLY] =
+        {"アーカイブだけをごみ箱へ移しました。ノートは移せていません。もう一度ごみ箱へ移すか、"
+         "Windows のごみ箱からアーカイブを戻してください。",
+         "Only the archive went to the Recycle Bin; the note was not moved. Move the note again, "
+         "or restore the archive from the Recycle Bin.",
+         "只有归档移到了回收站，笔记未移动。请再次移动笔记，或从 Windows 回收站还原归档。"},
+    [UI_TEXT_FAILURE_CATEGORY_HOLDS_ARCHIVES] =
+        {"このカテゴリには隠れたアーカイブが残っているので、削除していません。"
+         "検索で名前を探すと、結果の末尾から開けます。",
+         "This category still holds hidden archives, so it was not removed. Search for their "
+         "names: they open from the end of the results.",
+         "此分类中仍有隐藏的归档，因此未删除。搜索其名称后，可从结果末尾打开。"},
     [UI_TEXT_FAILURE_ARCHIVE_NAME_LEFT] =
         {"変えた後のアーカイブの名前のファイルか履歴が、保存先に残っています。別の名前にしてくださ"
          "い。何も変えていません。",

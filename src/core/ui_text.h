@@ -380,6 +380,11 @@ enum ui_text : unsigned short
     UI_TEXT_FAILURE_ARCHIVE_PARTED,
     UI_TEXT_FAILURE_ARCHIVE_UNREADABLE,
     UI_TEXT_FAILURE_ARCHIVE_NAME_LEFT,
+    /* #1575 / ADR0137 decision 14: a note goes to the bin with its archive ({name} is the note).
+     */
+    UI_TEXT_TRASHED_WITH_ARCHIVE,
+    UI_TEXT_FAILURE_TRASH_ARCHIVE_ONLY,
+    UI_TEXT_FAILURE_CATEGORY_HOLDS_ARCHIVES,
     /* #1544 / ADR0137 decision 11: the commands, the confirmation below the body ({k} done tasks,
      * {n} lines; {offset} done tasks that stay because a task under them is not done), its two
      * buttons and the lines that say what was done. */
