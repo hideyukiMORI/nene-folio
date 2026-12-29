@@ -782,7 +782,7 @@ constexpr int base_drawer_window_width = 320;
 constexpr int base_layout_button_width = 56; /* 表示3択の区画（4 の倍数・ADR0060 の決定 2） */
 /* 一覧のみ（最小幅 560 未満）ではヘルプ「?」のぶん区画を 44 に縮める（ADR0060 の決定 10）。 */
 constexpr int base_layout_button_compact_width = 44;
-/* 閲覧/編集の区画。Read/Edit・閲覧/編集・查看/编辑 の字＋左右 12 が収まる 4 の倍数の固定値。 */
+/* 閲覧/編集の区画。Read/Edit・閲覧/編集・阅读/编辑 の字＋左右 12 が収まる 4 の倍数の固定値。 */
 constexpr int base_mode_item_width = 56;
 /* 未保存印（ノート名の直後の chip_background の丸・ADR0060 の決定 8）とノート名との間。 */
 constexpr int base_unsaved_mark = 8;
