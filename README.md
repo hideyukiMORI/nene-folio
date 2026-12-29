@@ -10,6 +10,15 @@ A frameless Markdown notebook for Windows with a category drawer. Plain C (C23),
 > Windows 10 version 2004 or later is required. Notes and settings use `data/` beside the executable
 > by default; Settings can select another location.
 
+The current source is the **1.8.0 release candidate**, adding task lists (checklist lines with three
+states and dates in notes you mark), a schedule that gathers the tasks of all notes, archive notes
+that take the finished tasks out of a note, and a Headings column that stays open across restarts.
+Notes with `archive: true` in their front matter are now treated as archives and stay out of the
+list; a search shows them at the end of its results. The settings file moves to version 10, which
+1.7.0 cannot read.
+See the [1.8.0 changes and update instructions](docs/release/1.8.0.md) (Japanese) and the
+[candidate verification record](docs/quality/2026-12-29-release-1.8.0.md).
+The 1.8.0 candidate has not been tagged, published on GitHub, or submitted to the Store.
 The latest published GitHub release is [1.7.0 Beta](https://github.com/hideyukiMORI/nene-folio/releases/tag/v1.7.0)
 (December 15), adding line bookmarks, going back and forward through visited places, Vim-style
 movement in the Read view, history previews with save times, tagging right on the note, the tag
@@ -43,8 +52,9 @@ v1.3.2 with the English UI, Light theme, and sample notes. [Screenshot provenanc
 
 ## What it does
 
-The [1.7.0 release notes](docs/release/1.7.0.md) describe the current changes, update steps,
-and limitations; the previous changes are in the [1.6.0 notes](docs/release/1.6.0.md), the
+The [1.8.0 release notes](docs/release/1.8.0.md) describe the current changes, update steps,
+and limitations; the previous changes are in the [1.7.0 notes](docs/release/1.7.0.md), the
+[1.6.0 notes](docs/release/1.6.0.md), the
 [1.5.0 notes](docs/release/1.5.0.md), and the [1.4.0 notes](docs/release/1.4.0.md). Images, Mermaid diagrams, and image-aware export are covered in the
 [1.3.0 notes](docs/release/1.3.0.md); earlier changes remain in the [1.2.0 Store notes](docs/release/1.2.0.md)
 and [1.1.0 notes](docs/release/1.1.0.md).
