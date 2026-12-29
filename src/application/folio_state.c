@@ -8912,6 +8912,219 @@ enum folio_state_outcome folio_state_change_task(struct folio_state *_Nonnull st
     return outcome;
 }
 
+/* #1611 / ADR0137 decision 16: a line longer than this (UTF-16 units) offers no candidates. */
+constexpr size_t offer_line_limit = 4096;
+
+static bool offer_line_break(char16_t unit)
+{
+    return unit == u'\r' || unit == u'\n';
+}
+
+/* The caret's line in the editor's units, without the paragraph marks around it. */
+static struct note_search_span offer_line(const struct task_offer_request *_Nonnull request)
+{
+    size_t start = request->caret;
+    size_t end = request->caret;
+    while (start > 0 && !offer_line_break(request->units[start - 1]))
+        --start;
+    while (end < request->count && !offer_line_break(request->units[end]))
+        ++end;
+    return (struct note_search_span){start, end};
+}
+
+/* The line's bytes (owned by the caller) and the caret's byte offset in them. */
+static enum folio_state_outcome offer_source(const struct task_offer_request *_Nonnull request,
+                                             struct utf8_text *_Nullable *_Nonnull out,
+                                             size_t *_Nonnull caret)
+{
+    struct note_search_span line = offer_line(request);
+    struct utf8_text *_Nullable before = nullptr;
+    struct utf8_text *_Nullable whole = nullptr;
+    enum utf8_text_outcome converted =
+        utf8_text_create(request->units + line.start, request->caret - line.start, &before);
+    if (converted == UTF8_TEXT_CONVERTED)
+        converted = utf8_text_create(request->units + line.start, line.end - line.start, &whole);
+    if (converted == UTF8_TEXT_CONVERTED)
+    {
+        *caret = utf8_text_length(before);
+        *out = whole;
+    }
+    utf8_text_destroy(before);
+    if (converted == UTF8_TEXT_CONVERTED)
+        return FOLIO_STATE_READY;
+    return converted == UTF8_TEXT_OUT_OF_MEMORY ? FOLIO_STATE_OUT_OF_MEMORY
+                                                : FOLIO_STATE_NOTE_MALFORMED;
+}
+
+/* Whether a place of the editor can offer anything at all, before any text is read. */
+static bool offer_possible(const struct folio_state *_Nonnull state,
+                           const struct task_offer_request *_Nonnull request)
+{
+    if (state->mode != PANE_MODE_EDIT || request->caret > request->count)
+        return false;
+    struct note_search_span line = offer_line(request);
+    return line.end - line.start <= offer_line_limit;
+}
+
+/* core's offer for the caret's line, NONE unless the edited text is a task list. The mark is read
+ * only when the line asks for candidates: reading it converts the whole text. */
+static enum folio_state_outcome offer_on_line(const struct folio_state *_Nonnull state,
+                                              const struct task_offer_request *_Nonnull request,
+                                              const struct task_assist_request *_Nonnull asked,
+                                              struct task_assist *_Nonnull out)
+{
+    struct task_assist offer = {.kind = TASK_ASSIST_KIND_NONE};
+    if (task_assist_offer(asked, &offer) != TASK_ASSIST_READY)
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    enum note_tasks_mark mark = NOTE_TASKS_MARK_OFF;
+    enum folio_state_outcome outcome = FOLIO_STATE_READY;
+    if (offer.kind != TASK_ASSIST_KIND_NONE)
+        outcome = folio_state_tasks_mark(state, request->units, request->count, &mark);
+    if (outcome != FOLIO_STATE_READY)
+        return outcome;
+    if (mark != NOTE_TASKS_MARK_ON)
+        offer = (struct task_assist){.kind = TASK_ASSIST_KIND_NONE};
+    *out = offer;
+    return FOLIO_STATE_READY;
+}
+
+/* The offer at the caret and the bytes of its line, which the caller owns (omitted when no text
+ * was read). */
+static enum folio_state_outcome caret_offer(const struct folio_state *_Nonnull state,
+                                            const struct task_offer_request *_Nonnull request,
+                                            struct task_assist *_Nonnull offer,
+                                            struct utf8_text *_Nullable *_Nonnull line)
+{
+    *offer = (struct task_assist){.kind = TASK_ASSIST_KIND_NONE};
+    if (!offer_possible(state, request))
+        return FOLIO_STATE_READY;
+    struct utf8_text *_Nullable narrow = nullptr;
+    size_t caret = 0;
+    enum folio_state_outcome outcome = offer_source(request, &narrow, &caret);
+    if (outcome != FOLIO_STATE_READY)
+        return outcome;
+    struct task_assist_request asked = {.line = utf8_text_bytes(narrow),
+                                        .length = utf8_text_length(narrow),
+                                        .caret = caret,
+                                        .today = agenda_today(state)};
+    outcome = offer_on_line(state, request, &asked, offer);
+    if (outcome == FOLIO_STATE_READY)
+        *line = narrow;
+    else
+        utf8_text_destroy(narrow);
+    return outcome;
+}
+
+/* The offer's range of the line's bytes as a range of the editor's units. */
+static struct note_search_span offer_units(const struct task_offer_request *_Nonnull request,
+                                           const struct task_assist *_Nonnull offer,
+                                           const char *_Nonnull line)
+{
+    size_t start = offer_line(request).start +
+                   note_source_units(line, offer->replace.start, NOTE_SOURCE_PARAGRAPH);
+    size_t length =
+        note_source_units(line + offer->replace.start, offer->replace.end - offer->replace.start,
+                          NOTE_SOURCE_PARAGRAPH);
+    return (struct note_search_span){start, start + length};
+}
+
+/* A state's code shows the line's own list mark before the box: `1. [ ]` on a numbered item. A
+ * mark too long for the row (a deep quote) is left out. */
+static void offer_mark(const char *_Nonnull line, size_t box, struct task_assist_row *_Nonnull row)
+{
+    size_t start = 0;
+    while (start < box && (line[start] == ' ' || line[start] == '\t'))
+        ++start;
+    char code[task_assist_row_code_capacity];
+    size_t mark = box - start;
+    if (mark + strlen(row->code) >= sizeof code)
+        return;
+    memcpy(code, line + start, mark);
+    memcpy(code + mark, row->code, strlen(row->code) + 1);
+    memcpy(row->code, code, sizeof code);
+}
+
+static void offer_rows(const struct folio_state *_Nonnull state,
+                       const struct task_assist *_Nonnull offer, const char *_Nonnull line,
+                       struct task_offer *_Nonnull out)
+{
+    for (size_t index = 0; index < offer->count; ++index)
+    {
+        const struct task_assist_item *_Nonnull item = &offer->items[index];
+        struct task_assist_row row = {.choice = item->choice};
+        /* #1611: this stage lists only what puts text in. PICK and RANGE open the small month
+         * (the next stage of decision 16); this is the one place that leaves them out. */
+        if (item->text[0] == '\0' ||
+            task_assist_row_format(item, folio_state_language(state), &row) != UI_TEXT_FORMAT_READY)
+            continue;
+        if (offer->kind == TASK_ASSIST_KIND_STATE)
+            offer_mark(line, offer->replace.start, &row);
+        out->rows[out->count++] = row;
+    }
+}
+
+enum folio_state_outcome folio_state_task_offer(const struct folio_state *_Nonnull state,
+                                                const struct task_offer_request *_Nonnull request,
+                                                struct task_offer *_Nonnull out)
+{
+    struct task_assist offer = {.kind = TASK_ASSIST_KIND_NONE};
+    struct utf8_text *_Nullable line = nullptr;
+    enum folio_state_outcome outcome = caret_offer(state, request, &offer, &line);
+    if (outcome != FOLIO_STATE_READY)
+        return outcome;
+    struct task_offer made = {.kind = offer.kind};
+    if (offer.kind != TASK_ASSIST_KIND_NONE && line != nullptr)
+    {
+        made.replace = offer_units(request, &offer, utf8_text_bytes(line));
+        offer_rows(state, &offer, utf8_text_bytes(line), &made);
+    }
+    if (made.count == 0)
+        made = (struct task_offer){.kind = TASK_ASSIST_KIND_NONE};
+    utf8_text_destroy(line);
+    *out = made;
+    return FOLIO_STATE_READY;
+}
+
+/* The replacement of the offer's range by a candidate's text (ASCII, one unit a byte). */
+static enum folio_state_outcome offer_edit(struct note_search_span span, const char *_Nonnull text,
+                                           struct replace_edit *_Nullable *_Nonnull out)
+{
+    size_t length = strlen(text);
+    struct replace_edit *_Nullable edit = nullptr;
+    switch (
+        replace_edit_create(span, note_source_units(text, length, NOTE_SOURCE_PARAGRAPH), &edit))
+    {
+    case REPLACE_EDIT_READY:
+        break;
+    case REPLACE_EDIT_OUT_OF_MEMORY:
+        return FOLIO_STATE_OUT_OF_MEMORY;
+    }
+    replace_edit_append_source(edit, text, length);
+    *out = edit;
+    return FOLIO_STATE_READY;
+}
+
+enum folio_state_outcome folio_state_task_offer_edit(
+    const struct folio_state *_Nonnull state, const struct task_offer_request *_Nonnull request,
+    enum task_assist_choice choice, struct replace_edit *_Nullable *_Nonnull out)
+{
+    struct task_assist offer = {.kind = TASK_ASSIST_KIND_NONE};
+    struct utf8_text *_Nullable line = nullptr;
+    enum folio_state_outcome outcome = caret_offer(state, request, &offer, &line);
+    if (outcome != FOLIO_STATE_READY)
+        return outcome;
+    outcome = FOLIO_STATE_TASK_NOT_FOUND;
+    for (size_t index = 0; index < offer.count && line != nullptr; ++index)
+    {
+        const struct task_assist_item *_Nonnull item = &offer.items[index];
+        if (item->choice == choice && item->text[0] != '\0')
+            outcome =
+                offer_edit(offer_units(request, &offer, utf8_text_bytes(line)), item->text, out);
+    }
+    utf8_text_destroy(line);
+    return outcome;
+}
+
 static void discard_staged_body(struct folio_state *_Nonnull state)
 {
     note_text_destroy(state->staged_body);

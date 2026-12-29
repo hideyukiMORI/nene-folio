@@ -169,6 +169,9 @@ struct folio_window
     struct note_search_span *_Nullable tidy_spans;
     size_t tidy_span_count;
     bool tidy_enter_held; /* answered with Enter still down: its repeats are no one's key */
+    /* #1611 / ADR0137 decision 16: the application's offer the candidates at the caret were made
+     * from, kept while the list is up: the row the reader hears and the choice a row stands for. */
+    struct task_offer assist_offer;
     bool command_context;
     enum folio_command reporting_command;
     HACCEL _Nullable region_keys;
@@ -1073,6 +1076,9 @@ static bool session_input_message(UINT message)
     case folio_message_task_pressed:
     case folio_message_task_key:
     case folio_message_tidy_answer:
+    case folio_message_assist_typed:
+    case folio_message_assist_key:
+    case folio_message_assist_pressed:
         return true;
     default:
         /* Win32のmessageは開いた集合（C-017）。 */
@@ -15281,6 +15287,121 @@ static bool task_key(struct folio_window *_Nonnull self, bool held)
     return true;
 }
 
+/* #1611 / ADR0137 decision 16: the place the candidates are asked for: the editor's text and its
+ * caret. A selection has no place. */
+static enum folio_state_outcome assist_place(const struct folio_window *_Nonnull self,
+                                             struct task_offer_request *_Nonnull out)
+{
+    const char16_t *_Nonnull units = u"";
+    size_t count = 0;
+    size_t start = 0;
+    size_t end = 0;
+    enum folio_state_outcome outcome = tag_editor_source(self, &units, &count);
+    if (outcome != FOLIO_STATE_READY)
+        return outcome;
+    if (!note_pane_selection(self->pane, &start, &end) || start != end)
+        return FOLIO_STATE_TASK_NOT_FOUND;
+    *out = (struct task_offer_request){.units = units, .count = count, .caret = start};
+    return FOLIO_STATE_READY;
+}
+
+/* A word of the application for the list; one that does not fit is left empty. */
+static void assist_units(const char *_Nonnull text, char16_t *_Nonnull out, size_t capacity)
+{
+    size_t written = 0;
+    out[0] = 0;
+    if (utf16_text_fill(text, out, capacity, &written) != UTF16_TEXT_FILL_READY)
+        out[0] = 0;
+}
+
+/* The reader hears the selected row, its word and what it puts in, without the keyboard moving. */
+static void assist_say(struct folio_window *_Nonnull self)
+{
+    size_t row = note_pane_assist_choice(self->pane);
+    if (row >= self->assist_offer.count)
+        return;
+    char line[draw_unit_limit];
+    char16_t units[draw_unit_limit];
+    struct ui_text_request said = {.id = UI_TEXT_ASSIST_SAID,
+                                   .language = folio_state_language(self->state),
+                                   .from = self->assist_offer.rows[row].label,
+                                   .to = self->assist_offer.rows[row].code};
+    if (ui_text_format(&said, line, sizeof line) == UI_TEXT_FORMAT_READY &&
+        wide_units(line, units) > 0)
+        accessibility_host_notify(self->accessibility,
+                                  (struct accessible_item){.kind = ACCESSIBLE_NOTICE}, units);
+}
+
+/* The body took a character that may ask for candidates: the application says which (core
+ * decides from the caret's line; an ordinary note and a line that is no task get none), and the
+ * list goes up under the caret's line. Nothing is said when there is nothing to offer. */
+static void assist_show(struct folio_window *_Nonnull self)
+{
+    struct task_offer_request place = {.units = u""};
+    struct task_offer offer = {.kind = TASK_ASSIST_KIND_NONE};
+    if (self->pane == nullptr || self->command_surface != COMMAND_SURFACE_CLOSED ||
+        folio_state_pane_mode(self->state) != PANE_MODE_EDIT || session_busy(self))
+        return;
+    if (assist_place(self, &place) != FOLIO_STATE_READY ||
+        folio_state_task_offer(self->state, &place, &offer) != FOLIO_STATE_READY ||
+        offer.kind == TASK_ASSIST_KIND_NONE)
+        return;
+    enum folio_language language = folio_state_language(self->state);
+    struct note_pane_assist_view view = {.language = language, .count = offer.count};
+    for (size_t row = 0; row < offer.count && row < note_pane_assist_rows; ++row)
+    {
+        assist_units(offer.rows[row].label, view.labels[row], note_pane_assist_units);
+        assist_units(offer.rows[row].code, view.codes[row], note_pane_assist_units);
+    }
+    assist_units(ui_text_line(UI_TEXT_ASSIST_HINT, language), view.hint,
+                 note_pane_assist_hint_units);
+    if (!note_pane_assist_start(self->pane, &view))
+        return;
+    self->assist_offer = offer;
+    assist_say(self);
+}
+
+/* Puts the row's candidate in: one replacement through the path a task change takes while
+ * editing (one Undo unit, the caret after the text). The application reads the offer again from
+ * the editor's text now; a text that is no longer the one the list was made from gets nothing. */
+static void assist_accept(struct folio_window *_Nonnull self, size_t row)
+{
+    if (self->pane == nullptr || !note_pane_assisting(self->pane) ||
+        row >= self->assist_offer.count)
+        return;
+    enum task_assist_choice choice = self->assist_offer.rows[row].choice;
+    note_pane_assist_stop(self->pane);
+    struct task_offer_request place = {.units = u""};
+    struct replace_edit *_Nullable edit = nullptr;
+    enum folio_state_outcome outcome = assist_place(self, &place);
+    if (outcome == FOLIO_STATE_READY)
+        outcome = folio_state_task_offer_edit(self->state, &place, choice, &edit);
+    if (outcome == FOLIO_STATE_READY && edit != nullptr)
+        outcome = apply_note_edit(self, edit);
+    replace_edit_destroy(edit);
+    if (outcome != FOLIO_STATE_READY && outcome != FOLIO_STATE_TASK_NOT_FOUND)
+        report_outcome(self, outcome);
+}
+
+/* A key while the candidates are up (translate_assist_key chose what it means). The selection
+ * does not wrap: it stops at the first and the last row. Non-zero when the list was up. */
+static LRESULT assist_key(struct folio_window *_Nonnull self, WPARAM key)
+{
+    if (self->pane == nullptr || !note_pane_assisting(self->pane))
+        return 0;
+    if (key == folio_assist_key_next || key == folio_assist_key_previous)
+    {
+        size_t before = note_pane_assist_choice(self->pane);
+        if (note_pane_assist_step(self->pane, key == folio_assist_key_next ? 1 : -1) != before)
+            assist_say(self);
+    }
+    else if (key == folio_assist_key_accept)
+        assist_accept(self, note_pane_assist_choice(self->pane));
+    else
+        note_pane_assist_stop(self->pane);
+    return 1;
+}
+
 /* #1517: the line of the task's mark under the caret (the menu opened on it). */
 static bool selected_task_line(struct folio_window *_Nonnull self, size_t *_Nonnull line)
 {
@@ -21685,6 +21806,14 @@ static LRESULT on_child_request(struct folio_window *_Nonnull self, UINT message
         return 0;
     case folio_message_task_key:
         return task_key(self, wparam != 0) ? 1 : 0;
+    case folio_message_assist_typed:
+        assist_show(self);
+        return 0;
+    case folio_message_assist_key:
+        return assist_key(self, wparam);
+    case folio_message_assist_pressed:
+        assist_accept(self, (size_t)wparam);
+        return 0;
     case folio_message_tidy_answer:
         if (wparam == 2)
             self->tidy_enter_held = false;
@@ -22634,6 +22763,65 @@ static bool translate_tidy_key(const struct folio_window *_Nonnull window,
     return true;
 }
 
+/* #1611 / ADR0137 decision 16: what a key means while the candidates are up. Ctrl+J and Down
+ * choose the next row, Ctrl+K and Up the previous one (ADR 0019's caret keys yield for that long),
+ * Enter and Tab put the row in; everything else closes the list. */
+static WPARAM assist_plain_key(WPARAM key)
+{
+    switch (key)
+    {
+    case VK_DOWN:
+        return folio_assist_key_next;
+    case VK_UP:
+        return folio_assist_key_previous;
+    case VK_RETURN:
+    case VK_TAB:
+        return folio_assist_key_accept;
+    default:
+        return folio_assist_key_close; /* virtual keys are an open set */
+    }
+}
+
+static WPARAM assist_control_key(WPARAM key)
+{
+    if (key == 'J')
+        return folio_assist_key_next;
+    return key == 'K' ? folio_assist_key_previous : folio_assist_key_close;
+}
+
+static WPARAM assist_key_meaning(const MSG *_Nonnull message)
+{
+    BYTE modifiers = pressed_shortcut_modifiers();
+    if (message->message != WM_KEYDOWN)
+        return folio_assist_key_close;
+    if (modifiers == FVIRTKEY)
+        return assist_plain_key(message->wParam);
+    return modifiers == (FVIRTKEY | FCONTROL) ? assist_control_key(message->wParam)
+                                              : folio_assist_key_close;
+}
+
+/* The keys of the candidates, taken before TranslateMessage so that no WM_CHAR follows a key the
+ * list used (the list is up only in the editor, with the keyboard in the body, outside a
+ * composition). Esc closes the list and nothing else: it neither saves nor leaves the body. Any
+ * other key closes the list and goes on as the key it is, so typing is never held up. A modifier
+ * alone (the Ctrl of Ctrl+J) is no key yet and leaves the list. */
+static bool translate_assist_key(const struct folio_window *_Nonnull window,
+                                 const MSG *_Nonnull message)
+{
+    if (window->pane == nullptr || message->hwnd != note_pane_handle(window->pane) ||
+        !note_pane_assisting(window->pane) ||
+        (message->message != WM_KEYDOWN && message->message != WM_SYSKEYDOWN))
+        return false;
+    WPARAM key = message->wParam;
+    if (key == VK_SHIFT || key == VK_CONTROL || key == VK_MENU)
+        return false;
+    WPARAM meaning = assist_key_meaning(message);
+    SendMessageW(window->handle, folio_message_assist_key, meaning, 0);
+    bool escape = message->message == WM_KEYDOWN && key == VK_ESCAPE &&
+                  pressed_shortcut_modifiers() == FVIRTKEY;
+    return meaning != folio_assist_key_close || escape;
+}
+
 /* The confirmation was answered with Enter held down: until the key is released or pressed anew,
  * its repeats are dropped (the note may be edited again by then). wParam 2 says it ended. */
 static bool translate_tidy_held(const struct folio_window *_Nonnull window,
@@ -22652,7 +22840,8 @@ static bool translate_tidy_held(const struct folio_window *_Nonnull window,
 bool folio_window_translate(const struct folio_window *_Nonnull window, const MSG *_Nonnull message)
 {
     if (cancel_drawer_input(window, message) || session_blocks_queued_input(window, message) ||
-        translate_tidy_held(window, message) || translate_tidy_key(window, message))
+        translate_tidy_held(window, message) || translate_tidy_key(window, message) ||
+        translate_assist_key(window, message))
         return true;
     if (translate_minimap_wheel(window, message))
         return true;

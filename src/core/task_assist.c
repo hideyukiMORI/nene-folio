@@ -30,6 +30,21 @@ static bool ideographic_space(const char *_Nonnull bytes)
            (unsigned char)bytes[2] == 0x80;
 }
 
+/* U+FF20 FULLWIDTH COMMERCIAL AT, what a Japanese IME commits for the `@` key (#1611). */
+static bool fullwidth_at(const char *_Nonnull bytes)
+{
+    return (unsigned char)bytes[0] == 0xef && (unsigned char)bytes[1] == 0xbc &&
+           (unsigned char)bytes[2] == 0xa0;
+}
+
+/* The bytes of the `@` (1) or the `＠` (3) that ends at the caret; 0 without one. */
+static size_t sign_before(const struct task_assist_request *_Nonnull request)
+{
+    if (request->line[request->caret - 1] == '@')
+        return 1;
+    return request->caret >= 3 && fullwidth_at(request->line + request->caret - 3) ? 3 : 0;
+}
+
 /* Past the indentation and the block quote marks a list item's mark may follow. */
 static size_t mark_start(const struct task_assist_request *_Nonnull request)
 {
@@ -69,13 +84,15 @@ static bool item_start(const struct task_assist_request *_Nonnull request, size_
     return true;
 }
 
-/* The `@` before the caret starts a word and the word ends at the caret. `floor` is where the
- * task's text starts. The `@` is at or after it: task_line read the four bytes of the box before
- * it, none of which is an `@`, and before the box there is only the list item's mark. */
-static bool word_opened(const struct task_assist_request *_Nonnull request, size_t floor)
+/* The sign (`@`, or `＠` of `sign` bytes) before the caret starts a word and the word ends at the
+ * caret. `floor` is where the task's text starts. The sign is at or after it: task_line read the
+ * four bytes of the box before it, none of which is a sign's, and before the box there is only the
+ * list item's mark. */
+static bool word_opened(const struct task_assist_request *_Nonnull request, size_t floor,
+                        size_t sign)
 {
     const char *_Nonnull line = request->line;
-    size_t at = request->caret - 1;
+    size_t at = request->caret - sign;
     if (!space_or_tab(line[at - 1]) && !(at - floor >= 3 && ideographic_space(line + at - 3)))
         return false;
     size_t rest = request->length - request->caret;
@@ -145,10 +162,11 @@ static void fill(struct task_assist *_Nonnull offer,
     }
 }
 
-/* The days, when the `@` before the caret opens a word of a task's text. `box` is where the list
- * item's text starts. */
+/* The days, when the sign of `sign` bytes before the caret opens a word of a task's text. `box` is
+ * where the list item's text starts. */
 static enum task_assist_outcome date_offer(const struct task_assist_request *_Nonnull request,
-                                           size_t box, struct task_assist *_Nonnull out)
+                                           size_t box, size_t sign,
+                                           struct task_assist *_Nonnull out)
 {
     struct task_assist offer = {.kind = TASK_ASSIST_KIND_NONE};
     struct task_line read = {.mark = 0};
@@ -162,10 +180,10 @@ static enum task_assist_outcome date_offer(const struct task_assist_request *_No
     case TASK_LINE_OUT_OF_MEMORY:
         return TASK_ASSIST_OUT_OF_MEMORY;
     }
-    if (word_opened(request, read.text.start))
+    if (word_opened(request, read.text.start, sign))
     {
         offer.kind = TASK_ASSIST_KIND_DATE;
-        offer.replace = (struct note_byte_span){request->caret - 1, request->caret};
+        offer.replace = (struct note_byte_span){request->caret - sign, request->caret};
         fill(&offer, days, sizeof days / sizeof days[0], request->today);
     }
     *out = offer;
@@ -183,8 +201,9 @@ enum task_assist_outcome task_assist_offer(const struct task_assist_request *_No
         *out = offer;
         return TASK_ASSIST_READY;
     }
-    if (request->line[caret - 1] == '@')
-        return date_offer(request, box, out);
+    size_t sign = sign_before(request);
+    if (sign != 0)
+        return date_offer(request, box, sign, out);
     if (caret == request->length && box + 1 == caret && request->line[box] == '[')
     {
         offer.kind = TASK_ASSIST_KIND_STATE;
