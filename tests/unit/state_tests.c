@@ -12379,8 +12379,14 @@ static struct task_counts *_Nonnull kept_archives(const struct archive_name *_No
  * open, and an archive listed under it has a '~' before its name. */
 static size_t drawer_row_text(struct drawer_row row, char *_Nonnull out, size_t capacity)
 {
-    int length = snprintf(out, capacity, "%s%s%s%s", row.selected ? "*" : "", row.cursor ? ">" : "",
-                          row.archived ? "~" : "", row.text);
+    int length =
+        snprintf(out, capacity, "%s%s%s", row.selected ? "*" : "", row.cursor ? ">" : "", "");
+    /* #1584: a listed archive is "~" its note's name "@" its category. */
+    if (row.archived)
+        length += snprintf(out + length, capacity - (size_t)length, "~%.*s@%s",
+                           (int)row.origin_bytes, row.text, row.place == nullptr ? "" : row.place);
+    else
+        length += snprintf(out + length, capacity - (size_t)length, "%s", row.text);
     if (row.kind == DRAWER_ROW_ARCHIVES)
         length += snprintf(out + length, capacity - (size_t)length,
                            row.expanded ? "[%zu]" : "(%zu)", row.archives);
@@ -12623,17 +12629,16 @@ static void verify_archive_search_row(void)
                 same_text(drawer_rows(state), "B/one/A/one/C/one/one アーカイブ/(2)") &&
                 folio_state_archive_hits(state) == 2 && folio_state_index_filter_count(state) == 4,
             "the row comes after the results and counts the archives that match");
-    require(folio_state_list_archives(state, true) == FOLIO_STATE_READY &&
-                folio_state_archives_listed(state) &&
-                same_text(drawer_rows(state), "B/one/A/one/C/one/one アーカイブ/>[2]/~one "
-                                              "アーカイブ/~one アーカイブ") &&
-                folio_state_document_kind(state) == FOLIO_DOCUMENT_NONE,
-            "opened, the archives are rows under it; the cursor is on it and no note is opened");
     require(
-        test_index_filter_complete(state, u"アーカイブ", 5) == FOLIO_STATE_READY &&
+        folio_state_list_archives(state, true) == FOLIO_STATE_READY &&
             folio_state_archives_listed(state) &&
-            same_text(drawer_rows(state), "C/one アーカイブ/>[2]/~one アーカイブ/~one アーカイブ"),
-        "another term keeps it open");
+            same_text(drawer_rows(state), "B/one/A/one/C/one/one アーカイブ/>[2]/~one@B/~one@A") &&
+            folio_state_document_kind(state) == FOLIO_DOCUMENT_NONE,
+        "opened, the archives are rows under it; the cursor is on it and no note is opened");
+    require(test_index_filter_complete(state, u"アーカイブ", 5) == FOLIO_STATE_READY &&
+                folio_state_archives_listed(state) &&
+                same_text(drawer_rows(state), "C/one アーカイブ/>[2]/~one@B/~one@A"),
+            "another term keeps it open");
     require(folio_state_list_archives(state, false) == FOLIO_STATE_READY &&
                 same_text(drawer_rows(state), "C/one アーカイブ/>(2)"),
             "it closes again");
@@ -12646,6 +12651,47 @@ static void verify_archive_search_row(void)
     require(test_index_filter_complete(state, u"one", 3) == FOLIO_STATE_READY &&
                 same_text(drawer_rows(state), ">B/one/A/one/C/one/one アーカイブ/(2)"),
             "the next search starts closed");
+    folio_state_destroy(state);
+}
+
+/* #1584 / ADR0137 decision 12: a listed archive's row is its note's name and its category. The
+ * word of any display language is left off; a name that ends with none is shown whole. Other rows
+ * have neither. */
+static void verify_archive_row_names(void)
+{
+    static const char *const folder[] = {"one", "one Archive", "one 归档", "zed"};
+    const struct archive_name kept[] = {{.category = "B", .note = "one Archive"},
+                                        {.category = "B", .note = "one 归档"},
+                                        {.category = "B", .note = "zed"}};
+    struct persistence_adapter adapter = healthy_adapter();
+    adapter.notes_text =
+        "{\"version\": 1, \"notes\": [\"one\", \"one Archive\", \"one 归档\", \"zed\"]}";
+    adapter.scanned_notes = folder;
+    adapter.scanned_note_count = sizeof folder / sizeof folder[0];
+    adapter.saved_count = 3; /* the bodies read by the search say so too */
+    for (size_t at = 0; at < 3; ++at)
+    {
+        memcpy(adapter.saved_categories[at], "B", sizeof "B");
+        memcpy(adapter.saved_notes[at], kept[at].note, strlen(kept[at].note) + 1);
+        memcpy(adapter.saved_bodies[at], archive_body, sizeof archive_body);
+    }
+    struct folio_state *state = ready_state(&adapter);
+    folio_state_adopt_task_counts(state, kept_archives(kept, 3));
+    require(test_index_filter_complete(state, u"e", 1) == FOLIO_STATE_READY &&
+                folio_state_archive_hits(state) == 3 &&
+                folio_state_list_archives(state, true) == FOLIO_STATE_READY,
+            "three archives of B match and are listed");
+    const char *rows = drawer_rows(state);
+    require(strstr(rows, "[3]/~one@B/~one@B/~zed@B") != nullptr,
+            "the word is left off the name, whatever its language; a name without one is whole");
+    struct drawer_layout *layout = nullptr;
+    require(folio_state_drawer_layout(state, metrics, &layout) == FOLIO_STATE_READY, "layout");
+    struct drawer_row first = drawer_layout_row(layout, 0);
+    struct drawer_row note = drawer_layout_row(layout, 1);
+    require(first.origin_bytes == 0 && first.place == nullptr && note.origin_bytes == 0 &&
+                note.place == nullptr && !note.archived,
+            "a category's row and a note's row carry neither");
+    drawer_layout_destroy(layout);
     folio_state_destroy(state);
 }
 
@@ -12671,28 +12717,24 @@ static void verify_archive_search_steps(void)
     require(folio_state_list_archives(state, true) == FOLIO_STATE_READY &&
                 folio_state_select_adjacent(state, FOLIO_STEP_NEXT, FOLIO_UNTITLED_PROTECT) ==
                     FOLIO_STATE_READY &&
-                same_text(drawer_rows(state),
-                          "C/one アーカイブ/[2]/*>~one アーカイブ/~one アーカイブ") &&
+                same_text(drawer_rows(state), "C/one アーカイブ/[2]/*>~one@B/~one@A") &&
                 folio_state_document_category(state) == 0,
             "opened, down opens the first archive (B's)");
     require(folio_state_select_adjacent(state, FOLIO_STEP_NEXT, FOLIO_UNTITLED_PROTECT) ==
                     FOLIO_STATE_READY &&
-                same_text(drawer_rows(state),
-                          "C/one アーカイブ/[2]/~one アーカイブ/*>~one アーカイブ") &&
+                same_text(drawer_rows(state), "C/one アーカイブ/[2]/~one@B/*>~one@A") &&
                 folio_state_document_category(state) == 1,
             "then the next (A's)");
-    require(
-        folio_state_select_adjacent(state, FOLIO_STEP_PREVIOUS, FOLIO_UNTITLED_PROTECT) ==
-                FOLIO_STATE_READY &&
-            folio_state_select_adjacent(state, FOLIO_STEP_PREVIOUS, FOLIO_UNTITLED_PROTECT) ==
-                FOLIO_STATE_READY &&
-            same_text(drawer_rows(state), "C/one アーカイブ/>[2]/*~one アーカイブ/~one アーカイブ"),
-        "up twice is the row again");
-    require(
-        folio_state_select_adjacent(state, FOLIO_STEP_PREVIOUS, FOLIO_UNTITLED_PROTECT) ==
-                FOLIO_STATE_READY &&
-            same_text(drawer_rows(state), "C/*>one アーカイブ/[2]/~one アーカイブ/~one アーカイブ"),
-        "and up from it is the last result");
+    require(folio_state_select_adjacent(state, FOLIO_STEP_PREVIOUS, FOLIO_UNTITLED_PROTECT) ==
+                    FOLIO_STATE_READY &&
+                folio_state_select_adjacent(state, FOLIO_STEP_PREVIOUS, FOLIO_UNTITLED_PROTECT) ==
+                    FOLIO_STATE_READY &&
+                same_text(drawer_rows(state), "C/one アーカイブ/>[2]/*~one@B/~one@A"),
+            "up twice is the row again");
+    require(folio_state_select_adjacent(state, FOLIO_STEP_PREVIOUS, FOLIO_UNTITLED_PROTECT) ==
+                    FOLIO_STATE_READY &&
+                same_text(drawer_rows(state), "C/*>one アーカイブ/[2]/~one@B/~one@A"),
+            "and up from it is the last result");
     require(folio_state_focus_cursor(state, FOLIO_CURSOR_ARCHIVES, at(0, 0)) == FOLIO_STATE_READY &&
                 folio_state_list_archives(state, false) == FOLIO_STATE_READY &&
                 same_text(drawer_rows(state), "C/*one アーカイブ/>(2)"),
@@ -12712,7 +12754,7 @@ static void verify_archive_search_alone(void)
                     FOLIO_STATE_READY &&
                 same_text(drawer_rows(state), ">(2)") &&
                 folio_state_list_archives(state, true) == FOLIO_STATE_READY &&
-                same_text(drawer_rows(state), ">[2]/~one アーカイブ/~one アーカイブ"),
+                same_text(drawer_rows(state), ">[2]/~one@B/~one@A"),
             "a step reaches it, and it opens");
     require(folio_state_focus_cursor(state, FOLIO_CURSOR_ARCHIVES, at(0, 0)) == FOLIO_STATE_READY &&
                 test_index_filter_complete(state, u"two", 3) == FOLIO_STATE_READY &&
@@ -14611,6 +14653,7 @@ void run_archive_state_tests(void)
     verify_archive_categories();
     verify_archive_filters();
     verify_archive_search_row();
+    verify_archive_row_names();
     verify_archive_search_steps();
     verify_archive_search_alone();
     verify_archive_search_commands();

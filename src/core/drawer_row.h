@@ -27,6 +27,11 @@ struct drawer_row
      * 下にアーカイブのノートを並べているか。 */
     size_t archives;
     bool archived; /* その行の下に並べたアーカイブのノートの行か（箱の印を付ける） */
+    /* #1584: 並べたアーカイブの行では、text のうち元のノートの名前のバイト数（付ける語とその前の
+     * 空白を除く。語で終わらない名前では全体）と、そのカテゴリの名前。ほかの行では 0 と nullptr。
+     * place は layout と同じ寿命。 */
+    size_t origin_bytes;
+    const char *_Nullable place;
 };
 
 #endif
