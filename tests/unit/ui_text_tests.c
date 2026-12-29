@@ -1481,7 +1481,7 @@ static void verify_opened_in_view_notice(void)
 {
     const char *const lines[] = {"閲覧で開きました。編集で保てない文字があります。",
                                  "Opened in view mode. It has characters the editor cannot keep.",
-                                 "已以查看模式打开。正文含有编辑时无法保留的字符。"};
+                                 "已在阅读视图中打开。正文含有编辑时无法保留的字符。"};
     for (size_t column = 0; column < folio_language_count; ++column)
     {
         require(same_text(ui_text_line(UI_TEXT_NOTE_OPENED_IN_VIEW, (enum folio_language)column),
@@ -1566,7 +1566,7 @@ static void verify_action_bar_texts(void)
                                 UI_TEXT_EMPTY_KEYS};
     const char *const lines[][folio_language_count] = {
         {"無題", "Untitled", "无标题"},
-        {"閲覧", "Read", "查看"},
+        {"閲覧", "Read", "阅读"},
         {"操作", "Actions", "操作"},
         {"ノートの操作", "Note actions", "笔记操作"},
         {"未保存の変更があります", "Unsaved changes", "有未保存的更改"},

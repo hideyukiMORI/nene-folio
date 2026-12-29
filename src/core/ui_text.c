@@ -169,7 +169,7 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
     [UI_TEXT_IMAGE_DROP_VIEWING] =
         {"編集表示で落としてください。閲覧表示では画像を取り込みません。",
          "Drop images in edit mode. View mode does not add them.",
-         "请在编辑模式下拖入图片。查看模式下不会添加。"},
+         "请在编辑视图中拖入图片。阅读视图中不会添加。"},
     [UI_TEXT_IMAGE_DROP_UNTITLED] = {"名前を付けて保存してから、画像を落としてください。",
                                      "Save the note with a name first, then drop the images.",
                                      "请先命名并保存笔记，再拖入图片。"},
@@ -393,7 +393,7 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
     [UI_TEXT_DIAGRAM_FAILED] =
         {"図を表示できません。編集でMermaidの原文を確認できます。",
          "A diagram could not be shown. Its Mermaid source is available in Edit.",
-         "无法显示图表。可在编辑模式查看 Mermaid 源码。"},
+         "无法显示图表。可在编辑视图中查看 Mermaid 源码。"},
     [UI_TEXT_DIAGRAM_UNSUPPORTED] =
         {"図に未対応の種類または構文があります。対応範囲はMarkdownの利用案内を参照してください。",
          "A diagram uses an unsupported type or syntax. See the Markdown guide for supported "
@@ -454,7 +454,7 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
     [UI_TEXT_KEYS_KEY_ESC] = {"Esc", "Esc", "Esc"},
     [UI_TEXT_KEYS_DESC_ESC] = {"保存して一覧へ戻る\n編集モードは維持します。",
                                "Save and return to the list.\nEdit mode stays active.",
-                               "保存并返回列表。\n保持编辑模式。"},
+                               "保存并返回列表。\n保持编辑视图。"},
     [UI_TEXT_KEYS_KEY_ZOOM_WHEEL] = {"Ctrl+ホイール", "Ctrl+Wheel", "Ctrl+滚轮"},
     [UI_TEXT_KEYS_DESC_ZOOM_WHEEL] = {"本文を拡大・縮小する", "Zoom the note body in or out",
                                       "放大或缩小正文"},
@@ -775,7 +775,7 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
     [UI_TEXT_FAILURE_NOTHING_SELECTED] = {"ノートを選んでから編集してください。",
                                           "Select a note before editing.", "请先选择笔记再编辑。"},
     [UI_TEXT_FAILURE_NOT_EDITING] = {"編集モードではありません。", "Not in edit mode.",
-                                     "当前不是编辑模式。"},
+                                     "当前不是编辑视图。"},
     [UI_TEXT_FAILURE_NOTE_TOO_LARGE] =
         {"本文が大きすぎて保存できません。上限は 16 MiB です。本文を減らしてから保存してください。",
          "This note is too large to save. The limit is 16 MiB. Shorten the note, then save again.",
@@ -785,7 +785,7 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
          "2029）があります。閲覧のままにしました。",
          "This note contains characters the editor cannot keep (U+0007, U+2028 or U+2029). It "
          "stays in view mode.",
-         "正文包含编辑时无法保留的字符（U+0007、U+2028 或 U+2029），已保持为查看模式。"},
+         "正文包含编辑时无法保留的字符（U+0007、U+2028 或 U+2029），已保持为阅读视图。"},
     [UI_TEXT_FAILURE_NOTE_MALFORMED] =
         {"編集中の本文に壊れた文字、または扱えない文字があります。保存していません。",
          "The body being edited has invalid or unsupported characters. It was not saved.",
@@ -1099,7 +1099,7 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
                                     "放弃未保存的更改并退出"},
     [UI_TEXT_COMMAND_HELP] = {"ヘルプ", "Help", "帮助"},
     [UI_TEXT_COMMAND_EDIT] = {"編集", "Edit", "编辑"},
-    [UI_TEXT_COMMAND_VIEW] = {"保存して閲覧", "Save and view", "保存并查看"},
+    [UI_TEXT_COMMAND_VIEW] = {"保存して閲覧", "Save and view", "保存并阅读"},
     [UI_TEXT_COMMAND_NEW] = {"新しいノート", "New note", "新建笔记"},
     [UI_TEXT_COMMAND_SAVE_AS] = {"別名で保存", "Save as", "另存为"},
     [UI_TEXT_COMMAND_RENAME] = {"名前を変更", "Rename", "重命名"},
@@ -1547,7 +1547,7 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
     [UI_TEXT_NOTE_OPENED_IN_VIEW] =
         {"閲覧で開きました。編集で保てない文字があります。",
          "Opened in view mode. It has characters the editor cannot keep.",
-         "已以查看模式打开。正文含有编辑时无法保留的字符。"},
+         "已在阅读视图中打开。正文含有编辑时无法保留的字符。"},
     [UI_TEXT_COMMAND_NEW_CATEGORY] = {"新しいカテゴリ", "New category", "新建分类"},
     [UI_TEXT_COMMAND_DELETE_CATEGORY] = {"カテゴリを削除", "Delete category", "删除分类"},
     [UI_TEXT_MENU_DELETE_CATEGORY] = {"カテゴリを削除", "Delete category", "删除分类"},
@@ -1584,7 +1584,7 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
     [UI_TEXT_TITLE_RECOVERING] = {"名前変更の復旧待ち", "Rename recovery pending",
                                   "等待重命名恢复"},
     [UI_TEXT_TITLE_CATEGORY_RECOVERING] = {"復旧待ち", "Recovering", "等待恢复"},
-    [UI_TEXT_CHIP_VIEW] = {"閲覧", "Read", "查看"},
+    [UI_TEXT_CHIP_VIEW] = {"閲覧", "Read", "阅读"},
     [UI_TEXT_CHIP_EDIT] = {"編集", "Edit", "编辑"},
     [UI_TEXT_PLACEHOLDER_FILTER] = {"すべてのノートを検索", "Search all notes", "搜索全部笔记"},
     /* 絞り込み中の件数（#86）。数だけなので 3 列とも同じ。 */
