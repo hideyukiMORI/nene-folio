@@ -26,6 +26,8 @@ void run_text_tests(void);
 void run_tag_tests(void);
 void run_task_tests(void);
 void run_task_agenda_tests(void);
+/* #1609: the candidates at the caret, the date words and the small month's grid. */
+void run_task_assist_tests(void);
 void run_archive_tests(void);
 void run_archive_state_tests(void);
 void run_task_tidy_tests(void);
