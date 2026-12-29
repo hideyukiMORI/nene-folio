@@ -187,7 +187,12 @@ enum folio_state_outcome : unsigned char
     FOLIO_STATE_ARCHIVE_UNREADABLE,
     /* 付いて行くアーカイブの新しい名前の md か履歴が、台帳に無いまま保存先に残っている。ノートも
      * アーカイブも変えていない */
-    FOLIO_STATE_ARCHIVE_NAME_LEFT
+    FOLIO_STATE_ARCHIVE_NAME_LEFT,
+    /* #1575: ノートと一緒にごみ箱へ送るアーカイブは送れたが、ノートを送れなかった。ノートは一覧に
+     * 残っている。もう一度送るか、ごみ箱からアーカイブを戻す */
+    FOLIO_STATE_TRASH_ARCHIVE_ONLY,
+    /* #1575: 左の欄に並ばないアーカイブだけが残っているカテゴリは削除しない。何も変えていない */
+    FOLIO_STATE_CATEGORY_HOLDS_ARCHIVES
 };
 
 #endif

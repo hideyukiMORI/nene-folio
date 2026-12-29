@@ -117,7 +117,8 @@ struct folio_state
     enum folio_state_outcome settings_notice;
     /* READY か NOTE_UNEDITABLE。直前の select_note が編集から閲覧へ落としたかの事実（#258） */
     enum folio_state_outcome select_notice;
-    bool ledger_notice; /* #1069: a list was read again and differed; taken by the window */
+    bool ledger_notice;      /* #1069: a list was read again and differed; taken by the window */
+    bool trash_took_archive; /* #1575: the last trash intent binned the note's archive with it */
     uint64_t adoptions; /* how many times a list read again took the place of the one in memory */
     struct theme_palette palette;
     struct category_ledger *_Nullable categories;
@@ -5140,23 +5141,16 @@ static enum folio_state_outcome trash_target(struct folio_state *_Nonnull state,
     return synchronize_places(state);
 }
 
-enum folio_state_outcome folio_state_trash_note(struct folio_state *_Nonnull state,
-                                                struct note_ref target,
-                                                const char16_t *_Nonnull units, size_t count)
+static bool binned(enum folio_state_outcome outcome)
 {
-    enum folio_state_outcome synced = trash_target(state, target);
-    if (synced != FOLIO_STATE_READY)
-    {
-        return synced;
-    }
-    if (trashing_current(state, target) && state->mode == PANE_MODE_EDIT)
-    {
-        enum folio_state_outcome saved = save_note(state, units, count, NOTE_SAVE_EDITS);
-        if (saved != FOLIO_STATE_READY)
-        {
-            return saved;
-        }
-    }
+    return outcome == FOLIO_STATE_READY || outcome == FOLIO_STATE_LEDGER_STALE;
+}
+
+/* One note and its history go to the bin, and the lists, the search copy, the bookmarks, the trail
+ * and the kept archive names follow. */
+static enum folio_state_outcome trash_one(struct folio_state *_Nonnull state,
+                                          struct note_ref target)
+{
     struct note_ledger *_Nullable ledger = nullptr;
     enum folio_state_outcome reserved =
         from_note_ledger(note_ledger_removed(state->notes[target.category], target.note, &ledger));
@@ -5177,10 +5171,76 @@ enum folio_state_outcome folio_state_trash_note(struct folio_state *_Nonnull sta
     struct visit_names names = {.category = {0}, .note = {0}};
     copy_visit_names(state, target, &names);
     enum folio_state_outcome outcome = finish_trash(state, target, ledger, filter);
-    bool binned = outcome == FOLIO_STATE_READY || outcome == FOLIO_STATE_LEDGER_STALE;
-    forget_note(state, binned, &names);
-    follow_bookmarks(state, binned ? made : BOOKMARK_LIST_INVALID, left);
+    forget_note(state, binned(outcome), &names);
+    follow_bookmarks(state, binned(outcome) ? made : BOOKMARK_LIST_INVALID, left);
     return outcome;
+}
+
+/* #1575 / ADR0137 decision 14: a note that has an archive goes to the bin with it. The archive
+ * goes first, by the steps of any trash: when it cannot go, nothing has changed, and the note is
+ * still a row to try again from. When the note cannot follow, that is told (TRASH_ARCHIVE_ONLY):
+ * the bin has no way back from here. */
+static enum folio_state_outcome trash_pair(struct folio_state *_Nonnull state,
+                                           struct note_ref target, size_t archive)
+{
+    enum folio_state_outcome first = trash_one(state, located(target.category, archive));
+    if (!binned(first))
+        return first;
+    if (archive < target.note)
+        target.note -= 1;
+    enum folio_state_outcome outcome = trash_one(state, target);
+    if (!binned(outcome))
+        return FOLIO_STATE_TRASH_ARCHIVE_ONLY;
+    state->trash_took_archive = true;
+    return outcome != FOLIO_STATE_READY ? outcome : first;
+}
+
+/* The editor's text is saved when the note to bin, or the archive that goes with it, is the one
+ * being edited. */
+static enum folio_state_outcome save_binned(struct folio_state *_Nonnull state, bool open,
+                                            const char16_t *_Nonnull units, size_t count)
+{
+    if (!open || state->mode != PANE_MODE_EDIT)
+        return FOLIO_STATE_READY;
+    return save_note(state, units, count, NOTE_SAVE_EDITS);
+}
+
+enum folio_state_outcome folio_state_trash_note(struct folio_state *_Nonnull state,
+                                                struct note_ref target,
+                                                const char16_t *_Nonnull units, size_t count)
+{
+    state->trash_took_archive = false;
+    size_t archive = 0;
+    bool follows = false;
+    enum folio_state_outcome outcome = trash_target(state, target);
+    if (outcome == FOLIO_STATE_READY)
+        outcome = following_archive(state, target, &archive, &follows);
+    if (outcome != FOLIO_STATE_READY)
+        return outcome;
+    bool open = trashing_current(state, target) ||
+                (follows && trashing_current(state, located(target.category, archive)));
+    outcome = save_binned(state, open, units, count);
+    if (outcome != FOLIO_STATE_READY)
+        return outcome;
+    return follows ? trash_pair(state, target, archive) : trash_one(state, target);
+}
+
+bool folio_state_trash_took_archive(const struct folio_state *_Nonnull state)
+{
+    return state->trash_took_archive;
+}
+
+/* Every note of the category is known as an archive: it has notes, and none is a row (ADR0137
+ * decision 9). */
+static bool holds_only_archives(const struct folio_state *_Nonnull state, size_t category)
+{
+    size_t count = note_ledger_count(state->notes[category]);
+    for (size_t note = 0; note < count; ++note)
+    {
+        if (!archived_note(state, located(category, note)))
+            return false;
+    }
+    return count != 0;
 }
 
 /* カテゴリ名もディレクトリ名なので、大小文字だけ違う名前を衝突として断る（ADR 0039 の決定 10）。 */
@@ -5499,6 +5559,22 @@ static enum folio_state_outcome refresh_for_removal(struct folio_state *_Nonnull
                                         : outcome;
 }
 
+/* READY when the category holds nothing that keeps it. One that holds only hidden archives looks
+ * empty in the drawer: its refusal says what it holds (#1575 / ADR0137 decision 14). */
+static enum folio_state_outcome emptied_category(const struct folio_state *_Nonnull state,
+                                                 size_t category)
+{
+    bool untitled =
+        state->document == FOLIO_DOCUMENT_UNTITLED && state->selected_category == category;
+    if (!untitled && holds_only_archives(state, category))
+    {
+        return FOLIO_STATE_CATEGORY_HOLDS_ARCHIVES;
+    }
+    return note_ledger_count(state->notes[category]) != 0 || untitled
+               ? FOLIO_STATE_CATEGORY_NOT_EMPTY
+               : FOLIO_STATE_READY;
+}
+
 enum folio_state_outcome folio_state_delete_category(struct folio_state *_Nonnull state,
                                                      size_t category)
 {
@@ -5512,14 +5588,13 @@ enum folio_state_outcome folio_state_delete_category(struct folio_state *_Nonnul
         return FOLIO_STATE_NO_SUCH_CATEGORY;
     }
     enum folio_state_outcome outcome = refresh_for_removal(state, &category);
+    if (outcome == FOLIO_STATE_READY)
+    {
+        outcome = emptied_category(state, category);
+    }
     if (outcome != FOLIO_STATE_READY)
     {
         return outcome;
-    }
-    if (note_ledger_count(state->notes[category]) != 0 ||
-        (state->document == FOLIO_DOCUMENT_UNTITLED && state->selected_category == category))
-    {
-        return FOLIO_STATE_CATEGORY_NOT_EMPTY;
     }
     struct category_ledger *_Nullable ledger = nullptr;
     struct note_ledger *_Nonnull *_Nullable notes = nullptr;
@@ -7771,6 +7846,8 @@ static const enum ui_text failure_lines[] = {
     [FOLIO_STATE_ARCHIVE_PARTED] = UI_TEXT_FAILURE_ARCHIVE_PARTED,
     [FOLIO_STATE_ARCHIVE_UNREADABLE] = UI_TEXT_FAILURE_ARCHIVE_UNREADABLE,
     [FOLIO_STATE_ARCHIVE_NAME_LEFT] = UI_TEXT_FAILURE_ARCHIVE_NAME_LEFT,
+    [FOLIO_STATE_TRASH_ARCHIVE_ONLY] = UI_TEXT_FAILURE_TRASH_ARCHIVE_ONLY,
+    [FOLIO_STATE_CATEGORY_HOLDS_ARCHIVES] = UI_TEXT_FAILURE_CATEGORY_HOLDS_ARCHIVES,
     [FOLIO_STATE_TASKS_OFF] = UI_TEXT_FAILURE_TASKS_OFF,
     [FOLIO_STATE_TASKS_UNREADABLE] = UI_TEXT_FAILURE_TASKS_UNREADABLE,
     [FOLIO_STATE_TASKS_UNAVAILABLE] = UI_TEXT_FAILURE_TASKS_UNAVAILABLE,
