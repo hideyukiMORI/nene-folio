@@ -1,0 +1,8 @@
+日本語
+タスクの書き方の候補を足しました。タスクの一覧のノートを編集しているとき、タスクの行で @ を打つと日付の候補（今日・明日・今週末・来週の月曜・日付を選ぶ…）が、行の頭で - [ を打つと状態の候補（進行中・保留・完了）が出ます。Ctrl+J / Ctrl+K で選び、Enter で入ります。続けて打てば候補は消えます。「日付を選ぶ…」では小さい月が開き、h j k l で日を選んで Enter で入れます（. で何日かにわたる日付）。予定の面にカレンダーを足しました。Ctrl+T を押すたびに、一覧・カレンダー・閉じる、と替わります。左の月で日を選ぶと、右にその日から先のタスクが並びます。「操作」メニューの「タスクの書き方」で、書き方の一覧を見て、選んだ見本をいまの行に入れられます。予定の面の一覧は j k でも選べます。保存形式は 1.8.0 から変わりません。
+
+English
+New: suggestions while you write tasks. While editing a task list, type @ in a task line for dates (Today, Tomorrow, This weekend, Next Monday, Pick a date…), or - [ at the start of a line for states (in progress, on hold, done). Choose with Ctrl+J / Ctrl+K and press Enter; keep typing and the list goes away. "Pick a date…" opens a small month: move with h j k l and press Enter (press . for a range of days). The Agenda has a calendar: Ctrl+T cycles through the list, the calendar and closed. Pick a day in the month on the left and the tasks from that day on are listed on the right. "How to write tasks" in the Actions menu lists every form and puts the chosen sample into the current line. The Agenda list also takes j and k. The file formats are the same as in 1.8.0.
+
+简体中文
+新增任务写法的候选：编辑任务列表的笔记时，在任务行中输入 @ 会出现日期候选（今天、明天、本周末、下周一、选择日期…），在行首输入 - [ 会出现状态候选（进行中、暂缓、已完成）。用 Ctrl+J / Ctrl+K 选择，按 Enter 放入；继续输入则候选消失。“选择日期…”会打开小月历，用 h j k l 选择日期后按 Enter 放入（按 . 可选择跨多天的日期）。日程新增日历：每按一次 Ctrl+T，依次切换列表、日历、关闭。在左侧月历中选择日期，右侧会列出从该日起的任务。通过“操作”菜单的“任务的写法”可查看全部写法，并把所选示例放入当前行。日程的列表也可以用 j k 选择。保存格式与 1.8.0 相同。

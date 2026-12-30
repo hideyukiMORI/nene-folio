@@ -10,6 +10,13 @@ A frameless Markdown notebook for Windows with a category drawer. Plain C (C23),
 > Windows 10 version 2004 or later is required. Notes and settings use `data/` beside the executable
 > by default; Settings can select another location.
 
+The current source is the **1.9.0 release candidate**, adding suggestions while you write tasks
+(dates after `@`, states after `- [`), a small month to pick a date or a range of days, a calendar
+in the Agenda (Ctrl+T cycles through the list, the calendar and closed), and a "How to write tasks"
+guide that puts a sample into the current line. The file formats are the same as in 1.8.0.
+See the [1.9.0 changes and update instructions](docs/release/1.9.0.md) (Japanese).
+The 1.9.0 candidate has not been tagged, published on GitHub, or submitted to the Store.
+
 The latest published GitHub release is [1.8.0 Beta](https://github.com/hideyukiMORI/nene-folio/releases/tag/v1.8.0)
 (December 29), adding task lists (checklist lines with three states and dates in notes you mark),
 an Agenda that gathers the tasks of all notes, archive notes that take the finished tasks out of a
