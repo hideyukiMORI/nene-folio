@@ -677,7 +677,7 @@ static const char *_Nonnull const expected[] = {
     [UI_TEXT_SETTINGS_GUIDANCE] = "矢印 / Tab 選択 · Enter / Space 採用 · Esc 閉じる",
     [UI_TEXT_SETTINGS_IMMEDIATE] = "保存先の変更は次回起動から反映",
     [UI_TEXT_SETTINGS_NUMBER_CHECK] = "行番号を表示",
-    [UI_TEXT_SETTINGS_VERSION] = "版 {name}",
+    [UI_TEXT_SETTINGS_VERSION] = "Version {name}",
     [UI_TEXT_HISTORY_GUIDANCE] = "1 が最新 / ↑↓ 選択 / Enter 戻す / Esc 閉じる",
     [UI_TEXT_HISTORY_ROW] = "{n}  {name}",
     [UI_TEXT_HISTORY_ROW_UNREADABLE] = "{n}  （読めません）",
@@ -999,6 +999,18 @@ static const char *_Nonnull const expected[] = {
     [UI_TEXT_WEEKDAY_FRIDAY] = "金",
     [UI_TEXT_WEEKDAY_SATURDAY] = "土",
     [UI_TEXT_WEEKDAY_SUNDAY] = "日",
+    [UI_TEXT_ASSIST_IN_PROGRESS] = "進行中",
+    [UI_TEXT_ASSIST_ON_HOLD] = "保留",
+    [UI_TEXT_ASSIST_DONE] = "完了",
+    [UI_TEXT_ASSIST_TODAY] = "今日（{name}）",
+    [UI_TEXT_ASSIST_TOMORROW] = "明日（{name}）",
+    [UI_TEXT_ASSIST_WEEKEND] = "今週末（{name}）",
+    [UI_TEXT_ASSIST_NEXT_MONDAY] = "来週の月曜",
+    [UI_TEXT_ASSIST_PICK] = "日付を選ぶ…",
+    [UI_TEXT_ASSIST_TIME] = "時刻を付ける",
+    [UI_TEXT_ASSIST_RANGE] = "何日かにわたる",
+    [UI_TEXT_ASSIST_HINT] = "Ctrl+J / Ctrl+K 選ぶ · Enter 入れる · そのまま打てば消える",
+    [UI_TEXT_ASSIST_SAID] = "{from}、{to}",
     [UI_TEXT_GO_NOWHERE_BACK] = "戻る先がありません。",
     [UI_TEXT_GO_NOWHERE_FORWARD] = "進む先がありません。",
     [UI_TEXT_TOOLTIP_GO_BACK] = "{name} {n} 行目へ戻る ({from})",
@@ -1534,9 +1546,9 @@ static void verify_rename_vocabulary(void)
 
 static void verify_product_version(void)
 {
-    const char *const expected_lines[] = {"版 65535.65535.65535.65535",
+    const char *const expected_lines[] = {"Version 65535.65535.65535.65535",
                                           "Version 65535.65535.65535.65535",
-                                          "版本 65535.65535.65535.65535"};
+                                          "Version 65535.65535.65535.65535"};
     for (size_t column = 0; column < folio_language_count; ++column)
     {
         struct ui_text_request request = {.id = UI_TEXT_SETTINGS_VERSION,
@@ -1545,7 +1557,8 @@ static void verify_product_version(void)
         char line[64];
         require(ui_text_format(&request, line, sizeof line) == UI_TEXT_FORMAT_READY,
                 "the maximum Windows version fits the settings display");
-        require(same_text(line, expected_lines[column]), "the product version label is localized");
+        require(same_text(line, expected_lines[column]),
+                "the product version label reads Version in every language");
     }
 }
 

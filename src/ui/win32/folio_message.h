@@ -86,4 +86,19 @@ constexpr UINT folio_message_agenda_open = WM_APP + 31;
  * (Enter in the body, Esc). wParam is 1 for 「移す」, 0 for 「やめる」, and 2 when the
  * Enter that answered is no longer held. Sent synchronously from the key's translation. */
 constexpr UINT folio_message_tidy_answer = WM_APP + 32;
+/* #1611 / ADR0137 decision 16: a character that may ask for candidates (`@`, `＠`, `[`) was put
+ * before the editor's caret by typing or by the IME's commit. Sent synchronously by the body after
+ * RichEdit has taken the character; the window asks the application for the offer and shows the
+ * list. Pasting, Undo and the window's own replacements do not send it. */
+constexpr UINT folio_message_assist_typed = WM_APP + 33;
+/* A key while the candidates are up, sent synchronously from the key's translation (the key is
+ * then not translated: no WM_CHAR follows). wParam is one of the folio_assist_key values. */
+constexpr UINT folio_message_assist_key = WM_APP + 34;
+constexpr WPARAM folio_assist_key_next = 0;     /* Ctrl+J, Down */
+constexpr WPARAM folio_assist_key_previous = 1; /* Ctrl+K, Up */
+constexpr WPARAM folio_assist_key_accept = 2;   /* Enter, Tab */
+constexpr WPARAM folio_assist_key_close = 3;    /* Esc, and any key that goes on to the body */
+/* A row of the candidates was pressed with the mouse. wParam is the row. Posted by the list: the
+ * replacement runs at the head of the message wait, not inside the list's procedure. */
+constexpr UINT folio_message_assist_pressed = WM_APP + 35;
 #endif

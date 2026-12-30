@@ -6,6 +6,7 @@
 #include "footnote_target.h"
 #include "line_index.h"
 #include "menu_request.h"
+#include "note_pane_assist.h"
 #include "note_pane_caret.h"
 #include "note_pane_code_button.h"
 #include "note_pane_headings.h"
@@ -52,7 +53,9 @@ struct note_pane
     /* 下線を見せない押せる部分（タスクの印）の装飾（#1539・ADR0137）。links を借りる。 */
     struct note_pane_quiet_link *_Nullable quiet_link;
     struct note_pane_caret *_Nullable caret;
-    struct note_pane_jump *_Nullable jump; /* 札で跳ぶ（#1411 / ADR 0128） */
+    struct note_pane_jump *_Nullable jump;     /* 札で跳ぶ（#1411 / ADR 0128） */
+    struct note_pane_assist *_Nullable assist; /* 書き方の候補（#1611 / ADR 0137 の決定 16） */
+    LONG composed_from; /* 変換が始まったときのキャレット。確定で字が入ったかを見る（#1611） */
     struct note_pane_images *_Nullable images;
     int zoom_percent; /* 表示倍率の唯一の所有値。RTF投入がnative倍率を戻すので再適用する。 */
     int zoom_wheel_delta;
@@ -545,7 +548,7 @@ static bool apply_zoom(struct note_pane *_Nonnull pane, int percent)
         note_pane_code_button_zoom(pane->code_button, percent);
     if (pane->jump != nullptr)
         note_pane_jump_zoom(pane->jump, percent);
-    return true;
+    return true; /* 候補の一覧は倍率を持たない。EM_SETZOOM で消える（assist_before）。 */
 }
 
 static bool zoom_available(const struct note_pane *_Nonnull pane)
@@ -1011,6 +1014,43 @@ static bool pane_writable(const struct note_pane *_Nonnull pane)
            (GetWindowLongPtrW(pane->handle, GWL_STYLE) & ES_READONLY) == 0;
 }
 
+/* #1611 / ADR0137 decision 16: 書き方の候補。編集できて、変換の途中でなく、選択が無いときだけ
+ * 出す。場所はキャレットの行。 */
+bool note_pane_assist_start(struct note_pane *_Nonnull pane,
+                            const struct note_pane_assist_view *_Nonnull view)
+{
+    POINT top = {0};
+    LONG bottom = 0;
+    CHARRANGE selected = {0, 0};
+    SendMessageW(pane->handle, EM_EXGETSEL, 0, (LPARAM)&selected);
+    if (pane->assist == nullptr || pane->selection == nullptr || pane->composing ||
+        pane->readiness != NOTE_PANE_READINESS_READY || !pane_writable(pane) ||
+        selected.cpMin != selected.cpMax || !caret_extent(pane, &top, &bottom))
+        return false;
+    return note_pane_assist_begin(pane->assist, view, (RECT){top.x, top.y, top.x, bottom});
+}
+
+bool note_pane_assisting(const struct note_pane *_Nonnull pane)
+{
+    return pane->assist != nullptr && note_pane_assist_active(pane->assist);
+}
+
+size_t note_pane_assist_step(struct note_pane *_Nonnull pane, int rows)
+{
+    return pane->assist == nullptr ? 0 : note_pane_assist_move(pane->assist, rows);
+}
+
+size_t note_pane_assist_choice(const struct note_pane *_Nonnull pane)
+{
+    return pane->assist == nullptr ? 0 : note_pane_assist_selected(pane->assist);
+}
+
+void note_pane_assist_stop(struct note_pane *_Nonnull pane)
+{
+    if (pane->assist != nullptr)
+        note_pane_assist_cancel(pane->assist);
+}
+
 static bool pane_selected(const struct note_pane *_Nonnull pane)
 {
     CHARRANGE range = {0};
@@ -1364,6 +1404,109 @@ static void jump_before(struct note_pane *_Nonnull pane, UINT message)
     }
 }
 
+/* #1611 / ADR0137 decision 16: 候補の一覧は、札と同じとき（鍵が本文を離れる・押される・送られる・
+ * 大きさや倍率が変わる・中身が入れ替わる）に加えて、本文の字か選択が変わるどの知らせでも消える:
+ * 打った字（WM_CHAR。続けて打てば消える）・変換の始まり・貼り付け・切り取り・Undo/Redo・置き換え・
+ * 選択の移動・本文が無効になる（面が開く）・隠れる。キーは主窓が先に見る（folio_window_translate）
+ * ので、ここへ来るキーは修飾キーだけで、消さない。 */
+static bool assist_ends(UINT message)
+{
+    switch (message)
+    {
+    case WM_KILLFOCUS:
+    case WM_LBUTTONDOWN:
+    case WM_RBUTTONDOWN:
+    case WM_MBUTTONDOWN:
+    case WM_LBUTTONDBLCLK:
+    case WM_MOUSEWHEEL:
+    case WM_MOUSEHWHEEL:
+    case WM_VSCROLL:
+    case WM_HSCROLL:
+    case WM_SIZE:
+    case WM_ENABLE:
+    case WM_SHOWWINDOW:
+    case EM_SETSCROLLPOS:
+    case EM_SCROLL:
+    case EM_LINESCROLL:
+    case EM_STREAMIN:
+    case EM_SETTEXTEX:
+    case WM_SETTEXT:
+    case EM_SETREADONLY:
+    case EM_SETZOOM:
+        return true;
+    default:
+        return false; /* Win32 messages are an open set. */
+    }
+}
+
+static bool assist_edits(UINT message)
+{
+    switch (message)
+    {
+    case WM_CHAR:
+    case WM_IME_STARTCOMPOSITION:
+    case WM_IME_COMPOSITION:
+    case WM_PASTE:
+    case WM_CUT:
+    case WM_CLEAR:
+    case WM_UNDO:
+    case EM_UNDO:
+    case EM_REDO:
+    case EM_REPLACESEL:
+    case EM_SETSEL:
+    case EM_EXSETSEL:
+        return true;
+    default:
+        return false; /* Win32 messages are an open set. */
+    }
+}
+
+static void assist_before(struct note_pane *_Nonnull pane, UINT message)
+{
+    if (pane->assist != nullptr && note_pane_assist_active(pane->assist) &&
+        (assist_ends(message) || assist_edits(message)))
+        note_pane_assist_cancel(pane->assist);
+}
+
+static LONG caret_place(const struct note_pane *_Nonnull pane)
+{
+    CHARRANGE selected = {0, 0};
+    SendMessageW(pane->handle, EM_EXGETSEL, 0, (LPARAM)&selected);
+    return selected.cpMin == selected.cpMax ? selected.cpMin : -1;
+}
+
+/* 候補を出すきっかけの字: `@`、IME が確定する全角の `＠`（U+FF20）、`[`。 */
+static bool assist_sign(WPARAM unit)
+{
+    return unit == '@' || unit == '[' || unit == 0xFF20;
+}
+
+/* 変換の確定で入った字の最後がきっかけの字か。変換をやめた（キャレットが始まりのまま）ときと、
+ * 選択があるときは偽。 */
+static bool assist_committed(const struct note_pane *_Nonnull pane)
+{
+    LONG caret = caret_place(pane);
+    if (caret <= pane->composed_from || caret <= 0)
+        return false;
+    wchar_t last[2] = {0};
+    TEXTRANGEW range = {.chrg = {caret - 1, caret}, .lpstrText = last};
+    return SendMessageW(pane->handle, EM_GETTEXTRANGE, 0, (LPARAM)&range) == 1 &&
+           assist_sign(last[0]);
+}
+
+/* #1611: RichEdit が字を入れた後。直接打った字（WM_CHAR）と、IME の確定（変換の終わり）で入った
+ * 字がきっかけの字なら、主窓へ知らせる。貼り付け・Undo・アプリ自身の置き換えは、この 2 つの
+ * 知らせを通らないので、候補を出さない。変換の途中と、書けないときは知らせない。 */
+static void assist_after(struct note_pane *_Nonnull pane, UINT message, WPARAM wparam)
+{
+    if (pane->assist == nullptr || pane->composing || !pane_writable(pane))
+        return;
+    bool typed = message == WM_CHAR && assist_sign(wparam);
+    bool committed = message == WM_IME_ENDCOMPOSITION && assist_committed(pane);
+    if (typed || committed)
+        SendMessageW(GetParent(pane->handle), folio_message_assist_typed, 0, 0);
+}
+
 static void quiet_after(struct note_pane *_Nonnull pane, UINT message, WPARAM wparam)
 {
     if (pane->quiet_link == nullptr)
@@ -1426,6 +1569,7 @@ static LRESULT CALLBACK pane_procedure(HWND window, UINT message, WPARAM wparam,
     interrupt_scroll(pane, message);
     forget_view_keys(pane, message);
     jump_before(pane, message);
+    assist_before(pane, message);
     note_pane_links_input(pane->links, message, lparam);
     if (message == WM_ENABLE)
     {
@@ -1445,6 +1589,7 @@ static LRESULT CALLBACK pane_procedure(HWND window, UINT message, WPARAM wparam,
     {
         pane->composing = true;
         pane->zoom_wheel_delta = 0;
+        pane->composed_from = caret_place(pane);
     }
     if (message == WM_IME_ENDCOMPOSITION)
     {
@@ -1455,6 +1600,7 @@ static LRESULT CALLBACK pane_procedure(HWND window, UINT message, WPARAM wparam,
     decorate_after(pane, message, wparam, lparam);
     if (pane->caret != nullptr)
         note_pane_caret_after(pane->caret, message, wparam, pane->composing);
+    assist_after(pane, message, wparam);
     ui_pointer_after(window, message);
     return result;
 }
@@ -1633,7 +1779,8 @@ enum note_pane_outcome note_pane_create(HWND _Nonnull parent, COLORREF backgroun
     if (note_pane_code_button_create(pane->handle, &pane->code_button) != NOTE_PANE_CREATED ||
         note_pane_quiet_link_create(pane->handle, &pane->quiet_link) != NOTE_PANE_CREATED ||
         note_pane_caret_create(pane->handle, &pane->caret) != NOTE_PANE_CREATED ||
-        note_pane_jump_create(pane->handle, &pane->jump) != NOTE_PANE_CREATED)
+        note_pane_jump_create(pane->handle, &pane->jump) != NOTE_PANE_CREATED ||
+        note_pane_assist_create(pane->handle, &pane->assist) != NOTE_PANE_CREATED)
     {
         note_pane_destroy(pane);
         return NOTE_PANE_OUT_OF_MEMORY;
@@ -3140,6 +3287,8 @@ void note_pane_code_palette(struct note_pane *_Nonnull pane,
         note_pane_caret_palette(pane->caret, theme);
     if (pane->jump != nullptr)
         note_pane_jump_palette(pane->jump, theme);
+    if (pane->assist != nullptr)
+        note_pane_assist_palette(pane->assist, theme);
 }
 
 void note_pane_caret_shown(struct note_pane *_Nonnull pane, struct caret_effects effects)
@@ -3258,6 +3407,8 @@ void note_pane_destroy(struct note_pane *_Nullable pane)
     pane->caret = nullptr;
     note_pane_jump_destroy(pane->jump);
     pane->jump = nullptr;
+    note_pane_assist_destroy(pane->assist);
+    pane->assist = nullptr;
     if (pane->scroll_timer != nullptr)
     {
         SetWindowLongPtrW(pane->scroll_timer, GWLP_USERDATA, 0);

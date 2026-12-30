@@ -162,6 +162,7 @@ static bool task_toggle_case; /* #1517: a task list's marks */
 static bool archive_case;     /* #1543: the archives kept out of the drawer (the same note) */
 static bool tidy_case;        /* #1544: the done tasks are put away (its own task list) */
 static bool agenda_case;      /* #1518: the agenda of every task list (with the same note) */
+static bool task_assist_case; /* #1611: the candidates at the caret of a task list */
 static bool code_copy_keys_case_selected;
 static bool code_copy_scroll_case;
 static bool code_copy_scroll_96;
@@ -22852,6 +22853,387 @@ static void tidy_pane(struct native_fixture *_Nonnull fixture)
     folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_BOTH);
 }
 
+/* #1611 / ADR0137 decision 16: the candidates at the caret of a task list being edited. The list
+ * is the body's layered child; the test reads its place and size, the application's offer for the
+ * editor's text, and what the keys leave in the editor. The reader's notification is raised but
+ * not read here. The test clock's today is 2026-12-19, a Saturday. */
+static HWND assist_list(HWND _Nonnull body)
+{
+    return FindWindowExW(body, nullptr, L"NeNeFolioTaskAssist", nullptr);
+}
+
+static bool assist_up(HWND _Nonnull body)
+{
+    HWND list = assist_list(body);
+    return list != nullptr && IsWindowVisible(list);
+}
+
+/* A character as the keyboard's translation delivers it (no key of a layout is assumed). */
+static void assist_char(struct folio_window *_Nonnull window, HWND _Nonnull body, wchar_t unit)
+{
+    SendMessageW(body, WM_CHAR, unit, 1);
+    pump(window);
+}
+
+static LONG assist_caret(HWND _Nonnull body)
+{
+    CHARRANGE caret = {0, 0};
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&caret);
+    require(caret.cpMin == caret.cpMax, "the editor has a caret, not a selection");
+    return caret.cpMin;
+}
+
+static bool assist_text_has(HWND _Nonnull body, const wchar_t *_Nonnull text)
+{
+    static wchar_t all[4096];
+    return task_editor_text(body, all, 4096) > 0 && wcsstr(all, text) != nullptr;
+}
+
+/* The caret after `text` in the editor, with the keyboard in the body. */
+static void assist_caret_after(HWND _Nonnull body, const wchar_t *_Nonnull text)
+{
+    LONG at = footnote_find(body, text, 0) + (LONG)wcslen(text);
+    SendMessageW(body, EM_SETSEL, (WPARAM)at, at);
+    SetFocus(body);
+}
+
+/* Takes `text` out of the editor again and leaves the caret where it was. */
+static void assist_remove(HWND _Nonnull body, const wchar_t *_Nonnull text)
+{
+    LONG at = footnote_find(body, text, 0);
+    SendMessageW(body, EM_SETSEL, (WPARAM)at, at + (LONG)wcslen(text));
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"");
+}
+
+/* ` @` typed at the end of the fixture's first task. */
+static void assist_open_days(struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    assist_caret_after(body, L"進行中のタスク @2026-12-22");
+    assist_char(window, body, L' ');
+    assist_char(window, body, L'@');
+    require(assist_up(body), "an `@` typed after a blank in a task's line shows the days");
+}
+
+/* The list of `rows` rows lies inside the body, under the caret's line, starting left of the
+ * caret; its height is the rows and the hint line at the window's DPI. */
+static void assist_placed(HWND _Nonnull body, int rows)
+{
+    RECT list, client;
+    GetWindowRect(assist_list(body), &list);
+    MapWindowPoints(nullptr, body, (POINT *)&list, 2);
+    GetClientRect(body, &client);
+    POINTL caret = {0};
+    SendMessageW(body, EM_POSFROMCHAR, (WPARAM)&caret, assist_caret(body));
+    int dpi = (int)GetDpiForWindow(body);
+    require(list.left >= 0 && list.top >= 0 && list.right <= client.right &&
+                list.bottom <= client.bottom,
+            "the list stays inside the body");
+    require(list.top > caret.y && list.left <= caret.x && list.right > caret.x,
+            "the list is under the caret's line and reaches the caret");
+    require(list.bottom - list.top == rows * MulDiv(28, dpi, 96) + MulDiv(26, dpi, 96) + 2,
+            "the list is as tall as its rows and the line that names the keys");
+}
+
+/* What the application offers for the editor's text and caret now: the rows the list shows. */
+static struct task_offer assist_offer(struct native_fixture *_Nonnull fixture, HWND _Nonnull body)
+{
+    static wchar_t all[4096];
+    size_t count = task_editor_text(body, all, 4096);
+    struct task_offer_request request = {
+        .units = (const char16_t *)all, .count = count, .caret = (size_t)assist_caret(body)};
+    struct task_offer offer = {.kind = TASK_ASSIST_KIND_NONE};
+    require(folio_state_task_offer(fixture->state, &request, &offer) == FOLIO_STATE_READY,
+            "the application reads the caret's place");
+    return offer;
+}
+
+static void assist_days_listed(struct native_fixture *_Nonnull fixture, HWND _Nonnull body)
+{
+    struct task_offer offer = assist_offer(fixture, body);
+    require(offer.kind == TASK_ASSIST_KIND_DATE && offer.count == 5 &&
+                strcmp(offer.rows[0].label, "今日（土）") == 0 &&
+                strcmp(offer.rows[0].code, "2026-12-19") == 0 &&
+                strcmp(offer.rows[1].label, "明日（日）") == 0 &&
+                strcmp(offer.rows[2].label, "今週末（土）") == 0 &&
+                strcmp(offer.rows[3].label, "来週の月曜") == 0 &&
+                strcmp(offer.rows[4].label, "時刻を付ける") == 0 &&
+                strcmp(offer.rows[4].code, "T") == 0,
+            "the rows are the five days that put text in");
+    assist_placed(body, 5);
+}
+
+/* Ctrl+J, Ctrl+K and the arrows move the selected row and not the caret; Enter puts the row in. */
+static void assist_keys_choose(struct native_fixture *_Nonnull fixture,
+                               struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    assist_open_days(window, body);
+    assist_days_listed(fixture, body);
+    LONG caret = assist_caret(body);
+    require(native_key_input(window, 'J', FCONTROL) && native_key_input(window, 'K', FCONTROL) &&
+                native_key_input(window, 'K', FCONTROL) &&
+                native_key_input(window, 'J', FCONTROL) && native_key_input(window, VK_DOWN, 0),
+            "Ctrl+J, Ctrl+K and Down are the list's keys while it is up");
+    require(assist_up(body) && assist_caret(body) == caret,
+            "the list stays up and the caret does not move");
+    require(native_key_input(window, VK_RETURN, 0) && !assist_up(body),
+            "Enter is the list's key and closes it");
+    require(assist_text_has(body, L"進行中のタスク @2026-12-22 @2026-12-26\r"),
+            "the third row (the weekend) takes the place of the `@`, and no line break goes in");
+    require(assist_caret(body) == caret + 10 && GetFocus() == body &&
+                folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT &&
+                task_saved_has(fixture, "- [ ] 進行中のタスク @2026-12-22\n"),
+            "the caret is after the date, the keyboard stays in the editor, nothing is saved");
+    SendMessageW(body, EM_UNDO, 0, 0);
+    pump(window);
+    require(assist_text_has(body, L"進行中のタスク @2026-12-22 @\r") && !assist_up(body),
+            "one Undo takes the date out again, and Undo shows no list");
+    assist_remove(body, L" @\r");
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"\r");
+}
+
+/* Esc closes the list only; a character closes it and is typed; Tab puts the first row in. */
+static void assist_keys_close(struct native_fixture *_Nonnull fixture,
+                              struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    assist_open_days(window, body);
+    require(native_key_input(window, VK_ESCAPE, 0) && !assist_up(body),
+            "Esc is the list's key and closes it");
+    require(GetFocus() == body && folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT &&
+                assist_text_has(body, L"@2026-12-22 @\r"),
+            "Esc neither leaves the editor nor changes the text");
+    assist_remove(body, L" @\r");
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"\r");
+    assist_open_days(window, body);
+    require(!native_key_input(window, 'A', 0) && !assist_up(body),
+            "a letter is not the list's key: it closes the list");
+    require(assist_text_has(body, L"@2026-12-22 @a\r") ||
+                assist_text_has(body, L"@2026-12-22 @A\r"),
+            "and the letter is typed after the `@`");
+    assist_remove(body, L" @a\r");
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"\r");
+    assist_open_days(window, body);
+    require(native_key_input(window, VK_TAB, 0) &&
+                assist_text_has(body, L"@2026-12-22 @2026-12-19\r") &&
+                !assist_text_has(body, L"\t"),
+            "Tab puts the first row (today) in and types no tab");
+    assist_remove(body, L" @2026-12-19\r");
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"\r");
+}
+
+/* Pressing a row puts it in; the list neither activates nor takes the keyboard. */
+static void assist_row_pressed(struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    assist_open_days(window, body);
+    HWND list = assist_list(body);
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    int row = MulDiv(28, (int)GetDpiForWindow(body), 96);
+    LPARAM second = MAKELPARAM(20, 1 + row + row / 2);
+    require(SendMessageW(list, WM_MOUSEACTIVATE, (WPARAM)root,
+                         MAKELPARAM(HTCLIENT, WM_LBUTTONDOWN)) == MA_NOACTIVATE,
+            "a press on the list does not activate it");
+    SendMessageW(list, WM_LBUTTONDOWN, MK_LBUTTON, second);
+    SendMessageW(list, WM_LBUTTONUP, 0, second);
+    require(assist_up(body), "the press is answered at the head of the message wait");
+    pump(window);
+    require(!assist_up(body) && GetFocus() == body &&
+                assist_text_has(body, L"@2026-12-22 @2026-12-20\r"),
+            "pressing the second row puts tomorrow in and the keyboard stays in the editor");
+    assist_remove(body, L" @2026-12-20\r");
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"\r");
+}
+
+/* Everything that moves the caret or the picture under the list closes it. */
+static void assist_closes_by(struct folio_window *_Nonnull window, HWND _Nonnull body, UINT message,
+                             const char *_Nonnull why)
+{
+    assist_open_days(window, body);
+    SendMessageW(body, message, 0, 0);
+    pump(window);
+    require(!assist_up(body), why);
+    assist_remove(body, L" @\r");
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"\r");
+}
+
+static void assist_closes_resized(struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    RECT place;
+    GetWindowRect(root, &place);
+    assist_open_days(window, body);
+    SetWindowPos(root, nullptr, 0, 0, place.right - place.left + 40, place.bottom - place.top,
+                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    pump(window);
+    require(!assist_up(body), "a change of the window's size closes the list");
+    SetWindowPos(root, nullptr, 0, 0, place.right - place.left, place.bottom - place.top,
+                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    pump(window);
+    assist_remove(body, L" @\r");
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"\r");
+}
+
+static void assist_closes(struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    assist_closes_by(window, body, WM_MOUSEWHEEL, "the wheel closes the list");
+    assist_closes_by(window, body, WM_MBUTTONDOWN, "a press on the body closes the list");
+    assist_closes_by(window, body, WM_VSCROLL, "scrolling closes the list");
+    assist_closes_resized(window, body);
+    assist_open_days(window, body);
+    require(!native_key_input(window, VK_LEFT, 0) && !assist_up(body),
+            "an arrow that is not the list's moves the caret and closes the list");
+    assist_remove(body, L" @\r");
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"\r");
+    assist_open_days(window, body);
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    pump(window);
+    require(!assist_up(body), "the keyboard leaving the body closes the list");
+    SetFocus(body);
+    assist_remove(body, L" @\r");
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"\r");
+}
+
+/* Text that arrives without being typed shows no list: the application's own replacement (the
+ * path a paste and an Undo also take past the two triggers). A line that is no task shows none. */
+static void assist_stays_away(struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    assist_caret_after(body, L"進行中のタスク @2026-12-22");
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L" @");
+    pump(window);
+    require(!assist_up(body), "an `@` put in by a replacement shows no list");
+    SendMessageW(body, EM_UNDO, 0, 0);
+    SendMessageW(body, EM_REDO, 0, 0);
+    pump(window);
+    require(assist_text_has(body, L"@2026-12-22 @\r") && !assist_up(body),
+            "Undo and Redo of it show no list");
+    assist_remove(body, L" @\r");
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"\r");
+    assist_caret_after(body, L"(https://example.com/)");
+    assist_char(window, body, L' ');
+    assist_char(window, body, L'@');
+    require(!assist_up(body), "an `@` on a line that is no task shows no list");
+    assist_remove(body, L") @");
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L")");
+}
+
+/* The IME's side, approximated: the full-width sign as a character, and as text that is in the
+ * editor when a composition ends. A real IME is not driven here. */
+static void assist_fullwidth(struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    assist_caret_after(body, L"進行中のタスク @2026-12-22");
+    assist_char(window, body, L' ');
+    assist_char(window, body, 0xFF20);
+    require(assist_up(body), "the full-width sign typed as a character shows the days");
+    require(native_key_input(window, VK_RETURN, 0) &&
+                assist_text_has(body, L"@2026-12-22 @2026-12-19\r") &&
+                !assist_text_has(body, L"\xFF20"),
+            "the date takes the place of the full-width sign in the half-width writing");
+    assist_remove(body, L"@2026-12-19\r");
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"\r");
+    assist_caret_after(body, L"進行中のタスク @2026-12-22 ");
+    SendMessageW(body, WM_IME_STARTCOMPOSITION, 0, 0);
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"\xFF20");
+    pump(window);
+    require(!assist_up(body), "nothing is shown while a composition is going on");
+    SendMessageW(body, WM_IME_ENDCOMPOSITION, 0, 0);
+    pump(window);
+    require(assist_up(body), "the full-width sign left by a composition shows the days");
+    require(native_key_input(window, VK_ESCAPE, 0) && !assist_up(body), "Esc closes that list");
+    SendMessageW(body, WM_IME_STARTCOMPOSITION, 0, 0);
+    SendMessageW(body, WM_IME_ENDCOMPOSITION, 0, 0);
+    pump(window);
+    require(!assist_up(body), "a composition that left nothing shows no list");
+    assist_remove(body, L" \xFF20\r");
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"\r");
+}
+
+/* `- [` on a line of its own: the three states; Ctrl+J and Enter put the second one in. */
+static void assist_states(struct native_fixture *_Nonnull fixture,
+                          struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    assist_caret_after(body, L"保留のタスク");
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"\r- ");
+    assist_char(window, body, L'[');
+    require(assist_up(body), "`- [` typed on a line of its own shows the states");
+    struct task_offer offer = assist_offer(fixture, body);
+    require(
+        offer.kind == TASK_ASSIST_KIND_STATE && offer.count == 3 &&
+            strcmp(offer.rows[0].label, "進行中") == 0 &&
+            strcmp(offer.rows[0].code, "- [ ]") == 0 && strcmp(offer.rows[1].label, "保留") == 0 &&
+            strcmp(offer.rows[1].code, "- [-]") == 0 && strcmp(offer.rows[2].label, "完了") == 0 &&
+            strcmp(offer.rows[2].code, "- [x]") == 0,
+        "the rows are the three states with their boxes");
+    assist_placed(body, 3);
+    LONG caret = assist_caret(body);
+    require(native_key_input(window, VK_RETURN, 0) && assist_text_has(body, L"\r- [ ] \r") &&
+                assist_caret(body) == caret + 3,
+            "Enter puts the first state's box and its blank in, and the caret is after them");
+    SendMessageW(body, EM_UNDO, 0, 0);
+    pump(window);
+    require(assist_text_has(body, L"\r- [\r") && !assist_up(body), "one Undo takes the box out");
+    assist_remove(body, L"[\r- ");
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"\r- ");
+    assist_caret_after(body, L"保留のタスク\r- ");
+    assist_char(window, body, L'[');
+    require(native_key_input(window, 'J', FCONTROL) && native_key_input(window, VK_RETURN, 0) &&
+                assist_text_has(body, L"\r- [-] \r"),
+            "Ctrl+J and Enter put the second state in");
+    assist_remove(body, L"- [-] \r");
+}
+
+/* An ordinary note (a draft without a name): the same characters show nothing. */
+static void assist_ordinary_note(struct native_fixture *_Nonnull fixture,
+                                 struct folio_window *_Nonnull window)
+{
+    (void)native_key_input(window, 'N', FCONTROL);
+    require(folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT, "a new draft");
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SetFocus(body);
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"- [ ] 下書き ");
+    assist_char(window, body, L'@');
+    require(!assist_up(body), "an `@` in an ordinary note's task line shows no list");
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"\r- ");
+    assist_char(window, body, L'[');
+    require(!assist_up(body), "`- [` in an ordinary note shows no list");
+    LONG caret = assist_caret(body);
+    (void)native_key_input(window, 'K', FCONTROL);
+    require(assist_caret(body) != caret, "and Ctrl+K moves the caret as it always did");
+}
+
+static void task_assist_pane(struct native_fixture *_Nonnull fixture)
+{
+    require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
+            "assist fixture language");
+    folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_NOTE);
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "assist window");
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    require(SetWindowPos(root, nullptr, 20, 20, MulDiv(720, (int)GetDpiForWindow(root), 96),
+                         MulDiv(560, (int)GetDpiForWindow(root), 96),
+                         SWP_NOZORDER | SWP_NOACTIVATE),
+            "an assist window");
+    pump(window);
+    action(window, ACCESSIBLE_EDIT);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    assist_keys_choose(fixture, window, body);
+    assist_keys_close(fixture, window, body);
+    assist_row_pressed(window, body);
+    assist_closes(window, body);
+    assist_stays_away(window, body);
+    assist_fullwidth(window, body);
+    assist_states(fixture, window, body);
+    action(window, ACCESSIBLE_VIEW);
+    require(task_saved_has(fixture, "- [ ] 進行中のタスク @2026-12-22\n- [-] 保留のタスク\n- [x]"),
+            "the editor went back to the fixture's text and is saved as it was");
+    assist_ordinary_note(fixture, window);
+    printf("task assist: days, states, keys, press, closing, full-width and ordinary note at %u "
+           "checks\n",
+           checks);
+    fflush(stdout);
+    folio_window_destroy(window);
+    folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_BOTH);
+}
+
 static bool window_or_footnote_case(void)
 {
     return window_place_case || footnote_jump_case || definition_list_case || outline_case ||
@@ -22863,6 +23245,8 @@ static void run_task_list(struct native_fixture *_Nonnull fixture)
 {
     if (agenda_case)
         agenda_pane(fixture);
+    else if (task_assist_case)
+        task_assist_pane(fixture);
     else if (tidy_case)
         tidy_pane(fixture);
     else if (archive_case)
@@ -27571,8 +27955,9 @@ static void select_clipboard_fixture(const char *_Nonnull selector)
     agenda_case = strcmp(selector, "--agenda") == 0;
     archive_case = strcmp(selector, "--archive") == 0;
     tidy_case = strcmp(selector, "--tidy") == 0;
-    task_toggle_case =
-        strcmp(selector, "--task-toggle") == 0 || agenda_case || archive_case || tidy_case;
+    task_assist_case = strcmp(selector, "--task-assist") == 0;
+    task_toggle_case = strcmp(selector, "--task-toggle") == 0 || agenda_case || archive_case ||
+                       tidy_case || task_assist_case;
     definition_list_case = strcmp(selector, "--definition-list") == 0;
     outside_refresh_case = strcmp(selector, "--outside-refresh") == 0;
     request_prompt_case = strcmp(selector, "--request-prompt") == 0;

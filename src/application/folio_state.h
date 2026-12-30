@@ -8,6 +8,8 @@
 #include "tag_management_step.h"
 #include "tag_management_summary.h"
 #include "task_agenda.h"
+#include "task_offer.h"
+#include "task_offer_request.h"
 #include "task_request.h"
 #include "task_result.h"
 struct tag_update;
@@ -783,6 +785,23 @@ folio_state_toggle_task_list(struct folio_state *_Nonnull state, const char16_t 
 folio_state_change_task(struct folio_state *_Nonnull state,
                         const struct task_request *_Nonnull request,
                         struct task_result *_Nonnull out);
+/* #1611 / ADR0137 decision 16: the candidates at the caret of the text being edited: the states
+ * after `- [`, the days after an `@` (or `＠`) in a task's line. core's task_assist decides them
+ * from the caret's line and today (the clock port's; the window reads no clock). Kind NONE (and
+ * READY) outside the editor, in a note whose edited text has no task list mark, on a line longer
+ * than 4096 units, and wherever core offers nothing. Only candidates that put text in are listed
+ * (PICK and RANGE open the small month, which is not built yet). Failure preserves out. */
+[[nodiscard]] enum folio_state_outcome
+folio_state_task_offer(const struct folio_state *_Nonnull state,
+                       const struct task_offer_request *_Nonnull request,
+                       struct task_offer *_Nonnull out);
+/* One native replacement that puts the chosen candidate in: the offer is read again from the same
+ * place, so a text that changed since the list was shown gets nothing (TASK_NOT_FOUND, also for a
+ * choice that puts no text in). Applied while editing through note_pane_replace, one Undo unit.
+ * The caller owns the edit (replace_edit_destroy). Failure preserves out. */
+[[nodiscard]] enum folio_state_outcome folio_state_task_offer_edit(
+    const struct folio_state *_Nonnull state, const struct task_offer_request *_Nonnull request,
+    enum task_assist_choice choice, struct replace_edit *_Nullable *_Nonnull out);
 [[nodiscard]] enum tag_catalog_status
 folio_state_tag_catalog_status(const struct folio_state *_Nonnull state);
 /* AVAILABLE is required; snapshot is valid until request/close/destroy. */

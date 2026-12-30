@@ -5,14 +5,10 @@
 #include "diagram_calendar.h"
 #include "ui_text.h"
 #include "ui_text_request.h"
+#include "weekday_text.h"
 
 /* A day and a time fit in this; a whole range of two of each does too. */
 constexpr size_t part_capacity = 96;
-
-static const enum ui_text weekdays[7] = {UI_TEXT_WEEKDAY_MONDAY,    UI_TEXT_WEEKDAY_TUESDAY,
-                                         UI_TEXT_WEEKDAY_WEDNESDAY, UI_TEXT_WEEKDAY_THURSDAY,
-                                         UI_TEXT_WEEKDAY_FRIDAY,    UI_TEXT_WEEKDAY_SATURDAY,
-                                         UI_TEXT_WEEKDAY_SUNDAY};
 
 /* 12/18（金）, or 2027/1/5（火） when the day is not in today's year. */
 static enum ui_text_format_outcome day_text(const struct task_agenda_when *_Nonnull when,
@@ -26,7 +22,7 @@ static enum ui_text_format_outcome day_text(const struct task_agenda_when *_Nonn
         .k = (size_t)date.month,
         .n = (size_t)date.day,
         .offset = (size_t)date.year,
-        .name = ui_text_line(weekdays[diagram_calendar_weekday(day)], when->language)};
+        .name = ui_text_line(weekday_text_id(diagram_calendar_weekday(day)), when->language)};
     return ui_text_format(&request, out, capacity);
 }
 
