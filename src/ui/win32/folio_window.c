@@ -97,6 +97,7 @@
 #include "tag_surface_focus.h"
 #include "tag_update.h"
 #include "task_agenda_when.h"
+#include "task_calendar.h"
 #include "task_date_text.h"
 #include "task_lines.h"
 #include "task_mark_target.h"
@@ -367,6 +368,16 @@ struct folio_window
     char agenda_mark_category[agenda_mark_capacity];
     char agenda_mark_note[agenda_mark_capacity];
     char agenda_mark_text[agenda_mark_capacity];
+    /* #1520 / ADR0137 decision 15: the calendar, the agenda's second view (Ctrl+T again): the
+     * small month on the left, the tasks from its selected day on beside it. The list is core's,
+     * made again whenever the day or the collected agenda changes; it is read only while it was
+     * made from the agenda now collected (the revision). */
+    bool agenda_month;
+    bool agenda_listing; /* the calendar's list has the keys; else its month */
+    struct task_month_pick agenda_pick;
+    int32_t agenda_pick_today;
+    struct task_calendar *_Nullable agenda_calendar;
+    uint64_t agenda_calendar_revision;
     enum session_phase session_phase;
     HWND _Nullable session_return_focus;
     enum ui_text session_reason;
@@ -1521,10 +1532,31 @@ static const enum task_agenda_group agenda_groups[] = {TASK_AGENDA_OVERDUE, TASK
 static_assert(sizeof agenda_groups / sizeof agenda_groups[0] == task_agenda_group_count,
               "every group of the agenda has its heading");
 
-/* The rows: each group with tasks is its heading, then its tasks. None before the collection. */
+/* #1520: the calendar is the agenda's surface with the month shown. */
+static bool calendar_surface(const struct folio_window *_Nonnull self)
+{
+    return agenda_surface(self) && self->agenda_month;
+}
+
+/* The calendar's list, only while it was made from the agenda now collected. */
+static const struct task_calendar *_Nullable calendar_list(const struct folio_window *_Nonnull self)
+{
+    if (self->agenda_calendar == nullptr || folio_state_agenda(self->state) == nullptr ||
+        self->agenda_calendar_revision != folio_state_agenda_revision(self->state))
+        return nullptr;
+    return self->agenda_calendar;
+}
+
+/* The rows: each group with tasks is its heading, then its tasks. None before the collection.
+ * The calendar's rows are its list's. */
 static size_t agenda_row_count(const struct folio_window *_Nonnull self)
 {
     const struct task_agenda *_Nullable agenda = folio_state_agenda(self->state);
+    if (self->agenda_month)
+    {
+        const struct task_calendar *_Nullable list = calendar_list(self);
+        return list != nullptr ? task_calendar_count(list) : 0;
+    }
     if (agenda == nullptr)
         return 0;
     size_t rows = task_agenda_count(agenda);
@@ -1567,6 +1599,56 @@ static bool agenda_entry_row(const struct folio_window *_Nonnull self, size_t sl
     return true;
 }
 
+/* #1520: the task of a row of the calendar's list. A done task reads as an entry whose state is
+ * done (its group means nothing). False for a heading; out is unchanged. */
+static bool calendar_task(const struct task_agenda *_Nonnull agenda, struct task_calendar_row row,
+                          struct task_agenda_entry *_Nonnull out)
+{
+    switch (row.kind)
+    {
+    case TASK_CALENDAR_ROW_DAYS:
+    case TASK_CALENDAR_ROW_UNDATED:
+        return false;
+    case TASK_CALENDAR_ROW_TASK:
+        *out = task_agenda_at(agenda, row.index);
+        return true;
+    case TASK_CALENDAR_ROW_DONE:
+    {
+        struct task_agenda_done done = task_agenda_done_at(agenda, row.index);
+        *out = (struct task_agenda_entry){.group = TASK_AGENDA_UNDATED,
+                                          .state = TASK_STATE_DONE,
+                                          .date = done.date,
+                                          .note = done.note,
+                                          .line = done.line,
+                                          .text = done.text,
+                                          .place = done.place};
+        return true;
+    }
+    }
+    return false;
+}
+
+/* The task on row `slot`, of the list or of the calendar's list. False for a heading and past the
+ * rows; out is unchanged. */
+static bool agenda_task_row(const struct folio_window *_Nonnull self, size_t slot,
+                            struct task_agenda_entry *_Nonnull out)
+{
+    const struct task_agenda *_Nullable agenda = folio_state_agenda(self->state);
+    if (agenda == nullptr)
+        return false;
+    if (self->agenda_month)
+    {
+        const struct task_calendar *_Nullable list = calendar_list(self);
+        return list != nullptr && slot < task_calendar_count(list) &&
+               calendar_task(agenda, task_calendar_at(list, slot), out);
+    }
+    size_t index = 0;
+    if (!agenda_entry_row(self, slot, &index))
+        return false;
+    *out = task_agenda_at(agenda, index);
+    return true;
+}
+
 static bool preview_surface(const struct folio_window *_Nonnull self)
 {
     return self->command_surface == COMMAND_SURFACE_HISTORY || bookmark_surface(self);
@@ -1602,6 +1684,9 @@ static void open_bookmark_row(struct folio_window *_Nonnull self);
 static RECT agenda_surface_rect(const struct folio_window *_Nonnull self);
 static void draw_agenda_surface(const struct folio_window *_Nonnull self, HDC device, RECT bounds);
 static void open_agenda_row(struct folio_window *_Nonnull self);
+static bool calendar_enter_list(struct folio_window *_Nonnull self);
+static bool calendar_leave_list(struct folio_window *_Nonnull self);
+static bool agenda_character(struct folio_window *_Nonnull self, WPARAM character);
 static bool agenda_navigate(struct folio_window *_Nonnull self, WPARAM key);
 static bool agenda_scroll(struct folio_window *_Nonnull self, WPARAM key);
 static void click_agenda_surface(struct folio_window *_Nonnull self, POINT point);
@@ -18543,7 +18628,8 @@ static bool execute_selection_input(struct folio_window *_Nonnull self)
     }
     if (agenda_surface(self))
     {
-        open_agenda_row(self);
+        if (!calendar_enter_list(self))
+            open_agenda_row(self);
         return true;
     }
     return false;
@@ -19060,6 +19146,19 @@ static bool command_activation_key(const struct folio_window *_Nonnull self, WPA
     return tag_surface(self);
 }
 
+/* Esc on a surface: back to the settings from their inner surfaces, the keys back to the
+ * calendar's month from its list (#1520), else the surface closes. */
+static void command_escape(struct folio_window *_Nonnull self)
+{
+    if (self->command_surface == COMMAND_SURFACE_THEMES || about_surface(self))
+    {
+        return_to_settings(self);
+        return;
+    }
+    if (!calendar_leave_list(self) && !attach_escape(self))
+        close_command_surface(self);
+}
+
 static bool command_key_down(struct folio_window *_Nonnull self, WPARAM key)
 {
     if (self->command_composing)
@@ -19077,13 +19176,7 @@ static bool command_key_down(struct folio_window *_Nonnull self, WPARAM key)
     }
     if (key == VK_ESCAPE)
     {
-        if (self->command_surface == COMMAND_SURFACE_THEMES || about_surface(self))
-        {
-            return_to_settings(self);
-            return true;
-        }
-        if (!attach_escape(self))
-            close_command_surface(self);
+        command_escape(self);
         return true;
     }
     if (command_activation_key(self, key))
@@ -19109,7 +19202,17 @@ static bool replace_character(struct folio_window *_Nonnull self, WPARAM charact
     return true;
 }
 
+static bool command_shortcut_character(struct folio_window *_Nonnull self, WPARAM character);
+
+/* #1520: the agenda's letters come first (its surface has no field); then the surfaces' own. */
 static bool command_character(struct folio_window *_Nonnull self, WPARAM character)
+{
+    if (!self->command_composing && agenda_character(self, character))
+        return true;
+    return command_shortcut_character(self, character);
+}
+
+static bool command_shortcut_character(struct folio_window *_Nonnull self, WPARAM character)
 {
     if (self->command_composing)
     {
@@ -23178,6 +23281,8 @@ void folio_window_destroy(struct folio_window *_Nullable window)
     }
     free(window->queued_link);
     window->queued_link = nullptr;
+    task_calendar_destroy(window->agenda_calendar);
+    window->agenda_calendar = nullptr;
     /* 取り込みの途中で窓が無くなるとき: 開いたままの一連を残さない（次の窓が BUSY で断られる）。 */
     if (window->adopting)
         folio_state_close_image_adoption(window->state);
@@ -23353,8 +23458,8 @@ static enum accessible_kind surface_row_kind(const struct folio_window *_Nonnull
         return ACCESSIBLE_SURFACE_TOGGLE;
     if (about_surface(self))
         return ACCESSIBLE_SURFACE_TEXT;
-    size_t entry = 0;
-    if (agenda_surface(self) && !agenda_entry_row(self, at, &entry))
+    struct task_agenda_entry task = {.text = "", .place = ""};
+    if (agenda_surface(self) && !agenda_task_row(self, at, &task))
         return ACCESSIBLE_SURFACE_TEXT; /* a group's heading is read, not chosen */
     if (self->command_surface != COMMAND_SURFACE_SETTINGS)
     {
@@ -27589,6 +27694,23 @@ constexpr int base_agenda_note = 160;
 constexpr int base_agenda_column_gap = 16;
 constexpr size_t agenda_text_capacity = 512;
 constexpr size_t agenda_wheel_rows = 3;
+/* #1520: the calendar's measures. The month is seven cells wide; beside a list at least
+ * base_calendar_list wide it stands on the left, in a narrower pane above the list. */
+constexpr int base_calendar_cell = 40;
+constexpr int base_calendar_cell_height = 38;
+constexpr int base_calendar_stacked_height = 30;
+constexpr int base_calendar_weekdays = 24;
+constexpr int base_calendar_number = 22;
+constexpr int base_calendar_dots_top = 29;
+constexpr int base_calendar_dot = 5;
+constexpr int base_calendar_gap = 24;
+constexpr int base_calendar_list = 300;
+constexpr int base_calendar_legend = 22;
+constexpr int base_calendar_note = 112;
+constexpr int base_agenda_tab = 92;
+constexpr int base_agenda_tab_top = 8;
+constexpr int base_agenda_tab_height = 30;
+constexpr UINT calendar_centered = DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX;
 
 /* The right area under the header, between the splitter and the status line (as the note). */
 static RECT agenda_surface_rect(const struct folio_window *_Nonnull self)
@@ -27644,7 +27766,8 @@ static RECT agenda_notice_rect(const struct folio_window *_Nonnull self)
     return (RECT){client.left + edge, top, client.right - edge, top + height};
 }
 
-static RECT agenda_rows_rect(const struct folio_window *_Nonnull self)
+/* The room under the notice and above the guidance: the list's rows, or the calendar. */
+static RECT agenda_body_rect(const struct folio_window *_Nonnull self)
 {
     RECT client = {0};
     GetClientRect(self->command_layer, &client);
@@ -27652,11 +27775,59 @@ static RECT agenda_rows_rect(const struct folio_window *_Nonnull self)
     int edge = agenda_edge(self, client);
     int top = agenda_notice_rect(self).bottom + scale(base_agenda_gap, dpi);
     int bottom = client.bottom - scale(base_command_status_height, dpi);
+    return (RECT){client.left + edge, top, client.right - edge, bottom < top ? top : bottom};
+}
+
+/* #1520: in a pane too narrow for the month beside a list, the month is above the list. */
+static bool calendar_stacked(const struct folio_window *_Nonnull self, RECT body)
+{
+    int beside = 7 * base_calendar_cell + base_calendar_gap + base_calendar_list;
+    return body.right - body.left < scale(beside, GetDpiForWindow(self->handle));
+}
+
+/* The month: the weekdays' row and six weeks of seven cells. */
+static RECT calendar_month_rect(const struct folio_window *_Nonnull self)
+{
+    RECT body = agenda_body_rect(self);
+    UINT dpi = GetDpiForWindow(self->handle);
+    int week =
+        calendar_stacked(self, body) ? base_calendar_stacked_height : base_calendar_cell_height;
+    int width = scale(base_calendar_cell, dpi) * 7;
+    if (width > body.right - body.left)
+        width = (body.right - body.left) / 7 * 7;
+    return (RECT){body.left, body.top, body.left + width,
+                  body.top + scale(base_calendar_weekdays, dpi) + scale(week, dpi) * 6};
+}
+
+/* Cell 0..41 of the month, row by row. */
+static RECT calendar_cell_rect(const struct folio_window *_Nonnull self, int cell)
+{
+    RECT month = calendar_month_rect(self);
+    int width = (month.right - month.left) / 7;
+    int top = month.top + scale(base_calendar_weekdays, GetDpiForWindow(self->handle));
+    int height = (month.bottom - top) / 6;
+    return (RECT){month.left + cell % 7 * width, top + cell / 7 * height,
+                  month.left + (cell % 7 + 1) * width, top + (cell / 7 + 1) * height};
+}
+
+/* The rows: the whole room, or in the calendar the room beside (or under) the month. */
+static RECT agenda_rows_rect(const struct folio_window *_Nonnull self)
+{
+    RECT rows = agenda_body_rect(self);
+    UINT dpi = GetDpiForWindow(self->handle);
+    if (self->agenda_month)
+    {
+        RECT month = calendar_month_rect(self);
+        if (calendar_stacked(self, rows))
+            rows.top = month.bottom + scale(base_agenda_gap, dpi);
+        else
+            rows.left = month.right + scale(base_calendar_gap, dpi);
+    }
     int row = scale(base_command_row_height, dpi);
-    if (bottom < top)
-        bottom = top;
-    bottom = top + (bottom - top) / row * row;
-    return (RECT){client.left + edge, top, client.right - edge, bottom};
+    if (rows.bottom < rows.top)
+        rows.bottom = rows.top;
+    rows.bottom = rows.top + (rows.bottom - rows.top) / row * row;
+    return rows;
 }
 
 /* A group's name: 「期限切れ」…; today's has the day (「今日　12/19（土）」). */
@@ -27691,13 +27862,75 @@ static void agenda_entry_when(const struct folio_window *_Nonnull self,
                               const struct task_agenda_entry *_Nonnull entry, char *_Nonnull out)
 {
     const struct task_agenda *_Nullable agenda = folio_state_agenda(self->state);
-    const struct task_agenda_when when = {.date = entry->date,
-                                          .group = entry->group,
-                                          .today =
-                                              agenda != nullptr ? task_agenda_today(agenda) : 0,
-                                          .language = folio_state_language(self->state)};
+    bool days = entry->date.kind == TASK_DATE_DAY_RANGE || entry->date.kind == TASK_DATE_NONE;
+    out[0] = '\0';
+    if (self->agenda_month && days)
+        return; /* #1520: the calendar's heading says the days; a row says only its time */
+    const struct task_agenda_when when = {
+        .date = entry->date,
+        .group = self->agenda_month ? TASK_AGENDA_TODAY : entry->group,
+        .today = agenda != nullptr ? task_agenda_today(agenda) : 0,
+        .language = folio_state_language(self->state)};
     if (task_agenda_when_format(&when, out, agenda_text_capacity) != UI_TEXT_FORMAT_READY)
         out[0] = '\0';
+}
+
+/* #1520: a heading of the calendar's list: its day (today's as the agenda's 「今日　12/19（土）」),
+ * its due range's two days, or 「日付なし」. */
+static void calendar_heading_name(const struct folio_window *_Nonnull self,
+                                  struct task_calendar_row row, char *_Nonnull out)
+{
+    enum folio_language language = folio_state_language(self->state);
+    if (row.kind == TASK_CALENDAR_ROW_UNDATED)
+    {
+        (void)bounded_text_copy(out, agenda_text_capacity,
+                                ui_text_line(UI_TEXT_AGENDA_UNDATED, language));
+        return;
+    }
+    int32_t today = self->agenda_pick_today;
+    char day[agenda_text_capacity] = "";
+    const struct task_agenda_when when = {
+        .date = {.kind = row.first_day == row.last_day ? TASK_DATE_DAY : TASK_DATE_DAY_RANGE,
+                 .first_day = row.first_day,
+                 .last_day = row.last_day},
+        .group = TASK_AGENDA_WEEK, /* the days written out */
+        .today = today,
+        .language = language};
+    (void)task_agenda_when_format(&when, day, sizeof day);
+    const struct ui_text_request request = {
+        .id = UI_TEXT_AGENDA_TODAY, .language = language, .from = day};
+    bool now = row.first_day == today && row.last_day == today;
+    if (!now || ui_text_format(&request, out, agenda_text_capacity) != UI_TEXT_FORMAT_READY)
+        (void)bounded_text_copy(out, agenda_text_capacity, day);
+}
+
+/* What a screen reader says for a row of the calendar's list. */
+static bool calendar_row_text(const struct folio_window *_Nonnull self, size_t slot,
+                              char *_Nonnull out)
+{
+    const struct task_agenda *_Nullable agenda = folio_state_agenda(self->state);
+    const struct task_calendar *_Nullable list = calendar_list(self);
+    if (agenda == nullptr || list == nullptr || slot >= task_calendar_count(list))
+        return false;
+    enum folio_language language = folio_state_language(self->state);
+    struct task_calendar_row row = task_calendar_at(list, slot);
+    struct task_agenda_entry entry = {.text = "", .place = ""};
+    char name[agenda_text_capacity];
+    if (!calendar_task(agenda, row, &entry))
+    {
+        calendar_heading_name(self, row, name);
+        const struct ui_text_request heading = {
+            .id = UI_TEXT_AGENDA_HEADING, .language = language, .n = row.count, .name = name};
+        return ui_text_format(&heading, out, agenda_text_capacity) == UI_TEXT_FORMAT_READY;
+    }
+    agenda_entry_when(self, &entry, name);
+    const struct ui_text_request request = {
+        .id = entry.state == TASK_STATE_DONE ? UI_TEXT_CALENDAR_DONE_ROW : UI_TEXT_AGENDA_ROW,
+        .language = language,
+        .name = entry.text,
+        .from = name,
+        .to = task_agenda_note_at(agenda, entry.note).note};
+    return ui_text_format(&request, out, agenda_text_capacity) == UI_TEXT_FORMAT_READY;
 }
 
 /* What a screen reader says for a row: 「期限切れ　1 件」 for a heading,
@@ -27709,6 +27942,8 @@ static bool agenda_row_text(const struct folio_window *_Nonnull self, size_t slo
     const struct task_agenda *_Nullable agenda = folio_state_agenda(self->state);
     bool heading = false;
     size_t index = 0;
+    if (self->agenda_month)
+        return calendar_row_text(self, slot, out);
     if (agenda == nullptr || !agenda_row(self, slot, &heading, &index))
         return false;
     enum folio_language language = folio_state_language(self->state);
@@ -27759,9 +27994,11 @@ static bool agenda_empty_id(const struct folio_window *_Nonnull self, enum ui_te
     case FOLIO_AGENDA_READY:
         break;
     }
-    if (agenda == nullptr || task_agenda_count(agenda) != 0)
+    if (agenda == nullptr || agenda_row_count(self) != 0)
         return false;
     *out = task_agenda_note_count(agenda) == 0 ? UI_TEXT_AGENDA_NO_LISTS : UI_TEXT_AGENDA_NONE;
+    if (self->agenda_month && task_agenda_note_count(agenda) != 0)
+        *out = UI_TEXT_CALENDAR_NONE; /* #1520: nothing from the selected day on */
     return true;
 }
 
@@ -27829,6 +28066,12 @@ static void draw_agenda_mark(HDC device, RECT row, int size, enum task_state sta
         RECT half = {box.left, box.top, box.left + size / 2, box.bottom};
         FillRect(device, &half, ink); /* ◧, as the note's own task box (#1521) */
     }
+    if (state == TASK_STATE_DONE)
+    {
+        RECT inner = {box.left + size / 4, box.top + size / 4, box.right - size / 4,
+                      box.bottom - size / 4};
+        FillRect(device, &inner, ink); /* #1520: a done task of the calendar, a filled box */
+    }
     DeleteObject(ink);
 }
 
@@ -27836,14 +28079,18 @@ static void draw_agenda_mark(HDC device, RECT row, int size, enum task_state sta
  * date is drawn bold in the danger colour, under its group's heading (it reads in black and
  * white by the heading and the weight). */
 static void draw_agenda_entry(const struct folio_window *_Nonnull self, HDC device, RECT row,
-                              size_t index)
+                              const struct task_agenda_entry *_Nonnull task)
 {
     UINT dpi = GetDpiForWindow(self->handle);
     const struct task_agenda *_Nonnull agenda = folio_state_agenda(self->state);
-    struct task_agenda_entry entry = task_agenda_at(agenda, index);
+    struct task_agenda_entry entry = *task;
+    /* #1520: a done task (the calendar's) is faint, unless it is the selected row. */
+    if (entry.state == TASK_STATE_DONE && GetTextColor(device) == self->palette.current_text)
+        SetTextColor(device, self->palette.dialog_secondary);
     COLORREF ink = GetTextColor(device);
     draw_agenda_mark(device, row, scale(base_agenda_mark, dpi), entry.state);
-    int note_width = scale(base_agenda_note, dpi);
+    /* #1520: the calendar's list is narrower than the agenda's; its note column is too. */
+    int note_width = scale(self->agenda_month ? base_calendar_note : base_agenda_note, dpi);
     int gap = scale(base_agenda_column_gap, dpi);
     bool roomy = row.right - row.left > note_width * 3;
     RECT note = {row.right - note_width, row.top, row.right, row.bottom};
@@ -27866,19 +28113,42 @@ static void draw_agenda_entry(const struct folio_window *_Nonnull self, HDC devi
     draw_utf8(device, entry.text, text);
 }
 
-/* A group's heading: its name on the left, its count on the right, a rule under it. */
-static void draw_agenda_heading(const struct folio_window *_Nonnull self, HDC device, RECT row,
-                                size_t at)
+/* The heading on row `slot`: its name and count. True for the overdue group's (drawn in the
+ * danger colour). */
+static bool agenda_heading(const struct folio_window *_Nonnull self, size_t slot,
+                           char *_Nonnull name, size_t *_Nonnull count)
 {
     const struct task_agenda *_Nonnull agenda = folio_state_agenda(self->state);
-    char name[agenda_text_capacity];
+    const struct task_calendar *_Nullable list = calendar_list(self);
+    name[0] = '\0';
+    if (self->agenda_month && list != nullptr && slot < task_calendar_count(list))
+    {
+        struct task_calendar_row row = task_calendar_at(list, slot);
+        calendar_heading_name(self, row, name);
+        *count = row.count;
+        return false;
+    }
+    bool heading = false;
+    size_t at = 0;
+    if (self->agenda_month || !agenda_row(self, slot, &heading, &at))
+        return false;
     agenda_group_name(self, agenda_groups[at], name);
+    *count = task_agenda_group_size(agenda, agenda_groups[at]);
+    return agenda_groups[at] == TASK_AGENDA_OVERDUE;
+}
+
+/* A heading: its name on the left, its count on the right, a rule under it. */
+static void draw_agenda_heading(const struct folio_window *_Nonnull self, HDC device, RECT row,
+                                size_t slot)
+{
+    char name[agenda_text_capacity];
+    size_t size = 0;
+    bool danger = agenda_heading(self, slot, name, &size);
     HGDIOBJ words = SelectObject(device, strong_font(self));
-    SetTextColor(device, agenda_groups[at] == TASK_AGENDA_OVERDUE ? self->palette.danger_ink
-                                                                  : self->palette.current_text);
+    SetTextColor(device, danger ? self->palette.danger_ink : self->palette.current_text);
     draw_utf8(device, name, row);
     char count[24];
-    (void)snprintf(count, sizeof count, "%zu", task_agenda_group_size(agenda, agenda_groups[at]));
+    (void)snprintf(count, sizeof count, "%zu", size);
     (void)draw_right_utf8(device, count, row);
     SelectObject(device, words);
     RECT rule = {row.left, row.bottom - 1, row.right, row.bottom};
@@ -27890,16 +28160,15 @@ static void draw_agenda_heading(const struct folio_window *_Nonnull self, HDC de
 static void draw_agenda_row(const struct folio_window *_Nonnull self, HDC device, RECT row,
                             size_t slot)
 {
-    bool heading = false;
-    size_t index = 0;
-    if (!agenda_row(self, slot, &heading, &index))
-        return;
-    if (heading)
+    struct task_agenda_entry entry = {.text = "", .place = ""};
+    if (!agenda_task_row(self, slot, &entry))
     {
-        draw_agenda_heading(self, device, row, index);
+        draw_agenda_heading(self, device, row, slot);
         return;
     }
-    bool selected = slot == self->command_selection;
+    /* #1520: while the calendar's month has the keys, no row of its list reads as chosen. */
+    bool selected =
+        slot == self->command_selection && (!self->agenda_month || self->agenda_listing);
     if (selected)
     {
         HBRUSH brush = CreateSolidBrush(self->palette.selected_background);
@@ -27910,7 +28179,103 @@ static void draw_agenda_row(const struct folio_window *_Nonnull self, HDC device
     RECT inside = row;
     inside.left += scale(base_command_row_padding, GetDpiForWindow(self->handle));
     inside.right -= scale(base_command_row_padding, GetDpiForWindow(self->handle));
-    draw_agenda_entry(self, device, inside, index);
+    draw_agenda_entry(self, device, inside, &entry);
+}
+
+static void agenda_fill(HDC device, RECT bounds, COLORREF color)
+{
+    HBRUSH brush = CreateSolidBrush(color);
+    FillRect(device, &bounds, brush);
+    DeleteObject(brush);
+}
+
+/* #1520: the two views at the right of the title: 「一覧」 and 「カレンダー」. */
+static RECT agenda_tab_rect(const struct folio_window *_Nonnull self, bool month)
+{
+    RECT client = {0};
+    GetClientRect(self->command_layer, &client);
+    UINT dpi = GetDpiForWindow(self->handle);
+    int width = scale(base_agenda_tab, dpi);
+    int right = client.right - agenda_edge(self, client) - (month ? 0 : width);
+    int top = client.top + scale(base_agenda_top + base_agenda_tab_top, dpi);
+    return (RECT){right - width, top, right, top + scale(base_agenda_tab_height, dpi)};
+}
+
+static void draw_agenda_tab(const struct folio_window *_Nonnull self, HDC device, bool month)
+{
+    RECT tab = agenda_tab_rect(self, month);
+    bool current = month == self->agenda_month;
+    HGDIOBJ words = SelectObject(device, current ? strong_font(self) : word_font(self));
+    SetTextColor(device, current ? self->palette.current_text : self->palette.dialog_secondary);
+    draw_units(device,
+               ui_text_line(month ? UI_TEXT_CALENDAR_VIEW_MONTH : UI_TEXT_CALENDAR_VIEW_LIST,
+                            folio_state_language(self->state)),
+               tab, calendar_centered);
+    SelectObject(device, words);
+    if (current)
+    {
+        tab.top = tab.bottom - scale(2, GetDpiForWindow(self->handle));
+        agenda_fill(device, tab, self->palette.current_text);
+    }
+}
+
+/* The title: 「予定」, or the calendar's month. */
+static void agenda_title_text(const struct folio_window *_Nonnull self, char *_Nonnull out)
+{
+    enum folio_language language = folio_state_language(self->state);
+    const struct ui_text_request month = {
+        .id = UI_TEXT_MONTH_TITLE,
+        .language = language,
+        .n = (size_t)self->agenda_pick.month.year,
+        .name = ui_text_line(month_text_id(self->agenda_pick.month.month), language)};
+    if (!self->agenda_month)
+        (void)bounded_text_copy(out, agenda_text_capacity,
+                                ui_text_line(UI_TEXT_AGENDA_TITLE, language));
+    else if (ui_text_format(&month, out, agenda_text_capacity) != UI_TEXT_FORMAT_READY)
+        out[0] = '\0';
+}
+
+/* The line under the title: the list's counts, or the month's (and the undated tasks'). */
+static void agenda_summary_text(const struct folio_window *_Nonnull self, char *_Nonnull out)
+{
+    const struct task_agenda *_Nullable agenda = folio_state_agenda(self->state);
+    enum folio_language language = folio_state_language(self->state);
+    out[0] = '\0';
+    if (agenda == nullptr)
+        return;
+    struct ui_text_request request = {.id = UI_TEXT_AGENDA_SUMMARY,
+                                      .language = language,
+                                      .k = task_agenda_open(agenda),
+                                      .n = task_agenda_held(agenda)};
+    char detail[agenda_text_capacity] = "";
+    if (self->agenda_month)
+    {
+        struct task_calendar_summary month = task_calendar_summary_of(
+            agenda, self->agenda_pick.month.first_day, self->agenda_pick.month.last_day);
+        const struct ui_text_request inside = {.id = UI_TEXT_CALENDAR_SUMMARY_DETAIL,
+                                               .language = language,
+                                               .n = month.overdue,
+                                               .k = month.held};
+        if (month.overdue + month.held == 0 ||
+            ui_text_format(&inside, detail, sizeof detail) != UI_TEXT_FORMAT_READY)
+            detail[0] = '\0';
+        request = (struct ui_text_request){
+            .id = UI_TEXT_CALENDAR_SUMMARY,
+            .language = language,
+            .n = month.tasks,
+            .k = month.undated,
+            .name = ui_text_line(month_text_id(self->agenda_pick.month.month), language),
+            .from = detail};
+    }
+    if (ui_text_format(&request, out, agenda_text_capacity) != UI_TEXT_FORMAT_READY)
+        out[0] = '\0';
+}
+
+static enum ui_text agenda_guidance(const struct folio_window *_Nonnull self)
+{
+    if (!self->agenda_month)
+        return UI_TEXT_AGENDA_GUIDANCE;
+    return self->agenda_listing ? UI_TEXT_CALENDAR_GUIDANCE_LIST : UI_TEXT_CALENDAR_GUIDANCE_MONTH;
 }
 
 /* The title, the count of the tasks in progress and on hold, and the guidance at the foot. */
@@ -27920,30 +28285,192 @@ static void draw_agenda_chrome(const struct folio_window *_Nonnull self, HDC dev
     enum folio_language language = folio_state_language(self->state);
     int edge = agenda_edge(self, bounds);
     int top = bounds.top + scale(base_agenda_top, dpi);
-    RECT title = {bounds.left + edge, top, bounds.right - edge,
+    RECT title = {bounds.left + edge, top, agenda_tab_rect(self, false).left,
                   top + scale(base_agenda_title, dpi)};
     HGDIOBJ words = SelectObject(device, self->agenda_title != nullptr ? self->agenda_title
                                                                        : strong_font(self));
+    char line[agenda_text_capacity] = "";
     SetTextColor(device, self->palette.current_text);
-    draw_utf8(device, ui_text_line(UI_TEXT_AGENDA_TITLE, language), title);
+    agenda_title_text(self, line);
+    draw_utf8(device, line, title);
+    SelectObject(device, word_font(self));
+    draw_agenda_tab(self, device, false);
+    draw_agenda_tab(self, device, true);
     SelectObject(device, word_font(self));
     SetTextColor(device, self->palette.dialog_secondary);
-    const struct task_agenda *_Nullable agenda = folio_state_agenda(self->state);
-    RECT summary = {title.left, title.bottom, title.right,
+    RECT summary = {title.left, title.bottom, bounds.right - edge,
                     title.bottom + scale(base_agenda_summary, dpi)};
-    char line[agenda_text_capacity] = "";
-    const struct ui_text_request request = {.id = UI_TEXT_AGENDA_SUMMARY,
-                                            .language = language,
-                                            .k = agenda != nullptr ? task_agenda_open(agenda) : 0,
-                                            .n = agenda != nullptr ? task_agenda_held(agenda) : 0};
-    if (agenda != nullptr && ui_text_format(&request, line, sizeof line) == UI_TEXT_FORMAT_READY)
-        draw_utf8(device, line, summary);
+    agenda_summary_text(self, line);
+    draw_utf8(device, line, summary);
     if (agenda_notice(self, line))
         draw_utf8(device, line, agenda_notice_rect(self));
     RECT guidance = {title.left, bounds.bottom - scale(base_command_status_height, dpi),
-                     title.right, bounds.bottom};
-    draw_utf8(device, ui_text_line(UI_TEXT_AGENDA_GUIDANCE, language), guidance);
+                     bounds.right - edge, bounds.bottom};
+    draw_utf8(device, ui_text_line(agenda_guidance(self), language), guidance);
     SelectObject(device, words);
+}
+
+/* ---- #1520 / ADR0137 decision 15: the calendar's month ----------------------------------------
+ */
+
+/* A dot of the month in the DC's brush and pen colours: filled, or a ring (on hold). */
+static void draw_calendar_dot(HDC device, POINT center, int size, bool hollow)
+{
+    HGDIOBJ brush = SelectObject(device, GetStockObject(hollow ? NULL_BRUSH : DC_BRUSH));
+    HGDIOBJ pen = SelectObject(device, GetStockObject(DC_PEN));
+    int left = center.x - size / 2;
+    int top = center.y - size / 2;
+    Ellipse(device, left, top, left + size, top + size);
+    SelectObject(device, pen);
+    SelectObject(device, brush);
+}
+
+static void calendar_dot_ink(HDC device, COLORREF ink)
+{
+    SetDCBrushColor(device, ink);
+    SetDCPenColor(device, ink);
+}
+
+/* The dots under a day: at most three; the overdue ones first, then in progress, on hold (a
+ * ring), done (faint). The ink is the cell's text colour. */
+static void draw_calendar_dots(const struct folio_window *_Nonnull self, HDC device, RECT cell,
+                               struct task_calendar_marks marks)
+{
+    UINT dpi = GetDpiForWindow(self->handle);
+    const size_t counts[] = {marks.overdue, marks.open, marks.held, marks.done};
+    /* A day of another month has faint digits; its dots keep the ink of a task in progress, so
+     * they do not read as done. On the selected surface they take its text colour. */
+    COLORREF ink = GetTextColor(device) == self->palette.selected_text ? self->palette.selected_text
+                                                                       : self->palette.current_text;
+    const COLORREF inks[] = {self->palette.danger_ink, ink, ink, self->palette.dialog_secondary};
+    size_t total = marks.overdue + marks.open + marks.held + marks.done;
+    int shown = total < 3 ? (int)total : 3;
+    int size = scale(base_calendar_dot, dpi) | 1;
+    int step = size + scale(3, dpi);
+    POINT at = {(cell.left + cell.right - shown * step) / 2 + step / 2,
+                cell.top + scale(base_calendar_dots_top, dpi)};
+    int drawn = 0;
+    for (int kind = 0; kind < 4; ++kind)
+    {
+        for (size_t each = 0; each < counts[kind] && drawn < shown; ++each)
+        {
+            calendar_dot_ink(device, inks[kind]);
+            draw_calendar_dot(device, (POINT){at.x + drawn * step, at.y}, size, kind == 2);
+            drawn += 1;
+        }
+    }
+}
+
+/* A day's dots, and the band of a due range along the cell's foot, in the cell's text colour. */
+static void draw_calendar_marks(const struct folio_window *_Nonnull self, HDC device, RECT rect,
+                                int32_t day)
+{
+    const struct task_agenda *_Nullable agenda = folio_state_agenda(self->state);
+    UINT dpi = GetDpiForWindow(self->handle);
+    if (agenda == nullptr)
+        return;
+    struct task_calendar_marks marks = task_calendar_marks_of(agenda, day);
+    draw_calendar_dots(self, device, rect, marks);
+    RECT band = {rect.left, rect.bottom - scale(5, dpi), rect.right, rect.bottom - scale(3, dpi)};
+    if (marks.ranged)
+        agenda_fill(device, band,
+                    GetTextColor(device) == self->palette.selected_text
+                        ? self->palette.selected_text
+                        : self->palette.current_text);
+}
+
+/* One day: its number (today's bold over a bar, as the small month that picks a date), the
+ * selected day as the selected surface while the month has the keys (a frame while the list has
+ * them), its dots, and the band of a due range along its foot. */
+static void draw_calendar_cell(const struct folio_window *_Nonnull self, HDC device, int index)
+{
+    UINT dpi = GetDpiForWindow(self->handle);
+    struct task_month_cell cell =
+        task_month_pick_cell(&self->agenda_pick, index, self->agenda_pick_today);
+    if (cell.number == 0)
+        return;
+    RECT rect = calendar_cell_rect(self, index);
+    bool filled = cell.selected && !self->agenda_listing;
+    if (filled)
+        agenda_fill(device, rect, self->palette.selected_background);
+    COLORREF ink = cell.outside ? self->palette.dialog_secondary : self->palette.current_text;
+    SetTextColor(device, filled ? self->palette.selected_text : ink);
+    char number[8];
+    (void)snprintf(number, sizeof number, "%d", cell.number);
+    RECT digits = {rect.left, rect.top + scale(2, dpi), rect.right,
+                   rect.top + scale(base_calendar_number, dpi)};
+    HGDIOBJ words = SelectObject(device, cell.today ? strong_font(self) : word_font(self));
+    draw_units(device, number, digits, calendar_centered);
+    SelectObject(device, words);
+    int middle = (rect.left + rect.right) / 2;
+    RECT bar = {middle - scale(8, dpi), digits.bottom, middle + scale(8, dpi),
+                digits.bottom + scale(2, dpi)};
+    if (cell.today)
+        agenda_fill(device, bar, GetTextColor(device));
+    if (cell.selected && !filled)
+    {
+        HBRUSH frame = CreateSolidBrush(self->palette.dialog_border);
+        FrameRect(device, &rect, frame);
+        DeleteObject(frame);
+    }
+    draw_calendar_marks(self, device, rect, cell.day);
+}
+
+/* Under the month, when the list is beside it and there is room: what the dots and the band
+ * mean. */
+static void draw_calendar_legend(const struct folio_window *_Nonnull self, HDC device, RECT month)
+{
+    static const enum ui_text words[] = {UI_TEXT_ASSIST_IN_PROGRESS, UI_TEXT_AGENDA_ON_HOLD,
+                                         UI_TEXT_AGENDA_OVERDUE, UI_TEXT_ASSIST_DONE};
+    const COLORREF inks[] = {self->palette.current_text, self->palette.current_text,
+                             self->palette.danger_ink, self->palette.dialog_secondary};
+    UINT dpi = GetDpiForWindow(self->handle);
+    enum folio_language language = folio_state_language(self->state);
+    RECT body = agenda_body_rect(self);
+    int line = scale(base_calendar_legend, dpi);
+    int top = month.bottom + scale(base_agenda_gap, dpi);
+    if (calendar_stacked(self, body) || top + 2 * line > body.bottom)
+        return;
+    int size = scale(base_calendar_dot, dpi) | 1;
+    int left = month.left;
+    int right = month.right + scale(base_calendar_gap, dpi) / 2;
+    SetTextColor(device, self->palette.dialog_secondary);
+    for (int kind = 0; kind < 4; ++kind)
+    {
+        const char *_Nonnull word = ui_text_line(words[kind], language);
+        calendar_dot_ink(device, inks[kind]);
+        draw_calendar_dot(device, (POINT){left + size / 2, top + line / 2}, size, kind == 1);
+        left += size + scale(5, dpi);
+        draw_utf8(device, word, (RECT){left, top, right, top + line});
+        left += measure_utf8(device, word) + scale(12, dpi);
+    }
+    RECT band = {month.left, top + line + line / 2 - 1, month.left + scale(22, dpi),
+                 top + line + line / 2 + 1};
+    agenda_fill(device, band, self->palette.current_text);
+    draw_utf8(device, ui_text_line(UI_TEXT_CALENDAR_LEGEND_RANGE, language),
+              (RECT){band.right + scale(6, dpi), top + line, right, top + 2 * line});
+}
+
+static void draw_calendar_month(const struct folio_window *_Nonnull self, HDC device)
+{
+    UINT dpi = GetDpiForWindow(self->handle);
+    enum folio_language language = folio_state_language(self->state);
+    RECT month = calendar_month_rect(self);
+    int width = (month.right - month.left) / 7;
+    int weekdays = scale(base_calendar_weekdays, dpi);
+    SetTextColor(device, self->palette.dialog_secondary);
+    for (int column = 0; column < 7; ++column)
+    {
+        RECT day = {month.left + column * width, month.top, month.left + (column + 1) * width,
+                    month.top + weekdays};
+        enum ui_text word = weekday_text_id(self->agenda_pick.month.week_start + column);
+        draw_units(device, ui_text_line(word, language), day, calendar_centered);
+    }
+    RECT rule = {month.left, month.top + weekdays - 1, month.right, month.top + weekdays};
+    agenda_fill(device, rule, self->palette.dialog_border);
+    for (int cell = 0; cell < task_month_cells; ++cell)
+        draw_calendar_cell(self, device, cell);
+    draw_calendar_legend(self, device, month);
 }
 
 static void draw_agenda_surface(const struct folio_window *_Nonnull self, HDC device, RECT bounds)
@@ -27953,6 +28480,8 @@ static void draw_agenda_surface(const struct folio_window *_Nonnull self, HDC de
     DeleteObject(ground);
     HGDIOBJ previous = SelectObject(device, word_font(self));
     draw_agenda_chrome(self, device, bounds);
+    if (self->agenda_month)
+        draw_calendar_month(self, device);
     RECT rows = agenda_rows_rect(self);
     enum ui_text empty = UI_TEXT_AGENDA_COLLECTING;
     if (agenda_empty_id(self, &empty))
@@ -27979,11 +28508,11 @@ static bool agenda_step_from(const struct folio_window *_Nonnull self, size_t sl
                              size_t *_Nonnull out)
 {
     size_t rows = agenda_row_count(self);
-    size_t entry = 0;
+    struct task_agenda_entry task = {.text = "", .place = ""};
     while (down ? slot + 1 < rows : slot > 0)
     {
         slot = down ? slot + 1 : slot - 1;
-        if (agenda_entry_row(self, slot, &entry))
+        if (agenda_task_row(self, slot, &task))
         {
             *out = slot;
             return true;
@@ -27996,10 +28525,9 @@ static bool agenda_step_from(const struct folio_window *_Nonnull self, size_t sl
 static void agenda_remember(struct folio_window *_Nonnull self, size_t slot)
 {
     const struct task_agenda *_Nullable agenda = folio_state_agenda(self->state);
-    size_t index = 0;
-    if (agenda == nullptr || !agenda_entry_row(self, slot, &index))
+    struct task_agenda_entry entry = {.text = "", .place = ""};
+    if (agenda == nullptr || !agenda_task_row(self, slot, &entry))
         return;
-    struct task_agenda_entry entry = task_agenda_at(agenda, index);
     struct task_agenda_note note = task_agenda_note_at(agenda, entry.note);
     self->agenda_marked = bounded_text_copy(self->agenda_mark_category, agenda_mark_capacity,
                                             note.category) == strlen(note.category) &&
@@ -28027,6 +28555,21 @@ static size_t agenda_slot_of(const struct folio_window *_Nonnull self, size_t en
     return 0;
 }
 
+/* #1520: the row of entry `entry` in the calendar's list, else `fallback` (it is before the
+ * selected day). */
+static size_t calendar_slot_of(const struct folio_window *_Nonnull self, size_t entry,
+                               size_t fallback)
+{
+    const struct task_calendar *_Nullable list = calendar_list(self);
+    for (size_t slot = 0; list != nullptr && slot < task_calendar_count(list); ++slot)
+    {
+        struct task_calendar_row row = task_calendar_at(list, slot);
+        if (row.kind == TASK_CALENDAR_ROW_TASK && row.index == entry)
+            return slot;
+    }
+    return fallback;
+}
+
 /* The row of the remembered task, else `fallback` (its nearest task is chosen from there). */
 static size_t agenda_marked_slot(const struct folio_window *_Nonnull self, size_t fallback)
 {
@@ -28038,7 +28581,8 @@ static size_t agenda_marked_slot(const struct folio_window *_Nonnull self, size_
     size_t index = 0;
     if (!self->agenda_marked || agenda == nullptr || !task_agenda_locate(agenda, &mark, &index))
         return fallback;
-    return agenda_slot_of(self, index);
+    return self->agenda_month ? calendar_slot_of(self, index, fallback)
+                              : agenda_slot_of(self, index);
 }
 
 /* The selection on a task's row: the one asked for when it is one, else the nearest below, else
@@ -28046,9 +28590,9 @@ static size_t agenda_marked_slot(const struct folio_window *_Nonnull self, size_
 static void agenda_settle_selection(struct folio_window *_Nonnull self, size_t wanted)
 {
     size_t rows = agenda_row_count(self);
-    size_t entry = 0;
+    struct task_agenda_entry task = {.text = "", .place = ""};
     size_t slot = wanted < rows ? wanted : (rows == 0 ? 0 : rows - 1);
-    if (rows != 0 && !agenda_entry_row(self, slot, &entry) &&
+    if (rows != 0 && !agenda_task_row(self, slot, &task) &&
         !agenda_step_from(self, slot, true, &slot))
         (void)agenda_step_from(self, slot, false, &slot);
     self->command_selection = slot;
@@ -28069,9 +28613,237 @@ static void agenda_page(struct folio_window *_Nonnull self, bool down)
     agenda_settle_selection(self, wanted);
 }
 
+/* ---- #1520 / ADR0137 decision 15: the calendar's keys and its list --------------------------- */
+
+/* Makes the calendar's list again for the selected day, from the agenda now collected. */
+static void calendar_refresh(struct folio_window *_Nonnull self)
+{
+    const struct task_agenda *_Nullable agenda = folio_state_agenda(self->state);
+    task_calendar_destroy(self->agenda_calendar);
+    self->agenda_calendar = nullptr;
+    if (!self->agenda_month || agenda == nullptr)
+        return;
+    if (task_calendar_create(agenda, self->agenda_pick.day, &self->agenda_calendar) !=
+        TASK_CALENDAR_READY)
+        report_outcome(self, FOLIO_STATE_OUT_OF_MEMORY);
+    self->agenda_calendar_revision = folio_state_agenda_revision(self->state);
+}
+
+/* The selected day and how many tasks are placed on it, for a screen reader. */
+static void calendar_say(struct folio_window *_Nonnull self)
+{
+    const struct task_agenda *_Nullable agenda = folio_state_agenda(self->state);
+    enum folio_language language = folio_state_language(self->state);
+    int32_t day = self->agenda_pick.day;
+    char words[agenda_text_capacity] = "";
+    const struct task_agenda_when when = {
+        .date = {.kind = TASK_DATE_DAY, .first_day = day, .last_day = day},
+        .group = TASK_AGENDA_WEEK,
+        .today = self->agenda_pick_today,
+        .language = language};
+    (void)task_agenda_when_format(&when, words, sizeof words);
+    struct task_calendar_marks marks = {.open = 0};
+    if (agenda != nullptr)
+        marks = task_calendar_marks_of(agenda, day);
+    const struct ui_text_request said = {.id = UI_TEXT_CALENDAR_DAY_SAID,
+                                         .language = language,
+                                         .n = marks.open + marks.overdue + marks.held + marks.done,
+                                         .from = words};
+    char line[draw_unit_limit];
+    char16_t units[draw_unit_limit];
+    if (ui_text_format(&said, line, sizeof line) == UI_TEXT_FORMAT_READY &&
+        wide_units(line, units) > 0)
+        accessibility_host_notify(self->accessibility,
+                                  (struct accessible_item){.kind = ACCESSIBLE_NOTICE}, units);
+}
+
+/* The day changed: the month has the keys, the list is made for the day and shown from its
+ * first row, and the day is said. */
+static void calendar_moved(struct folio_window *_Nonnull self)
+{
+    self->agenda_listing = false;
+    calendar_refresh(self);
+    self->command_first = 0;
+    agenda_settle_selection(self, 0);
+    redraw_command_layer(self);
+    accessibility_host_schedule(self->accessibility);
+    calendar_say(self);
+}
+
+/* Ctrl+T on the list (and the 「カレンダー」 tab): today's month with today selected (the
+ * application's day and week start). */
+static void calendar_open(struct folio_window *_Nonnull self)
+{
+    struct task_month_pick pick = self->agenda_pick;
+    int32_t today = 0;
+    enum folio_state_outcome outcome = folio_state_task_month(self->state, false, &pick, &today);
+    if (outcome != FOLIO_STATE_READY)
+    {
+        report_outcome(self, outcome);
+        return;
+    }
+    self->agenda_pick = pick;
+    self->agenda_pick_today = today;
+    self->agenda_month = true;
+    calendar_moved(self);
+}
+
+/* The 「一覧」 tab: the list again, on the task last chosen. */
+static void calendar_to_list(struct folio_window *_Nonnull self)
+{
+    self->agenda_month = false;
+    self->agenda_listing = false;
+    calendar_refresh(self);
+    self->command_first = 0;
+    agenda_settle_selection(self, agenda_marked_slot(self, 0));
+    redraw_command_layer(self);
+    accessibility_host_schedule(self->accessibility);
+}
+
+/* Enter in the calendar's month: the keys go to its list (when it has a task). True whenever the
+ * month had the keys: Enter there never opens a row. */
+static bool calendar_enter_list(struct folio_window *_Nonnull self)
+{
+    struct task_agenda_entry task = {.text = "", .place = ""};
+    if (!calendar_surface(self) || self->agenda_listing)
+        return false;
+    if (!agenda_task_row(self, self->command_selection, &task))
+        return true;
+    self->agenda_listing = true;
+    redraw_command_layer(self);
+    accessibility_host_schedule(self->accessibility);
+    return true;
+}
+
+/* q and Esc in the calendar's list: the keys go back to its month. */
+static bool calendar_leave_list(struct folio_window *_Nonnull self)
+{
+    if (!calendar_surface(self) || !self->agenda_listing)
+        return false;
+    self->agenda_listing = false;
+    redraw_command_layer(self);
+    calendar_say(self);
+    return true;
+}
+
+static bool calendar_step(struct folio_window *_Nonnull self, enum task_month_step step)
+{
+    if (task_month_pick_move(&self->agenda_pick, step))
+        calendar_moved(self);
+    return true;
+}
+
+/* The month's keys that are not letters. */
+static bool calendar_month_key(struct folio_window *_Nonnull self, WPARAM key)
+{
+    switch (key)
+    {
+    case VK_LEFT:
+        return calendar_step(self, TASK_MONTH_STEP_PREVIOUS_DAY);
+    case VK_RIGHT:
+        return calendar_step(self, TASK_MONTH_STEP_NEXT_DAY);
+    case VK_UP:
+        return calendar_step(self, TASK_MONTH_STEP_PREVIOUS_WEEK);
+    case VK_DOWN:
+        return calendar_step(self, TASK_MONTH_STEP_NEXT_WEEK);
+    case VK_PRIOR:
+        return calendar_step(self, TASK_MONTH_STEP_PREVIOUS_MONTH);
+    case VK_NEXT:
+        return calendar_step(self, TASK_MONTH_STEP_NEXT_MONTH);
+    default:
+        return false; /* Win32の仮想キーは開いた集合。 */
+    }
+}
+
+/* The month's letters (ADR0137 decision 15: the home row): h j k l the day, H L the month, t
+ * today. The surface has no field, so a letter is a key. */
+static bool calendar_month_character(struct folio_window *_Nonnull self, WPARAM character)
+{
+    switch (character)
+    {
+    case 'h':
+        return calendar_step(self, TASK_MONTH_STEP_PREVIOUS_DAY);
+    case 'l':
+        return calendar_step(self, TASK_MONTH_STEP_NEXT_DAY);
+    case 'k':
+        return calendar_step(self, TASK_MONTH_STEP_PREVIOUS_WEEK);
+    case 'j':
+        return calendar_step(self, TASK_MONTH_STEP_NEXT_WEEK);
+    case 'H':
+        return calendar_step(self, TASK_MONTH_STEP_PREVIOUS_MONTH);
+    case 'L':
+        return calendar_step(self, TASK_MONTH_STEP_NEXT_MONTH);
+    case 't':
+        if (task_month_pick_to(&self->agenda_pick, self->agenda_pick_today))
+            calendar_moved(self);
+        return true;
+    default:
+        return false; /* 字は開いた集合。 */
+    }
+}
+
+/* A letter on the agenda's surface: j and k choose a row of the list (the agenda's and the
+ * calendar's), q leaves the calendar's list; in the calendar's month, its own letters. */
+static bool agenda_character(struct folio_window *_Nonnull self, WPARAM character)
+{
+    if (!agenda_surface(self))
+        return false;
+    if (calendar_surface(self) && !self->agenda_listing)
+        return calendar_month_character(self, character);
+    switch (character)
+    {
+    case 'j':
+        return agenda_navigate(self, VK_DOWN);
+    case 'k':
+        return agenda_navigate(self, VK_UP);
+    case 'q':
+        return calendar_leave_list(self);
+    default:
+        return false; /* 字は開いた集合。 */
+    }
+}
+
+/* A press on a view's tab at the right of the title. */
+static bool agenda_click_tab(struct folio_window *_Nonnull self, POINT point)
+{
+    RECT list = agenda_tab_rect(self, false);
+    RECT month = agenda_tab_rect(self, true);
+    bool to_month = PtInRect(&month, point);
+    if (!to_month && !PtInRect(&list, point))
+        return false;
+    if (to_month && !self->agenda_month)
+        calendar_open(self);
+    if (!to_month && self->agenda_month)
+        calendar_to_list(self);
+    return true;
+}
+
+/* A press on a day of the calendar's month selects it (a day of the month before or after
+ * shows that month). */
+static bool calendar_click_day(struct folio_window *_Nonnull self, POINT point)
+{
+    RECT month = calendar_month_rect(self);
+    if (!self->agenda_month || !PtInRect(&month, point))
+        return false;
+    for (int index = 0; index < task_month_cells; ++index)
+    {
+        RECT rect = calendar_cell_rect(self, index);
+        struct task_month_cell cell =
+            task_month_pick_cell(&self->agenda_pick, index, self->agenda_pick_today);
+        if (!PtInRect(&rect, point) || cell.number == 0)
+            continue;
+        if (task_month_pick_to(&self->agenda_pick, cell.day))
+            calendar_moved(self);
+        break;
+    }
+    return true;
+}
+
 static bool agenda_navigate(struct folio_window *_Nonnull self, WPARAM key)
 {
     size_t slot = self->command_selection;
+    if (calendar_surface(self) && !self->agenda_listing)
+        return calendar_month_key(self, key);
     switch (key)
     {
     case VK_UP:
@@ -28114,17 +28886,17 @@ static bool agenda_scroll(struct folio_window *_Nonnull self, WPARAM key)
 static void open_agenda_row(struct folio_window *_Nonnull self)
 {
     const struct task_agenda *_Nullable agenda = folio_state_agenda(self->state);
-    size_t index = 0;
-    if (agenda == nullptr || !agenda_entry_row(self, self->command_selection, &index))
+    struct task_agenda_entry entry = {.text = "", .place = ""};
+    if (agenda == nullptr || !agenda_task_row(self, self->command_selection, &entry))
         return;
     struct note_ref ref = {.category = 0, .note = 0};
-    enum folio_state_outcome located = folio_state_agenda_target(self->state, index, &ref);
+    enum folio_state_outcome located =
+        folio_state_agenda_note_target(self->state, entry.note, &ref);
     if (located != FOLIO_STATE_READY)
     {
         report_outcome(self, located);
         return;
     }
-    struct task_agenda_entry entry = task_agenda_at(agenda, index);
     char place[agenda_text_capacity];
     (void)bounded_text_copy(place, sizeof place, entry.place);
     size_t line = entry.line;
@@ -28148,13 +28920,14 @@ static void open_agenda_row(struct folio_window *_Nonnull self)
 static void click_agenda_surface(struct folio_window *_Nonnull self, POINT point)
 {
     RECT rows = agenda_rows_rect(self);
-    if (!PtInRect(&rows, point))
+    if (agenda_click_tab(self, point) || calendar_click_day(self, point) || !PtInRect(&rows, point))
         return;
     int height = scale(base_command_row_height, GetDpiForWindow(self->handle));
     size_t slot = self->command_first + (size_t)((point.y - rows.top) / height);
-    size_t index = 0;
-    if (!agenda_entry_row(self, slot, &index))
+    struct task_agenda_entry task = {.text = "", .place = ""};
+    if (!agenda_task_row(self, slot, &task))
         return; /* a heading and the room below the rows are not chosen */
+    self->agenda_listing = self->agenda_month;
     self->command_selection = slot;
     open_agenda_row(self);
 }
@@ -28173,6 +28946,7 @@ static void show_agenda_surface(struct folio_window *_Nonnull self)
         clear_command_status(self);
     }
     self->command_first = 0;
+    calendar_refresh(self);
     agenda_settle_selection(self, agenda_marked_slot(self, self->agenda_selection));
     rearrange_keeping_line(self);
     focus_command_input(self);
@@ -28181,14 +28955,18 @@ static void show_agenda_surface(struct folio_window *_Nonnull self)
 }
 
 /* 「予定を開く」 (Ctrl+T, `:agenda`, the drawer's row). Asking never reads a file at once: the
- * collection runs between inputs (ADR0137 as amended, ADR 0024 / 0068). Again while it is open,
- * it closes. */
+ * collection runs between inputs (ADR0137 as amended, ADR 0024 / 0068). Again while the list is
+ * open, the calendar; again, it closes (#1520). */
 static void execute_agenda(struct folio_window *_Nonnull self, const char *_Nonnull argument)
 {
     (void)argument;
     if (agenda_surface(self))
     {
-        close_command_surface(self);
+        /* #1520 (hide's choice): the list, then the calendar, then closed. */
+        if (self->agenda_month)
+            close_command_surface(self);
+        else
+            calendar_open(self);
         return;
     }
     if (self->command_surface != COMMAND_SURFACE_CLOSED && !hide_command_surface(self))
@@ -28198,6 +28976,8 @@ static void execute_agenda(struct folio_window *_Nonnull self, const char *_Nonn
     folio_state_visit_agenda(self->state);
     self->agenda_selection = 0;
     self->agenda_marked = false;
+    self->agenda_month = false;
+    self->agenda_listing = false;
     show_agenda_surface(self);
     invalidate_part(self, ACCESSIBLE_GO_BACK);
     invalidate_part(self, ACCESSIBLE_GO_FORWARD);
@@ -28222,6 +29002,7 @@ static void agenda_collected(struct folio_window *_Nonnull self)
 {
     if (agenda_surface(self))
     {
+        calendar_refresh(self);
         agenda_settle_selection(self, agenda_marked_slot(self, self->command_selection));
         redraw_command_layer(self);
         accessibility_host_schedule(self->accessibility);

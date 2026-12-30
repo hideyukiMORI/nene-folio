@@ -6675,9 +6675,16 @@ enum folio_state_outcome folio_state_agenda_target(const struct folio_state *_No
 {
     if (state->agenda == nullptr || index >= task_agenda_count(state->agenda))
         return FOLIO_STATE_NO_SUCH_NOTE;
-    struct task_agenda_note note =
-        task_agenda_note_at(state->agenda, task_agenda_at(state->agenda, index).note);
-    return named_target(state, note.category, note.note, out);
+    return folio_state_agenda_note_target(state, task_agenda_at(state->agenda, index).note, out);
+}
+
+enum folio_state_outcome folio_state_agenda_note_target(const struct folio_state *_Nonnull state,
+                                                        size_t note, struct note_ref *_Nonnull out)
+{
+    if (state->agenda == nullptr || note >= task_agenda_note_count(state->agenda))
+        return FOLIO_STATE_NO_SUCH_NOTE;
+    struct task_agenda_note named = task_agenda_note_at(state->agenda, note);
+    return named_target(state, named.category, named.note, out);
 }
 
 size_t folio_state_place_line(const struct folio_state *_Nonnull state, size_t line,

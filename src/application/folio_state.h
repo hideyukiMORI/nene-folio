@@ -1048,6 +1048,11 @@ void folio_state_task_counts_stored(struct folio_state *_Nonnull state);
 [[nodiscard]] enum folio_state_outcome
 folio_state_agenda_target(const struct folio_state *_Nonnull state, size_t index,
                           struct note_ref *_Nonnull out);
+/* #1520: the same for a note of the agenda (task_agenda_note_at's index), which the calendar's
+ * done tasks name too. */
+[[nodiscard]] enum folio_state_outcome
+folio_state_agenda_note_target(const struct folio_state *_Nonnull state, size_t note,
+                               struct note_ref *_Nonnull out);
 /* The open note's line for a place remembered as line and its text (bookmark_place_resolve on the
  * saved body): the nearest line with that text, else line. 1 without a body. */
 [[nodiscard]] size_t folio_state_place_line(const struct folio_state *_Nonnull state, size_t line,
