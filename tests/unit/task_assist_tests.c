@@ -2,11 +2,13 @@
  * the small month's grid. Core only; nothing reads a clock or a locale (today and the week's first
  * day are given). */
 #include "allocation_probe.h"
+#include "bounded_text.h"
 #include "diagram_calendar.h"
 #include "month_text.h"
 #include "task_assist.h"
 #include "task_assist_row.h"
 #include "task_date_text.h"
+#include "task_guide.h"
 #include "task_line.h"
 #include "task_month.h"
 #include "task_month_pick.h"
@@ -771,8 +773,128 @@ static void month_names(void)
             "a month's name is found for any month number");
 }
 
+/* #1622: the guide's samples. */
+static bool sample_is(enum task_guide_sample sample, int32_t today, const char *_Nonnull expected)
+{
+    char text[task_guide_text_capacity] = "kept";
+    return task_guide_sample_text(sample, today, text, sizeof text) == TASK_GUIDE_READY &&
+           strcmp(text, expected) == 0;
+}
+
+static void guide_samples(void)
+{
+    int32_t today = day_of(2026, 12, 30);
+    require(sample_is(TASK_GUIDE_SAMPLE_IN_PROGRESS, today, "- [ ] ") &&
+                sample_is(TASK_GUIDE_SAMPLE_ON_HOLD, today, "- [-] ") &&
+                sample_is(TASK_GUIDE_SAMPLE_DONE, today, "- [x] "),
+            "the three states are shown as a list item's box");
+    require(sample_is(TASK_GUIDE_SAMPLE_DAY, today, "@2026-12-30") &&
+                sample_is(TASK_GUIDE_SAMPLE_TIME, today, "@2026-12-30T14:00") &&
+                sample_is(TASK_GUIDE_SAMPLE_SPAN, today, "@2026-12-30T14:00-15:00") &&
+                sample_is(TASK_GUIDE_SAMPLE_RANGE, today, "@2026-12-30..2027-01-03"),
+            "the four dates carry today, and the range ends four days after it");
+    char small[8] = "kept";
+    require(task_guide_sample_text(TASK_GUIDE_SAMPLE_DAY, today, small, sizeof small) ==
+                    TASK_GUIDE_TOO_LONG &&
+                task_guide_sample_text(TASK_GUIDE_SAMPLE_DONE, today, small, 6) ==
+                    TASK_GUIDE_TOO_LONG &&
+                strcmp(small, "kept") == 0,
+            "a sample that does not fit is not written");
+    int32_t last = day_of(9999, 12, 31);
+    require(task_guide_sample_text(TASK_GUIDE_SAMPLE_RANGE, last, small, sizeof small) ==
+                    TASK_GUIDE_NO_SUCH_DAY &&
+                task_guide_sample_text(TASK_GUIDE_SAMPLE_DAY, last + 1, small, sizeof small) ==
+                    TASK_GUIDE_NO_SUCH_DAY &&
+                strcmp(small, "kept") == 0,
+            "a day outside the calendar has no sample");
+    require((size_t)TASK_GUIDE_SAMPLE_RANGE + 1 == task_guide_sample_count &&
+                (size_t)TASK_GUIDE_SAMPLE_DAY == task_guide_state_count,
+            "the counts follow the samples");
+}
+
+/* The line after the sample is put in with the caret at `caret`. */
+static bool guide_puts(const char *_Nonnull line, size_t caret, enum task_guide_sample sample,
+                       const char *_Nonnull expected)
+{
+    struct task_guide_edit edit = {.replace = {99, 99}, .text = "kept"};
+    struct task_assist_request place = {line, strlen(line), caret, day_of(2026, 12, 30)};
+    if (task_guide_put(&place, sample, &edit) != TASK_GUIDE_READY ||
+        edit.replace.start != edit.replace.end || edit.replace.start > strlen(line))
+        return false;
+    char made[line_capacity * 2] = "";
+    memcpy(made, line, edit.replace.start);
+    made[edit.replace.start] = '\0';
+    (void)bounded_text_append(made, sizeof made, edit.text);
+    (void)bounded_text_append(made, sizeof made, line + edit.replace.start);
+    return strcmp(made, expected) == 0;
+}
+
+static void guide_states(void)
+{
+    require(guide_puts("", 0, TASK_GUIDE_SAMPLE_IN_PROGRESS, "- [ ] ") &&
+                guide_puts("buy milk", 3, TASK_GUIDE_SAMPLE_ON_HOLD, "- [-] buy milk") &&
+                guide_puts("  > note", 8, TASK_GUIDE_SAMPLE_DONE, "  > - [x] note"),
+            "a state goes to the head of a plain line, after the indentation and the quote");
+    require(guide_puts("- buy milk", 0, TASK_GUIDE_SAMPLE_IN_PROGRESS, "- [ ] buy milk") &&
+                guide_puts("  12. call", 4, TASK_GUIDE_SAMPLE_ON_HOLD, "  12. [-] call") &&
+                guide_puts("* ", 2, TASK_GUIDE_SAMPLE_DONE, "* [x] "),
+            "a list item without a box gets only the box");
+    struct task_guide_edit edit = {.replace = {99, 99}, .text = "kept"};
+    const char *boxed[] = {"- [ ] one", "- [x] one", "1) [-] one", "  - [ ]", "- [?] one"};
+    for (size_t at = 0; at < sizeof boxed / sizeof boxed[0]; ++at)
+    {
+        struct task_assist_request place = {boxed[at], strlen(boxed[at]), 0, day_of(2026, 12, 30)};
+        require(task_guide_put(&place, TASK_GUIDE_SAMPLE_DONE, &edit) == TASK_GUIDE_ALREADY_TASK &&
+                    edit.replace.start == 99 && strcmp(edit.text, "kept") == 0,
+                "a line whose item has a box gets no state and out is kept");
+    }
+    require(guide_puts("- [link](x) one", 0, TASK_GUIDE_SAMPLE_IN_PROGRESS,
+                       "- [ ] [link](x) one") &&
+                guide_puts("- [ab] one", 0, TASK_GUIDE_SAMPLE_IN_PROGRESS, "- [ ] [ab] one") &&
+                guide_puts("-plain", 0, TASK_GUIDE_SAMPLE_IN_PROGRESS, "- [ ] -plain"),
+            "brackets that are no box, and a dash that is no mark, are text");
+}
+
+static void guide_dates(void)
+{
+    require(guide_puts("- [ ] one", 9, TASK_GUIDE_SAMPLE_DAY, "- [ ] one @2026-12-30") &&
+                guide_puts("- [ ] one ", 10, TASK_GUIDE_SAMPLE_TIME,
+                           "- [ ] one @2026-12-30T14:00") &&
+                guide_puts("- [ ] one two", 9, TASK_GUIDE_SAMPLE_DAY,
+                           "- [ ] one @2026-12-30 two") &&
+                guide_puts("- [ ] one two", 10, TASK_GUIDE_SAMPLE_SPAN,
+                           "- [ ] one @2026-12-30T14:00-15:00 two") &&
+                guide_puts("- [ ] onetwo", 9, TASK_GUIDE_SAMPLE_RANGE,
+                           "- [ ] one @2026-12-30..2027-01-03 two"),
+            "a date goes to the caret with a blank on each side where there is none");
+    require(guide_puts("- [ ] \xe4\xb8\x80\xe3\x80\x80", 12, TASK_GUIDE_SAMPLE_DAY,
+                       "- [ ] \xe4\xb8\x80\xe3\x80\x80@2026-12-30") &&
+                guide_puts("- [ ] \xe3\x80\x80\xe4\xb8\x80", 6, TASK_GUIDE_SAMPLE_DAY,
+                           "- [ ] @2026-12-30\xe3\x80\x80\xe4\xb8\x80") &&
+                guide_puts("- [ ] \xe4\xb8\x80", 9, TASK_GUIDE_SAMPLE_DAY,
+                           "- [ ] \xe4\xb8\x80 @2026-12-30"),
+            "U+3000 is a blank, and other wide letters are not");
+    require(guide_puts("- [ ] one", 0, TASK_GUIDE_SAMPLE_DAY, "- [ ] one @2026-12-30") &&
+                guide_puts("  - [ ] one", 5, TASK_GUIDE_SAMPLE_DAY, "  - [ ] one @2026-12-30") &&
+                guide_puts("- one", 1, TASK_GUIDE_SAMPLE_DAY, "- one @2026-12-30") &&
+                guide_puts("- [ ] one", 6, TASK_GUIDE_SAMPLE_DAY, "- [ ] @2026-12-30 one"),
+            "a caret before a list item's text puts the date at the line's end");
+    require(guide_puts("plain", 0, TASK_GUIDE_SAMPLE_DAY, "@2026-12-30 plain") &&
+                guide_puts("", 0, TASK_GUIDE_SAMPLE_DAY, "@2026-12-30") &&
+                guide_puts("plain", 99, TASK_GUIDE_SAMPLE_DAY, "plain @2026-12-30"),
+            "a plain line takes the date at the caret, and a caret past the line is its end");
+    struct task_guide_edit edit = {.replace = {99, 99}, .text = "kept"};
+    struct task_assist_request late = {"- [ ] one", 9, 9, day_of(9999, 12, 30)};
+    require(task_guide_put(&late, TASK_GUIDE_SAMPLE_RANGE, &edit) == TASK_GUIDE_NO_SUCH_DAY &&
+                edit.replace.start == 99 && strcmp(edit.text, "kept") == 0,
+            "a range past the calendar's end is not put in and out is kept");
+}
+
 void run_task_assist_tests(void)
 {
+    guide_samples();
+    guide_states();
+    guide_dates();
     state_offers();
     date_items();
     date_places();

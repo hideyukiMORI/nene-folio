@@ -9,6 +9,7 @@
 #include "tag_management_summary.h"
 #include "task_agenda.h"
 #include "task_month_pick.h"
+#include "task_guide_sample.h"
 #include "task_offer.h"
 #include "task_offer_request.h"
 #include "task_picked.h"
@@ -821,6 +822,20 @@ folio_state_task_month(const struct folio_state *_Nonnull state, bool ranging,
 folio_state_task_pick_edit(const struct folio_state *_Nonnull state,
                            const struct task_offer_request *_Nonnull request,
                            struct task_picked picked, struct replace_edit *_Nullable *_Nonnull out);
+/* #1622 / ADR0137 decision 16: one native replacement that puts a sample of the guide into the
+ * caret's line of the text being edited (core's task_guide decides where: a state at the line's
+ * head, a date at the caret). NOT_EDITING outside the editor, TASKS_OFF for a text without the task
+ * list's mark, TASK_LIMIT for a line longer than 4096 units, TASK_NOT_FOUND for a state on a line
+ * that has its box already. Applied like a candidate's edit; the caller owns it
+ * (replace_edit_destroy). Failure preserves out. */
+[[nodiscard]] enum folio_state_outcome folio_state_task_guide_edit(
+    const struct folio_state *_Nonnull state, const struct task_offer_request *_Nonnull request,
+    enum task_guide_sample sample, struct replace_edit *_Nullable *_Nonnull out);
+/* The sample as the guide shows it, with the clock port's today in a date; returns its length, 0
+ * (and an empty out) for a clock's impossible day or a capacity too small. capacity is 1 or more. */
+size_t folio_state_task_guide_text(const struct folio_state *_Nonnull state,
+                                   enum task_guide_sample sample, char *_Nonnull out,
+                                   size_t capacity);
 [[nodiscard]] enum tag_catalog_status
 folio_state_tag_catalog_status(const struct folio_state *_Nonnull state);
 /* AVAILABLE is required; snapshot is valid until request/close/destroy. */
