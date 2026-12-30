@@ -677,7 +677,7 @@ static const char *_Nonnull const expected[] = {
     [UI_TEXT_SETTINGS_GUIDANCE] = "矢印 / Tab 選択 · Enter / Space 採用 · Esc 閉じる",
     [UI_TEXT_SETTINGS_IMMEDIATE] = "保存先の変更は次回起動から反映",
     [UI_TEXT_SETTINGS_NUMBER_CHECK] = "行番号を表示",
-    [UI_TEXT_SETTINGS_VERSION] = "版 {name}",
+    [UI_TEXT_SETTINGS_VERSION] = "Version {name}",
     [UI_TEXT_HISTORY_GUIDANCE] = "1 が最新 / ↑↓ 選択 / Enter 戻す / Esc 閉じる",
     [UI_TEXT_HISTORY_ROW] = "{n}  {name}",
     [UI_TEXT_HISTORY_ROW_UNREADABLE] = "{n}  （読めません）",
@@ -1546,9 +1546,9 @@ static void verify_rename_vocabulary(void)
 
 static void verify_product_version(void)
 {
-    const char *const expected_lines[] = {"版 65535.65535.65535.65535",
+    const char *const expected_lines[] = {"Version 65535.65535.65535.65535",
                                           "Version 65535.65535.65535.65535",
-                                          "版本 65535.65535.65535.65535"};
+                                          "Version 65535.65535.65535.65535"};
     for (size_t column = 0; column < folio_language_count; ++column)
     {
         struct ui_text_request request = {.id = UI_TEXT_SETTINGS_VERSION,
@@ -1557,7 +1557,8 @@ static void verify_product_version(void)
         char line[64];
         require(ui_text_format(&request, line, sizeof line) == UI_TEXT_FORMAT_READY,
                 "the maximum Windows version fits the settings display");
-        require(same_text(line, expected_lines[column]), "the product version label is localized");
+        require(same_text(line, expected_lines[column]),
+                "the product version label reads Version in every language");
     }
 }
 

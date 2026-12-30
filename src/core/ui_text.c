@@ -1661,7 +1661,7 @@ static const char *_Nonnull const catalog[][folio_language_count] = {
     [UI_TEXT_SETTINGS_NUMBER] = {"行番号", "Line numbers", "行号"},
     [UI_TEXT_SETTINGS_NUMBER_ON] = {"表示する", "Show", "显示"},
     [UI_TEXT_SETTINGS_NUMBER_OFF] = {"表示しない", "Hide", "隐藏"},
-    [UI_TEXT_SETTINGS_VERSION] = {"版 {name}", "Version {name}", "版本 {name}"},
+    [UI_TEXT_SETTINGS_VERSION] = {"Version {name}", "Version {name}", "Version {name}"},
     [UI_TEXT_SETTINGS_GUIDANCE] = {"矢印 / Tab 選択 · Enter / Space 採用 · Esc 閉じる",
                                    "Arrows / Tab select · Enter / Space apply · Esc close",
                                    "方向键 / Tab 选择 · Enter / Space 应用 · Esc 关闭"},
