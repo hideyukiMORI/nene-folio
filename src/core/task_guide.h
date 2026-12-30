@@ -15,9 +15,9 @@
 
 /* Writes the sample as the guide shows it, terminated: a state without the words after its box, a
  * date with today in it. READY, NO_SUCH_DAY or TOO_LONG; out is unchanged unless READY. */
-[[nodiscard]] enum task_guide_outcome
-task_guide_sample_text(enum task_guide_sample sample, int32_t today, char *_Nonnull out,
-                       size_t capacity);
+[[nodiscard]] enum task_guide_outcome task_guide_sample_text(enum task_guide_sample sample,
+                                                             int32_t today, char *_Nonnull out,
+                                                             size_t capacity);
 
 /* Where the sample goes in the place the candidates are asked for too: the request's line, its
  * caret (clamped to the line) and its today.

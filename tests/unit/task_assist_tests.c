@@ -848,25 +848,24 @@ static void guide_states(void)
                     edit.replace.start == 99 && strcmp(edit.text, "kept") == 0,
                 "a line whose item has a box gets no state and out is kept");
     }
-    require(guide_puts("- [link](x) one", 0, TASK_GUIDE_SAMPLE_IN_PROGRESS,
-                       "- [ ] [link](x) one") &&
-                guide_puts("- [ab] one", 0, TASK_GUIDE_SAMPLE_IN_PROGRESS, "- [ ] [ab] one") &&
-                guide_puts("-plain", 0, TASK_GUIDE_SAMPLE_IN_PROGRESS, "- [ ] -plain"),
-            "brackets that are no box, and a dash that is no mark, are text");
+    require(
+        guide_puts("- [link](x) one", 0, TASK_GUIDE_SAMPLE_IN_PROGRESS, "- [ ] [link](x) one") &&
+            guide_puts("- [ab] one", 0, TASK_GUIDE_SAMPLE_IN_PROGRESS, "- [ ] [ab] one") &&
+            guide_puts("-plain", 0, TASK_GUIDE_SAMPLE_IN_PROGRESS, "- [ ] -plain"),
+        "brackets that are no box, and a dash that is no mark, are text");
 }
 
 static void guide_dates(void)
 {
-    require(guide_puts("- [ ] one", 9, TASK_GUIDE_SAMPLE_DAY, "- [ ] one @2026-12-30") &&
-                guide_puts("- [ ] one ", 10, TASK_GUIDE_SAMPLE_TIME,
-                           "- [ ] one @2026-12-30T14:00") &&
-                guide_puts("- [ ] one two", 9, TASK_GUIDE_SAMPLE_DAY,
-                           "- [ ] one @2026-12-30 two") &&
-                guide_puts("- [ ] one two", 10, TASK_GUIDE_SAMPLE_SPAN,
-                           "- [ ] one @2026-12-30T14:00-15:00 two") &&
-                guide_puts("- [ ] onetwo", 9, TASK_GUIDE_SAMPLE_RANGE,
-                           "- [ ] one @2026-12-30..2027-01-03 two"),
-            "a date goes to the caret with a blank on each side where there is none");
+    require(
+        guide_puts("- [ ] one", 9, TASK_GUIDE_SAMPLE_DAY, "- [ ] one @2026-12-30") &&
+            guide_puts("- [ ] one ", 10, TASK_GUIDE_SAMPLE_TIME, "- [ ] one @2026-12-30T14:00") &&
+            guide_puts("- [ ] one two", 9, TASK_GUIDE_SAMPLE_DAY, "- [ ] one @2026-12-30 two") &&
+            guide_puts("- [ ] one two", 10, TASK_GUIDE_SAMPLE_SPAN,
+                       "- [ ] one @2026-12-30T14:00-15:00 two") &&
+            guide_puts("- [ ] onetwo", 9, TASK_GUIDE_SAMPLE_RANGE,
+                       "- [ ] one @2026-12-30..2027-01-03 two"),
+        "a date goes to the caret with a blank on each side where there is none");
     require(guide_puts("- [ ] \xe4\xb8\x80\xe3\x80\x80", 12, TASK_GUIDE_SAMPLE_DAY,
                        "- [ ] \xe4\xb8\x80\xe3\x80\x80@2026-12-30") &&
                 guide_puts("- [ ] \xe3\x80\x80\xe4\xb8\x80", 6, TASK_GUIDE_SAMPLE_DAY,

@@ -1726,6 +1726,8 @@ static void agenda_collected(struct folio_window *_Nonnull self);
 static void execute_agenda(struct folio_window *_Nonnull self, const char *_Nonnull argument);
 static RECT guide_surface_rect(const struct folio_window *_Nonnull self);
 static RECT guide_rows_rect(const struct folio_window *_Nonnull self);
+static RECT guide_notice_rect(const struct folio_window *_Nonnull self);
+static bool guide_status_text(const struct folio_window *_Nonnull self, char *_Nonnull out);
 static void draw_guide_surface(const struct folio_window *_Nonnull self, HDC device, RECT bounds);
 static bool guide_row_name(const struct folio_window *_Nonnull self, size_t slot,
                            char16_t *_Nonnull out);
@@ -24496,7 +24498,7 @@ static RECT surface_status_rect(const struct folio_window *_Nonnull self)
         return about_notice_rect(self);
     if (bookmark_surface(self) && folio_state_bookmark_removed(self->state))
         return bookmark_notice_rect(self); /* 押すと戻る 1 行そのもの */
-    if (agenda_surface(self))
+    if (agenda_surface(self) || guide_surface(self))
         return agenda_status_rect(self);
     RECT bounds = {0};
     GetClientRect(self->command_layer, &bounds);
@@ -28070,6 +28072,8 @@ static bool agenda_empty_id(const struct folio_window *_Nonnull self, enum ui_te
 static bool agenda_status_text(const struct folio_window *_Nonnull self, char *_Nonnull out)
 {
     enum ui_text said = UI_TEXT_AGENDA_COLLECTING;
+    if (guide_surface(self))
+        return guide_status_text(self, out); /* #1622: the guide's notice is its status */
     if (!agenda_surface(self))
         return false;
     if (!agenda_empty_id(self, &said))
@@ -28085,9 +28089,12 @@ static bool agenda_status_text(const struct folio_window *_Nonnull self, char *_
     return true;
 }
 
+/* The status line of the agenda, or of the guide (its notice's line, #1622). */
 static RECT agenda_status_rect(const struct folio_window *_Nonnull self)
 {
     enum ui_text said = UI_TEXT_AGENDA_COLLECTING;
+    if (guide_surface(self))
+        return guide_notice_rect(self);
     return agenda_empty_id(self, &said) ? agenda_rows_rect(self) : agenda_notice_rect(self);
 }
 
@@ -29111,6 +29118,26 @@ static void draw_guide_row(const struct folio_window *_Nonnull self, HDC device,
     draw_utf8(device, ui_text_line(guide_meaning(sample), language), meaning);
 }
 
+/* The line of the notice, between the rows and the keys. */
+static RECT guide_notice_rect(const struct folio_window *_Nonnull self)
+{
+    int line = scale(base_command_status_height, GetDpiForWindow(self->handle));
+    RECT notice = surface_frame_rect(self, UI_PART_SURFACE_CONTENT);
+    notice.bottom -= line;
+    notice.top = notice.bottom - line;
+    return notice;
+}
+
+/* The notice as the surface's status; false without one. */
+static bool guide_status_text(const struct folio_window *_Nonnull self, char *_Nonnull out)
+{
+    if (self->guide_notice == UI_TEXT_EMPTY)
+        return false;
+    (void)bounded_text_copy(out, replace_status_capacity,
+                            ui_text_line(self->guide_notice, folio_state_language(self->state)));
+    return true;
+}
+
 /* Below the rows: the notice of a sample that was not put in, then the keys. */
 static void draw_guide_foot(const struct folio_window *_Nonnull self, HDC device)
 {
@@ -29118,8 +29145,7 @@ static void draw_guide_foot(const struct folio_window *_Nonnull self, HDC device
     int line = scale(base_command_status_height, GetDpiForWindow(self->handle));
     RECT guidance = surface_frame_rect(self, UI_PART_SURFACE_CONTENT);
     guidance.top = guidance.bottom - line;
-    RECT notice = guidance;
-    OffsetRect(&notice, 0, -line);
+    RECT notice = guide_notice_rect(self);
     SetTextColor(device, self->palette.dialog_secondary);
     draw_utf8(device, ui_text_line(UI_TEXT_TASK_GUIDE_GUIDANCE, language), guidance);
     (void)draw_right_utf8(device, ui_text_line(UI_TEXT_TASK_GUIDE_AGENDA, language), guidance);

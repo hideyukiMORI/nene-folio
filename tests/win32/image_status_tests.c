@@ -23384,6 +23384,144 @@ static void assist_ordinary_note(struct native_fixture *_Nonnull fixture,
     require(assist_caret(body) != caret, "and Ctrl+K moves the caret as it always did");
 }
 
+/* #1622 / ADR0137 decision 16: the guide of the writing, opened by its name in the list of
+ * commands (Ctrl+P) over the editor. Its rows are read as the agenda's are (a heading is text, a
+ * sample a choice). The test clock's today is 2026-12-19. */
+static bool guide_shown(struct folio_window *_Nonnull window)
+{
+    bool ok = false;
+    struct accessible_view view = agenda_read(window, ACCESSIBLE_SURFACE, 0, &ok);
+    return ok && wcscmp(view.name, L"タスクの書き方") == 0;
+}
+
+/* Ctrl+P, the command's Ex name typed into the list's field, Enter. */
+static void guide_summon(struct folio_window *_Nonnull window)
+{
+    (void)native_key_input(window, 'P', FCONTROL);
+    for (const wchar_t *at = L"taskguide"; *at != L'\0'; ++at)
+        agenda_char(window, *at);
+    SendMessageW(GetFocus(), WM_KEYDOWN, VK_RETURN, 0);
+    pump(window);
+}
+
+static void guide_open(struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    guide_summon(window);
+    require(guide_shown(window) && GetFocus() != body,
+            "the command's name opens the guide and the keys are its");
+}
+
+static void guide_key(struct folio_window *_Nonnull window, WPARAM key)
+{
+    SendMessageW(GetFocus(), WM_KEYDOWN, key, 0);
+    pump(window);
+}
+
+/* The guide's notice, read as the surface's status. */
+static void guide_says(struct folio_window *_Nonnull window, const wchar_t *_Nonnull expected,
+                       const char *_Nonnull message)
+{
+    bool ok = false;
+    struct accessible_view status = agenda_read(window, ACCESSIBLE_SURFACE_STATUS, 0, &ok);
+    require(ok && wcscmp(status.name, expected) == 0 && guide_shown(window), message);
+}
+
+static void guide_rows(struct folio_window *_Nonnull window)
+{
+    agenda_row_has(window, 0, L"状態", "the first heading is the states'");
+    agenda_row_has(window, 1, L"- [ ] 文　進行中", "then the box of a task in progress");
+    agenda_row_has(window, 2, L"- [-] 文　保留", "the box of a task on hold");
+    agenda_row_has(window, 3, L"- [x] 文　完了", "and the box of a done task");
+    agenda_row_has(window, 4, L"日付", "the second heading is the dates'");
+    agenda_row_has(window, 5, L"@2026-12-19　その日", "a day, with the clock's today");
+    agenda_row_has(window, 6, L"@2026-12-19T14:00　時刻つき", "a day with a time");
+    agenda_row_has(window, 7, L"@2026-12-19T14:00-15:00　時間の幅", "a day with a span");
+    agenda_row_has(window, 8, L"@2026-12-19..2026-12-23　何日かにわたる", "and a range of days");
+    agenda_selected_has(window, L"進行中", "the first sample is selected when the guide opens");
+}
+
+static void guide_puts_date(struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    assist_caret_after(body, L"保留のタスク");
+    guide_open(window, body);
+    guide_rows(window);
+    agenda_char(window, L'k');
+    agenda_selected_has(window, L"進行中", "k stops at the first sample");
+    agenda_char(window, L'j');
+    agenda_char(window, L'j');
+    agenda_char(window, L'j');
+    agenda_selected_has(window, L"その日", "j passes over the dates' heading");
+    guide_key(window, VK_END);
+    agenda_selected_has(window, L"何日かにわたる", "End goes to the last sample");
+    agenda_char(window, L'j');
+    agenda_selected_has(window, L"何日かにわたる", "and j stops there");
+    guide_key(window, VK_UP);
+    guide_key(window, VK_UP);
+    guide_key(window, VK_UP);
+    agenda_selected_has(window, L"その日", "the arrows move the same way");
+    guide_key(window, VK_RETURN);
+    require(!guide_shown(window) && GetFocus() == body &&
+                assist_text_has(body, L"保留のタスク @2026-12-19\r"),
+            "Enter puts the date at the caret, the guide closes and the keys are the editor's");
+    (void)native_key_input(window, 'Z', FCONTROL);
+    require(!assist_text_has(body, L"保留のタスク @2026-12-19"), "one Undo takes the date out");
+}
+
+static void guide_refuses(struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    assist_caret_after(body, L"保留のタスク");
+    guide_open(window, body);
+    guide_key(window, VK_RETURN);
+    guide_says(window, L"この行にはもう状態の印があります。",
+               "a state for a line that has its box stays in the guide and says why");
+    agenda_char(window, L'j');
+    bool ok = false;
+    struct accessible_view status = agenda_read(window, ACCESSIBLE_SURFACE_STATUS, 0, &ok);
+    require(!ok || status.name[0] == L'\0', "moving the selection takes the notice away");
+    agenda_char(window, L'q');
+    require(!guide_shown(window) && GetFocus() == body, "q closes the guide");
+    SendMessageW(body, EM_SETSEL, 6, 6); /* inside the front matter's `tasks: true` */
+    guide_open(window, body);
+    guide_key(window, VK_END);
+    guide_key(window, VK_RETURN);
+    guide_says(window, L"前書き（先頭の --- の間）の行には入れられません。",
+               "a line of the front matter takes no sample");
+    guide_key(window, VK_ESCAPE);
+    require(!guide_shown(window) && GetFocus() == body && assist_text_has(body, L"tasks: true\r"),
+            "Esc closes the guide and the front matter is as it was");
+}
+
+/* A plain line gets a state at its head by a press on the row, and the press closes the guide. */
+static void guide_row_pressed(struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    assist_caret_after(body, L"保留のタスク");
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"\r牛乳");
+    guide_open(window, body);
+    HWND layer = GetFocus();
+    bool ok = false;
+    struct accessible_view row = agenda_read(window, ACCESSIBLE_SURFACE_CHOICE, 2, &ok);
+    require(ok && !IsRectEmpty(&row.bounds), "the row of the task on hold has a place");
+    POINT point = {(row.bounds.left + row.bounds.right) / 2,
+                   (row.bounds.top + row.bounds.bottom) / 2};
+    require(ScreenToClient(layer, &point), "the row's place in the guide");
+    agenda_press(window, layer, point);
+    require(!guide_shown(window) && GetFocus() == body && assist_text_has(body, L"\r- [-] 牛乳\r"),
+            "a press on a state's row puts its box at the head of the plain line");
+    assist_remove(body, L"\r- [-] 牛乳");
+}
+
+/* The reading view: the guide opens, and says where a sample goes in. */
+static void guide_reading(struct folio_window *_Nonnull window)
+{
+    guide_summon(window);
+    require(guide_shown(window), "the guide opens over the reading view too");
+    guide_key(window, VK_RETURN);
+    guide_says(window, L"タスクの一覧のノートを編集しているときに入ります。",
+               "the reading view takes no sample and the guide says so");
+    agenda_char(window, L'q');
+    require(!guide_shown(window), "and q closes it");
+}
+
 static void task_assist_pane(struct native_fixture *_Nonnull fixture)
 {
     require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
@@ -23408,9 +23546,13 @@ static void task_assist_pane(struct native_fixture *_Nonnull fixture)
     assist_stays_away(window, body);
     assist_fullwidth(window, body);
     assist_states(fixture, window, body);
+    guide_puts_date(window, body);
+    guide_refuses(window, body);
+    guide_row_pressed(window, body);
     action(window, ACCESSIBLE_VIEW);
     require(task_saved_has(fixture, "- [ ] 進行中のタスク @2026-12-22\n- [-] 保留のタスク\n- [x]"),
             "the editor went back to the fixture's text and is saved as it was");
+    guide_reading(window);
     assist_ordinary_note(fixture, window);
     printf("task assist: days, states, keys, press, closing, full-width and ordinary note at %u "
            "checks\n",
