@@ -10,15 +10,19 @@ A frameless Markdown notebook for Windows with a category drawer. Plain C (C23),
 > Windows 10 version 2004 or later is required. Notes and settings use `data/` beside the executable
 > by default; Settings can select another location.
 
-The current source is the **1.9.0 release candidate**, adding suggestions while you write tasks
+The latest published GitHub release is [1.9.0 Beta](https://github.com/hideyukiMORI/nene-folio/releases/tag/v1.9.0)
+(December 30), adding suggestions while you write tasks
 (dates after `@`, states after `- [`), a small month to pick a date or a range of days, a calendar
 in the Agenda (Ctrl+T cycles through the list, the calendar and closed), and a "How to write tasks"
 guide that puts a sample into the current line. The file formats are the same as in 1.8.0.
 See the [1.9.0 changes and update instructions](docs/release/1.9.0.md) (Japanese) and the
-[candidate verification record](docs/quality/2026-12-30-release-1.9.0.md).
-The 1.9.0 candidate has not been tagged, published on GitHub, or submitted to the Store.
+[verification and publication record](docs/quality/2026-12-30-release-1.9.0.md).
+The 1.9.0 update was submitted to the Microsoft Store on December 30 and is in certification; the Store version is 1.8.0 until it passes.
+The source on `main` may be ahead of the latest release, so this README and
+[docs/MARKDOWN.md](docs/MARKDOWN.md) on `main` may describe more than it does;
+the files at the [`v1.9.0` tag](https://github.com/hideyukiMORI/nene-folio/tree/v1.9.0) match that release.
 
-The latest published GitHub release is [1.8.0 Beta](https://github.com/hideyukiMORI/nene-folio/releases/tag/v1.8.0)
+The previous release is [1.8.0 Beta](https://github.com/hideyukiMORI/nene-folio/releases/tag/v1.8.0)
 (December 29), adding task lists (checklist lines with three states and dates in notes you mark),
 an Agenda that gathers the tasks of all notes, archive notes that take the finished tasks out of a
 note, full screen, and a Headings column that stays open across restarts. Notes with
@@ -28,10 +32,7 @@ cannot read.
 See the [1.8.0 changes and update instructions](docs/release/1.8.0.md) (Japanese) and the
 [verification and publication record](docs/quality/2026-12-29-release-1.8.0.md).
 The Microsoft Store update to 1.8.0 passed certification and was published on December 29.
-The source on `main` may be ahead of the latest release, so this README and
-[docs/MARKDOWN.md](docs/MARKDOWN.md) on `main` may describe more than it does;
-the files at the [`v1.8.0` tag](https://github.com/hideyukiMORI/nene-folio/tree/v1.8.0) match that release.
-The previous release is [1.7.0 Beta](https://github.com/hideyukiMORI/nene-folio/releases/tag/v1.7.0)
+The release before that is [1.7.0 Beta](https://github.com/hideyukiMORI/nene-folio/releases/tag/v1.7.0)
 ([changes](docs/release/1.7.0.md), [verification record](docs/quality/2026-12-15-release-1.7.0.md)).
 Package creation, GitHub publication, and Microsoft Store certification are tracked separately.
 The unsigned MSIX is a Store submission artifact, not a portable installer.
