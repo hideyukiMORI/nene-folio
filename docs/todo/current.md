@@ -6,7 +6,7 @@
 
 - **main に入ったもの（30日の夜）**: #1622（「タスクの書き方」の面と `docs/MARKDOWN.md` の表・PR #1623・`b0d26ec6`）、30日夕方の記録（PR #1621・`f7db23df`）。どちらも hide の了承と、最後の head の必須 CI の後。
 - **hide の判断（30日）**: 次の版は 1.9.0。6 段目まで入れて出す。
-- **1.9.0**: 版の番号・変更一覧 [docs/release/1.9.0.md](../release/1.9.0.md)・Store の文の下書き・README を #1624 でそろえている。配布物（ZIP・MSIX）は main `96706b44` から作って、起動・版の表示・起動直後の CPU を確かめた（[記録](../quality/2026-12-30-release-1.9.0.md)）。WACK はまだ。タグ・GitHub Release・Store の提出は、hide の実機確認と了承の後。
+- **1.9.0**: 版の番号・変更一覧 [docs/release/1.9.0.md](../release/1.9.0.md)・Store の文の下書き・README を #1624 でそろえている。配布物（ZIP・MSIX）は main `96706b44` から作って、起動・版の表示・起動直後の CPU・WACK（総合 PASS）を確かめた（[記録](../quality/2026-12-30-release-1.9.0.md)）。タグ・GitHub Release・Store の提出は、hide の実機確認と了承の後。
 - **hide にまだ見てもらっていないこと**: 日本語入力が入のままで、日付を選ぶ小さい月の `h j k l`・`.`・`q` と、「タスクの書き方」の面の `j` `k` `q` が効くか。候補は `D:/NeNeFolio/release-candidates/20261230-1622-guide/app/NeNeFolio.exe`。
 
 以下は、30日の 19時台に書いた記録（古い。食い違う所は上が正しい）。
