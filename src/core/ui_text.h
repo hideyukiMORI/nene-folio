@@ -474,16 +474,28 @@ enum ui_text : unsigned short
     UI_TEXT_MONTH_OCTOBER,
     UI_TEXT_MONTH_NOVEMBER,
     UI_TEXT_MONTH_DECEMBER,
-    UI_TEXT_MONTH_TITLE,      /* {n} the year, {name} the month's name */
-    UI_TEXT_MONTH_PREVIOUS,   /* the title's arrow to the month before */
-    UI_TEXT_MONTH_NEXT,       /* and to the month after */
-    UI_TEXT_MONTH_HINT_MOVE,  /* the keys that move the day and the month */
-    UI_TEXT_MONTH_HINT_PICK,  /* a single day is being picked */
-    UI_TEXT_MONTH_HINT_START, /* a range's first end is being picked */
-    UI_TEXT_MONTH_HINT_END,   /* a range's other end is being picked */
-    UI_TEXT_MONTH_SAID,       /* {from} the date, {to} the weekday */
-    UI_TEXT_MONTH_START_SAID, /* {from} the range's first end */
-    UI_TEXT_MONTH_RANGE_SAID, /* {from}..{to}: the range so far */
+    UI_TEXT_MONTH_TITLE,        /* {n} the year, {name} the month's name */
+    UI_TEXT_MONTH_PREVIOUS,     /* the title's arrow to the month before */
+    UI_TEXT_MONTH_NEXT,         /* and to the month after */
+    UI_TEXT_MONTH_HINT_MOVE,    /* the keys that move the day and the month */
+    UI_TEXT_MONTH_HINT_PICK,    /* a single day is being picked */
+    UI_TEXT_MONTH_HINT_START,   /* a range's first end is being picked */
+    UI_TEXT_MONTH_HINT_END,     /* a range's other end is being picked */
+    UI_TEXT_MONTH_SAID,         /* {from} the date, {to} the weekday */
+    UI_TEXT_MONTH_START_SAID,   /* {from} the range's first end */
+    UI_TEXT_MONTH_RANGE_SAID,   /* {from}..{to}: the range so far */
+    UI_TEXT_CALENDAR_VIEW_LIST, /* #1520: the two views of the agenda, at the right of its title */
+    UI_TEXT_CALENDAR_VIEW_MONTH,
+    UI_TEXT_CALENDAR_SUMMARY, /* {name} the month, {n} its tasks, {from} the detail or nothing, {k}
+                                 the undated */
+    UI_TEXT_CALENDAR_SUMMARY_DETAIL, /* {n} overdue, {k} on hold */
+    UI_TEXT_CALENDAR_GUIDANCE_MONTH,
+    UI_TEXT_CALENDAR_GUIDANCE_LIST,
+    UI_TEXT_CALENDAR_LEGEND_RANGE,
+    UI_TEXT_CALENDAR_DONE_ROW, /* a done task read aloud: {name} its words, {from} its time, {to}
+                                  its note */
+    UI_TEXT_CALENDAR_DAY_SAID, /* {from} the selected day, {n} the tasks placed on it */
+    UI_TEXT_CALENDAR_NONE,
     UI_TEXT_GO_NOWHERE_BACK,
     UI_TEXT_GO_NOWHERE_FORWARD,
     UI_TEXT_TOOLTIP_GO_BACK,

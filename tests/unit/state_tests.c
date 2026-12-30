@@ -11848,6 +11848,17 @@ static void save_task_done(struct folio_state *_Nonnull state)
             "the change is saved");
 }
 
+/* #1520: a note of the agenda (the calendar's done tasks name one) is found in the lists. */
+static void verify_agenda_note_target(const struct folio_state *_Nonnull state,
+                                      const struct task_agenda *_Nonnull agenda)
+{
+    struct note_ref target = {.category = 9, .note = 9};
+    require(folio_state_agenda_note_target(state, 0, &target) == FOLIO_STATE_READY &&
+                folio_state_agenda_note_target(state, task_agenda_note_count(agenda), &target) ==
+                    FOLIO_STATE_NO_SUCH_NOTE,
+            "a note of the agenda is found in the lists");
+}
+
 static void verify_agenda_collects(void)
 {
     struct persistence_adapter adapter = healthy_adapter();
@@ -11876,6 +11887,7 @@ static void verify_agenda_collects(void)
     require(folio_state_agenda_target(state, 0, &target) == FOLIO_STATE_READY &&
                 folio_state_agenda_target(state, 2 * notes, &target) == FOLIO_STATE_NO_SUCH_NOTE,
             "an entry's note is found in the lists");
+    verify_agenda_note_target(state, agenda);
     save_task_done(state);
     require(folio_state_index_work_pending(state), "a save asks for a new collection");
     drain_agenda(state);

@@ -1,5 +1,6 @@
 #ifndef NENEFOLIO_TASK_AGENDA_H
 #define NENEFOLIO_TASK_AGENDA_H
+#include "task_agenda_done.h"
 #include "task_agenda_entry.h"
 #include "task_agenda_group.h"
 #include "task_agenda_mark.h"
@@ -62,6 +63,11 @@ task_agenda_create(const struct task_agenda_source *_Nonnull sources, size_t cou
 [[nodiscard]] bool task_agenda_locate(const struct task_agenda *_Nonnull agenda,
                                       const struct task_agenda_mark *_Nonnull mark,
                                       size_t *_Nonnull out);
+/* #1520: the done tasks that have a day (task_agenda_done), in the notes' and the lines' order.
+ * index is below the count. */
+[[nodiscard]] size_t task_agenda_done_count(const struct task_agenda *_Nonnull agenda);
+[[nodiscard]] struct task_agenda_done task_agenda_done_at(const struct task_agenda *_Nonnull agenda,
+                                                          size_t index);
 /* Every task list's tasks in progress, and on hold. */
 [[nodiscard]] size_t task_agenda_open(const struct task_agenda *_Nonnull agenda);
 [[nodiscard]] size_t task_agenda_held(const struct task_agenda *_Nonnull agenda);

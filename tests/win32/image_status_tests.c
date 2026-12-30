@@ -21252,6 +21252,185 @@ static void agenda_opens(struct native_fixture *_Nonnull fixture,
             "a task's row reads its words, its date and its note");
 }
 
+static void agenda_char(struct folio_window *_Nonnull window, wchar_t character)
+{
+    SendMessageW(GetFocus(), WM_CHAR, (WPARAM)character, 0);
+    pump(window);
+}
+
+static void agenda_selected(struct folio_window *_Nonnull window, wchar_t *_Nonnull out,
+                            size_t capacity);
+
+static void agenda_selected_has(struct folio_window *_Nonnull window, const wchar_t *_Nonnull part,
+                                const char *_Nonnull message)
+{
+    wchar_t name[256];
+    agenda_selected(window, name, 256);
+    require(wcsstr(name, part) != nullptr, message);
+}
+
+/* Row `slot` of the agenda's surface, read as a heading or as a task, has `part`. */
+static void agenda_row_has(struct folio_window *_Nonnull window, size_t slot,
+                           const wchar_t *_Nonnull part, const char *_Nonnull message)
+{
+    bool heading = false;
+    bool task = false;
+    struct accessible_view text = agenda_read(window, ACCESSIBLE_SURFACE_TEXT, slot, &heading);
+    struct accessible_view choice = agenda_read(window, ACCESSIBLE_SURFACE_CHOICE, slot, &task);
+    require((heading && wcsstr(text.name, part) != nullptr) ||
+                (task && wcsstr(choice.name, part) != nullptr),
+            message);
+}
+
+/* #1520: the points of the agenda's surface, from the measures of its drawing (DIP): the side
+ * room is 40 or a tenth of the width, the tabs are 92 wide from 24 under the top, the month
+ * starts 96 under the top with a 24 high row of weekdays over cells 40 wide. */
+static int agenda_dip(HWND _Nonnull layer, int value)
+{
+    return MulDiv(value, (int)GetDpiForWindow(layer), 96);
+}
+
+static int agenda_side(HWND _Nonnull layer)
+{
+    RECT client = {0};
+    GetClientRect(layer, &client);
+    int narrow = (int)client.right / 10;
+    return agenda_dip(layer, 40) < narrow ? agenda_dip(layer, 40) : narrow;
+}
+
+static void agenda_press(struct folio_window *_Nonnull window, HWND _Nonnull layer, POINT point)
+{
+    LPARAM where = MAKELPARAM(point.x, point.y);
+    SendMessageW(layer, WM_LBUTTONDOWN, MK_LBUTTON, where);
+    SendMessageW(layer, WM_LBUTTONUP, 0, where);
+    pump(window);
+}
+
+static POINT agenda_tab_point(HWND _Nonnull layer, bool month)
+{
+    RECT client = {0};
+    GetClientRect(layer, &client);
+    int right = (int)client.right - agenda_side(layer) - (month ? 0 : agenda_dip(layer, 92));
+    return (POINT){right - agenda_dip(layer, 46), agenda_dip(layer, 16 + 8 + 15)};
+}
+
+static POINT agenda_day_point(HWND _Nonnull layer, int cell)
+{
+    RECT client = {0};
+    GetClientRect(layer, &client);
+    int body = (int)client.right - 2 * agenda_side(layer);
+    int week = body < agenda_dip(layer, 7 * 40 + 24 + 300) ? 34 : 38;
+    return (POINT){agenda_side(layer) + cell % 7 * agenda_dip(layer, 40) + agenda_dip(layer, 20),
+                   agenda_dip(layer, 96 + 24) + cell / 7 * agenda_dip(layer, week) +
+                       agenda_dip(layer, week) / 2};
+}
+
+/* #1520 / ADR0137 decision 15: j and k in the list; Ctrl+T shows the calendar (today, 12/19, is
+ * selected; the list is from that day on); the month's letters move the day and the list
+ * follows; Enter gives the keys to the list, q gives them back. */
+static void agenda_calendar_keys(struct folio_window *_Nonnull window)
+{
+    agenda_char(window, L'j');
+    agenda_selected_has(window, L"保留のタスク", "j chooses the next task of the list");
+    agenda_char(window, L'k');
+    agenda_selected_has(window, L"進行中のタスク", "k chooses the task before");
+    (void)native_key_input_to(window, GetFocus(), 'T', FCONTROL);
+    pump(window);
+    require(agenda_shown(window), "Ctrl+T on the list shows the calendar on the same surface");
+    agenda_row_has(window, 0, L"12/22（火）", "the list starts at the first day from today on");
+    agenda_row_has(window, 1, L"進行中のタスク", "its task follows the heading");
+    agenda_row_has(window, 2, L"日付なし", "the undated tasks are at the end");
+    agenda_row_has(window, 3, L"保留のタスク", "an undated task on hold is among them");
+    agenda_char(window, L'h');
+    agenda_row_has(window, 0, L"12/18（金）", "h selects the day before: its heading is first");
+    agenda_row_has(window, 1, L"完了したタスク（完了）", "a done task is listed on its day");
+    agenda_char(window, L'l');
+    agenda_row_has(window, 0, L"12/22（火）", "l selects the next day");
+    agenda_char(window, L'j');
+    agenda_row_has(window, 0, L"日付なし", "j selects the day a week later, after the dated task");
+    agenda_char(window, L'k');
+    agenda_char(window, L'L');
+    agenda_row_has(window, 0, L"日付なし", "L shows the next month");
+    agenda_char(window, L'H');
+    agenda_row_has(window, 0, L"12/22（火）", "H shows the month before");
+    (void)native_key_input_to(window, GetFocus(), VK_NEXT, 0);
+    pump(window);
+    agenda_row_has(window, 0, L"日付なし", "Page Down shows the next month");
+    agenda_char(window, L't');
+    agenda_row_has(window, 0, L"12/22（火）", "t selects today");
+    (void)native_key_input_to(window, GetFocus(), VK_LEFT, 0);
+    pump(window);
+    agenda_row_has(window, 0, L"12/18（金）", "the arrows move the day too");
+    (void)native_key_input_to(window, GetFocus(), VK_RIGHT, 0);
+    pump(window);
+}
+
+/* Enter in the month gives the keys to the list; there j and k choose, q and Esc give the keys
+ * back (Esc does not close the surface), and Enter goes to the task's line. */
+static void agenda_calendar_list(struct folio_window *_Nonnull window)
+{
+    (void)native_key_input_to(window, GetFocus(), VK_RETURN, 0);
+    pump(window);
+    require(agenda_shown(window), "Enter in the month opens no note");
+    agenda_selected_has(window, L"進行中のタスク", "the list's first task is chosen");
+    agenda_char(window, L'j');
+    agenda_selected_has(window, L"保留のタスク", "j chooses the next task of the calendar's list");
+    agenda_row_has(window, 0, L"12/22（火）", "in the list j does not move the day");
+    agenda_char(window, L'q');
+    agenda_char(window, L'j');
+    agenda_row_has(window, 0, L"日付なし", "after q the month has the keys again");
+    agenda_char(window, L't');
+    (void)native_key_input_to(window, GetFocus(), VK_RETURN, 0);
+    pump(window);
+    (void)native_key_input_to(window, GetFocus(), VK_ESCAPE, 0);
+    pump(window);
+    require(agenda_shown(window), "Esc in the list gives the keys back; the surface stays");
+    agenda_char(window, L'h');
+    agenda_row_has(window, 0, L"12/18（金）", "after Esc the month has the keys again");
+    (void)native_key_input_to(window, GetFocus(), VK_RETURN, 0);
+    pump(window);
+    (void)native_key_input_to(window, GetFocus(), VK_RETURN, 0);
+    pump(window);
+    require(!agenda_shown(window), "Enter in the list goes to the task's note");
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    CHARRANGE caret = {0, 0};
+    SendMessageW(body, EM_EXGETSEL, 0, (LPARAM)&caret);
+    require(SendMessageW(body, EM_EXLINEFROMCHAR, 0, caret.cpMin) ==
+                SendMessageW(body, EM_EXLINEFROMCHAR, 0, footnote_find(body, L"完了したタスク", 0)),
+            "the caret is on the done task's line");
+}
+
+/* The tabs and a day are pressed; Ctrl+T on the calendar closes the surface and the next Ctrl+T
+ * shows the list again. */
+static void agenda_calendar_presses(struct folio_window *_Nonnull window)
+{
+    struct accessible_request back = {.item = {.kind = ACCESSIBLE_GO_BACK},
+                                      .action = ACCESSIBLE_ACTION_INVOKE};
+    require(folio_window_accessible_action(window, &back) == S_OK, "go back to the calendar");
+    pump(window);
+    require(agenda_shown(window), "「戻る」 returns to the agenda's surface");
+    agenda_row_has(window, 0, L"12/18（金）", "the calendar is shown again on its day");
+    HWND layer = GetFocus();
+    agenda_press(window, layer, agenda_day_point(layer, 24));
+    agenda_row_has(window, 0, L"日付なし", "pressing 12/23 selects it");
+    agenda_press(window, layer, agenda_day_point(layer, 23));
+    agenda_row_has(window, 0, L"12/22（火）", "pressing 12/22 selects it");
+    agenda_press(window, layer, agenda_tab_point(layer, false));
+    agenda_row_has(window, 0, L"7 日以内", "the 「一覧」 tab shows the list");
+    agenda_selected_has(window, L"進行中のタスク", "the list has a task chosen");
+    agenda_press(window, layer, agenda_tab_point(layer, true));
+    agenda_row_has(window, 0, L"12/22（火）",
+                   "the 「カレンダー」 tab shows the calendar, on today");
+    (void)native_key_input_to(window, GetFocus(), 'T', FCONTROL);
+    pump(window);
+    require(!agenda_shown(window), "Ctrl+T on the calendar closes the surface");
+    header_shortcut(window, 'T', FCONTROL);
+    pump(window);
+    require(agenda_shown(window), "Ctrl+T opens the agenda again");
+    agenda_row_has(window, 0, L"7 日以内", "it opens on the list");
+    agenda_selected_has(window, L"進行中のタスク", "with its first task chosen");
+}
+
 /* Enter goes to the task's line in its note; 「戻る」 shows the agenda again. */
 static void agenda_jumps(struct folio_window *_Nonnull window)
 {
@@ -21573,6 +21752,9 @@ static void agenda_pane(struct native_fixture *_Nonnull fixture)
             "an agenda window");
     pump(window);
     agenda_opens(fixture, window);
+    agenda_calendar_keys(window);
+    agenda_calendar_list(window);
+    agenda_calendar_presses(window);
     agenda_jumps(window);
     agenda_keeps_choice(fixture, window);
     agenda_back_over_gone(fixture, window);

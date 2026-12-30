@@ -981,7 +981,8 @@ static const char *_Nonnull const expected[] = {
         "進行中と保留のタスクはありません。タスクの一覧のノートに「- [ ] 文」の行を書くと、ここに"
         "並びます。",
     [UI_TEXT_AGENDA_FAILED] = "タスクを集められませんでした。予定を開き直すと、もう一度集めます。",
-    [UI_TEXT_AGENDA_GUIDANCE] = "↑↓ 選択 / Enter そのノートのその行へ / Alt+← 戻る / Esc 閉じる",
+    [UI_TEXT_AGENDA_GUIDANCE] =
+        "j k 選択 / Enter そのノートのその行へ / Ctrl+T カレンダー / Esc 閉じる",
     [UI_TEXT_AGENDA_DRAWER] = "予定　進行中 {n} 件",
     [UI_TEXT_AGENDA_NOTE_OPEN] = "進行中のタスク {n} 件",
     [UI_TEXT_AGENDA_DAY] = "{k}/{n}（{name}）",
@@ -1033,6 +1034,17 @@ static const char *_Nonnull const expected[] = {
     [UI_TEXT_MONTH_SAID] = "{from}（{to}）",
     [UI_TEXT_MONTH_START_SAID] = "{from} から。終わりの日を選んでください。",
     [UI_TEXT_MONTH_RANGE_SAID] = "{from} から {to}",
+    [UI_TEXT_CALENDAR_VIEW_LIST] = "一覧",
+    [UI_TEXT_CALENDAR_VIEW_MONTH] = "カレンダー",
+    [UI_TEXT_CALENDAR_SUMMARY] = "{name}の予定 {n} 件{from}　／　日付なし {k} 件",
+    [UI_TEXT_CALENDAR_SUMMARY_DETAIL] = "（期限切れ {n}・保留 {k}）",
+    [UI_TEXT_CALENDAR_GUIDANCE_MONTH] =
+        "h j k l 日 / H L 月 / t 今日 / Enter 右の一覧へ / Ctrl+T 閉じる",
+    [UI_TEXT_CALENDAR_GUIDANCE_LIST] = "j k 選択 / Enter そのノートのその行へ / q 月へ戻る",
+    [UI_TEXT_CALENDAR_LEGEND_RANGE] = "期間（日をまたぐ）",
+    [UI_TEXT_CALENDAR_DONE_ROW] = "{name}（完了）　{from}　{to}",
+    [UI_TEXT_CALENDAR_DAY_SAID] = "{from}　{n} 件",
+    [UI_TEXT_CALENDAR_NONE] = "この日から先の予定はありません。",
     [UI_TEXT_GO_NOWHERE_BACK] = "戻る先がありません。",
     [UI_TEXT_GO_NOWHERE_FORWARD] = "進む先がありません。",
     [UI_TEXT_TOOLTIP_GO_BACK] = "{name} {n} 行目へ戻る ({from})",
