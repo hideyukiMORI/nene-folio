@@ -163,6 +163,7 @@ static bool archive_case;     /* #1543: the archives kept out of the drawer (the
 static bool tidy_case;        /* #1544: the done tasks are put away (its own task list) */
 static bool agenda_case;      /* #1518: the agenda of every task list (with the same note) */
 static bool task_assist_case; /* #1611: the candidates at the caret of a task list */
+static bool task_month_case;  /* #1617: the small month the candidates open */
 static bool code_copy_keys_case_selected;
 static bool code_copy_scroll_case;
 static bool code_copy_scroll_96;
@@ -22950,16 +22951,19 @@ static struct task_offer assist_offer(struct native_fixture *_Nonnull fixture, H
 static void assist_days_listed(struct native_fixture *_Nonnull fixture, HWND _Nonnull body)
 {
     struct task_offer offer = assist_offer(fixture, body);
-    require(offer.kind == TASK_ASSIST_KIND_DATE && offer.count == 5 &&
+    require(offer.kind == TASK_ASSIST_KIND_DATE && offer.count == 7 &&
                 strcmp(offer.rows[0].label, "今日（土）") == 0 &&
                 strcmp(offer.rows[0].code, "2026-12-19") == 0 &&
                 strcmp(offer.rows[1].label, "明日（日）") == 0 &&
                 strcmp(offer.rows[2].label, "今週末（土）") == 0 &&
                 strcmp(offer.rows[3].label, "来週の月曜") == 0 &&
-                strcmp(offer.rows[4].label, "時刻を付ける") == 0 &&
-                strcmp(offer.rows[4].code, "T") == 0,
-            "the rows are the five days that put text in");
-    assist_placed(body, 5);
+                strcmp(offer.rows[4].label, "日付を選ぶ…") == 0 &&
+                strcmp(offer.rows[4].code, "") == 0 &&
+                strcmp(offer.rows[5].label, "時刻を付ける") == 0 &&
+                strcmp(offer.rows[5].code, "T") == 0 &&
+                strcmp(offer.rows[6].label, "何日かにわたる") == 0,
+            "the rows are the seven candidates; the month's two put no text in");
+    assist_placed(body, 7);
 }
 
 /* Ctrl+J, Ctrl+K and the arrows move the selected row and not the caret; Enter puts the row in. */
@@ -23209,9 +23213,9 @@ static void task_assist_pane(struct native_fixture *_Nonnull fixture)
             "assist window");
     HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
     require(SetWindowPos(root, nullptr, 20, 20, MulDiv(720, (int)GetDpiForWindow(root), 96),
-                         MulDiv(560, (int)GetDpiForWindow(root), 96),
+                         MulDiv(640, (int)GetDpiForWindow(root), 96),
                          SWP_NOZORDER | SWP_NOACTIVATE),
-            "an assist window");
+            "an assist window"); /* tall enough for the seven candidates under the first task */
     pump(window);
     action(window, ACCESSIBLE_EDIT);
     HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
@@ -23234,6 +23238,284 @@ static void task_assist_pane(struct native_fixture *_Nonnull fixture)
     folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_BOTH);
 }
 
+/* #1617 / ADR0137 decisions 15 and 16: the small month the candidates 「日付を選ぶ…」 and
+ * 「何日かにわたる」 open. The month is the body's layered child; the test reads its place and what
+ * the keys and presses leave in the editor. The test clock's today is 2026-12-19, a Saturday, and
+ * its week starts on Sunday: December's grid starts on November 29, so cell n is that day + n.
+ * A real IME is not driven here (the body's IME context is taken off while the month is up). */
+static HWND month_layer(HWND _Nonnull body)
+{
+    return FindWindowExW(body, nullptr, L"NeNeFolioTaskMonth", nullptr);
+}
+
+static bool month_up(HWND _Nonnull body)
+{
+    HWND month = month_layer(body);
+    return month != nullptr && IsWindowVisible(month);
+}
+
+/* ` @` typed at the end of the first task, then the candidate `row` chosen with Ctrl+J and Enter:
+ * row 4 is 「日付を選ぶ…」, row 6 「何日かにわたる」. */
+static void month_open(struct folio_window *_Nonnull window, HWND _Nonnull body, int row)
+{
+    assist_open_days(window, body);
+    for (int step = 0; step < row; ++step)
+        require(native_key_input(window, 'J', FCONTROL), "Ctrl+J chooses the next candidate");
+    require(native_key_input(window, VK_RETURN, 0) && !assist_up(body) && month_up(body),
+            "Enter on a candidate of the month closes the list and shows the small month");
+    require(assist_text_has(body, L"@2026-12-22 @\r") && GetFocus() == body,
+            "the `@` stays in the text and the keyboard in the editor while the month is up");
+}
+
+/* Takes what the month left after the first task out again. */
+static void month_restore(HWND _Nonnull body, const wchar_t *_Nonnull left)
+{
+    assist_remove(body, left);
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"\r");
+}
+
+/* The month lies inside the body and is as tall as its title, weekdays, six weeks and two lines
+ * of keys at the window's DPI. */
+static void month_placed(HWND _Nonnull body)
+{
+    RECT month, client;
+    GetWindowRect(month_layer(body), &month);
+    MapWindowPoints(nullptr, body, (POINT *)&month, 2);
+    GetClientRect(body, &client);
+    int dpi = (int)GetDpiForWindow(body);
+    require(month.left >= 0 && month.top >= 0 && month.right <= client.right &&
+                month.bottom <= client.bottom,
+            "the month stays inside the body");
+    LONG tall = 1 + MulDiv(32, dpi, 96) + MulDiv(22, dpi, 96) + 6 * MulDiv(28, dpi, 96) +
+                3 * MulDiv(5, dpi, 96) + 1 + 2 * MulDiv(20, dpi, 96) + 1;
+    require(month.bottom - month.top == tall && month.right - month.left >= 7 * MulDiv(34, dpi, 96),
+            "the month is as tall as its parts and at least seven cells wide");
+}
+
+/* h j k l and the arrows move the day, H and L the month; Enter puts the day in. */
+static void month_keys_pick(struct native_fixture *_Nonnull fixture,
+                            struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    month_open(window, body, 4);
+    month_placed(body);
+    LONG caret = assist_caret(body);
+    require(native_key_input(window, 'L', 0) && native_key_input(window, 'J', 0) &&
+                native_key_input(window, 'H', 0) && native_key_input(window, 'K', 0) &&
+                native_key_input(window, VK_RIGHT, 0) && native_key_input(window, VK_DOWN, 0),
+            "h j k l and the arrows are the month's keys while it is up");
+    require(month_up(body) && assist_caret(body) == caret && assist_text_has(body, L" @\r") &&
+                !assist_text_has(body, L"@l") && !assist_text_has(body, L"@L"),
+            "the month stays up, the caret does not move and no letter is typed");
+    require(native_key_input(window, VK_RETURN, 0) && !month_up(body),
+            "Enter is the month's key and closes it");
+    require(assist_text_has(body, L"進行中のタスク @2026-12-22 @2026-12-27\r"),
+            "the day the keys reached (the 19th, a day and a week on) takes the place of the `@`");
+    require(assist_caret(body) == caret + 10 && GetFocus() == body &&
+                folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT &&
+                task_saved_has(fixture, "- [ ] 進行中のタスク @2026-12-22\n"),
+            "the caret is after the date, the keyboard stays in the editor, nothing is saved");
+    SendMessageW(body, EM_UNDO, 0, 0);
+    pump(window);
+    require(assist_text_has(body, L"進行中のタスク @2026-12-22 @\r") && !month_up(body),
+            "one Undo takes the date out again");
+    month_restore(body, L" @\r");
+    month_open(window, body, 4);
+    require(native_key_input(window, 'L', FSHIFT) && native_key_input(window, 'L', FSHIFT) &&
+                native_key_input(window, 'H', FSHIFT) && native_key_input(window, VK_NEXT, 0) &&
+                native_key_input(window, VK_PRIOR, 0) && native_key_input(window, VK_RETURN, 0),
+            "H and L (and Page Up and Page Down) are the month's keys");
+    require(assist_text_has(body, L"@2026-12-22 @2027-01-19\r"),
+            "two months on and one back keeps the day of the month");
+    month_restore(body, L" @2027-01-19\r");
+}
+
+/* `.` makes the day the range's first end; the candidate 「何日かにわたる」 asks for it first. */
+static void month_keys_range(struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    month_open(window, body, 4);
+    require(native_key_input(window, VK_OEM_PERIOD, 0) && native_key_input(window, 'L', 0) &&
+                native_key_input(window, 'L', 0) && month_up(body),
+            "`.` and the moves keep the month up");
+    require(native_key_input(window, VK_RETURN, 0) &&
+                assist_text_has(body, L"@2026-12-22 @2026-12-19..2026-12-21\r"),
+            "Enter puts the range from the marked day to the selected day in");
+    month_restore(body, L" @2026-12-19..2026-12-21\r");
+    month_open(window, body, 4);
+    require(native_key_input(window, VK_OEM_PERIOD, 0) && native_key_input(window, 'H', 0) &&
+                native_key_input(window, VK_OEM_PERIOD, 0) &&
+                native_key_input(window, VK_RETURN, 0) &&
+                assist_text_has(body, L"@2026-12-22 @2026-12-18\r"),
+            "a second `.` gives the range up: Enter puts the single day in");
+    month_restore(body, L" @2026-12-18\r");
+    month_open(window, body, 6);
+    require(native_key_input(window, 'H', 0) && native_key_input(window, VK_RETURN, 0) &&
+                month_up(body) && assist_text_has(body, L"@2026-12-22 @\r"),
+            "in a range that was asked for, the first Enter only sets the first end");
+    require(native_key_input(window, 'J', 0) && native_key_input(window, VK_RETURN, 0) &&
+                !month_up(body) && assist_text_has(body, L"@2026-12-22 @2026-12-18..2026-12-25\r"),
+            "the second Enter puts the range in");
+    month_restore(body, L" @2026-12-18..2026-12-25\r");
+}
+
+/* q and Esc close the month only; another letter does nothing; a key with Ctrl closes the month
+ * and goes on; a held Enter's repeat is not the month's Enter. */
+static void month_keys_close(struct native_fixture *_Nonnull fixture,
+                             struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    month_open(window, body, 4);
+    require(native_key_input(window, 'A', 0) && native_key_input(window, VK_TAB, 0) &&
+                native_key_input(window, VK_SPACE, 0) && month_up(body) &&
+                assist_text_has(body, L"@2026-12-22 @\r"),
+            "a key that is not the month's is kept from the editor and does nothing");
+    MSG held = {.hwnd = body, .message = WM_KEYDOWN, .wParam = VK_RETURN, .lParam = 0x40000001};
+    require(folio_window_translate(window, &held) && month_up(body) &&
+                assist_text_has(body, L"@2026-12-22 @\r"),
+            "the repeat of a held Enter puts nothing in");
+    require(native_key_input(window, 'Q', 0) && !month_up(body) &&
+                assist_text_has(body, L"@2026-12-22 @\r"),
+            "q closes the month and leaves the text as it was");
+    month_restore(body, L" @\r");
+    month_open(window, body, 4);
+    require(native_key_input(window, VK_ESCAPE, 0) && !month_up(body) && GetFocus() == body &&
+                folio_state_pane_mode(fixture->state) == PANE_MODE_EDIT,
+            "Esc closes the month and neither saves nor leaves the editor");
+    month_restore(body, L" @\r");
+    month_open(window, body, 4);
+    LONG caret = assist_caret(body);
+    (void)native_key_input(window, 'K', FCONTROL);
+    require(!month_up(body) && assist_caret(body) != caret,
+            "a key with Ctrl closes the month and works as it always did");
+    month_restore(body, L" @\r");
+}
+
+/* The centre of cell `cell` (or of the title's arrows, cells 42 and 43) in the month's pixels. */
+static LPARAM month_point(HWND _Nonnull body, int cell)
+{
+    RECT month;
+    GetClientRect(month_layer(body), &month);
+    int dpi = (int)GetDpiForWindow(body);
+    LONG edge = MulDiv(12, dpi, 96);
+    LONG inside = month.right - 2 * edge;
+    LONG column = inside / 7;
+    LONG left = edge + (inside - 7 * column) / 2;
+    LONG top = 1 + MulDiv(32, dpi, 96) + MulDiv(22, dpi, 96);
+    LONG arrow = MulDiv(28, dpi, 96);
+    if (cell == 42)
+        return MAKELPARAM(month.right - edge - arrow - arrow / 2, 1 + MulDiv(16, dpi, 96));
+    if (cell == 43)
+        return MAKELPARAM(month.right - edge - arrow / 2, 1 + MulDiv(16, dpi, 96));
+    return MAKELPARAM(left + (cell % 7) * column + column / 2,
+                      top + (cell / 7) * MulDiv(28, dpi, 96) + MulDiv(14, dpi, 96));
+}
+
+static void month_press(struct folio_window *_Nonnull window, HWND _Nonnull body, int cell)
+{
+    HWND month = month_layer(body);
+    LPARAM point = month_point(body, cell);
+    SendMessageW(month, WM_LBUTTONDOWN, MK_LBUTTON, point);
+    SendMessageW(month, WM_LBUTTONUP, 0, point);
+    pump(window);
+}
+
+/* A pressed day is put in; the title's arrows change the month; the month neither activates nor
+ * takes the keyboard. */
+static void month_pressed_days(struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    month_open(window, body, 4);
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    require(SendMessageW(month_layer(body), WM_MOUSEACTIVATE, (WPARAM)root,
+                         MAKELPARAM(HTCLIENT, WM_LBUTTONDOWN)) == MA_NOACTIVATE,
+            "a press on the month does not activate it");
+    month_press(window, body, 24);
+    require(!month_up(body) && GetFocus() == body &&
+                assist_text_has(body, L"@2026-12-22 @2026-12-23\r"),
+            "pressing a day (cell 24, the 23rd) puts it in and the keyboard stays in the editor");
+    month_restore(body, L" @2026-12-23\r");
+    month_open(window, body, 4);
+    month_press(window, body, 43);
+    month_press(window, body, 43);
+    month_press(window, body, 42);
+    require(month_up(body), "the title's arrows change the month and keep it up");
+    month_press(window, body, 10);
+    require(!month_up(body) && assist_text_has(body, L"@2026-12-22 @2027-01-06\r"),
+            "a day of the month the arrows reached (January's cell 10, the 6th) is put in");
+    month_restore(body, L" @2027-01-06\r");
+    month_open(window, body, 6);
+    month_press(window, body, 22);
+    require(month_up(body), "in a range that was asked for, the first press sets the first end");
+    month_press(window, body, 26);
+    require(!month_up(body) && assist_text_has(body, L"@2026-12-22 @2026-12-21..2026-12-25\r"),
+            "the second press puts the range in");
+    month_restore(body, L" @2026-12-21..2026-12-25\r");
+}
+
+static void month_closes_by(struct folio_window *_Nonnull window, HWND _Nonnull body, UINT message,
+                            const char *_Nonnull why)
+{
+    month_open(window, body, 4);
+    SendMessageW(body, message, 0, 0);
+    pump(window);
+    require(!month_up(body), why);
+    month_restore(body, L" @\r");
+}
+
+/* Everything that closes the candidates closes the month. */
+static void month_closes(struct folio_window *_Nonnull window, HWND _Nonnull body)
+{
+    month_closes_by(window, body, WM_MOUSEWHEEL, "the wheel closes the month");
+    month_closes_by(window, body, WM_MBUTTONDOWN, "a press on the body closes the month");
+    month_closes_by(window, body, WM_VSCROLL, "scrolling closes the month");
+    month_open(window, body, 4);
+    SetFocus(folio_window_accessible_window(window, ACCESSIBLE_WINDOW));
+    pump(window);
+    require(!month_up(body), "the keyboard leaving the body closes the month");
+    SetFocus(body);
+    month_restore(body, L" @\r");
+    month_open(window, body, 4);
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    RECT place;
+    GetWindowRect(root, &place);
+    SetWindowPos(root, nullptr, 0, 0, place.right - place.left + 40, place.bottom - place.top,
+                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    pump(window);
+    require(!month_up(body), "a change of the window's size closes the month");
+    SetWindowPos(root, nullptr, 0, 0, place.right - place.left, place.bottom - place.top,
+                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    pump(window);
+    month_restore(body, L" @\r");
+}
+
+static void task_month_pane(struct native_fixture *_Nonnull fixture)
+{
+    require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
+            "month fixture language");
+    folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_NOTE);
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "month window");
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    require(SetWindowPos(root, nullptr, 20, 20, MulDiv(720, (int)GetDpiForWindow(root), 96),
+                         MulDiv(640, (int)GetDpiForWindow(root), 96),
+                         SWP_NOZORDER | SWP_NOACTIVATE),
+            "a month window");
+    pump(window);
+    action(window, ACCESSIBLE_EDIT);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    month_keys_pick(fixture, window, body);
+    month_keys_range(window, body);
+    month_keys_close(fixture, window, body);
+    month_pressed_days(window, body);
+    month_closes(window, body);
+    action(window, ACCESSIBLE_VIEW);
+    require(task_saved_has(fixture, "- [ ] 進行中のタスク @2026-12-22\n- [-] 保留のタスク\n- [x]"),
+            "the editor went back to the fixture's text and is saved as it was");
+    printf("task month: keys, ranges, closing and presses at %u checks\n", checks);
+    fflush(stdout);
+    folio_window_destroy(window);
+    folio_state_set_layout_mode(fixture->state, FOLIO_LAYOUT_BOTH);
+}
+
 static bool window_or_footnote_case(void)
 {
     return window_place_case || footnote_jump_case || definition_list_case || outline_case ||
@@ -23247,6 +23529,8 @@ static void run_task_list(struct native_fixture *_Nonnull fixture)
         agenda_pane(fixture);
     else if (task_assist_case)
         task_assist_pane(fixture);
+    else if (task_month_case)
+        task_month_pane(fixture);
     else if (tidy_case)
         tidy_pane(fixture);
     else if (archive_case)
@@ -27956,8 +28240,9 @@ static void select_clipboard_fixture(const char *_Nonnull selector)
     archive_case = strcmp(selector, "--archive") == 0;
     tidy_case = strcmp(selector, "--tidy") == 0;
     task_assist_case = strcmp(selector, "--task-assist") == 0;
+    task_month_case = strcmp(selector, "--task-month") == 0;
     task_toggle_case = strcmp(selector, "--task-toggle") == 0 || agenda_case || archive_case ||
-                       tidy_case || task_assist_case;
+                       tidy_case || task_assist_case || task_month_case;
     definition_list_case = strcmp(selector, "--definition-list") == 0;
     outside_refresh_case = strcmp(selector, "--outside-refresh") == 0;
     request_prompt_case = strcmp(selector, "--request-prompt") == 0;

@@ -101,4 +101,24 @@ constexpr WPARAM folio_assist_key_close = 3;    /* Esc, and any key that goes on
 /* A row of the candidates was pressed with the mouse. wParam is the row. Posted by the list: the
  * replacement runs at the head of the message wait, not inside the list's procedure. */
 constexpr UINT folio_message_assist_pressed = WM_APP + 35;
+/* #1617 / ADR0137 decisions 15 and 16: a key while the small month is up, sent synchronously from
+ * the key's translation (the key is then not translated: no WM_CHAR follows). wParam is one of
+ * the folio_month_key values. */
+constexpr UINT folio_message_month_key = WM_APP + 36;
+constexpr WPARAM folio_month_key_previous_day = 0;   /* h, Left */
+constexpr WPARAM folio_month_key_next_day = 1;       /* l, Right */
+constexpr WPARAM folio_month_key_previous_week = 2;  /* k, Up */
+constexpr WPARAM folio_month_key_next_week = 3;      /* j, Down */
+constexpr WPARAM folio_month_key_previous_month = 4; /* H, Page Up */
+constexpr WPARAM folio_month_key_next_month = 5;     /* L, Page Down */
+constexpr WPARAM folio_month_key_mark = 6;           /* `.`: the range's first end */
+constexpr WPARAM folio_month_key_accept = 7;         /* Enter */
+constexpr WPARAM folio_month_key_close = 8;          /* q, Esc, and a key that goes on */
+constexpr WPARAM folio_month_key_nothing = 9; /* a key the month keeps and does nothing with */
+/* A day of the small month, or one of its title's arrows, was pressed with the mouse. wParam is
+ * the cell (0..41) or one of the two values below. Posted by the month: the replacement runs at
+ * the head of the message wait, not inside the month's procedure. */
+constexpr UINT folio_message_month_pressed = WM_APP + 37;
+constexpr WPARAM folio_month_press_previous = 42; /* the title's arrow to the month before */
+constexpr WPARAM folio_month_press_next = 43;     /* the title's arrow to the month after */
 #endif

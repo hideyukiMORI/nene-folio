@@ -8,8 +8,10 @@
 #include "tag_management_step.h"
 #include "tag_management_summary.h"
 #include "task_agenda.h"
+#include "task_month_pick.h"
 #include "task_offer.h"
 #include "task_offer_request.h"
+#include "task_picked.h"
 #include "task_request.h"
 #include "task_result.h"
 struct tag_update;
@@ -789,8 +791,8 @@ folio_state_change_task(struct folio_state *_Nonnull state,
  * after `- [`, the days after an `@` (or `＠`) in a task's line. core's task_assist decides them
  * from the caret's line and today (the clock port's; the window reads no clock). Kind NONE (and
  * READY) outside the editor, in a note whose edited text has no task list mark, on a line longer
- * than 4096 units, and wherever core offers nothing. Only candidates that put text in are listed
- * (PICK and RANGE open the small month, which is not built yet). Failure preserves out. */
+ * than 4096 units, and wherever core offers nothing. PICK and RANGE put no text in (their code is
+ * empty): the window opens the small month for them (#1617). Failure preserves out. */
 [[nodiscard]] enum folio_state_outcome
 folio_state_task_offer(const struct folio_state *_Nonnull state,
                        const struct task_offer_request *_Nonnull request,
@@ -802,6 +804,23 @@ folio_state_task_offer(const struct folio_state *_Nonnull state,
 [[nodiscard]] enum folio_state_outcome folio_state_task_offer_edit(
     const struct folio_state *_Nonnull state, const struct task_offer_request *_Nonnull request,
     enum task_assist_choice choice, struct replace_edit *_Nullable *_Nonnull out);
+/* #1617 / ADR0137 decisions 15 and 16: the small month the candidates 「日付を選ぶ…」 and
+ * 「何日かにわたる」 open: today's month with today selected (the clock port's day; the week's
+ * first day is the port's too), and for `ranging` a range whose first end is not set yet. today is
+ * the day the month marks. TASK_NOT_FOUND only for a clock's impossible day. Failure preserves out
+ * and today. */
+[[nodiscard]] enum folio_state_outcome
+folio_state_task_month(const struct folio_state *_Nonnull state, bool ranging,
+                       struct task_month_pick *_Nonnull out, int32_t *_Nonnull today);
+/* One native replacement that puts the picked day or range in, in the writing of
+ * decision 2: the offer is read again from the same place, and only a DATE offer (the caret still
+ * right after the `@`) is replaced; anything else gets nothing (TASK_NOT_FOUND, also for days the
+ * calendar does not have and a last day before the first). Applied like a candidate's edit. The
+ * caller owns the edit (replace_edit_destroy). Failure preserves out. */
+[[nodiscard]] enum folio_state_outcome
+folio_state_task_pick_edit(const struct folio_state *_Nonnull state,
+                           const struct task_offer_request *_Nonnull request,
+                           struct task_picked picked, struct replace_edit *_Nullable *_Nonnull out);
 [[nodiscard]] enum tag_catalog_status
 folio_state_tag_catalog_status(const struct folio_state *_Nonnull state);
 /* AVAILABLE is required; snapshot is valid until request/close/destroy. */

@@ -63,6 +63,7 @@
 #include "tag_update_request.h"
 #include "task_agenda.h"
 #include "task_counts.h"
+#include "task_date_text.h"
 #include "task_lines.h"
 #include "task_tidy.h"
 #include "task_tidy_move.h"
@@ -9052,10 +9053,8 @@ static void offer_rows(const struct folio_state *_Nonnull state,
     {
         const struct task_assist_item *_Nonnull item = &offer->items[index];
         struct task_assist_row row = {.choice = item->choice};
-        /* #1611: this stage lists only what puts text in. PICK and RANGE open the small month
-         * (the next stage of decision 16); this is the one place that leaves them out. */
-        if (item->text[0] == '\0' ||
-            task_assist_row_format(item, folio_state_language(state), &row) != UI_TEXT_FORMAT_READY)
+        /* PICK and RANGE put no text in: the window opens the small month for them (#1617). */
+        if (task_assist_row_format(item, folio_state_language(state), &row) != UI_TEXT_FORMAT_READY)
             continue;
         if (offer->kind == TASK_ASSIST_KIND_STATE)
             offer_mark(line, offer->replace.start, &row);
@@ -9121,6 +9120,52 @@ enum folio_state_outcome folio_state_task_offer_edit(
             outcome =
                 offer_edit(offer_units(request, &offer, utf8_text_bytes(line)), item->text, out);
     }
+    utf8_text_destroy(line);
+    return outcome;
+}
+
+/* #1617 / ADR0137 decisions 15 and 16: the week's first day from the clock port (the Windows
+ * setting; the unit tests' fixed day). A port's value outside 0..6 is read as Sunday. */
+static int week_start(const struct folio_state *_Nonnull state)
+{
+    int first = state->calendar.week_start(state->calendar.adapter);
+    return first >= 0 && first <= 6 ? first : 6;
+}
+
+enum folio_state_outcome folio_state_task_month(const struct folio_state *_Nonnull state,
+                                                bool ranging, struct task_month_pick *_Nonnull out,
+                                                int32_t *_Nonnull today)
+{
+    int32_t day = agenda_today(state);
+    switch (task_month_pick_begin(day, week_start(state), ranging, out))
+    {
+    case TASK_MONTH_READY:
+        *today = day;
+        return FOLIO_STATE_READY;
+    case TASK_MONTH_NO_SUCH_MONTH:
+    case TASK_MONTH_NO_SUCH_WEEKDAY:
+        break;
+    }
+    return FOLIO_STATE_TASK_NOT_FOUND; /* only a clock's impossible day */
+}
+
+enum folio_state_outcome
+folio_state_task_pick_edit(const struct folio_state *_Nonnull state,
+                           const struct task_offer_request *_Nonnull request,
+                           struct task_picked picked, struct replace_edit *_Nullable *_Nonnull out)
+{
+    char word[task_date_text_range_capacity];
+    if (task_date_text_range(picked.first, picked.last, word, sizeof word) !=
+        TASK_DATE_TEXT_WRITTEN)
+        return FOLIO_STATE_TASK_NOT_FOUND;
+    struct task_assist offer = {.kind = TASK_ASSIST_KIND_NONE};
+    struct utf8_text *_Nullable line = nullptr;
+    enum folio_state_outcome outcome = caret_offer(state, request, &offer, &line);
+    if (outcome != FOLIO_STATE_READY)
+        return outcome;
+    outcome = FOLIO_STATE_TASK_NOT_FOUND;
+    if (offer.kind == TASK_ASSIST_KIND_DATE && line != nullptr)
+        outcome = offer_edit(offer_units(request, &offer, utf8_text_bytes(line)), word, out);
     utf8_text_destroy(line);
     return outcome;
 }

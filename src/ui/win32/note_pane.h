@@ -16,6 +16,7 @@
 #include "note_pane_heading_label.h"
 #include "note_pane_link_outcome.h"
 #include "note_pane_load_outcome.h"
+#include "note_pane_month_view.h"
 #include "note_pane_outcome.h"
 #include "note_pane_readiness.h"
 #include "note_pane_recolor_outcome.h"
@@ -104,6 +105,18 @@ constexpr int note_pane_control_id = 3;
 size_t note_pane_assist_step(struct note_pane *_Nonnull pane, int rows);
 [[nodiscard]] size_t note_pane_assist_choice(const struct note_pane *_Nonnull pane);
 void note_pane_assist_stop(struct note_pane *_Nonnull pane);
+/* #1617 / ADR0137 decisions 15 and 16: the small month at the caret (the candidate
+ * 「日付を選ぶ…」). start shows the view under the caret's line (false while composing, when not
+ * writable, with a selection, or where the month cannot be shown); update draws another view at the
+ * same place. While it is up the keyboard stays in the body, and the body's IME context is taken
+ * off so that the month's one-letter keys arrive as keys with the IME on; stop (and every way the
+ * month ends) puts it back. The month stops by itself in the cases the candidates do. */
+[[nodiscard]] bool note_pane_month_start(struct note_pane *_Nonnull pane,
+                                         const struct note_pane_month_view *_Nonnull view);
+[[nodiscard]] bool note_pane_monthing(const struct note_pane *_Nonnull pane);
+void note_pane_month_update(struct note_pane *_Nonnull pane,
+                            const struct note_pane_month_view *_Nonnull view);
+void note_pane_month_stop(struct note_pane *_Nonnull pane);
 [[nodiscard]] bool note_pane_jump_start(struct note_pane *_Nonnull pane);
 [[nodiscard]] bool note_pane_jumping(const struct note_pane *_Nonnull pane);
 void note_pane_jump_letter(struct note_pane *_Nonnull pane, unsigned character);

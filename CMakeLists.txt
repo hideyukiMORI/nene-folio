@@ -47,7 +47,7 @@ nenefolio_target(nenefolio_core core STATIC
     src/core/note_tag.c src/core/note_tags.c src/core/metadata_scalar.c src/core/note_metadata.c
     src/core/task_line.c src/core/task_lines.c src/core/task_agenda.c src/core/task_agenda_when.c src/core/task_mark_target.c
     src/core/task_tidy.c src/core/task_shelf.c src/core/task_tidy_move.c
-    src/core/task_assist.c src/core/task_assist_row.c src/core/weekday_text.c src/core/task_date_text.c src/core/task_month.c
+    src/core/task_assist.c src/core/task_assist_row.c src/core/weekday_text.c src/core/task_date_text.c src/core/task_month.c src/core/task_month_pick.c src/core/month_text.c
     src/core/task_counts.c src/core/archive_names.c
     src/core/tag_catalog.c src/core/tag_edit_snapshot.c src/core/tag_update.c src/core/note_excerpt.c src/core/note_identity.c src/core/note_source.c src/core/discovery_target.c
     src/core/rtf_text.c src/core/markdown_source_map.c src/core/markdown_source_lookup.c src/core/markdown_outline.c src/core/markdown_blocks.c src/core/markdown_inline_tokens.c
@@ -156,7 +156,7 @@ nenefolio_system_link(nenefolio_adapters gdi32)
 
 nenefolio_target(nenefolio_window ui_win32 STATIC
     src/ui/win32/storage_prompt.c src/ui/win32/folder_picker.c src/ui/win32/file_picker.c src/ui/win32/dropped_files.c
-    src/ui/win32/note_pane_links.c src/ui/win32/note_pane_headings.c src/ui/win32/note_pane_code_button.c src/ui/win32/note_pane_quiet_link.c src/ui/win32/note_pane_caret.c src/ui/win32/note_pane_jump.c src/ui/win32/note_pane_assist.c src/ui/win32/note_pane_images.c src/ui/win32/note_minimap.c src/ui/win32/note_outline.c src/ui/win32/note_pane_sample.c
+    src/ui/win32/note_pane_links.c src/ui/win32/note_pane_headings.c src/ui/win32/note_pane_code_button.c src/ui/win32/note_pane_quiet_link.c src/ui/win32/note_pane_caret.c src/ui/win32/note_pane_jump.c src/ui/win32/note_pane_assist.c src/ui/win32/note_pane_month.c src/ui/win32/note_pane_images.c src/ui/win32/note_minimap.c src/ui/win32/note_outline.c src/ui/win32/note_pane_sample.c
     src/ui/win32/note_pane_geometry.c
     src/ui/win32/accessible_item.c src/ui/win32/accessibility_host.c src/ui/win32/accessibility_node.c
     src/ui/win32/accessibility_native.c
@@ -407,6 +407,7 @@ add_test(NAME footnote_jump_native COMMAND image_status_tests --footnote-jump)
 add_test(NAME task_toggle_native COMMAND image_status_tests --task-toggle)
 add_test(NAME agenda_native COMMAND image_status_tests --agenda)
 add_test(NAME task_assist_native COMMAND image_status_tests --task-assist)
+add_test(NAME task_month_native COMMAND image_status_tests --task-month)
 add_test(NAME archive_native COMMAND image_status_tests --archive)
 add_test(NAME tidy_native COMMAND image_status_tests --tidy)
 add_test(NAME definition_list_native COMMAND image_status_tests --definition-list)
@@ -415,7 +416,7 @@ add_test(NAME open_link_native COMMAND image_status_tests --open-link)
 add_test(NAME outside_refresh_native COMMAND image_status_tests --outside-refresh)
 add_test(NAME request_prompt_native COMMAND image_status_tests --request-prompt)
 add_test(NAME outline_96_native COMMAND image_status_tests --outline-96)
-set_tests_properties(window_place_native fullscreen_native footnote_jump_native task_toggle_native task_assist_native agenda_native archive_native tidy_native definition_list_native outline_native outline_96_native open_link_native outside_refresh_native request_prompt_native PROPERTIES TIMEOUT 30 RESOURCE_LOCK image_status_data)
+set_tests_properties(window_place_native fullscreen_native footnote_jump_native task_toggle_native task_assist_native task_month_native agenda_native archive_native tidy_native definition_list_native outline_native outline_96_native open_link_native outside_refresh_native request_prompt_native PROPERTIES TIMEOUT 30 RESOURCE_LOCK image_status_data)
 set_tests_properties(text_menu_native PROPERTIES TIMEOUT 30 RESOURCE_LOCK image_status_data)
 add_test(NAME editor_format_native COMMAND image_status_tests --format-keys)
 add_test(NAME layout_edit_native COMMAND image_status_tests --layout)

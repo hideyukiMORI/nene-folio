@@ -35,6 +35,7 @@
 #include "command_row.h"
 #include "command_surface_metrics.h"
 #include "command_surface_mode.h"
+#include "diagram_calendar.h"
 #include "discovery_focus.h"
 #include "discovery_layout.h"
 #include "discovery_target.h"
@@ -64,6 +65,7 @@
 #include "menu_request.h"
 #include "minimap_update.h"
 #include "modal_owner.h"
+#include "month_text.h"
 #include "name_prompt.h"
 #include "name_prompt_metrics.h"
 #include "note_excerpt.h"
@@ -95,6 +97,7 @@
 #include "tag_surface_focus.h"
 #include "tag_update.h"
 #include "task_agenda_when.h"
+#include "task_date_text.h"
 #include "task_lines.h"
 #include "task_mark_target.h"
 #include "task_notice.h"
@@ -113,6 +116,7 @@
 #include "utf16_text.h"
 #include "utf8_text.h"
 #include "view_motion.h"
+#include "weekday_text.h"
 #include "window_restore.h"
 
 #include <commctrl.h>
@@ -172,6 +176,10 @@ struct folio_window
     /* #1611 / ADR0137 decision 16: the application's offer the candidates at the caret were made
      * from, kept while the list is up: the row the reader hears and the choice a row stands for. */
     struct task_offer assist_offer;
+    /* #1617 / ADR0137 decisions 15 and 16: the day being picked while the small month is up, and
+     * the day the month marks as today (the application's, from the clock port). */
+    struct task_month_pick month_pick;
+    int32_t month_today;
     bool command_context;
     enum folio_command reporting_command;
     HACCEL _Nullable region_keys;
@@ -1079,6 +1087,8 @@ static bool session_input_message(UINT message)
     case folio_message_assist_typed:
     case folio_message_assist_key:
     case folio_message_assist_pressed:
+    case folio_message_month_key:
+    case folio_message_month_pressed:
         return true;
     default:
         /* Win32のmessageは開いた集合（C-017）。 */
@@ -15361,6 +15371,198 @@ static void assist_show(struct folio_window *_Nonnull self)
     assist_say(self);
 }
 
+/* #1617 / ADR0137 decisions 15 and 16: a day as `YYYY-MM-DD`, the writing a picked day is put in
+ * with (without its `@`). Empty for a day the calendar lacks. */
+static void month_date(int32_t day, char *_Nonnull out)
+{
+    char word[task_date_text_day_capacity] = "";
+    out[0] = '\0';
+    if (task_date_text_day(day, word, sizeof word) == TASK_DATE_TEXT_WRITTEN)
+        memcpy(out, word + 1, strlen(word));
+}
+
+static void month_title(const struct folio_window *_Nonnull self, char16_t *_Nonnull out)
+{
+    enum folio_language language = folio_state_language(self->state);
+    char line[draw_unit_limit];
+    struct ui_text_request title = {
+        .id = UI_TEXT_MONTH_TITLE,
+        .language = language,
+        .n = (size_t)self->month_pick.month.year,
+        .name = ui_text_line(month_text_id(self->month_pick.month.month), language)};
+    out[0] = 0;
+    if (ui_text_format(&title, line, sizeof line) == UI_TEXT_FORMAT_READY)
+        assist_units(line, out, note_pane_month_title_units);
+}
+
+/* The keys' second line says what Enter does now: a day, a range's first end, or its last. */
+static enum ui_text month_hint(const struct task_month_pick *_Nonnull pick)
+{
+    if (pick->anchored)
+        return UI_TEXT_MONTH_HINT_END;
+    return pick->ranging ? UI_TEXT_MONTH_HINT_START : UI_TEXT_MONTH_HINT_PICK;
+}
+
+/* What the small month shows for the day being picked: core says how each cell reads. */
+static void month_view(const struct folio_window *_Nonnull self,
+                       struct note_pane_month_view *_Nonnull out)
+{
+    enum folio_language language = folio_state_language(self->state);
+    const struct task_month_pick *_Nonnull pick = &self->month_pick;
+    *out = (struct note_pane_month_view){.language = language};
+    month_title(self, out->title);
+    assist_units(ui_text_line(UI_TEXT_MONTH_PREVIOUS, language), out->arrows[0],
+                 note_pane_month_arrow_units);
+    assist_units(ui_text_line(UI_TEXT_MONTH_NEXT, language), out->arrows[1],
+                 note_pane_month_arrow_units);
+    for (int day = 0; day < (int)note_pane_month_days; ++day)
+        assist_units(ui_text_line(weekday_text_id(pick->month.week_start + day), language),
+                     out->weekdays[day], note_pane_month_weekday_units);
+    for (int cell = 0; cell < task_month_cells; ++cell)
+        out->cells[cell] = task_month_pick_cell(pick, cell, self->month_today);
+    assist_units(ui_text_line(UI_TEXT_MONTH_HINT_MOVE, language), out->hints[0],
+                 note_pane_month_hint_units);
+    assist_units(ui_text_line(month_hint(pick), language), out->hints[1],
+                 note_pane_month_hint_units);
+}
+
+/* What the reader hears for the selected day: the day and its weekday; with a range's first end
+ * set, the range so far; on the first end itself, that the last day is asked for. */
+static struct ui_text_request month_said(const struct folio_window *_Nonnull self,
+                                         const char *_Nonnull day, const char *_Nonnull anchor)
+{
+    enum folio_language language = folio_state_language(self->state);
+    const struct task_month_pick *_Nonnull pick = &self->month_pick;
+    struct ui_text_request said = {.id = UI_TEXT_MONTH_SAID, .language = language, .from = day};
+    said.to = ui_text_line(weekday_text_id(diagram_calendar_weekday(pick->day)), language);
+    if (pick->anchored && pick->anchor == pick->day)
+        said.id = UI_TEXT_MONTH_START_SAID;
+    else if (pick->anchored)
+    {
+        said.id = UI_TEXT_MONTH_RANGE_SAID;
+        said.from = pick->anchor < pick->day ? anchor : day;
+        said.to = pick->anchor < pick->day ? day : anchor;
+    }
+    return said;
+}
+
+static void month_say(struct folio_window *_Nonnull self)
+{
+    char day[task_date_text_day_capacity];
+    char anchor[task_date_text_day_capacity];
+    char line[draw_unit_limit];
+    char16_t units[draw_unit_limit];
+    month_date(self->month_pick.day, day);
+    month_date(self->month_pick.anchor, anchor);
+    struct ui_text_request said = month_said(self, day, anchor);
+    if (ui_text_format(&said, line, sizeof line) == UI_TEXT_FORMAT_READY &&
+        wide_units(line, units) > 0)
+        accessibility_host_notify(self->accessibility,
+                                  (struct accessible_item){.kind = ACCESSIBLE_NOTICE}, units);
+}
+
+/* The candidates 「日付を選ぶ…」 and 「何日かにわたる」: the small month goes up where the list
+ * was, on today's month (the application's day and week start). The `@` stays in the text until a
+ * day is put in its place. */
+static void month_open(struct folio_window *_Nonnull self, bool ranging)
+{
+    struct task_month_pick pick = {.day = 0};
+    int32_t today = 0;
+    struct note_pane_month_view view;
+    if (self->pane == nullptr ||
+        folio_state_task_month(self->state, ranging, &pick, &today) != FOLIO_STATE_READY)
+        return;
+    self->month_pick = pick;
+    self->month_today = today;
+    month_view(self, &view);
+    if (note_pane_month_start(self->pane, &view))
+        month_say(self);
+}
+
+/* The selected day, the month or the range changed: the month is drawn again and read. */
+static void month_refresh(struct folio_window *_Nonnull self)
+{
+    struct note_pane_month_view view;
+    month_view(self, &view);
+    note_pane_month_update(self->pane, &view);
+    if (note_pane_monthing(self->pane))
+        month_say(self);
+}
+
+/* Enter (or a pressed day): a range that was asked for takes its first end first; otherwise the
+ * day or the range is put in the `@`'s place by one replacement, like a candidate (one Undo unit,
+ * the caret after the text). The application reads the place again from the editor's text now. */
+static void month_accept(struct folio_window *_Nonnull self)
+{
+    struct task_picked picked = {0, 0};
+    switch (task_month_pick_accept(&self->month_pick, &picked.first, &picked.last))
+    {
+    case TASK_MONTH_ANSWER_STARTED:
+        month_refresh(self);
+        return;
+    case TASK_MONTH_ANSWER_CHOSEN:
+        break;
+    }
+    note_pane_month_stop(self->pane);
+    struct task_offer_request place = {.units = u""};
+    struct replace_edit *_Nullable edit = nullptr;
+    enum folio_state_outcome outcome = assist_place(self, &place);
+    if (outcome == FOLIO_STATE_READY)
+        outcome = folio_state_task_pick_edit(self->state, &place, picked, &edit);
+    if (outcome == FOLIO_STATE_READY && edit != nullptr)
+        outcome = apply_note_edit(self, edit);
+    replace_edit_destroy(edit);
+    if (outcome != FOLIO_STATE_READY && outcome != FOLIO_STATE_TASK_NOT_FOUND)
+        report_outcome(self, outcome);
+}
+
+/* The moves of folio_month_key_previous_day .. folio_month_key_next_month, in that order. */
+static const enum task_month_step month_steps[] = {
+    TASK_MONTH_STEP_PREVIOUS_DAY, TASK_MONTH_STEP_NEXT_DAY,       TASK_MONTH_STEP_PREVIOUS_WEEK,
+    TASK_MONTH_STEP_NEXT_WEEK,    TASK_MONTH_STEP_PREVIOUS_MONTH, TASK_MONTH_STEP_NEXT_MONTH};
+
+/* A key while the small month is up (translate_month_key chose what it means). Non-zero when the
+ * month was up. */
+static LRESULT month_key(struct folio_window *_Nonnull self, WPARAM key)
+{
+    if (self->pane == nullptr || !note_pane_monthing(self->pane))
+        return 0;
+    if (key <= folio_month_key_next_month)
+    {
+        if (task_month_pick_move(&self->month_pick, month_steps[key]))
+            month_refresh(self);
+    }
+    else if (key == folio_month_key_mark)
+    {
+        task_month_pick_mark(&self->month_pick);
+        month_refresh(self);
+    }
+    else if (key == folio_month_key_accept)
+        month_accept(self);
+    else if (key == folio_month_key_close)
+        note_pane_month_stop(self->pane);
+    return 1;
+}
+
+/* A day of the month was pressed (it is selected and accepted like Enter), or one of the title's
+ * arrows (the month before, the month after). */
+static void month_pressed(struct folio_window *_Nonnull self, WPARAM place)
+{
+    if (self->pane == nullptr || !note_pane_monthing(self->pane))
+        return;
+    if (place == folio_month_press_previous || place == folio_month_press_next)
+    {
+        if (task_month_pick_move(&self->month_pick, place == folio_month_press_next
+                                                        ? TASK_MONTH_STEP_NEXT_MONTH
+                                                        : TASK_MONTH_STEP_PREVIOUS_MONTH))
+            month_refresh(self);
+    }
+    else if (place < (WPARAM)task_month_cells &&
+             task_month_pick_to(&self->month_pick,
+                                self->month_pick.month.first_cell + (int32_t)place))
+        month_accept(self);
+}
+
 /* Puts the row's candidate in: one replacement through the path a task change takes while
  * editing (one Undo unit, the caret after the text). The application reads the offer again from
  * the editor's text now; a text that is no longer the one the list was made from gets nothing. */
@@ -15371,6 +15573,11 @@ static void assist_accept(struct folio_window *_Nonnull self, size_t row)
         return;
     enum task_assist_choice choice = self->assist_offer.rows[row].choice;
     note_pane_assist_stop(self->pane);
+    if (choice == TASK_ASSIST_CHOICE_PICK || choice == TASK_ASSIST_CHOICE_RANGE)
+    {
+        month_open(self, choice == TASK_ASSIST_CHOICE_RANGE);
+        return;
+    }
     struct task_offer_request place = {.units = u""};
     struct replace_edit *_Nullable edit = nullptr;
     enum folio_state_outcome outcome = assist_place(self, &place);
@@ -21792,6 +21999,22 @@ static LRESULT on_copy_data(struct folio_window *_Nonnull self, LPARAM lparam)
     return TRUE;
 }
 
+/* The body's requests about the candidates at the caret and the small month (#1611 / #1617). */
+static LRESULT on_assist_request(struct folio_window *_Nonnull self, UINT message, WPARAM wparam)
+{
+    if (message == folio_message_assist_key)
+        return assist_key(self, wparam);
+    if (message == folio_message_month_key)
+        return month_key(self, wparam);
+    if (message == folio_message_assist_typed)
+        assist_show(self);
+    else if (message == folio_message_assist_pressed)
+        assist_accept(self, (size_t)wparam);
+    else
+        month_pressed(self, wparam);
+    return 0;
+}
+
 static LRESULT on_child_request(struct folio_window *_Nonnull self, UINT message, WPARAM wparam,
                                 LPARAM lparam)
 {
@@ -21807,13 +22030,11 @@ static LRESULT on_child_request(struct folio_window *_Nonnull self, UINT message
     case folio_message_task_key:
         return task_key(self, wparam != 0) ? 1 : 0;
     case folio_message_assist_typed:
-        assist_show(self);
-        return 0;
     case folio_message_assist_key:
-        return assist_key(self, wparam);
     case folio_message_assist_pressed:
-        assist_accept(self, (size_t)wparam);
-        return 0;
+    case folio_message_month_key:
+    case folio_message_month_pressed:
+        return on_assist_request(self, message, wparam);
     case folio_message_tidy_answer:
         if (wparam == 2)
             self->tidy_enter_held = false;
@@ -22822,6 +23043,79 @@ static bool translate_assist_key(const struct folio_window *_Nonnull window,
     return meaning != folio_assist_key_close || escape;
 }
 
+/* #1617 / ADR0137 decisions 15 and 16: what a key means while the small month is up. The month
+ * has no text to type, so one-letter keys are its keys: h j k l move the day like the arrows, H
+ * and L change the month like Page Up and Page Down, `.` starts (or gives up) a range, Enter
+ * puts the day in, q and Esc close. Any other key does nothing. */
+static WPARAM month_plain_key(WPARAM key)
+{
+    switch (key)
+    {
+    case 'H':
+    case VK_LEFT:
+        return folio_month_key_previous_day;
+    case 'L':
+    case VK_RIGHT:
+        return folio_month_key_next_day;
+    case 'K':
+    case VK_UP:
+        return folio_month_key_previous_week;
+    case 'J':
+    case VK_DOWN:
+        return folio_month_key_next_week;
+    case VK_PRIOR:
+        return folio_month_key_previous_month;
+    case VK_NEXT:
+        return folio_month_key_next_month;
+    case VK_OEM_PERIOD:
+    case VK_DECIMAL:
+        return folio_month_key_mark;
+    case VK_RETURN:
+        return folio_month_key_accept;
+    case 'Q':
+    case VK_ESCAPE:
+        return folio_month_key_close;
+    default:
+        return folio_month_key_nothing; /* virtual keys are an open set */
+    }
+}
+
+static WPARAM month_shift_key(WPARAM key)
+{
+    if (key == 'H')
+        return folio_month_key_previous_month;
+    return key == 'L' ? folio_month_key_next_month : folio_month_key_nothing;
+}
+
+/* The keys of the small month, taken before TranslateMessage so that no WM_CHAR follows (the month
+ * is up only in the editor, with the keyboard in the body and the body's IME context off). A key
+ * with Ctrl or Alt closes the month and goes on as the key it is. A modifier alone is no key yet.
+ * A held Enter's repeats do nothing: the Enter that opened the month from the candidates must not
+ * also put today in. */
+static bool translate_month_key(const struct folio_window *_Nonnull window,
+                                const MSG *_Nonnull message)
+{
+    if (window->pane == nullptr || message->hwnd != note_pane_handle(window->pane) ||
+        !note_pane_monthing(window->pane) ||
+        (message->message != WM_KEYDOWN && message->message != WM_SYSKEYDOWN))
+        return false;
+    WPARAM key = message->wParam;
+    BYTE modifiers = pressed_shortcut_modifiers();
+    if (key == VK_SHIFT || key == VK_CONTROL || key == VK_MENU)
+        return false;
+    if (message->message == WM_SYSKEYDOWN || (modifiers & (FCONTROL | FALT)) != 0)
+    {
+        SendMessageW(window->handle, folio_message_month_key, folio_month_key_close, 0);
+        return false;
+    }
+    WPARAM meaning = modifiers == FVIRTKEY ? month_plain_key(key) : month_shift_key(key);
+    bool repeated = (message->lParam & 0x40000000) != 0;
+    if (meaning == folio_month_key_accept && repeated)
+        meaning = folio_month_key_nothing;
+    SendMessageW(window->handle, folio_message_month_key, meaning, 0);
+    return true;
+}
+
 /* The confirmation was answered with Enter held down: until the key is released or pressed anew,
  * its repeats are dropped (the note may be edited again by then). wParam 2 says it ended. */
 static bool translate_tidy_held(const struct folio_window *_Nonnull window,
@@ -22841,7 +23135,7 @@ bool folio_window_translate(const struct folio_window *_Nonnull window, const MS
 {
     if (cancel_drawer_input(window, message) || session_blocks_queued_input(window, message) ||
         translate_tidy_held(window, message) || translate_tidy_key(window, message) ||
-        translate_assist_key(window, message))
+        translate_assist_key(window, message) || translate_month_key(window, message))
         return true;
     if (translate_minimap_wheel(window, message))
         return true;
