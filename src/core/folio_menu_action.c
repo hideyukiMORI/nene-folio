@@ -52,6 +52,9 @@ static const struct folio_menu_action operations[] = {
      FOLIO_TEXT_EDIT_NONE},
     {FOLIO_MENU_ACTION_COMMAND, FOLIO_COMMAND_UNDO_TIDY, FOLIO_MENU_GROUP_SECOND, '6',
      FOLIO_TEXT_EDIT_NONE},
+    /* #1622 / ADR0137 decision 16: the guide of the writing, the last of the task commands. */
+    {FOLIO_MENU_ACTION_COMMAND, FOLIO_COMMAND_TASK_GUIDE, FOLIO_MENU_GROUP_SECOND, '7',
+     FOLIO_TEXT_EDIT_NONE},
     /* #1447: back and forward through the places read. */
     {FOLIO_MENU_ACTION_COMMAND, FOLIO_COMMAND_GO_BACK, FOLIO_MENU_GROUP_SECOND, 'W',
      FOLIO_TEXT_EDIT_NONE},

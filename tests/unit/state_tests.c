@@ -14949,12 +14949,12 @@ static enum folio_state_outcome guide_put(const struct folio_state *_Nonnull sta
         ++length;
     size_t kept = span.start - offer_head_count;
     size_t put = replace_edit_length(edit);
-    size_t rest = text->caret - span.start;
-    bool same = span.start == span.end && kept + put + rest == length &&
-                memcmp(text->units + offer_head_count, expected, kept * sizeof expected[0]) == 0 &&
-                memcmp(replace_edit_units(edit), expected + kept, put * sizeof expected[0]) == 0 &&
-                memcmp(text->units + span.start, expected + kept + put,
-                       rest * sizeof expected[0]) == 0;
+    size_t rest = text->count - 2 - span.start; /* to the end of the text's last line but one */
+    bool same =
+        span.start == span.end && kept + put + rest == length &&
+        memcmp(text->units + offer_head_count, expected, kept * sizeof expected[0]) == 0 &&
+        memcmp(replace_edit_units(edit), expected + kept, put * sizeof expected[0]) == 0 &&
+        memcmp(text->units + span.start, expected + kept + put, rest * sizeof expected[0]) == 0;
     replace_edit_destroy(edit);
     return same ? FOLIO_STATE_READY : FOLIO_STATE_CANCELLED;
 }
@@ -14973,8 +14973,7 @@ static void verify_task_guide(void)
                 guide_put(state, &task, TASK_GUIDE_SAMPLE_DAY,
                           u"- [ ] \x8cb7\x3044\x7269 @2026-12-19") == FOLIO_STATE_READY &&
                 guide_put(state, &task, TASK_GUIDE_SAMPLE_RANGE,
-                          u"- [ ] \x8cb7\x3044\x7269 @2026-12-19..2026-12-23") ==
-                    FOLIO_STATE_READY,
+                          u"- [ ] \x8cb7\x3044\x7269 @2026-12-19..2026-12-23") == FOLIO_STATE_READY,
             "a state goes to the line's head and a date to the caret, with the clock's today");
     require(guide_put(state, &task, TASK_GUIDE_SAMPLE_DONE, u"") == FOLIO_STATE_TASK_NOT_FOUND,
             "a line that has its box takes no state");
@@ -14991,12 +14990,22 @@ static void verify_task_guide(void)
     wide.caret = wide.count;
     struct offer_text broken = offer_text_of(offer_head, u"- [ ] \xD83D");
     require(guide_put(state, &wide, TASK_GUIDE_SAMPLE_DAY, u"") == FOLIO_STATE_TASK_LIMIT &&
-                guide_put(state, &broken, TASK_GUIDE_SAMPLE_DAY, u"") ==
-                    FOLIO_STATE_NOTE_MALFORMED,
+                guide_put(state, &broken, TASK_GUIDE_SAMPLE_DAY, u"") == FOLIO_STATE_NOTE_MALFORMED,
             "a line longer than the limit, or one that is not UTF-16, takes no sample");
+    struct offer_text front = offer_text_of(offer_head, u"- one");
+    front.caret = 6; /* inside `tasks: true` */
+    struct offer_text fence = front;
+    fence.caret = offer_head_count - 2; /* at the end of the closing `---` */
+    struct offer_text first = front;
+    first.caret = offer_head_count; /* the head of the body's first line */
+    require(guide_put(state, &front, TASK_GUIDE_SAMPLE_DAY, u"") == FOLIO_STATE_TASKS_UNAVAILABLE &&
+                guide_put(state, &fence, TASK_GUIDE_SAMPLE_IN_PROGRESS, u"") ==
+                    FOLIO_STATE_TASKS_UNAVAILABLE &&
+                guide_put(state, &first, TASK_GUIDE_SAMPLE_IN_PROGRESS, u"- [ ] one") ==
+                    FOLIO_STATE_READY,
+            "a line of the front matter takes no sample, and the body's first line does");
     char shown[40] = "kept";
-    require(folio_state_task_guide_text(state, TASK_GUIDE_SAMPLE_SPAN, shown, sizeof shown) ==
-                    23 &&
+    require(folio_state_task_guide_text(state, TASK_GUIDE_SAMPLE_SPAN, shown, sizeof shown) == 23 &&
                 strcmp(shown, "@2026-12-19T14:00-15:00") == 0 &&
                 folio_state_task_guide_text(state, TASK_GUIDE_SAMPLE_SPAN, shown, 4) == 0 &&
                 shown[0] == '\0',

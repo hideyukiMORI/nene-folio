@@ -99,6 +99,7 @@
 #include "task_agenda_when.h"
 #include "task_calendar.h"
 #include "task_date_text.h"
+#include "task_guide_sample.h"
 #include "task_lines.h"
 #include "task_mark_target.h"
 #include "task_notice.h"
@@ -378,6 +379,8 @@ struct folio_window
     int32_t agenda_pick_today;
     struct task_calendar *_Nullable agenda_calendar;
     uint64_t agenda_calendar_revision;
+    /* #1622: the guide's line for a sample that was not put in; UI_TEXT_EMPTY without one. */
+    enum ui_text guide_notice;
     enum session_phase session_phase;
     HWND _Nullable session_return_focus;
     enum ui_text session_reason;
@@ -1519,6 +1522,27 @@ static bool bookmark_surface(const struct folio_window *_Nonnull self)
     return self->command_surface == COMMAND_SURFACE_BOOKMARKS;
 }
 
+/* #1622 / ADR0137 decision 16: the guide of a task list's writing. Its rows are a heading, the
+ * three states, a heading and the four dates. */
+constexpr size_t guide_row_count = task_guide_sample_count + 2;
+constexpr size_t guide_dates_slot = task_guide_state_count + 1;
+constexpr size_t guide_text_capacity = 96;
+constexpr int base_guide_width = 560;
+constexpr int base_guide_sample_width = 260;
+
+static bool guide_surface(const struct folio_window *_Nonnull self)
+{
+    return self->command_surface == COMMAND_SURFACE_TASK_GUIDE;
+}
+
+/* The surfaces whose Enter takes the selected row of their own list: the history, the bookmarks
+ * and the guide. */
+static bool listed_row_surface(const struct folio_window *_Nonnull self)
+{
+    return self->command_surface == COMMAND_SURFACE_HISTORY ||
+           self->command_surface == COMMAND_SURFACE_BOOKMARKS || guide_surface(self);
+}
+
 /* #1518: the agenda, in the right area where the note is. */
 static bool agenda_surface(const struct folio_window *_Nonnull self)
 {
@@ -1700,6 +1724,20 @@ static enum folio_state_outcome switch_note(struct folio_window *_Nonnull self, 
 static bool agenda_visit(struct folio_window *_Nonnull self, enum visit_direction direction);
 static void agenda_collected(struct folio_window *_Nonnull self);
 static void execute_agenda(struct folio_window *_Nonnull self, const char *_Nonnull argument);
+static RECT guide_surface_rect(const struct folio_window *_Nonnull self);
+static RECT guide_rows_rect(const struct folio_window *_Nonnull self);
+static void draw_guide_surface(const struct folio_window *_Nonnull self, HDC device, RECT bounds);
+static bool guide_row_name(const struct folio_window *_Nonnull self, size_t slot,
+                           char16_t *_Nonnull out);
+static bool guide_sample_at(size_t slot, enum task_guide_sample *_Nonnull out);
+static bool guide_navigate(struct folio_window *_Nonnull self, WPARAM key);
+static bool guide_character(struct folio_window *_Nonnull self, WPARAM character);
+static void guide_accept(struct folio_window *_Nonnull self);
+static void click_guide_surface(struct folio_window *_Nonnull self, POINT point);
+static bool click_task_surface(struct folio_window *_Nonnull self, POINT point);
+static void activate_listed_row(struct folio_window *_Nonnull self);
+static bool surface_heading_row(const struct folio_window *_Nonnull self, size_t at);
+static void execute_task_guide(struct folio_window *_Nonnull self, const char *_Nonnull argument);
 static bool holds_document(const struct folio_window *_Nonnull self, struct note_ref target);
 static void invalidate_part(const struct folio_window *_Nonnull self, enum accessible_kind kind);
 static void execute_go_back(struct folio_window *_Nonnull self, const char *_Nonnull argument);
@@ -1755,6 +1793,8 @@ static int command_surface_rows(const struct folio_window *_Nonnull self)
         return history_surface_rows(self);
     case COMMAND_SURFACE_AGENDA:
         return (int)agenda_row_count(self);
+    case COMMAND_SURFACE_TASK_GUIDE:
+        return (int)guide_row_count;
     case COMMAND_SURFACE_MENU:
         return (int)folio_menu_action_count(self->menu.context);
     case COMMAND_SURFACE_EX:
@@ -1789,6 +1829,7 @@ static int command_help_rows(const struct folio_window *_Nonnull self)
     case COMMAND_SURFACE_BOOKMARKS:
     case COMMAND_SURFACE_HISTORY:
     case COMMAND_SURFACE_AGENDA:
+    case COMMAND_SURFACE_TASK_GUIDE:
         return 0;
     }
     return 0;
@@ -1809,7 +1850,7 @@ static bool command_surface_listing(enum command_surface_mode surface)
 {
     return surface == COMMAND_SURFACE_SETTINGS || surface == COMMAND_SURFACE_HISTORY ||
            surface == COMMAND_SURFACE_MENU || surface == COMMAND_SURFACE_ABOUT ||
-           surface == COMMAND_SURFACE_AGENDA;
+           surface == COMMAND_SURFACE_AGENDA || surface == COMMAND_SURFACE_TASK_GUIDE;
 }
 
 /* 行の一覧を自分で送る面。EDIT の無い面と、絞り込みの欄を持つブックマークの面（ADR 0132 の決定
@@ -2682,6 +2723,8 @@ static RECT command_surface_rect(const struct folio_window *_Nonnull self)
         return command_palette_rect(self);
     case COMMAND_SURFACE_AGENDA:
         return agenda_surface_rect(self);
+    case COMMAND_SURFACE_TASK_GUIDE:
+        return guide_surface_rect(self);
     }
     return command_palette_rect(self);
 }
@@ -3030,6 +3073,8 @@ static RECT command_rows_rect(const struct folio_window *_Nonnull self)
         return discovery_geometry(self).rows;
     if (agenda_surface(self))
         return agenda_rows_rect(self);
+    if (guide_surface(self))
+        return guide_rows_rect(self);
     if (tag_surface(self))
         return tag_rows_rect(self);
     if (self->command_surface == COMMAND_SURFACE_MENU)
@@ -8218,6 +8263,11 @@ static void draw_history_surface(const struct folio_window *_Nonnull self, HDC d
         draw_agenda_surface(self, device, bounds); /* #1518: a listing without the card */
         return;
     }
+    if (guide_surface(self))
+    {
+        draw_guide_surface(self, device, bounds); /* #1622: its own rows on the card */
+        return;
+    }
     ui_part_draw_surface(device, &self->palette, bounds);
     HGDIOBJ previous = SelectObject(device, word_font(self));
     draw_floating_header(
@@ -8226,6 +8276,18 @@ static void draw_history_surface(const struct folio_window *_Nonnull self, HDC d
     if (bookmark_surface(self))
         draw_bookmark_chrome(self, device);
     SelectObject(device, previous);
+}
+
+/* The Ex line: its status over its field. */
+static void draw_ex_surface(const struct folio_window *_Nonnull self, HDC device, RECT bounds)
+{
+    FillRect(device, &bounds, self->command_brush);
+    RECT input = command_input_rect(self);
+    RECT status = {bounds.left + scale(base_command_gap, GetDpiForWindow(self->handle)), bounds.top,
+                   bounds.right - scale(base_command_gap, GetDpiForWindow(self->handle)),
+                   input.top};
+    draw_command_status(self, device, status);
+    draw_input_field(self, device, self->command_input, input);
 }
 
 static void draw_command_surface(const struct folio_window *_Nonnull self, HDC device, RECT bounds)
@@ -8245,16 +8307,8 @@ static void draw_command_surface(const struct folio_window *_Nonnull self, HDC d
     case COMMAND_SURFACE_CLOSED:
         return;
     case COMMAND_SURFACE_EX:
-    {
-        FillRect(device, &bounds, self->command_brush);
-        RECT input = command_input_rect(self);
-        RECT status = {
-            bounds.left + scale(base_command_gap, GetDpiForWindow(self->handle)), bounds.top,
-            bounds.right - scale(base_command_gap, GetDpiForWindow(self->handle)), input.top};
-        draw_command_status(self, device, status);
-        draw_input_field(self, device, self->command_input, input);
+        draw_ex_surface(self, device, bounds);
         return;
-    }
     case COMMAND_SURFACE_PALETTE:
         draw_help_surface(self, device, bounds);
         return;
@@ -8286,6 +8340,7 @@ static void draw_command_surface(const struct folio_window *_Nonnull self, HDC d
     case COMMAND_SURFACE_BOOKMARKS:
     case COMMAND_SURFACE_HISTORY:
     case COMMAND_SURFACE_AGENDA:
+    case COMMAND_SURFACE_TASK_GUIDE:
         draw_history_surface(self, device, bounds);
         return;
     }
@@ -16108,6 +16163,7 @@ static void (*_Nonnull const command_runs[])(struct folio_window *_Nonnull self,
     [FOLIO_COMMAND_HOLD_TASK] = execute_hold_task,
     [FOLIO_COMMAND_TOGGLE_TASK_LIST] = execute_toggle_task_list,
     [FOLIO_COMMAND_AGENDA] = execute_agenda,
+    [FOLIO_COMMAND_TASK_GUIDE] = execute_task_guide,
     [FOLIO_COMMAND_OPEN_ARCHIVE] = execute_open_archive,
     [FOLIO_COMMAND_TIDY_TASKS] = execute_tidy_tasks,
     [FOLIO_COMMAND_UNDO_TIDY] = execute_undo_tidy,
@@ -17151,11 +17207,8 @@ static void click_command_surface(struct folio_window *_Nonnull self, POINT poin
         click_history_surface(self, point);
         return;
     }
-    if (agenda_surface(self))
-    {
-        click_agenda_surface(self, point);
+    if (click_task_surface(self, point))
         return;
-    }
     if (self->command_surface != COMMAND_SURFACE_PALETTE)
     {
         /* 置換の欄は 2 つあるので、既に自分の欄にいるならフォーカスを奪わない。 */
@@ -18685,6 +18738,7 @@ static void execute_command_input(struct folio_window *_Nonnull self)
     case COMMAND_SURFACE_BOOKMARKS:
     case COMMAND_SURFACE_HISTORY:
     case COMMAND_SURFACE_AGENDA:
+    case COMMAND_SURFACE_TASK_GUIDE:
         utf8_text_destroy(query);
         return;
     case COMMAND_SURFACE_EX:
@@ -18841,9 +18895,9 @@ static bool command_return(struct folio_window *_Nonnull self)
         about_activate(self);
         return true;
     }
-    if (preview_surface(self))
+    if (listed_row_surface(self))
     {
-        activate_preview_row(self);
+        activate_listed_row(self);
         return true;
     }
     execute_command_input(self); /* the agenda's Enter goes through execute_selection_input */
@@ -19122,6 +19176,8 @@ static bool command_navigate(struct folio_window *_Nonnull self, WPARAM key)
     }
     if (agenda_surface(self))
         return agenda_navigate(self, key);
+    if (guide_surface(self))
+        return guide_navigate(self, key);
     return navigate_palette_keys(self, key);
 }
 
@@ -19207,7 +19263,8 @@ static bool command_shortcut_character(struct folio_window *_Nonnull self, WPARA
 /* #1520: the agenda's letters come first (its surface has no field); then the surfaces' own. */
 static bool command_character(struct folio_window *_Nonnull self, WPARAM character)
 {
-    if (!self->command_composing && agenda_character(self, character))
+    if (!self->command_composing &&
+        (agenda_character(self, character) || guide_character(self, character)))
         return true;
     return command_shortcut_character(self, character);
 }
@@ -23381,6 +23438,8 @@ static enum ui_text surface_title(const struct folio_window *_Nonnull self)
         return bookmark_surface(self) ? UI_TEXT_BOOKMARKS_TITLE : UI_TEXT_COMMAND_HISTORY;
     case COMMAND_SURFACE_AGENDA:
         return UI_TEXT_AGENDA_TITLE;
+    case COMMAND_SURFACE_TASK_GUIDE:
+        return UI_TEXT_COMMAND_TASK_GUIDE;
     }
     return UI_TEXT_EMPTY;
 }
@@ -23407,6 +23466,9 @@ static HRESULT surface_row_count(const struct folio_window *_Nonnull self, size_
         return S_OK;
     case COMMAND_SURFACE_AGENDA:
         *out = agenda_row_count(self);
+        return S_OK;
+    case COMMAND_SURFACE_TASK_GUIDE:
+        *out = guide_row_count;
         return S_OK;
     case COMMAND_SURFACE_ABOUT:
         *out = about_text_count;
@@ -23446,7 +23508,7 @@ static bool surface_has_list(const struct folio_window *_Nonnull self)
 {
     return (self->command_surface == COMMAND_SURFACE_PALETTE && !command_keys(self)) ||
            framed_surface(self) || preview_surface(self) || agenda_surface(self) ||
-           self->command_surface == COMMAND_SURFACE_MENU;
+           guide_surface(self) || self->command_surface == COMMAND_SURFACE_MENU;
 }
 
 static enum accessible_kind surface_row_kind(const struct folio_window *_Nonnull self, size_t at)
@@ -23458,8 +23520,7 @@ static enum accessible_kind surface_row_kind(const struct folio_window *_Nonnull
         return ACCESSIBLE_SURFACE_TOGGLE;
     if (about_surface(self))
         return ACCESSIBLE_SURFACE_TEXT;
-    struct task_agenda_entry task = {.text = "", .place = ""};
-    if (agenda_surface(self) && !agenda_task_row(self, at, &task))
+    if (surface_heading_row(self, at))
         return ACCESSIBLE_SURFACE_TEXT; /* a group's heading is read, not chosen */
     if (self->command_surface != COMMAND_SURFACE_SETTINGS)
     {
@@ -24242,10 +24303,13 @@ static void surface_key_view(const struct folio_window *_Nonnull self, struct ac
 static bool surface_agenda_name(const struct folio_window *_Nonnull self,
                                 struct accessible_item item, struct accessible_view *_Nonnull out)
 {
-    if (!agenda_surface(self) ||
+    if ((!agenda_surface(self) && !guide_surface(self)) ||
         (item.kind != ACCESSIBLE_SURFACE_TEXT && item.kind != ACCESSIBLE_SURFACE_CHOICE))
         return false;
-    if (!agenda_row_name(self, item.slot, out->name))
+    /* #1622: the guide's rows read the same way: a heading (text) or a sample (a choice). */
+    bool named = guide_surface(self) ? guide_row_name(self, item.slot, out->name)
+                                     : agenda_row_name(self, item.slot, out->name);
+    if (!named)
         out->name[0] = u'\0';
     return true;
 }
@@ -28930,6 +28994,403 @@ static void click_agenda_surface(struct folio_window *_Nonnull self, POINT point
     self->agenda_listing = self->agenda_month;
     self->command_selection = slot;
     open_agenda_row(self);
+}
+
+/* #1622 / ADR0137 decision 16: the guide of a task list's writing, a card over the note: a heading
+ * over the three states, a heading over the four dates. A heading is read, not chosen. */
+static bool guide_sample_at(size_t slot, enum task_guide_sample *_Nonnull out)
+{
+    if (slot == 0 || slot == guide_dates_slot || slot >= guide_row_count)
+        return false;
+    *out = (enum task_guide_sample)(slot < guide_dates_slot ? slot - 1 : slot - 2);
+    return true;
+}
+
+static enum ui_text guide_meaning(enum task_guide_sample sample)
+{
+    switch (sample)
+    {
+    case TASK_GUIDE_SAMPLE_IN_PROGRESS:
+        return UI_TEXT_ASSIST_IN_PROGRESS;
+    case TASK_GUIDE_SAMPLE_ON_HOLD:
+        return UI_TEXT_ASSIST_ON_HOLD;
+    case TASK_GUIDE_SAMPLE_DONE:
+        return UI_TEXT_ASSIST_DONE;
+    case TASK_GUIDE_SAMPLE_DAY:
+        return UI_TEXT_TASK_GUIDE_DAY;
+    case TASK_GUIDE_SAMPLE_TIME:
+        return UI_TEXT_TASK_GUIDE_TIME;
+    case TASK_GUIDE_SAMPLE_SPAN:
+        return UI_TEXT_TASK_GUIDE_SPAN;
+    case TASK_GUIDE_SAMPLE_RANGE:
+        return UI_TEXT_ASSIST_RANGE;
+    }
+    return UI_TEXT_EMPTY;
+}
+
+/* The sample as the row shows it: a state with the word for the task's text after its box. */
+static void guide_sample_shown(const struct folio_window *_Nonnull self,
+                               enum task_guide_sample sample, char *_Nonnull out)
+{
+    (void)folio_state_task_guide_text(self->state, sample, out, guide_text_capacity);
+    if (sample < TASK_GUIDE_SAMPLE_DAY)
+        (void)bounded_text_append(
+            out, guide_text_capacity,
+            ui_text_line(UI_TEXT_TASK_GUIDE_WORDS, folio_state_language(self->state)));
+}
+
+/* The card: as high as its rows and its two lines below them, in the middle of the room under the
+ * header; a window too small for it shows fewer rows. */
+static RECT guide_surface_rect(const struct folio_window *_Nonnull self)
+{
+    RECT client;
+    GetClientRect(self->handle, &client);
+    UINT dpi = GetDpiForWindow(self->handle);
+    int edge = scale(ui_part_edge, dpi);
+    RECT probe = {0, 0, scale(base_guide_width, dpi), scale(base_guide_width, dpi)};
+    RECT inner = ui_part_surface_rect(probe, dpi, UI_PART_SURFACE_CONTENT);
+    int height =
+        probe.bottom - (inner.bottom - inner.top) +
+        scale(base_command_row_height * (int)guide_row_count + base_command_status_height * 2, dpi);
+    int width = probe.right < client.right - edge * 2 ? probe.right : client.right - edge * 2;
+    int top = band_height(self, dpi) + edge;
+    int room = client.bottom - top - edge;
+    height = height < room ? height : room;
+    top += (room - height) / 2;
+    return (RECT){(client.right - width) / 2, top, (client.right + width) / 2,
+                  top + (height > 0 ? height : 0)};
+}
+
+/* The rows, over the notice's line and the guidance's line. */
+static RECT guide_rows_rect(const struct folio_window *_Nonnull self)
+{
+    RECT rows = surface_frame_rect(self, UI_PART_SURFACE_CONTENT);
+    rows.bottom -= scale(base_command_status_height * 2, GetDpiForWindow(self->handle));
+    if (rows.bottom < rows.top)
+        rows.bottom = rows.top;
+    return rows;
+}
+
+static void draw_guide_row(const struct folio_window *_Nonnull self, HDC device, RECT row,
+                           size_t slot)
+{
+    enum folio_language language = folio_state_language(self->state);
+    UINT dpi = GetDpiForWindow(self->handle);
+    enum task_guide_sample sample = TASK_GUIDE_SAMPLE_IN_PROGRESS;
+    RECT inside = row;
+    inside.left += scale(base_command_row_padding, dpi);
+    inside.right -= scale(base_command_row_padding, dpi);
+    if (!guide_sample_at(slot, &sample))
+    {
+        SetTextColor(device, self->palette.dialog_secondary);
+        draw_utf8(device,
+                  ui_text_line(slot == 0 ? UI_TEXT_TASK_GUIDE_STATES : UI_TEXT_TASK_GUIDE_DATES,
+                               language),
+                  inside);
+        return;
+    }
+    bool selected = slot == self->command_selection;
+    if (selected)
+    {
+        HBRUSH brush = CreateSolidBrush(self->palette.selected_background);
+        FillRect(device, &row, brush);
+        DeleteObject(brush);
+    }
+    SetTextColor(device, selected ? self->palette.selected_text : self->palette.current_text);
+    char shown[guide_text_capacity];
+    guide_sample_shown(self, sample, shown);
+    RECT meaning = inside;
+    meaning.left += scale(base_guide_sample_width, dpi);
+    RECT code = inside;
+    code.right = meaning.left - scale(base_command_row_padding, dpi);
+    /* The writing is in the fixed-width face, like the candidates' code; what it means in words. */
+    HGDIOBJ words =
+        SelectObject(device, self->mono_font != nullptr ? self->mono_font : word_font(self));
+    draw_utf8(device, shown, code);
+    SelectObject(device, words);
+    draw_utf8(device, ui_text_line(guide_meaning(sample), language), meaning);
+}
+
+/* Below the rows: the notice of a sample that was not put in, then the keys. */
+static void draw_guide_foot(const struct folio_window *_Nonnull self, HDC device)
+{
+    enum folio_language language = folio_state_language(self->state);
+    int line = scale(base_command_status_height, GetDpiForWindow(self->handle));
+    RECT guidance = surface_frame_rect(self, UI_PART_SURFACE_CONTENT);
+    guidance.top = guidance.bottom - line;
+    RECT notice = guidance;
+    OffsetRect(&notice, 0, -line);
+    SetTextColor(device, self->palette.dialog_secondary);
+    draw_utf8(device, ui_text_line(UI_TEXT_TASK_GUIDE_GUIDANCE, language), guidance);
+    (void)draw_right_utf8(device, ui_text_line(UI_TEXT_TASK_GUIDE_AGENDA, language), guidance);
+    if (self->guide_notice == UI_TEXT_EMPTY)
+        return;
+    SetTextColor(device, self->palette.current_text);
+    draw_utf8(device, ui_text_line(self->guide_notice, language), notice);
+}
+
+static void draw_guide_surface(const struct folio_window *_Nonnull self, HDC device, RECT bounds)
+{
+    ui_part_draw_surface(device, &self->palette, bounds);
+    HGDIOBJ previous = SelectObject(device, word_font(self));
+    draw_floating_header(self, device, UI_TEXT_COMMAND_TASK_GUIDE);
+    RECT rows = guide_rows_rect(self);
+    int height = scale(base_command_row_height, GetDpiForWindow(self->handle));
+    size_t count = command_visible_rows(self);
+    for (size_t visible = 0; visible < count; ++visible)
+    {
+        size_t slot = self->command_first + visible;
+        RECT row = {rows.left, rows.top + (int)visible * height, rows.right,
+                    rows.top + (int)(visible + 1) * height};
+        if (slot < guide_row_count)
+            draw_guide_row(self, device, row, slot);
+    }
+    draw_guide_foot(self, device);
+    SelectObject(device, previous);
+}
+
+/* A row's words for a reader: a heading, or the sample and what it means. */
+static bool guide_row_name(const struct folio_window *_Nonnull self, size_t slot,
+                           char16_t *_Nonnull out)
+{
+    enum folio_language language = folio_state_language(self->state);
+    enum task_guide_sample sample = TASK_GUIDE_SAMPLE_IN_PROGRESS;
+    if (slot >= guide_row_count)
+        return false;
+    if (!guide_sample_at(slot, &sample))
+        return wide_units(
+                   ui_text_line(slot == 0 ? UI_TEXT_TASK_GUIDE_STATES : UI_TEXT_TASK_GUIDE_DATES,
+                                language),
+                   out) > 0;
+    char shown[guide_text_capacity];
+    guide_sample_shown(self, sample, shown);
+    const struct ui_text_request row = {.id = UI_TEXT_TASK_GUIDE_ROW,
+                                        .language = language,
+                                        .name = shown,
+                                        .to = ui_text_line(guide_meaning(sample), language)};
+    char line[draw_unit_limit];
+    return ui_text_format(&row, line, sizeof line) == UI_TEXT_FORMAT_READY &&
+           wide_units(line, out) > 0;
+}
+
+/* The next sample's row from `slot` going `down` (the headings are passed over). */
+static bool guide_step(size_t slot, bool down, size_t *_Nonnull out)
+{
+    enum task_guide_sample sample = TASK_GUIDE_SAMPLE_IN_PROGRESS;
+    while (down ? slot + 1 < guide_row_count : slot > 0)
+    {
+        slot = down ? slot + 1 : slot - 1;
+        if (guide_sample_at(slot, &sample))
+        {
+            *out = slot;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* The selection moves: the notice of the row before goes, and the first sample keeps its heading
+ * in view. */
+static void guide_select(struct folio_window *_Nonnull self, size_t slot)
+{
+    self->command_selection = slot;
+    self->guide_notice = UI_TEXT_EMPTY;
+    reveal_command_selection(self);
+    if (slot == 1)
+        self->command_first = 0;
+    redraw_command_layer(self);
+    accessibility_host_schedule(self->accessibility);
+}
+
+static bool guide_navigate(struct folio_window *_Nonnull self, WPARAM key)
+{
+    size_t slot = self->command_selection;
+    switch (key)
+    {
+    case VK_UP:
+    case VK_DOWN:
+        if (guide_step(slot, key == VK_DOWN, &slot))
+            guide_select(self, slot);
+        return true;
+    case VK_HOME:
+    case VK_END:
+        guide_select(self, key == VK_HOME ? 1 : guide_row_count - 1);
+        return true;
+    default:
+        return false; /* Win32の仮想キーは開いた集合。 */
+    }
+}
+
+/* The guide's letters (it has no field): `j` `k` choose, `q` closes. */
+static bool guide_character(struct folio_window *_Nonnull self, WPARAM character)
+{
+    if (!guide_surface(self))
+        return false;
+    if (character == u'j' || character == u'k')
+        return guide_navigate(self, character == u'j' ? VK_DOWN : VK_UP);
+    if (character != u'q')
+        return false;
+    close_command_surface(self);
+    return true;
+}
+
+/* The editor's text and the caret (a selection's end) the sample goes to. */
+static enum folio_state_outcome guide_place(const struct folio_window *_Nonnull self,
+                                            struct task_offer_request *_Nonnull out)
+{
+    if (self->pane == nullptr || folio_state_pane_mode(self->state) != PANE_MODE_EDIT)
+        return FOLIO_STATE_NOT_EDITING;
+    const char16_t *_Nonnull units = u"";
+    size_t count = 0;
+    size_t start = 0;
+    size_t end = 0;
+    enum folio_state_outcome outcome = tag_editor_source(self, &units, &count);
+    if (outcome != FOLIO_STATE_READY)
+        return outcome;
+    if (!note_pane_selection(self->pane, &start, &end))
+        return FOLIO_STATE_NOT_EDITING;
+    *out = (struct task_offer_request){.units = units, .count = count, .caret = end};
+    return FOLIO_STATE_READY;
+}
+
+/* A sample that was not put in: the guide stays and says why on its own line; a failure that is
+ * not the guide's goes the way every outcome goes. */
+static void guide_refused(struct folio_window *_Nonnull self, enum folio_state_outcome outcome)
+{
+    enum ui_text notice = UI_TEXT_EMPTY;
+    if (outcome == FOLIO_STATE_NOT_EDITING || outcome == FOLIO_STATE_TASKS_OFF)
+        notice = UI_TEXT_TASK_GUIDE_NEEDS_EDIT;
+    if (outcome == FOLIO_STATE_TASK_NOT_FOUND)
+        notice = UI_TEXT_TASK_GUIDE_ALREADY;
+    if (outcome == FOLIO_STATE_TASKS_UNAVAILABLE)
+        notice = UI_TEXT_TASK_GUIDE_FRONT;
+    if (notice == UI_TEXT_EMPTY)
+    {
+        report_outcome(self, outcome);
+        return;
+    }
+    self->guide_notice = notice;
+    redraw_command_layer(self);
+    char16_t units[draw_unit_limit];
+    if (wide_units(ui_text_line(notice, folio_state_language(self->state)), units) > 0)
+        accessibility_host_notify(self->accessibility,
+                                  (struct accessible_item){.kind = ACCESSIBLE_NOTICE}, units);
+}
+
+/* A reader hears what went in: the guide is gone and the keys are the editor's. */
+static void guide_said(struct folio_window *_Nonnull self, enum task_guide_sample sample)
+{
+    char shown[guide_text_capacity];
+    (void)folio_state_task_guide_text(self->state, sample, shown, sizeof shown);
+    const struct ui_text_request said = {
+        .id = UI_TEXT_TASK_GUIDE_PUT, .language = folio_state_language(self->state), .name = shown};
+    char line[draw_unit_limit];
+    char16_t units[draw_unit_limit];
+    if (ui_text_format(&said, line, sizeof line) == UI_TEXT_FORMAT_READY &&
+        wide_units(line, units) > 0)
+        accessibility_host_notify(self->accessibility,
+                                  (struct accessible_item){.kind = ACCESSIBLE_NOTICE}, units);
+}
+
+/* Enter, or a press on a row: the sample goes into the caret's line through the path a
+ * candidate's text takes (one Undo unit), the guide closes and the keys are the editor's again. */
+static void guide_accept(struct folio_window *_Nonnull self)
+{
+    enum task_guide_sample sample = TASK_GUIDE_SAMPLE_IN_PROGRESS;
+    if (!guide_sample_at(self->command_selection, &sample))
+        return;
+    struct task_offer_request place = {.units = u""};
+    struct replace_edit *_Nullable edit = nullptr;
+    enum folio_state_outcome outcome = guide_place(self, &place);
+    if (outcome == FOLIO_STATE_READY)
+        outcome = folio_state_task_guide_edit(self->state, &place, sample, &edit);
+    if (outcome != FOLIO_STATE_READY || edit == nullptr)
+    {
+        guide_refused(self, outcome);
+        return;
+    }
+    if (hide_command_surface(self))
+    {
+        outcome = apply_note_edit(self, edit);
+        if (outcome != FOLIO_STATE_READY)
+            report_outcome(self, outcome);
+        else
+            guide_said(self, sample);
+    }
+    replace_edit_destroy(edit);
+}
+
+/* A row that is a heading of the agenda or of the guide. */
+static bool surface_heading_row(const struct folio_window *_Nonnull self, size_t at)
+{
+    struct task_agenda_entry task = {.text = "", .place = ""};
+    enum task_guide_sample sample = TASK_GUIDE_SAMPLE_IN_PROGRESS;
+    if (agenda_surface(self))
+        return !agenda_task_row(self, at, &task);
+    return guide_surface(self) && !guide_sample_at(at, &sample);
+}
+
+/* Enter on a list that takes its selected row. */
+static void activate_listed_row(struct folio_window *_Nonnull self)
+{
+    if (guide_surface(self))
+        guide_accept(self);
+    else
+        activate_preview_row(self);
+}
+
+static void click_guide_surface(struct folio_window *_Nonnull self, POINT point)
+{
+    RECT close = settings_close_rect(self);
+    if (PtInRect(&close, point))
+    {
+        close_command_surface(self);
+        return;
+    }
+    RECT rows = guide_rows_rect(self);
+    if (!PtInRect(&rows, point))
+        return;
+    int height = scale(base_command_row_height, GetDpiForWindow(self->handle));
+    size_t slot = self->command_first + (size_t)((point.y - rows.top) / height);
+    enum task_guide_sample sample = TASK_GUIDE_SAMPLE_IN_PROGRESS;
+    if (!guide_sample_at(slot, &sample))
+        return; /* a heading and the room below the rows are not chosen */
+    guide_select(self, slot);
+    guide_accept(self);
+}
+
+/* A press on the agenda or on the guide; false on any other surface. */
+static bool click_task_surface(struct folio_window *_Nonnull self, POINT point)
+{
+    if (agenda_surface(self))
+        click_agenda_surface(self, point);
+    else if (guide_surface(self))
+        click_guide_surface(self, point);
+    else
+        return false;
+    return true;
+}
+
+/* 「タスクの書き方」 (`:taskguide`, the operations menu, the help's list). Again while it is open,
+ * it closes. It opens over whatever is shown; a sample goes in only while a task list is edited. */
+static void execute_task_guide(struct folio_window *_Nonnull self, const char *_Nonnull argument)
+{
+    (void)argument;
+    if (guide_surface(self))
+    {
+        close_command_surface(self);
+        return;
+    }
+    if (self->command_surface != COMMAND_SURFACE_CLOSED && !hide_command_surface(self))
+        return;
+    self->guide_notice = UI_TEXT_EMPTY;
+    open_command_surface(self, COMMAND_SURFACE_TASK_GUIDE);
+    if (!guide_surface(self))
+        return;
+    self->command_selection = 1;
+    self->command_first = 0;
+    redraw_command_layer(self);
+    accessibility_host_schedule(self->accessibility);
 }
 
 /* Shows the agenda surface in the right area, with the selection it last had. */

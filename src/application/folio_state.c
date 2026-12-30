@@ -9132,7 +9132,9 @@ enum folio_state_outcome folio_state_task_offer_edit(
     return outcome;
 }
 
-/* Whether the guide's sample has a place in the text at all: only a task list being edited. */
+/* Whether the guide's sample has a place at the caret's line at all: only a line of the body of a
+ * task list being edited. A line of the front matter takes nothing: a sample there would break the
+ * mark that makes the note a task list. */
 static enum folio_state_outcome guide_possible(const struct folio_state *_Nonnull state,
                                                const struct task_offer_request *_Nonnull request)
 {
@@ -9140,12 +9142,18 @@ static enum folio_state_outcome guide_possible(const struct folio_state *_Nonnul
         return FOLIO_STATE_NOT_EDITING;
     if (!offer_possible(state, request))
         return FOLIO_STATE_TASK_LIMIT;
-    enum note_tasks_mark mark = NOTE_TASKS_MARK_OFF;
-    enum folio_state_outcome outcome =
-        folio_state_tasks_mark(state, request->units, request->count, &mark);
+    struct note_text *_Nullable current = nullptr;
+    enum folio_state_outcome outcome = tag_source(state, request->units, request->count, &current);
     if (outcome != FOLIO_STATE_READY)
         return outcome;
-    return mark == NOTE_TASKS_MARK_ON ? FOLIO_STATE_READY : FOLIO_STATE_TASKS_OFF;
+    const struct note_metadata *_Nonnull metadata = note_text_metadata(current);
+    bool listed = note_metadata_tasks(metadata) == NOTE_TASKS_MARK_ON;
+    size_t body = note_source_units(note_text_bytes(current), note_metadata_body(metadata),
+                                    NOTE_SOURCE_PARAGRAPH);
+    note_text_destroy(current);
+    if (!listed)
+        return FOLIO_STATE_TASKS_OFF;
+    return offer_line(request).start < body ? FOLIO_STATE_TASKS_UNAVAILABLE : FOLIO_STATE_READY;
 }
 
 enum folio_state_outcome folio_state_task_guide_edit(
