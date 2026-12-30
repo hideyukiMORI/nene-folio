@@ -15,6 +15,8 @@ struct task_agenda
     int32_t today;
     size_t count;
     struct task_agenda_entry *_Nullable entries;
+    size_t done_count;
+    struct task_agenda_done *_Nullable done; /* #1520: the done tasks with a day */
     size_t notes_count;
     struct task_agenda_note *_Nullable notes;
     char *_Nullable pool; /* every string of the agenda, each terminated */
@@ -195,6 +197,12 @@ static size_t entry_bytes(const char *_Nonnull source, const struct task_line *_
     return length + 1 + (length < bookmark_list_text_limit ? length : bookmark_list_text_limit) + 1;
 }
 
+/* #1520: the day a done task is kept on: its own date, else the day of its `@done(…)`. */
+static struct task_date done_date(const struct task_line *_Nonnull line)
+{
+    return dated(line->date.kind) ? line->date : line->done;
+}
+
 /* Reads one source's lines (kept in *lines) and counts the entries and the pool bytes it needs. */
 static enum task_agenda_outcome measure_source(const struct task_agenda_source *_Nonnull source,
                                                struct task_lines *_Nullable *_Nonnull lines,
@@ -217,9 +225,11 @@ static enum task_agenda_outcome measure_source(const struct task_agenda_source *
     for (size_t index = 0; index < task_lines_count(*lines); ++index)
     {
         struct task_line line = task_lines_at(*lines, index);
-        if (line.state == TASK_STATE_DONE)
+        bool done = line.state == TASK_STATE_DONE;
+        if (done && !dated(done_date(&line).kind))
             continue;
-        agenda->count += 1;
+        agenda->count += done ? 0 : 1;
+        agenda->done_count += done ? 1 : 0;
         agenda->used += entry_bytes(bytes, &line);
     }
     return TASK_AGENDA_READY;
@@ -306,10 +316,19 @@ static void fill_entry(struct task_agenda *_Nonnull agenda, const struct note_te
     const char *_Nonnull source = note_text_bytes(text);
     struct task_line line = task_lines_at(lines, index);
     enum task_agenda_group group = TASK_AGENDA_UNDATED;
-    if (!task_agenda_group_of(line.state, line.date, agenda->today, &group))
-        return;
     char place[bookmark_list_text_limit + 1];
     bookmark_place_text_at(source, note_text_length(text), line.mark, place);
+    if (!task_agenda_group_of(line.state, line.date, agenda->today, &group))
+    {
+        if (dated(done_date(&line).kind))
+            agenda->done[agenda->done_count++] =
+                (struct task_agenda_done){.date = done_date(&line),
+                                          .note = agenda->notes_count - 1,
+                                          .line = task_lines_number(lines, index),
+                                          .text = keep_words(agenda, source, &line),
+                                          .place = keep(agenda, place, strlen(place))};
+        return;
+    }
     struct task_agenda_note *_Nonnull note = &agenda->notes[agenda->notes_count - 1];
     note->open += line.state == TASK_STATE_IN_PROGRESS ? 1 : 0;
     note->held += line.state == TASK_STATE_ON_HOLD ? 1 : 0;
@@ -343,11 +362,14 @@ static enum task_agenda_outcome fill(struct task_agenda *_Nonnull agenda,
                                      size_t count, struct task_lines *_Nullable *_Nonnull lines)
 {
     agenda->entries = calloc(agenda->count + 1, sizeof *agenda->entries);
+    agenda->done = calloc(agenda->done_count + 1, sizeof *agenda->done);
     agenda->notes = calloc(agenda->notes_count + 1, sizeof *agenda->notes);
     agenda->pool = malloc(agenda->used + 1);
-    if (agenda->entries == nullptr || agenda->notes == nullptr || agenda->pool == nullptr)
+    if (agenda->entries == nullptr || agenda->done == nullptr || agenda->notes == nullptr ||
+        agenda->pool == nullptr)
         return TASK_AGENDA_OUT_OF_MEMORY;
     agenda->count = 0;
+    agenda->done_count = 0;
     agenda->notes_count = 0;
     agenda->used = 0;
     for (size_t index = 0; index < count; ++index)
@@ -471,6 +493,16 @@ bool task_agenda_locate(const struct task_agenda *_Nonnull agenda,
     return found;
 }
 
+size_t task_agenda_done_count(const struct task_agenda *_Nonnull agenda)
+{
+    return agenda->done_count;
+}
+
+struct task_agenda_done task_agenda_done_at(const struct task_agenda *_Nonnull agenda, size_t index)
+{
+    return agenda->done[index];
+}
+
 size_t task_agenda_open(const struct task_agenda *_Nonnull agenda)
 {
     return agenda->open;
@@ -491,6 +523,7 @@ void task_agenda_destroy(struct task_agenda *_Nullable agenda)
     if (agenda == nullptr)
         return;
     free(agenda->entries);
+    free(agenda->done);
     free(agenda->notes);
     free(agenda->pool);
     free(agenda);

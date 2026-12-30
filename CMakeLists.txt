@@ -45,7 +45,7 @@ nenefolio_target(nenefolio_core core STATIC
     src/core/category_ledger.c src/core/category_name.c src/core/note_ledger.c src/core/drawer_source.c src/core/drawer_layout.c src/core/chip_flow.c
     src/core/text_buffer.c src/core/note_text.c src/core/note_file_times.c src/core/markdown_rtf.c src/core/rtf_palette.c
     src/core/note_tag.c src/core/note_tags.c src/core/metadata_scalar.c src/core/note_metadata.c
-    src/core/task_line.c src/core/task_lines.c src/core/task_agenda.c src/core/task_agenda_when.c src/core/task_mark_target.c
+    src/core/task_line.c src/core/task_lines.c src/core/task_agenda.c src/core/task_calendar.c src/core/task_agenda_when.c src/core/task_mark_target.c
     src/core/task_tidy.c src/core/task_shelf.c src/core/task_tidy_move.c
     src/core/task_assist.c src/core/task_assist_row.c src/core/weekday_text.c src/core/task_date_text.c src/core/task_month.c src/core/task_month_pick.c src/core/month_text.c
     src/core/task_counts.c src/core/archive_names.c
@@ -111,7 +111,7 @@ nenefolio_target(folio_tests unit_tests EXECUTABLE
     tests/unit/open_request_tests.c tests/unit/open_place_tests.c
     tests/unit/web_link_tests.c tests/unit/code_copy_tests.c tests/unit/source_map_tests.c tests/unit/transfer_tests.c tests/unit/image_tests.c
     tests/unit/folio_tests.c tests/unit/text_tests.c tests/unit/json_tests.c
-    tests/unit/tag_tests.c tests/unit/task_tests.c tests/unit/task_agenda_tests.c tests/unit/task_assist_tests.c tests/unit/archive_tests.c tests/unit/task_tidy_tests.c tests/unit/tag_management_tests.c tests/unit/discovery_tests.c tests/unit/body_discovery_tests.c tests/unit/bounded_text_tests.c
+    tests/unit/tag_tests.c tests/unit/task_tests.c tests/unit/task_agenda_tests.c tests/unit/task_calendar_tests.c tests/unit/task_assist_tests.c tests/unit/archive_tests.c tests/unit/task_tidy_tests.c tests/unit/tag_management_tests.c tests/unit/discovery_tests.c tests/unit/body_discovery_tests.c tests/unit/bounded_text_tests.c
     tests/unit/ledger_tests.c tests/unit/layout_tests.c tests/unit/state_tests.c
     tests/unit/allocation_probe.c tests/unit/allocation_tests.c tests/unit/markdown_tests.c
     tests/unit/code_syntax_tests.c
