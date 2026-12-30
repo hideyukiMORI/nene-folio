@@ -4,10 +4,12 @@
 #include "allocation_probe.h"
 #include "diagram_calendar.h"
 #include "task_assist.h"
+#include "task_assist_row.h"
 #include "task_date_text.h"
 #include "task_line.h"
 #include "task_month.h"
 #include "unit_tests.h"
+#include "weekday_text.h"
 #include <stdint.h>
 #include <string.h>
 
@@ -510,11 +512,101 @@ static void month_ends(void)
             "a cell outside the calendar has no word");
 }
 
+/* #1611: the `\xef\xbc\xa0` (U+FF20) an IME commits for the `@` key asks for the days as `@` does.
+ * Its three bytes are the range, so the candidate puts the half-width writing in its place. */
+static void fullwidth_signs(void)
+{
+    int32_t today = day_of(2026, 12, 16);
+    static const char *const offered[] = {"- [ ] a \xef\xbc\xa0", "- [ ] \xef\xbc\xa0",
+                                          "- [x] \xe7\x89\x9b\xe4\xb9\xb3\xe3\x80\x80\xef\xbc\xa0",
+                                          "> 1. [-] a\t\xef\xbc\xa0"};
+    for (size_t at = 0; at < sizeof offered / sizeof offered[0]; ++at)
+    {
+        size_t length = strlen(offered[at]);
+        struct task_assist offer = offer_of(offered[at], today);
+        require(offer.kind == TASK_ASSIST_KIND_DATE && offer.count == task_assist_max_items &&
+                    offer.replace.start == length - 3 && offer.replace.end == length,
+                "a full-width sign after a blank in a task's text offers the days in its place");
+    }
+    struct task_assist offer = offer_of(offered[0], today);
+    char line[line_capacity];
+    put(offered[0], &offer, 0, line);
+    require(strcmp(line, "- [ ] a @2026-12-16") == 0,
+            "the candidate replaces the full-width sign with the half-width writing");
+    require(offer_at("- [ ] a \xef\xbc\xa0 b", 11, today).kind == TASK_ASSIST_KIND_DATE,
+            "a blank after the caret ends the full-width sign's word too");
+    static const char *const refused[] = {
+        "\xef\xbc\xa0",        "- \xef\xbc\xa0",        "- [ ]\xef\xbc\xa0",
+        "- [ ] a\xef\xbc\xa0", "- [ ] a \xef\xbc\xa1",  "- [ ] a \xbc\xa0",
+        "a \xef\xbc\xa0",      "- [ ] a \xef\xbc\xa0@", "- [ ] a @\xef\xbc\xa0"};
+    for (size_t at = 0; at < sizeof refused / sizeof refused[0]; ++at)
+        require(nothing(offer_of(refused[at], today)),
+                "a full-width sign inside a word or outside a task's text offers nothing");
+    require(nothing(offer_at("- [ ] a \xef\xbc\xa0"
+                             "b",
+                             11, today)) &&
+                nothing(offer_at("- [ ] a \xef\xbc\xa0", 9, today)),
+            "text right after the caret, or a caret inside the sign, offers nothing");
+}
+
+static struct task_assist_row row_of(const struct task_assist *_Nonnull offer, size_t index,
+                                     enum folio_language language)
+{
+    struct task_assist_row row = {.choice = TASK_ASSIST_CHOICE_RANGE};
+    require(task_assist_row_format(&offer->items[index], language, &row) == UI_TEXT_FORMAT_READY &&
+                row.choice == offer->items[index].choice,
+            "a candidate's row is made and keeps its choice");
+    return row;
+}
+
+/* #1611: how the candidates read in the list. 2026-12-19 is a Saturday. */
+static void row_words(void)
+{
+    static const char *const labels[] = {"今日（土）",    "明日（日）",  "今週末（土）",
+                                         "来週の月曜",    "日付を選ぶ…", "時刻を付ける",
+                                         "何日かにわたる"};
+    static const char *const codes[] = {
+        "2026-12-19", "2026-12-20", "2026-12-26", "2026-12-21", "", "T", ""};
+    struct task_assist days = offer_of("- [ ] a @", day_of(2026, 12, 19));
+    require(days.count == task_assist_max_items, "the seven days are offered");
+    for (size_t index = 0; index < sizeof labels / sizeof labels[0]; ++index)
+    {
+        struct task_assist_row row = row_of(&days, index, FOLIO_LANGUAGE_JA);
+        require(strcmp(row.label, labels[index]) == 0 && strcmp(row.code, codes[index]) == 0,
+                "a day reads as its word and the weekday, with the date it puts in beside it");
+    }
+    require(strcmp(row_of(&days, 0, FOLIO_LANGUAGE_EN).label, "Today (Sat)") == 0 &&
+                strcmp(row_of(&days, 1, FOLIO_LANGUAGE_EN).label, "Tomorrow (Sun)") == 0 &&
+                strcmp(row_of(&days, 3, FOLIO_LANGUAGE_EN).label, "Next Monday") == 0 &&
+                strcmp(row_of(&days, 2, FOLIO_LANGUAGE_ZH_HANS).label, "本周末（周六）") == 0,
+            "the words and the weekday follow the language");
+    static const char *const states[] = {"進行中", "保留", "完了"};
+    static const char *const boxes[] = {"[ ]", "[-]", "[x]"};
+    struct task_assist marks = offer_of("- [", day_of(2026, 12, 19));
+    require(marks.count == sizeof states / sizeof states[0], "the three states are offered");
+    for (size_t index = 0; index < sizeof states / sizeof states[0]; ++index)
+    {
+        struct task_assist_row row = row_of(&marks, index, FOLIO_LANGUAGE_JA);
+        require(strcmp(row.label, states[index]) == 0 && strcmp(row.code, boxes[index]) == 0,
+                "a state reads as its word, with its box without the blank beside it");
+    }
+    require(strcmp(row_of(&marks, 1, FOLIO_LANGUAGE_ZH_HANS).label, "暂缓") == 0 &&
+                strcmp(row_of(&marks, 2, FOLIO_LANGUAGE_EN).label, "Done") == 0,
+            "the states use the words the agenda and the menu use");
+    require(weekday_text_id(0) == UI_TEXT_WEEKDAY_MONDAY &&
+                weekday_text_id(6) == UI_TEXT_WEEKDAY_SUNDAY &&
+                weekday_text_id(7) == UI_TEXT_WEEKDAY_MONDAY &&
+                weekday_text_id(-1) == UI_TEXT_WEEKDAY_SUNDAY,
+            "a weekday's word is found for any day number");
+}
+
 void run_task_assist_tests(void)
 {
     state_offers();
     date_items();
     date_places();
+    fullwidth_signs();
+    row_words();
     candidates_read_back();
     calendar_end();
     allocation_failures();

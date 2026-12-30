@@ -14680,6 +14680,267 @@ void run_archive_state_tests(void)
     run_archive_follow_tests();
 }
 
+/* #1611 / ADR0137 decision 16: the candidates at the editor's caret. The test clock's today is
+ * 2026-12-19, a Saturday. */
+static const char16_t offer_head[] = u"---\rtasks: true\r---\r";
+constexpr size_t offer_head_count = sizeof offer_head / sizeof offer_head[0] - 1;
+constexpr size_t offer_text_limit = 4400;
+
+struct offer_text
+{
+    char16_t units[offer_text_limit];
+    size_t count;
+    size_t caret; /* after the line */
+};
+
+/* A task list of one line (and a line after it), with the caret at the line's end. */
+static struct offer_text offer_text_of(const char16_t *_Nonnull head, const char16_t *_Nonnull line)
+{
+    struct offer_text text = {.count = 0};
+    for (size_t at = 0; head[at] != 0; ++at)
+        text.units[text.count++] = head[at];
+    for (size_t at = 0; line[at] != 0; ++at)
+        text.units[text.count++] = line[at];
+    text.caret = text.count;
+    text.units[text.count++] = u'\r';
+    text.units[text.count++] = u'x';
+    require(text.count < offer_text_limit, "the offer's text fits the test buffer");
+    return text;
+}
+
+static struct task_offer offer_in(const struct folio_state *_Nonnull state,
+                                  const struct offer_text *_Nonnull text)
+{
+    struct task_offer_request request = {
+        .units = text->units, .count = text->count, .caret = text->caret};
+    struct task_offer offer = {.kind = TASK_ASSIST_KIND_STATE, .count = 99};
+    require(folio_state_task_offer(state, &request, &offer) == FOLIO_STATE_READY,
+            "the caret's place is read");
+    return offer;
+}
+
+static bool offer_nothing(struct task_offer offer)
+{
+    return offer.kind == TASK_ASSIST_KIND_NONE && offer.count == 0;
+}
+
+/* The line of the text after the chosen candidate is put in. */
+static bool offer_puts(const struct folio_state *_Nonnull state,
+                       const struct offer_text *_Nonnull text, enum task_assist_choice choice,
+                       const char16_t *_Nonnull expected)
+{
+    struct task_offer_request request = {
+        .units = text->units, .count = text->count, .caret = text->caret};
+    struct replace_edit *edit = nullptr;
+    if (folio_state_task_offer_edit(state, &request, choice, &edit) != FOLIO_STATE_READY ||
+        edit == nullptr)
+        return false;
+    size_t length = 0;
+    while (expected[length] != 0)
+        ++length;
+    struct note_search_span span = replace_edit_span(edit);
+    bool same = span.end == text->caret;
+    size_t line = offer_head_count;
+    size_t kept = span.start - line;
+    same = same && kept + replace_edit_length(edit) == length &&
+           memcmp(text->units + line, expected, kept * sizeof expected[0]) == 0 &&
+           memcmp(replace_edit_units(edit), expected + kept,
+                  replace_edit_length(edit) * sizeof expected[0]) == 0;
+    replace_edit_destroy(edit);
+    return same;
+}
+
+static bool offer_row_is(const struct task_offer *_Nonnull offer, size_t index,
+                         const char *_Nonnull label, const char *_Nonnull code)
+{
+    return index < offer->count && strcmp(offer->rows[index].label, label) == 0 &&
+           strcmp(offer->rows[index].code, code) == 0;
+}
+
+static void verify_task_offer_days(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = task_state(&adapter);
+    require(folio_state_set_language(state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
+            "the offer's words are Japanese");
+    struct offer_text text = offer_text_of(offer_head, u"- [ ] one @");
+    require(offer_nothing(offer_in(state, &text)), "the reading view offers nothing");
+    require(folio_state_begin_edit(state) == FOLIO_STATE_READY, "edit the task list");
+    struct task_offer offer = offer_in(state, &text);
+    require(offer.kind == TASK_ASSIST_KIND_DATE && offer.count == 5 &&
+                offer.replace.start == text.caret - 1 && offer.replace.end == text.caret,
+            "an `@` in a task's line offers the five days that put text in, in place of the `@`");
+    require(offer_row_is(&offer, 0, "今日（土）", "2026-12-19") &&
+                offer_row_is(&offer, 1, "明日（日）", "2026-12-20") &&
+                offer_row_is(&offer, 2, "今週末（土）", "2026-12-26") &&
+                offer_row_is(&offer, 3, "来週の月曜", "2026-12-21") &&
+                offer_row_is(&offer, 4, "時刻を付ける", "T"),
+            "each day reads as its word with the weekday, and the writing it puts in");
+    require(offer.rows[0].choice == TASK_ASSIST_CHOICE_TODAY &&
+                offer.rows[3].choice == TASK_ASSIST_CHOICE_NEXT_MONDAY &&
+                offer.rows[4].choice == TASK_ASSIST_CHOICE_TIME,
+            "the rows keep core's choices: the month's two are left out");
+    require(offer_puts(state, &text, TASK_ASSIST_CHOICE_TOMORROW, u"- [ ] one @2026-12-20") &&
+                offer_puts(state, &text, TASK_ASSIST_CHOICE_TIME, u"- [ ] one @2026-12-19T"),
+            "a chosen day takes the place of the `@`");
+    struct task_offer_request request = {
+        .units = text.units, .count = text.count, .caret = text.caret};
+    struct replace_edit *edit = nullptr;
+    require(folio_state_task_offer_edit(state, &request, TASK_ASSIST_CHOICE_PICK, &edit) ==
+                    FOLIO_STATE_TASK_NOT_FOUND &&
+                folio_state_task_offer_edit(state, &request, TASK_ASSIST_CHOICE_DONE, &edit) ==
+                    FOLIO_STATE_TASK_NOT_FOUND &&
+                edit == nullptr,
+            "a choice that puts nothing in, or is not offered here, makes no edit");
+    require(folio_state_set_language(state, FOLIO_LANGUAGE_EN) == FOLIO_STATE_READY,
+            "the offer's words are English");
+    offer = offer_in(state, &text);
+    require(offer_row_is(&offer, 0, "Today (Sat)", "2026-12-19") &&
+                offer_row_is(&offer, 2, "This weekend (Sat)", "2026-12-26") &&
+                offer_row_is(&offer, 3, "Next Monday", "2026-12-21") &&
+                offer_row_is(&offer, 4, "Add a time", "T"),
+            "the words follow the language");
+    require(folio_state_set_language(state, FOLIO_LANGUAGE_ZH_HANS) == FOLIO_STATE_READY,
+            "the offer's words are Simplified Chinese");
+    offer = offer_in(state, &text);
+    require(offer_row_is(&offer, 1, "明天（周日）", "2026-12-20"), "and the weekday with them");
+    folio_state_destroy(state);
+}
+
+/* The `＠` an IME commits is one unit and three bytes; a character of two units before it keeps the
+ * range where the `@` is. */
+static void verify_task_offer_wide(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = task_state(&adapter);
+    require(folio_state_begin_edit(state) == FOLIO_STATE_READY, "edit the task list");
+    struct offer_text text = offer_text_of(offer_head, u"- [ ] \U0001F43E 牛乳 \uFF20");
+    struct task_offer offer = offer_in(state, &text);
+    require(offer.kind == TASK_ASSIST_KIND_DATE && offer.count == 5 &&
+                offer.replace.start == text.caret - 1 && offer.replace.end == text.caret,
+            "the full-width sign after a surrogate pair is one unit of the editor");
+    require(
+        offer_puts(state, &text, TASK_ASSIST_CHOICE_TODAY, u"- [ ] \U0001F43E 牛乳 @2026-12-19"),
+        "the candidate replaces the full-width sign with the half-width writing");
+    struct offer_text middle = offer_text_of(offer_head, u"- [ ] a @ b");
+    middle.caret -= 2;
+    offer = offer_in(state, &middle);
+    require(offer.kind == TASK_ASSIST_KIND_DATE && offer.replace.end == middle.caret,
+            "a caret inside the line is found by its own units");
+    folio_state_destroy(state);
+}
+
+static void verify_task_offer_states(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = task_state(&adapter);
+    require(folio_state_set_language(state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY &&
+                folio_state_begin_edit(state) == FOLIO_STATE_READY,
+            "edit the task list in Japanese");
+    struct offer_text text = offer_text_of(offer_head, u"  1. [");
+    struct task_offer offer = offer_in(state, &text);
+    require(offer.kind == TASK_ASSIST_KIND_STATE && offer.count == 3 &&
+                offer.replace.start == text.caret - 1 && offer.replace.end == text.caret,
+            "a list item's mark and `[` offer the three states");
+    require(offer_row_is(&offer, 0, "進行中", "1. [ ]") &&
+                offer_row_is(&offer, 1, "保留", "1. [-]") &&
+                offer_row_is(&offer, 2, "完了", "1. [x]"),
+            "each state reads as its word, and its box after the line's own mark");
+    require(offer_puts(state, &text, TASK_ASSIST_CHOICE_ON_HOLD, u"  1. [-] "),
+            "a chosen state takes the place of the `[`, with the blank after the box");
+    struct offer_text deep = offer_text_of(offer_head, u"> > > > > > > > > > > > > > - [");
+    offer = offer_in(state, &deep);
+    require(offer.kind == TASK_ASSIST_KIND_STATE && offer_row_is(&offer, 0, "進行中", "[ ]"),
+            "a mark too long for the row is left out of the code");
+    folio_state_destroy(state);
+}
+
+static void verify_task_offer_refusals(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = task_state(&adapter);
+    require(folio_state_begin_edit(state) == FOLIO_STATE_READY, "edit the task list");
+    struct offer_text plain = offer_text_of(offer_head, u"plain @");
+    struct offer_text inside = offer_text_of(offer_head, u"- [ ] one@");
+    struct offer_text ordinary = offer_text_of(u"", u"- [ ] one @");
+    struct offer_text off = offer_text_of(u"---\rtasks: false\r---\r", u"- [");
+    require(offer_nothing(offer_in(state, &plain)) && offer_nothing(offer_in(state, &inside)),
+            "a line that is no task, or an `@` inside a word, offers nothing");
+    require(offer_nothing(offer_in(state, &ordinary)) && offer_nothing(offer_in(state, &off)),
+            "a text without the task list's mark offers nothing");
+    struct offer_text past = offer_text_of(offer_head, u"- [ ] one @");
+    past.caret = past.count + 1;
+    require(offer_nothing(offer_in(state, &past)), "a caret past the text offers nothing");
+    struct offer_text wide = {.count = 0};
+    for (size_t at = 0; offer_head[at] != 0; ++at)
+        wide.units[wide.count++] = offer_head[at];
+    for (const char16_t *at = u"- [ ] "; *at != 0; ++at)
+        wide.units[wide.count++] = *at;
+    while (wide.count < 4200)
+        wide.units[wide.count++] = u'a';
+    wide.units[wide.count++] = u' ';
+    wide.units[wide.count++] = u'@';
+    wide.caret = wide.count;
+    require(offer_nothing(offer_in(state, &wide)), "a line longer than the limit offers nothing");
+    struct offer_text broken = offer_text_of(offer_head, u"- [ ] \xD83D @");
+    struct task_offer_request request = {
+        .units = broken.units, .count = broken.count, .caret = broken.caret};
+    struct task_offer kept = {.kind = TASK_ASSIST_KIND_STATE, .count = 99};
+    struct replace_edit *edit = nullptr;
+    require(folio_state_task_offer(state, &request, &kept) == FOLIO_STATE_NOTE_MALFORMED &&
+                kept.count == 99 &&
+                folio_state_task_offer_edit(state, &request, TASK_ASSIST_CHOICE_TODAY, &edit) ==
+                    FOLIO_STATE_NOTE_MALFORMED &&
+                edit == nullptr,
+            "a line that is not UTF-16 is refused and out is kept");
+    request = (struct task_offer_request){
+        .units = plain.units, .count = plain.count, .caret = plain.caret};
+    require(folio_state_task_offer_edit(state, &request, TASK_ASSIST_CHOICE_TODAY, &edit) ==
+                    FOLIO_STATE_TASK_NOT_FOUND &&
+                edit == nullptr,
+            "where nothing is offered there is nothing to put in");
+    folio_state_destroy(state);
+}
+
+static bool task_offer_allocation(size_t nth)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = task_state(&adapter);
+    require(folio_state_begin_edit(state) == FOLIO_STATE_READY, "edit the task list");
+    struct offer_text text = offer_text_of(offer_head, u"- [ ] `code` one @");
+    struct task_offer_request request = {
+        .units = text.units, .count = text.count, .caret = text.caret};
+    struct task_offer offer = {.kind = TASK_ASSIST_KIND_STATE, .count = 99};
+    struct replace_edit *edit = nullptr;
+    allocation_probe_fail_at(nth);
+    enum folio_state_outcome offered = folio_state_task_offer(state, &request, &offer);
+    allocation_probe_fail_at(0);
+    require(offered == FOLIO_STATE_READY || offered == FOLIO_STATE_OUT_OF_MEMORY,
+            "an offer has a typed allocation failure");
+    if (offered == FOLIO_STATE_OUT_OF_MEMORY)
+        require(offer.count == 99, "a failed offer preserves out");
+    allocation_probe_fail_at(nth);
+    enum folio_state_outcome put =
+        folio_state_task_offer_edit(state, &request, TASK_ASSIST_CHOICE_TODAY, &edit);
+    allocation_probe_fail_at(0);
+    require(put == FOLIO_STATE_READY || put == FOLIO_STATE_OUT_OF_MEMORY,
+            "putting a candidate in has a typed allocation failure");
+    if (put == FOLIO_STATE_OUT_OF_MEMORY)
+        require(edit == nullptr, "a failed edit preserves out");
+    replace_edit_destroy(edit);
+    folio_state_destroy(state);
+    return offered == FOLIO_STATE_READY && put == FOLIO_STATE_READY;
+}
+
+static void task_offer_allocation_sweep(void)
+{
+    size_t nth = 1;
+    while (nth < 128 && !task_offer_allocation(nth))
+        ++nth;
+    require(nth > 1 && nth < 128, "task offer sweep finishes after real injection");
+    printf("task offer: %zu allocation failures\n", nth - 1);
+}
+
 void run_task_state_tests(void)
 {
     verify_agenda_collects();
@@ -14697,6 +14958,10 @@ void run_task_state_tests(void)
     agenda_allocation_sweep();
     finder = test_regex_port();
     verify_task_toggle_saves();
+    verify_task_offer_days();
+    verify_task_offer_wide();
+    verify_task_offer_states();
+    verify_task_offer_refusals();
     verify_task_save_failure();
     verify_task_refusals();
     verify_task_list_toggle();
@@ -14708,6 +14973,7 @@ void run_tag_filter_allocation_tests(void)
 {
     finder = test_regex_port();
     task_allocation_sweep();
+    task_offer_allocation_sweep();
     listed_scope_allocation_sweep();
     tag_catalog_allocation_sweep();
     verify_catalog_copy_failure();

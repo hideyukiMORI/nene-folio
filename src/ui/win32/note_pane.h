@@ -9,6 +9,7 @@
 #include "gutter_row.h"
 #include "image_bitmap.h"
 #include "markdown_source_selection.h"
+#include "note_pane_assist_view.h"
 #include "note_pane_bar_request.h"
 #include "note_pane_geometry.h"
 #include "note_pane_heading.h"
@@ -91,6 +92,18 @@ constexpr int note_pane_control_id = 3;
  * 途中でないときだけ。出せなければ false）。letter は札の字を 1 つ受ける:
  * 行が決まれば語の札へ進み、
  * 行き先が決まればキャレットを置いて終わる。札に無い字ならやめる。本文・Undo は変えない。 */
+/* #1611 / ADR0137 decision 16: the candidates at the caret of the text being edited. start shows
+ * the view's rows under the caret's line (false while composing, when not writable, with a
+ * selection, or where the list cannot be shown). While it is up the keyboard stays in the body;
+ * step moves the selected row (it stops at the ends) and returns it; choice is the selected row.
+ * The list stops by itself when the keyboard leaves the body, the body is pressed, scrolled,
+ * resized or zoomed, its text or selection is changed by anything, or a composition starts. */
+[[nodiscard]] bool note_pane_assist_start(struct note_pane *_Nonnull pane,
+                                          const struct note_pane_assist_view *_Nonnull view);
+[[nodiscard]] bool note_pane_assisting(const struct note_pane *_Nonnull pane);
+size_t note_pane_assist_step(struct note_pane *_Nonnull pane, int rows);
+[[nodiscard]] size_t note_pane_assist_choice(const struct note_pane *_Nonnull pane);
+void note_pane_assist_stop(struct note_pane *_Nonnull pane);
 [[nodiscard]] bool note_pane_jump_start(struct note_pane *_Nonnull pane);
 [[nodiscard]] bool note_pane_jumping(const struct note_pane *_Nonnull pane);
 void note_pane_jump_letter(struct note_pane *_Nonnull pane, unsigned character);
