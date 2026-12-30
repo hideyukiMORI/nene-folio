@@ -364,6 +364,12 @@ static const struct
                                  {"tidyundo", ""},
                                  FOLIO_COMMAND_SCOPE_NOTE,
                                  FOLIO_ARGUMENT_NONE},
+    [FOLIO_COMMAND_TASK_GUIDE] = {FOLIO_COMMAND_TASK_GUIDE,
+                                  UI_TEXT_COMMAND_TASK_GUIDE,
+                                  1,
+                                  {"taskguide", ""},
+                                  FOLIO_COMMAND_SCOPE_APP,
+                                  FOLIO_ARGUMENT_NONE},
 
 };
 /* 1 つの命令に 1 行。行の数が命令の数と違えばコンパイルが落ちる。途中の書き忘れ（空の行）は

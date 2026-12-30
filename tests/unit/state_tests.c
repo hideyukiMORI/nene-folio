@@ -14928,6 +14928,91 @@ static void verify_task_offer_refusals(void)
     folio_state_destroy(state);
 }
 
+/* #1622: the guide's samples go into the caret's line of a task list being edited. */
+static enum folio_state_outcome guide_put(const struct folio_state *_Nonnull state,
+                                          const struct offer_text *_Nonnull text,
+                                          enum task_guide_sample sample,
+                                          const char16_t *_Nonnull expected)
+{
+    struct task_offer_request request = {
+        .units = text->units, .count = text->count, .caret = text->caret};
+    struct replace_edit *edit = nullptr;
+    enum folio_state_outcome outcome = folio_state_task_guide_edit(state, &request, sample, &edit);
+    if (outcome != FOLIO_STATE_READY)
+    {
+        require(edit == nullptr, "a refused sample makes no edit");
+        return outcome;
+    }
+    struct note_search_span span = replace_edit_span(edit);
+    size_t length = 0;
+    while (expected[length] != 0)
+        ++length;
+    size_t kept = span.start - offer_head_count;
+    size_t put = replace_edit_length(edit);
+    size_t rest = text->count - 2 - span.start; /* to the end of the text's last line but one */
+    bool same =
+        span.start == span.end && kept + put + rest == length &&
+        memcmp(text->units + offer_head_count, expected, kept * sizeof expected[0]) == 0 &&
+        memcmp(replace_edit_units(edit), expected + kept, put * sizeof expected[0]) == 0 &&
+        memcmp(text->units + span.start, expected + kept + put, rest * sizeof expected[0]) == 0;
+    replace_edit_destroy(edit);
+    return same ? FOLIO_STATE_READY : FOLIO_STATE_CANCELLED;
+}
+
+static void verify_task_guide(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = task_state(&adapter);
+    struct offer_text plain = offer_text_of(offer_head, u"\x8cb7\x3044\x7269");
+    require(guide_put(state, &plain, TASK_GUIDE_SAMPLE_DAY, u"") == FOLIO_STATE_NOT_EDITING,
+            "the reading view takes no sample");
+    require(folio_state_begin_edit(state) == FOLIO_STATE_READY, "edit the task list");
+    struct offer_text task = offer_text_of(offer_head, u"- [ ] \x8cb7\x3044\x7269");
+    require(guide_put(state, &plain, TASK_GUIDE_SAMPLE_ON_HOLD, u"- [-] \x8cb7\x3044\x7269") ==
+                    FOLIO_STATE_READY &&
+                guide_put(state, &task, TASK_GUIDE_SAMPLE_DAY,
+                          u"- [ ] \x8cb7\x3044\x7269 @2026-12-19") == FOLIO_STATE_READY &&
+                guide_put(state, &task, TASK_GUIDE_SAMPLE_RANGE,
+                          u"- [ ] \x8cb7\x3044\x7269 @2026-12-19..2026-12-23") == FOLIO_STATE_READY,
+            "a state goes to the line's head and a date to the caret, with the clock's today");
+    require(guide_put(state, &task, TASK_GUIDE_SAMPLE_DONE, u"") == FOLIO_STATE_TASK_NOT_FOUND,
+            "a line that has its box takes no state");
+    struct offer_text ordinary = offer_text_of(u"", u"- one");
+    struct offer_text off = offer_text_of(u"---\rtasks: false\r---\r", u"- one");
+    require(guide_put(state, &ordinary, TASK_GUIDE_SAMPLE_DAY, u"") == FOLIO_STATE_TASKS_OFF &&
+                guide_put(state, &off, TASK_GUIDE_SAMPLE_DAY, u"") == FOLIO_STATE_TASKS_OFF,
+            "a text without the task list's mark takes no sample");
+    struct offer_text wide = {.count = 0};
+    for (size_t at = 0; offer_head[at] != 0; ++at)
+        wide.units[wide.count++] = offer_head[at];
+    while (wide.count < 4200)
+        wide.units[wide.count++] = u'a';
+    wide.caret = wide.count;
+    struct offer_text broken = offer_text_of(offer_head, u"- [ ] \xD83D");
+    require(guide_put(state, &wide, TASK_GUIDE_SAMPLE_DAY, u"") == FOLIO_STATE_TASK_LIMIT &&
+                guide_put(state, &broken, TASK_GUIDE_SAMPLE_DAY, u"") == FOLIO_STATE_NOTE_MALFORMED,
+            "a line longer than the limit, or one that is not UTF-16, takes no sample");
+    struct offer_text front = offer_text_of(offer_head, u"- one");
+    front.caret = 6; /* inside `tasks: true` */
+    struct offer_text fence = front;
+    fence.caret = offer_head_count - 2; /* at the end of the closing `---` */
+    struct offer_text first = front;
+    first.caret = offer_head_count; /* the head of the body's first line */
+    require(guide_put(state, &front, TASK_GUIDE_SAMPLE_DAY, u"") == FOLIO_STATE_TASKS_UNAVAILABLE &&
+                guide_put(state, &fence, TASK_GUIDE_SAMPLE_IN_PROGRESS, u"") ==
+                    FOLIO_STATE_TASKS_UNAVAILABLE &&
+                guide_put(state, &first, TASK_GUIDE_SAMPLE_IN_PROGRESS, u"- [ ] one") ==
+                    FOLIO_STATE_READY,
+            "a line of the front matter takes no sample, and the body's first line does");
+    char shown[40] = "kept";
+    require(folio_state_task_guide_text(state, TASK_GUIDE_SAMPLE_SPAN, shown, sizeof shown) == 23 &&
+                strcmp(shown, "@2026-12-19T14:00-15:00") == 0 &&
+                folio_state_task_guide_text(state, TASK_GUIDE_SAMPLE_SPAN, shown, 4) == 0 &&
+                shown[0] == '\0',
+            "the shown sample carries the clock's today, and is empty when it does not fit");
+    folio_state_destroy(state);
+}
+
 /* #1617: the small month. The clock says 2026-12-19 and the week starts on Sunday. */
 static int32_t month_day(int year, int month, int day)
 {
@@ -15119,6 +15204,7 @@ void run_task_state_tests(void)
     verify_task_offer_wide();
     verify_task_offer_states();
     verify_task_offer_refusals();
+    verify_task_guide();
     verify_task_month_opens();
     verify_task_month_puts();
     verify_task_save_failure();

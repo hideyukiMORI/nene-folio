@@ -64,6 +64,7 @@
 #include "task_agenda.h"
 #include "task_counts.h"
 #include "task_date_text.h"
+#include "task_guide.h"
 #include "task_lines.h"
 #include "task_tidy.h"
 #include "task_tidy_move.h"
@@ -9129,6 +9130,67 @@ enum folio_state_outcome folio_state_task_offer_edit(
     }
     utf8_text_destroy(line);
     return outcome;
+}
+
+/* Whether the guide's sample has a place at the caret's line at all: only a line of the body of a
+ * task list being edited. A line of the front matter takes nothing: a sample there would break the
+ * mark that makes the note a task list. */
+static enum folio_state_outcome guide_possible(const struct folio_state *_Nonnull state,
+                                               const struct task_offer_request *_Nonnull request)
+{
+    if (state->mode != PANE_MODE_EDIT)
+        return FOLIO_STATE_NOT_EDITING;
+    if (!offer_possible(state, request))
+        return FOLIO_STATE_TASK_LIMIT;
+    struct note_text *_Nullable current = nullptr;
+    enum folio_state_outcome outcome = tag_source(state, request->units, request->count, &current);
+    if (outcome != FOLIO_STATE_READY)
+        return outcome;
+    const struct note_metadata *_Nonnull metadata = note_text_metadata(current);
+    bool listed = note_metadata_tasks(metadata) == NOTE_TASKS_MARK_ON;
+    size_t body = note_source_units(note_text_bytes(current), note_metadata_body(metadata),
+                                    NOTE_SOURCE_PARAGRAPH);
+    note_text_destroy(current);
+    if (!listed)
+        return FOLIO_STATE_TASKS_OFF;
+    return offer_line(request).start < body ? FOLIO_STATE_TASKS_UNAVAILABLE : FOLIO_STATE_READY;
+}
+
+enum folio_state_outcome folio_state_task_guide_edit(
+    const struct folio_state *_Nonnull state, const struct task_offer_request *_Nonnull request,
+    enum task_guide_sample sample, struct replace_edit *_Nullable *_Nonnull out)
+{
+    enum folio_state_outcome outcome = guide_possible(state, request);
+    struct utf8_text *_Nullable line = nullptr;
+    size_t caret = 0;
+    if (outcome == FOLIO_STATE_READY)
+        outcome = offer_source(request, &line, &caret);
+    if (outcome != FOLIO_STATE_READY)
+        return outcome;
+    const char *_Nonnull bytes = utf8_text_bytes(line);
+    struct task_guide_edit put = {.text = ""};
+    outcome = FOLIO_STATE_TASK_NOT_FOUND; /* a line that has its box, or a clock's impossible day */
+    struct task_assist_request place = {.line = bytes,
+                                        .length = utf8_text_length(line),
+                                        .caret = caret,
+                                        .today = agenda_today(state)};
+    if (task_guide_put(&place, sample, &put) == TASK_GUIDE_READY)
+    {
+        size_t at = offer_line(request).start +
+                    note_source_units(bytes, put.replace.start, NOTE_SOURCE_PARAGRAPH);
+        outcome = offer_edit((struct note_search_span){at, at}, put.text, out);
+    }
+    utf8_text_destroy(line);
+    return outcome;
+}
+
+size_t folio_state_task_guide_text(const struct folio_state *_Nonnull state,
+                                   enum task_guide_sample sample, char *_Nonnull out,
+                                   size_t capacity)
+{
+    if (task_guide_sample_text(sample, agenda_today(state), out, capacity) != TASK_GUIDE_READY)
+        out[0] = '\0';
+    return strlen(out);
 }
 
 /* #1617 / ADR0137 decisions 15 and 16: the week's first day from the clock port (the Windows

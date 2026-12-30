@@ -32,4 +32,10 @@ struct task_assist
 [[nodiscard]] enum task_assist_outcome
 task_assist_offer(const struct task_assist_request *_Nonnull request,
                   struct task_assist *_Nonnull out);
+
+/* #1622: where a list item's text starts on the line (after the indentation, the quote marks, the
+ * mark an offer reads and its blanks); false, and out unchanged, for a line that is not a list
+ * item's. The guide puts its samples in by the same reading. */
+[[nodiscard]] bool task_assist_item_text(const char *_Nonnull line, size_t length,
+                                         size_t *_Nonnull out);
 #endif

@@ -190,6 +190,12 @@ static enum task_assist_outcome date_offer(const struct task_assist_request *_No
     return TASK_ASSIST_READY;
 }
 
+bool task_assist_item_text(const char *_Nonnull line, size_t length, size_t *_Nonnull out)
+{
+    struct task_assist_request request = {.line = line, .length = length, .caret = 0, .today = 0};
+    return item_start(&request, out);
+}
+
 enum task_assist_outcome task_assist_offer(const struct task_assist_request *_Nonnull request,
                                            struct task_assist *_Nonnull out)
 {

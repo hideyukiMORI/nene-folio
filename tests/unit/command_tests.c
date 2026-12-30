@@ -252,7 +252,7 @@ static void verify_listed(void)
                                   FOLIO_LANGUAGE_JA),
             "the palette finds the toggle by label");
     /* パレットの箱の高さはlisted数で決まり、Ex専用の2操作は数えない（補正9）。 */
-    require(folio_command_listed_count() == 54, "fifty-four operations are offered on a surface");
+    require(folio_command_listed_count() == 55, "fifty-five operations are offered on a surface");
     require(folio_command_listed_count() == folio_command_count() - 2,
             "exactly the two unlisted Ex grammars are left out");
     require(folio_command_alias_count(FOLIO_COMMAND_REPLACE) == 0 &&
@@ -474,11 +474,12 @@ static const enum folio_command catalog_order[] = {FOLIO_COMMAND_SAVE,
                                                    FOLIO_COMMAND_AGENDA,
                                                    FOLIO_COMMAND_OPEN_ARCHIVE,
                                                    FOLIO_COMMAND_TIDY_TASKS,
-                                                   FOLIO_COMMAND_UNDO_TIDY};
+                                                   FOLIO_COMMAND_UNDO_TIDY,
+                                                   FOLIO_COMMAND_TASK_GUIDE};
 
 static void verify_catalog(void)
 {
-    require(folio_command_count() == 56, "only implemented commands are registered");
+    require(folio_command_count() == 57, "only implemented commands are registered");
     for (size_t index = 0; index < folio_command_count(); ++index)
     {
         enum folio_command command = folio_command_at(index);
@@ -953,6 +954,7 @@ static const enum folio_command operation_commands[] = {FOLIO_COMMAND_SAVE_AS,
                                                         FOLIO_COMMAND_AGENDA,
                                                         FOLIO_COMMAND_TIDY_TASKS,
                                                         FOLIO_COMMAND_UNDO_TIDY,
+                                                        FOLIO_COMMAND_TASK_GUIDE,
                                                         FOLIO_COMMAND_GO_BACK,
                                                         FOLIO_COMMAND_GO_FORWARD,
                                                         FOLIO_COMMAND_TOGGLE_FAVORITES_ONLY,
@@ -971,11 +973,11 @@ static const enum folio_command operation_commands[] = {FOLIO_COMMAND_SAVE_AS,
 static void verify_menu_catalog(void)
 {
     const size_t counts[] = {
-        [FOLIO_MENU_OPERATIONS] = 32, [FOLIO_MENU_LAYOUT] = 3,        [FOLIO_MENU_CATEGORY] = 8,
+        [FOLIO_MENU_OPERATIONS] = 33, [FOLIO_MENU_LAYOUT] = 3,        [FOLIO_MENU_CATEGORY] = 8,
         [FOLIO_MENU_NOTE] = 5,        [FOLIO_MENU_NOTE_ARCHIVED] = 6, [FOLIO_MENU_EMPTY] = 1,
         [FOLIO_MENU_TEXT_EDIT] = 5,   [FOLIO_MENU_TEXT_VIEW] = 4,     [FOLIO_MENU_TEXT_LINK] = 6,
         [FOLIO_MENU_TEXT_TASK] = 7};
-    require(folio_command_count() == 56, "stable command IDs and count");
+    require(folio_command_count() == 57, "stable command IDs and count");
     for (size_t context = 0; context < sizeof counts / sizeof counts[0]; ++context)
     {
         require(folio_menu_action_count((enum folio_menu_context)context) == counts[context],
@@ -1086,6 +1088,30 @@ static void verify_task_commands(void)
             "the mark's menu offers its three states first");
 }
 
+/* #1622 / ADR0137 decision 16: the guide of the writing opens from anywhere by `:taskguide`, the
+ * operations menu (after the task commands) and the help's list; it has no key of its own. */
+static void verify_task_guide_command(void)
+{
+    expect_command(":taskguide", FOLIO_COMMAND_TASK_GUIDE, "the Ex name of the guide");
+    require(folio_command_scope(FOLIO_COMMAND_TASK_GUIDE) == FOLIO_COMMAND_SCOPE_APP &&
+                folio_command_listed(FOLIO_COMMAND_TASK_GUIDE) &&
+                !folio_command_needs_input(FOLIO_COMMAND_TASK_GUIDE) &&
+                !folio_command_destructive(FOLIO_COMMAND_TASK_GUIDE),
+            "the guide needs no note and asks nothing");
+    size_t at = 0;
+    while (at < folio_menu_action_count(FOLIO_MENU_OPERATIONS) &&
+           folio_menu_action_command(folio_menu_action_at(FOLIO_MENU_OPERATIONS, at)) !=
+               FOLIO_COMMAND_TASK_GUIDE)
+        ++at;
+    require(at > 0 && at < folio_menu_action_count(FOLIO_MENU_OPERATIONS) &&
+                folio_menu_action_command(folio_menu_action_at(FOLIO_MENU_OPERATIONS, at - 1)) ==
+                    FOLIO_COMMAND_UNDO_TIDY,
+            "the operations menu has the guide after the task commands");
+    for (size_t key = 0; key < folio_shortcut_count(); ++key)
+        require(folio_shortcut_command(folio_shortcut_at(key)) != FOLIO_COMMAND_TASK_GUIDE,
+                "no key is bound to the guide");
+}
+
 /* #1518 / ADR0137 decision 4: the agenda opens from anywhere by Ctrl+T and `:agenda`. */
 static void verify_agenda_command(void)
 {
@@ -1187,6 +1213,7 @@ static void verify_menu_shortcuts(void)
     verify_tidy_commands();
     verify_task_commands();
     verify_agenda_command();
+    verify_task_guide_command();
     verify_note_shortcut(FOLIO_SHORTCUT_ACTION_TOGGLE_MODE, FOLIO_SHORTCUT_KEY_E);
     verify_note_shortcut(FOLIO_SHORTCUT_ACTION_OPERATIONS, FOLIO_SHORTCUT_KEY_M);
     verify_fullscreen_shortcuts();

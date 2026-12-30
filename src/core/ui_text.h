@@ -496,6 +496,21 @@ enum ui_text : unsigned short
                                   its note */
     UI_TEXT_CALENDAR_DAY_SAID, /* {from} the selected day, {n} the tasks placed on it */
     UI_TEXT_CALENDAR_NONE,
+    /* #1622 / ADR0137 decision 16: the guide of a task list's writing. */
+    UI_TEXT_COMMAND_TASK_GUIDE,
+    UI_TEXT_TASK_GUIDE_STATES,
+    UI_TEXT_TASK_GUIDE_DATES,
+    UI_TEXT_TASK_GUIDE_WORDS,
+    UI_TEXT_TASK_GUIDE_DAY,
+    UI_TEXT_TASK_GUIDE_TIME,
+    UI_TEXT_TASK_GUIDE_SPAN,
+    UI_TEXT_TASK_GUIDE_ROW, /* {name} the sample, {to} what it means */
+    UI_TEXT_TASK_GUIDE_GUIDANCE,
+    UI_TEXT_TASK_GUIDE_AGENDA,
+    UI_TEXT_TASK_GUIDE_NEEDS_EDIT,
+    UI_TEXT_TASK_GUIDE_ALREADY,
+    UI_TEXT_TASK_GUIDE_FRONT,
+    UI_TEXT_TASK_GUIDE_PUT, /* {name} the sample */
     UI_TEXT_GO_NOWHERE_BACK,
     UI_TEXT_GO_NOWHERE_FORWARD,
     UI_TEXT_TOOLTIP_GO_BACK,
