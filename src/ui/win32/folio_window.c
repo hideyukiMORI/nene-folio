@@ -27698,10 +27698,10 @@ constexpr size_t agenda_wheel_rows = 3;
  * base_calendar_list wide it stands on the left, in a narrower pane above the list. */
 constexpr int base_calendar_cell = 40;
 constexpr int base_calendar_cell_height = 38;
-constexpr int base_calendar_stacked_height = 30;
+constexpr int base_calendar_stacked_height = 34;
 constexpr int base_calendar_weekdays = 24;
 constexpr int base_calendar_number = 22;
-constexpr int base_calendar_dots_top = 29;
+constexpr int base_calendar_dots_top = 27;
 constexpr int base_calendar_dot = 5;
 constexpr int base_calendar_gap = 24;
 constexpr int base_calendar_list = 300;
@@ -28371,7 +28371,7 @@ static void draw_calendar_marks(const struct folio_window *_Nonnull self, HDC de
         return;
     struct task_calendar_marks marks = task_calendar_marks_of(agenda, day);
     draw_calendar_dots(self, device, rect, marks);
-    RECT band = {rect.left, rect.bottom - scale(5, dpi), rect.right, rect.bottom - scale(3, dpi)};
+    RECT band = {rect.left, rect.bottom - scale(4, dpi), rect.right, rect.bottom - scale(2, dpi)};
     if (marks.ranged)
         agenda_fill(device, band,
                     GetTextColor(device) == self->palette.selected_text

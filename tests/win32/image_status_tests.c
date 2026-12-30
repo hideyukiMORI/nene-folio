@@ -21319,7 +21319,7 @@ static POINT agenda_day_point(HWND _Nonnull layer, int cell)
     RECT client = {0};
     GetClientRect(layer, &client);
     int body = (int)client.right - 2 * agenda_side(layer);
-    int week = body < agenda_dip(layer, 7 * 40 + 24 + 300) ? 30 : 38;
+    int week = body < agenda_dip(layer, 7 * 40 + 24 + 300) ? 34 : 38;
     return (POINT){agenda_side(layer) + cell % 7 * agenda_dip(layer, 40) + agenda_dip(layer, 20),
                    agenda_dip(layer, 96 + 24) + cell / 7 * agenda_dip(layer, week) +
                        agenda_dip(layer, week) / 2};
