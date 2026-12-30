@@ -5,6 +5,7 @@
 #include "category_ledger.h"
 #include "category_name.h"
 #include "clock_port.h"
+#include "diagram_calendar.h"
 #include "discovery_target.h"
 #include "drawer_layout.h"
 #include "folio_settings.h"
@@ -4524,18 +4525,25 @@ const struct folio_ports *_Nonnull test_ports(const struct persistence_port *_No
 struct clock_adapter
 {
     struct diagram_date today;
+    int week_start; /* #1617: 0 Monday .. 6 Sunday; a test may forge a value outside it */
 };
 
-static struct clock_adapter fixed_clock = {.today = {2026, 12, 19}};
+static struct clock_adapter fixed_clock = {.today = {2026, 12, 19}, .week_start = 6};
 
 static struct diagram_date fixed_today(struct clock_adapter *_Nonnull adapter)
 {
     return adapter->today;
 }
 
+static int fixed_week_start(struct clock_adapter *_Nonnull adapter)
+{
+    return adapter->week_start;
+}
+
 const struct clock_port *_Nonnull test_clock_port(void)
 {
-    static const struct clock_port port = {.adapter = &fixed_clock, .today = fixed_today};
+    static const struct clock_port port = {
+        .adapter = &fixed_clock, .today = fixed_today, .week_start = fixed_week_start};
     return &port;
 }
 
@@ -14767,19 +14775,23 @@ static void verify_task_offer_days(void)
     require(offer_nothing(offer_in(state, &text)), "the reading view offers nothing");
     require(folio_state_begin_edit(state) == FOLIO_STATE_READY, "edit the task list");
     struct task_offer offer = offer_in(state, &text);
-    require(offer.kind == TASK_ASSIST_KIND_DATE && offer.count == 5 &&
+    require(offer.kind == TASK_ASSIST_KIND_DATE && offer.count == 7 &&
                 offer.replace.start == text.caret - 1 && offer.replace.end == text.caret,
-            "an `@` in a task's line offers the five days that put text in, in place of the `@`");
+            "an `@` in a task's line offers the seven candidates, in place of the `@`");
     require(offer_row_is(&offer, 0, "今日（土）", "2026-12-19") &&
                 offer_row_is(&offer, 1, "明日（日）", "2026-12-20") &&
                 offer_row_is(&offer, 2, "今週末（土）", "2026-12-26") &&
                 offer_row_is(&offer, 3, "来週の月曜", "2026-12-21") &&
-                offer_row_is(&offer, 4, "時刻を付ける", "T"),
+                offer_row_is(&offer, 4, "日付を選ぶ…", "") &&
+                offer_row_is(&offer, 5, "時刻を付ける", "T") &&
+                offer_row_is(&offer, 6, "何日かにわたる", ""),
             "each day reads as its word with the weekday, and the writing it puts in");
     require(offer.rows[0].choice == TASK_ASSIST_CHOICE_TODAY &&
                 offer.rows[3].choice == TASK_ASSIST_CHOICE_NEXT_MONDAY &&
-                offer.rows[4].choice == TASK_ASSIST_CHOICE_TIME,
-            "the rows keep core's choices: the month's two are left out");
+                offer.rows[4].choice == TASK_ASSIST_CHOICE_PICK &&
+                offer.rows[5].choice == TASK_ASSIST_CHOICE_TIME &&
+                offer.rows[6].choice == TASK_ASSIST_CHOICE_RANGE,
+            "the rows keep core's choices; the month's two put no text in");
     require(offer_puts(state, &text, TASK_ASSIST_CHOICE_TOMORROW, u"- [ ] one @2026-12-20") &&
                 offer_puts(state, &text, TASK_ASSIST_CHOICE_TIME, u"- [ ] one @2026-12-19T"),
             "a chosen day takes the place of the `@`");
@@ -14798,7 +14810,9 @@ static void verify_task_offer_days(void)
     require(offer_row_is(&offer, 0, "Today (Sat)", "2026-12-19") &&
                 offer_row_is(&offer, 2, "This weekend (Sat)", "2026-12-26") &&
                 offer_row_is(&offer, 3, "Next Monday", "2026-12-21") &&
-                offer_row_is(&offer, 4, "Add a time", "T"),
+                offer_row_is(&offer, 4, "Pick a date…", "") &&
+                offer_row_is(&offer, 5, "Add a time", "T") &&
+                offer_row_is(&offer, 6, "Several days", ""),
             "the words follow the language");
     require(folio_state_set_language(state, FOLIO_LANGUAGE_ZH_HANS) == FOLIO_STATE_READY,
             "the offer's words are Simplified Chinese");
@@ -14816,7 +14830,7 @@ static void verify_task_offer_wide(void)
     require(folio_state_begin_edit(state) == FOLIO_STATE_READY, "edit the task list");
     struct offer_text text = offer_text_of(offer_head, u"- [ ] \U0001F43E 牛乳 \uFF20");
     struct task_offer offer = offer_in(state, &text);
-    require(offer.kind == TASK_ASSIST_KIND_DATE && offer.count == 5 &&
+    require(offer.kind == TASK_ASSIST_KIND_DATE && offer.count == 7 &&
                 offer.replace.start == text.caret - 1 && offer.replace.end == text.caret,
             "the full-width sign after a surrogate pair is one unit of the editor");
     require(
@@ -14902,6 +14916,127 @@ static void verify_task_offer_refusals(void)
     folio_state_destroy(state);
 }
 
+/* #1617: the small month. The clock says 2026-12-19 and the week starts on Sunday. */
+static int32_t month_day(int year, int month, int day)
+{
+    int32_t number = 0;
+    require(diagram_calendar_day((struct diagram_date){year, month, day}, &number),
+            "the fixture's day exists");
+    return number;
+}
+
+/* The line of the text after the picked day or range is put in. */
+static bool pick_puts(const struct folio_state *_Nonnull state,
+                      const struct offer_text *_Nonnull text, struct task_picked picked,
+                      const char16_t *_Nonnull expected)
+{
+    struct task_offer_request request = {
+        .units = text->units, .count = text->count, .caret = text->caret};
+    struct replace_edit *edit = nullptr;
+    if (folio_state_task_pick_edit(state, &request, picked, &edit) != FOLIO_STATE_READY ||
+        edit == nullptr)
+        return false;
+    size_t length = 0;
+    while (expected[length] != 0)
+        ++length;
+    struct note_search_span span = replace_edit_span(edit);
+    size_t kept = span.start - offer_head_count;
+    bool same = span.end == text->caret && kept + replace_edit_length(edit) == length &&
+                memcmp(text->units + offer_head_count, expected, kept * sizeof expected[0]) == 0 &&
+                memcmp(replace_edit_units(edit), expected + kept,
+                       replace_edit_length(edit) * sizeof expected[0]) == 0;
+    replace_edit_destroy(edit);
+    return same;
+}
+
+static void verify_task_month_opens(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = task_state(&adapter);
+    struct task_month_pick pick = {.day = 0};
+    int32_t today = 0;
+    require(folio_state_task_month(state, false, &pick, &today) == FOLIO_STATE_READY &&
+                today == month_day(2026, 12, 19) && pick.day == today && pick.month.year == 2026 &&
+                pick.month.month == 12 && pick.month.week_start == 6 &&
+                pick.month.first_cell == month_day(2026, 11, 29) && !pick.ranging && !pick.anchored,
+            "the month opens on the clock port's day, the week starting where the port says");
+    require(folio_state_task_month(state, true, &pick, &today) == FOLIO_STATE_READY &&
+                pick.ranging && !pick.anchored,
+            "a range opens without its first end");
+    fixed_clock.week_start = 0;
+    require(folio_state_task_month(state, false, &pick, &today) == FOLIO_STATE_READY &&
+                pick.month.week_start == 0 && pick.month.first_cell == month_day(2026, 11, 30),
+            "another setting moves the week's first day");
+    fixed_clock.week_start = 9;
+    require(folio_state_task_month(state, false, &pick, &today) == FOLIO_STATE_READY &&
+                pick.month.week_start == 6,
+            "a port's weekday outside 0..6 is read as Sunday");
+    fixed_clock.week_start = -1;
+    require(folio_state_task_month(state, false, &pick, &today) == FOLIO_STATE_READY &&
+                pick.month.week_start == 6,
+            "and so is a negative one");
+    fixed_clock.week_start = 6;
+    struct task_month_pick kept = pick;
+    fixed_clock.today = (struct diagram_date){2026, 2, 30};
+    today = 7;
+    require(folio_state_task_month(state, false, &pick, &today) == FOLIO_STATE_TASK_NOT_FOUND &&
+                today == 7 && memcmp(&pick, &kept, sizeof pick) == 0,
+            "a clock's impossible day opens no month and keeps out");
+    fixed_clock.today = (struct diagram_date){2026, 12, 19};
+    folio_state_destroy(state);
+}
+
+static void verify_task_month_puts(void)
+{
+    struct persistence_adapter adapter = healthy_adapter();
+    struct folio_state *state = task_state(&adapter);
+    require(folio_state_begin_edit(state) == FOLIO_STATE_READY, "edit the task list");
+    struct offer_text text = offer_text_of(offer_head, u"- [ ] one @");
+    require(pick_puts(state, &text,
+                      (struct task_picked){month_day(2027, 1, 14), month_day(2027, 1, 14)},
+                      u"- [ ] one @2027-01-14"),
+            "a picked day takes the place of the `@`");
+    require(pick_puts(state, &text,
+                      (struct task_picked){month_day(2026, 12, 22), month_day(2026, 12, 26)},
+                      u"- [ ] one @2026-12-22..2026-12-26"),
+            "a picked range is written with its two ends");
+    struct offer_text wide = offer_text_of(offer_head, u"- [ ] \U0001F43E 牛乳 \uFF20");
+    require(pick_puts(state, &wide,
+                      (struct task_picked){month_day(2026, 12, 31), month_day(2026, 12, 31)},
+                      u"- [ ] \U0001F43E 牛乳 @2026-12-31"),
+            "the full-width sign is replaced with the half-width writing");
+    struct task_offer_request request = {
+        .units = text.units, .count = text.count, .caret = text.caret};
+    struct replace_edit *edit = nullptr;
+    struct task_picked backwards = {month_day(2026, 12, 26), month_day(2026, 12, 22)};
+    require(folio_state_task_pick_edit(state, &request, backwards, &edit) ==
+                    FOLIO_STATE_TASK_NOT_FOUND &&
+                folio_state_task_pick_edit(state, &request, (struct task_picked){-1, -1}, &edit) ==
+                    FOLIO_STATE_TASK_NOT_FOUND &&
+                edit == nullptr,
+            "a range that runs backwards, or a day the calendar lacks, puts nothing in");
+    struct offer_text state_line = offer_text_of(offer_head, u"- [");
+    struct offer_text plain = offer_text_of(offer_head, u"plain @");
+    struct task_picked day = {month_day(2026, 12, 22), month_day(2026, 12, 22)};
+    request = (struct task_offer_request){
+        .units = state_line.units, .count = state_line.count, .caret = state_line.caret};
+    require(folio_state_task_pick_edit(state, &request, day, &edit) == FOLIO_STATE_TASK_NOT_FOUND &&
+                edit == nullptr,
+            "a place that offers states takes no day");
+    request = (struct task_offer_request){
+        .units = plain.units, .count = plain.count, .caret = plain.caret};
+    require(folio_state_task_pick_edit(state, &request, day, &edit) == FOLIO_STATE_TASK_NOT_FOUND &&
+                edit == nullptr,
+            "a place that offers nothing takes no day");
+    struct offer_text broken = offer_text_of(offer_head, u"- [ ] \xD83D @");
+    request = (struct task_offer_request){
+        .units = broken.units, .count = broken.count, .caret = broken.caret};
+    require(folio_state_task_pick_edit(state, &request, day, &edit) == FOLIO_STATE_NOTE_MALFORMED &&
+                edit == nullptr,
+            "a line that is not UTF-16 is refused and out is kept");
+    folio_state_destroy(state);
+}
+
 static bool task_offer_allocation(size_t nth)
 {
     struct persistence_adapter adapter = healthy_adapter();
@@ -14928,8 +15063,18 @@ static bool task_offer_allocation(size_t nth)
     if (put == FOLIO_STATE_OUT_OF_MEMORY)
         require(edit == nullptr, "a failed edit preserves out");
     replace_edit_destroy(edit);
+    edit = nullptr;
+    struct task_picked day = {month_day(2026, 12, 22), month_day(2026, 12, 22)};
+    allocation_probe_fail_at(nth);
+    enum folio_state_outcome picked = folio_state_task_pick_edit(state, &request, day, &edit);
+    allocation_probe_fail_at(0);
+    require(picked == FOLIO_STATE_READY || picked == FOLIO_STATE_OUT_OF_MEMORY,
+            "putting a picked day in has a typed allocation failure");
+    if (picked == FOLIO_STATE_OUT_OF_MEMORY)
+        require(edit == nullptr, "a failed pick preserves out");
+    replace_edit_destroy(edit);
     folio_state_destroy(state);
-    return offered == FOLIO_STATE_READY && put == FOLIO_STATE_READY;
+    return offered == FOLIO_STATE_READY && put == FOLIO_STATE_READY && picked == FOLIO_STATE_READY;
 }
 
 static void task_offer_allocation_sweep(void)
@@ -14962,6 +15107,8 @@ void run_task_state_tests(void)
     verify_task_offer_wide();
     verify_task_offer_states();
     verify_task_offer_refusals();
+    verify_task_month_opens();
+    verify_task_month_puts();
     verify_task_save_failure();
     verify_task_refusals();
     verify_task_list_toggle();

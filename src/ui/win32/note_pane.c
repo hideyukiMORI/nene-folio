@@ -13,6 +13,7 @@
 #include "note_pane_images.h"
 #include "note_pane_jump.h"
 #include "note_pane_links.h"
+#include "note_pane_month.h"
 #include "note_pane_ole.h"
 #include "note_pane_quiet_link.h"
 #include "note_pane_table.h"
@@ -25,6 +26,7 @@
 #include "utf8_text.h"
 #include "view_motion.h"
 
+#include <imm.h>
 #include <limits.h>
 #include <richedit.h>
 #include <shellapi.h>
@@ -56,6 +58,9 @@ struct note_pane
     struct note_pane_jump *_Nullable jump;     /* 札で跳ぶ（#1411 / ADR 0128） */
     struct note_pane_assist *_Nullable assist; /* 書き方の候補（#1611 / ADR 0137 の決定 16） */
     LONG composed_from; /* 変換が始まったときのキャレット。確定で字が入ったかを見る（#1611） */
+    struct note_pane_month *_Nullable month; /* 日付を選ぶ小さい月（#1617 / ADR 0137 の決定 16） */
+    HIMC _Nullable month_context;            /* 月が出ているあいだ本文から外してある IME の文脈 */
+    bool month_quiet;                        /* IME の文脈を外してある */
     struct note_pane_images *_Nullable images;
     int zoom_percent; /* 表示倍率の唯一の所有値。RTF投入がnative倍率を戻すので再適用する。 */
     int zoom_wheel_delta;
@@ -1051,6 +1056,57 @@ void note_pane_assist_stop(struct note_pane *_Nonnull pane)
         note_pane_assist_cancel(pane->assist);
 }
 
+/* #1617 / ADR0137 decisions 15 and 16: 日付を選ぶ小さい月。出ているあいだは 1 文字のキー（h j k l
+ * など）が月のキーになるので、本文から IME の文脈を外す（日本語入力が入でも、キーが変換へ行かず
+ * そのまま届く）。月が消えたら戻す。 */
+static void month_end(struct note_pane *_Nonnull pane)
+{
+    if (pane->month != nullptr)
+        note_pane_month_cancel(pane->month);
+    if (pane->month_quiet)
+        ImmAssociateContext(pane->handle, pane->month_context);
+    pane->month_quiet = false;
+    pane->month_context = nullptr;
+}
+
+bool note_pane_month_start(struct note_pane *_Nonnull pane,
+                           const struct note_pane_month_view *_Nonnull view)
+{
+    POINT top = {0};
+    LONG bottom = 0;
+    CHARRANGE selected = {0, 0};
+    SendMessageW(pane->handle, EM_EXGETSEL, 0, (LPARAM)&selected);
+    month_end(pane);
+    if (pane->month == nullptr || pane->selection == nullptr || pane->composing ||
+        pane->readiness != NOTE_PANE_READINESS_READY || !pane_writable(pane) ||
+        selected.cpMin != selected.cpMax || !caret_extent(pane, &top, &bottom) ||
+        !note_pane_month_begin(pane->month, view, (RECT){top.x, top.y, top.x, bottom}))
+        return false;
+    pane->month_context = ImmAssociateContext(pane->handle, nullptr);
+    pane->month_quiet = true;
+    return true;
+}
+
+bool note_pane_monthing(const struct note_pane *_Nonnull pane)
+{
+    return pane->month != nullptr && note_pane_month_active(pane->month);
+}
+
+void note_pane_month_update(struct note_pane *_Nonnull pane,
+                            const struct note_pane_month_view *_Nonnull view)
+{
+    if (pane->month == nullptr)
+        return;
+    note_pane_month_show(pane->month, view);
+    if (!note_pane_month_active(pane->month))
+        month_end(pane);
+}
+
+void note_pane_month_stop(struct note_pane *_Nonnull pane)
+{
+    month_end(pane);
+}
+
 static bool pane_selected(const struct note_pane *_Nonnull pane)
 {
     CHARRANGE range = {0};
@@ -1466,6 +1522,9 @@ static void assist_before(struct note_pane *_Nonnull pane, UINT message)
     if (pane->assist != nullptr && note_pane_assist_active(pane->assist) &&
         (assist_ends(message) || assist_edits(message)))
         note_pane_assist_cancel(pane->assist);
+    /* #1617: 小さい月も同じきっかけで消える。 */
+    if (note_pane_monthing(pane) && (assist_ends(message) || assist_edits(message)))
+        month_end(pane);
 }
 
 static LONG caret_place(const struct note_pane *_Nonnull pane)
@@ -1780,7 +1839,8 @@ enum note_pane_outcome note_pane_create(HWND _Nonnull parent, COLORREF backgroun
         note_pane_quiet_link_create(pane->handle, &pane->quiet_link) != NOTE_PANE_CREATED ||
         note_pane_caret_create(pane->handle, &pane->caret) != NOTE_PANE_CREATED ||
         note_pane_jump_create(pane->handle, &pane->jump) != NOTE_PANE_CREATED ||
-        note_pane_assist_create(pane->handle, &pane->assist) != NOTE_PANE_CREATED)
+        note_pane_assist_create(pane->handle, &pane->assist) != NOTE_PANE_CREATED ||
+        note_pane_month_create(pane->handle, &pane->month) != NOTE_PANE_CREATED)
     {
         note_pane_destroy(pane);
         return NOTE_PANE_OUT_OF_MEMORY;
@@ -3289,6 +3349,8 @@ void note_pane_code_palette(struct note_pane *_Nonnull pane,
         note_pane_jump_palette(pane->jump, theme);
     if (pane->assist != nullptr)
         note_pane_assist_palette(pane->assist, theme);
+    if (pane->month != nullptr)
+        note_pane_month_palette(pane->month, theme);
 }
 
 void note_pane_caret_shown(struct note_pane *_Nonnull pane, struct caret_effects effects)
@@ -3409,6 +3471,9 @@ void note_pane_destroy(struct note_pane *_Nullable pane)
     pane->jump = nullptr;
     note_pane_assist_destroy(pane->assist);
     pane->assist = nullptr;
+    month_end(pane);
+    note_pane_month_destroy(pane->month);
+    pane->month = nullptr;
     if (pane->scroll_timer != nullptr)
     {
         SetWindowLongPtrW(pane->scroll_timer, GWLP_USERDATA, 0);

@@ -3,11 +3,13 @@
  * day are given). */
 #include "allocation_probe.h"
 #include "diagram_calendar.h"
+#include "month_text.h"
 #include "task_assist.h"
 #include "task_assist_row.h"
 #include "task_date_text.h"
 #include "task_line.h"
 #include "task_month.h"
+#include "task_month_pick.h"
 #include "unit_tests.h"
 #include "weekday_text.h"
 #include <stdint.h>
@@ -600,6 +602,175 @@ static void row_words(void)
             "a weekday's word is found for any day number");
 }
 
+/* #1617: the day being picked in the small month. Today is 2026-12-30, a Wednesday. */
+static struct task_month_pick pick_at(int32_t day, int week_start, bool ranging)
+{
+    struct task_month_pick pick = {.day = 0};
+    require(task_month_pick_begin(day, week_start, ranging, &pick) == TASK_MONTH_READY,
+            "a day of the calendar opens its month");
+    return pick;
+}
+
+static void pick_begins(void)
+{
+    struct task_month_pick pick = pick_at(day_of(2026, 12, 30), 6, false);
+    require(pick.month.year == 2026 && pick.month.month == 12 && pick.month.week_start == 6 &&
+                pick.day == day_of(2026, 12, 30) && !pick.ranging && !pick.anchored,
+            "the month opens on the given day with nothing ranged");
+    struct task_month_pick ranged = pick_at(day_of(2026, 12, 30), 0, true);
+    require(ranged.ranging && !ranged.anchored, "a range opens without its first end");
+    struct task_month_pick kept = pick;
+    require(task_month_pick_begin(diagram_calendar_first_day - 1, 0, false, &pick) ==
+                    TASK_MONTH_NO_SUCH_MONTH &&
+                task_month_pick_begin(diagram_calendar_last_day + 1, 0, false, &pick) ==
+                    TASK_MONTH_NO_SUCH_MONTH &&
+                task_month_pick_begin(day_of(2026, 12, 30), 7, false, &pick) ==
+                    TASK_MONTH_NO_SUCH_WEEKDAY &&
+                memcmp(&pick, &kept, sizeof pick) == 0,
+            "a day outside the calendar and a week start outside 0..6 open nothing");
+}
+
+static void pick_moves(void)
+{
+    struct task_month_pick pick = pick_at(day_of(2026, 12, 30), 0, false);
+    require(task_month_pick_move(&pick, TASK_MONTH_STEP_NEXT_DAY) &&
+                pick.day == day_of(2026, 12, 31) && pick.month.month == 12,
+            "the next day inside the month keeps the month");
+    require(task_month_pick_move(&pick, TASK_MONTH_STEP_NEXT_DAY) &&
+                pick.day == day_of(2027, 1, 1) && pick.month.year == 2027 && pick.month.month == 1,
+            "the next day over the month's end shows the next month");
+    require(task_month_pick_move(&pick, TASK_MONTH_STEP_PREVIOUS_DAY) &&
+                pick.day == day_of(2026, 12, 31) && pick.month.year == 2026 &&
+                pick.month.month == 12,
+            "the previous day over the month's start shows the month before");
+    require(task_month_pick_move(&pick, TASK_MONTH_STEP_PREVIOUS_WEEK) &&
+                pick.day == day_of(2026, 12, 24) &&
+                task_month_pick_move(&pick, TASK_MONTH_STEP_NEXT_WEEK) &&
+                task_month_pick_move(&pick, TASK_MONTH_STEP_NEXT_WEEK) &&
+                pick.day == day_of(2027, 1, 7) && pick.month.month == 1,
+            "a week is seven days, across months too");
+    pick = pick_at(day_of(2027, 1, 31), 0, false);
+    require(task_month_pick_move(&pick, TASK_MONTH_STEP_NEXT_MONTH) &&
+                pick.day == day_of(2027, 2, 28) && pick.month.month == 2,
+            "a month step takes the month's last day when it has no such day");
+    require(task_month_pick_move(&pick, TASK_MONTH_STEP_PREVIOUS_MONTH) &&
+                pick.day == day_of(2027, 1, 28) &&
+                task_month_pick_move(&pick, TASK_MONTH_STEP_PREVIOUS_MONTH) &&
+                pick.day == day_of(2026, 12, 28) && pick.month.year == 2026,
+            "a month step keeps the day of the month and crosses the year");
+    require(task_month_pick_to(&pick, day_of(2026, 12, 3)) && pick.month.month == 12 &&
+                task_month_pick_to(&pick, day_of(2027, 3, 9)) && pick.month.year == 2027 &&
+                pick.month.month == 3 && pick.day == day_of(2027, 3, 9),
+            "a pressed day is selected and its month is shown");
+}
+
+static void pick_ends(void)
+{
+    struct task_month_pick first =
+        pick_at(day_of(1, 1, 1), 1, false); /* the grid starts before day 1 */
+    struct task_month_pick kept = first;
+    require(!task_month_pick_move(&first, TASK_MONTH_STEP_PREVIOUS_DAY) &&
+                !task_month_pick_move(&first, TASK_MONTH_STEP_PREVIOUS_WEEK) &&
+                !task_month_pick_move(&first, TASK_MONTH_STEP_PREVIOUS_MONTH) &&
+                !task_month_pick_to(&first, diagram_calendar_first_day - 1) &&
+                memcmp(&first, &kept, sizeof first) == 0,
+            "nothing moves before 0001-01-01");
+    struct task_month_pick last = pick_at(day_of(9999, 12, 31), 0, false);
+    kept = last;
+    require(!task_month_pick_move(&last, TASK_MONTH_STEP_NEXT_DAY) &&
+                !task_month_pick_move(&last, TASK_MONTH_STEP_NEXT_WEEK) &&
+                !task_month_pick_move(&last, TASK_MONTH_STEP_NEXT_MONTH) &&
+                !task_month_pick_to(&last, diagram_calendar_last_day + 1) &&
+                memcmp(&last, &kept, sizeof last) == 0,
+            "nothing moves after 9999-12-31");
+    require(task_month_pick_cell(&first, 0, 0).number == 0 &&
+                task_month_pick_cell(&last, task_month_cells - 1, 0).number == 0 &&
+                task_month_pick_cell(&last, -1, 0).number == 0 &&
+                task_month_pick_cell(&last, task_month_cells, 0).number == 0,
+            "a cell outside the calendar or the grid is no day");
+}
+
+static void pick_accepts(void)
+{
+    int32_t first = -1;
+    int32_t last = -1;
+    struct task_month_pick pick = pick_at(day_of(2026, 12, 22), 0, false);
+    require(task_month_pick_accept(&pick, &first, &last) == TASK_MONTH_ANSWER_CHOSEN &&
+                first == day_of(2026, 12, 22) && last == first,
+            "a single day is chosen at once");
+    task_month_pick_mark(&pick);
+    require(pick.ranging && pick.anchored && pick.anchor == day_of(2026, 12, 22),
+            "the mark makes the selected day the range's first end");
+    require(task_month_pick_move(&pick, TASK_MONTH_STEP_NEXT_WEEK) &&
+                task_month_pick_accept(&pick, &first, &last) == TASK_MONTH_ANSWER_CHOSEN &&
+                first == day_of(2026, 12, 22) && last == day_of(2026, 12, 29),
+            "the range runs from the first end to the selected day");
+    require(task_month_pick_to(&pick, day_of(2026, 12, 18)) &&
+                task_month_pick_accept(&pick, &first, &last) == TASK_MONTH_ANSWER_CHOSEN &&
+                first == day_of(2026, 12, 18) && last == day_of(2026, 12, 22),
+            "an end picked before the first end is the range's start");
+    task_month_pick_mark(&pick);
+    require(!pick.ranging && !pick.anchored &&
+                task_month_pick_accept(&pick, &first, &last) == TASK_MONTH_ANSWER_CHOSEN &&
+                first == day_of(2026, 12, 18) && last == first,
+            "the mark on a range gives it up for a single day");
+    struct task_month_pick asked = pick_at(day_of(2026, 12, 30), 0, true);
+    first = -1;
+    last = -1;
+    require(task_month_pick_accept(&asked, &first, &last) == TASK_MONTH_ANSWER_STARTED &&
+                first == -1 && last == -1 && asked.anchored && asked.anchor == day_of(2026, 12, 30),
+            "a range that was asked for takes its first end before anything is chosen");
+    require(task_month_pick_move(&asked, TASK_MONTH_STEP_NEXT_DAY) &&
+                task_month_pick_accept(&asked, &first, &last) == TASK_MONTH_ANSWER_CHOSEN &&
+                first == day_of(2026, 12, 30) && last == day_of(2026, 12, 31),
+            "the second accept chooses the range");
+}
+
+static void pick_cells(void)
+{
+    int32_t today = day_of(2026, 12, 30);
+    struct task_month_pick pick =
+        pick_at(day_of(2026, 12, 22), 0, false); /* the grid starts 11-30 */
+    struct task_month_cell before = task_month_pick_cell(&pick, 0, today);
+    require(before.number == 30 && before.outside && !before.today && !before.selected &&
+                !before.ranged && !before.anchor && before.day == day_of(2026, 11, 30),
+            "the first cell is a day of the month before");
+    struct task_month_cell selected = task_month_pick_cell(&pick, 22, today);
+    require(selected.number == 22 && !selected.outside && selected.selected && !selected.ranged,
+            "the selected day's cell says so");
+    struct task_month_cell now = task_month_pick_cell(&pick, 30, today);
+    require(now.number == 30 && now.today && !now.selected, "today's cell says so");
+    require(task_month_pick_cell(&pick, 41, today).outside &&
+                task_month_pick_cell(&pick, 41, today).number == 10,
+            "the last cell is a day of the month after");
+    task_month_pick_mark(&pick);
+    require(task_month_pick_move(&pick, TASK_MONTH_STEP_NEXT_DAY) &&
+                task_month_pick_move(&pick, TASK_MONTH_STEP_NEXT_DAY),
+            "the selected day moves away from the first end");
+    struct task_month_cell anchor = task_month_pick_cell(&pick, 22, today);
+    struct task_month_cell middle = task_month_pick_cell(&pick, 23, today);
+    struct task_month_cell end = task_month_pick_cell(&pick, 24, today);
+    require(anchor.anchor && anchor.ranged && !anchor.selected && middle.ranged && !middle.anchor &&
+                end.ranged && end.selected && !task_month_pick_cell(&pick, 21, today).ranged &&
+                !task_month_pick_cell(&pick, 25, today).ranged,
+            "the range covers the first end through the selected day");
+    require(task_month_pick_to(&pick, day_of(2026, 12, 20)) &&
+                task_month_pick_cell(&pick, 20, today).ranged &&
+                task_month_pick_cell(&pick, 21, today).ranged &&
+                task_month_pick_cell(&pick, 22, today).anchor &&
+                !task_month_pick_cell(&pick, 23, today).ranged,
+            "the range also runs backwards from the first end");
+}
+
+static void month_names(void)
+{
+    require(month_text_id(1) == UI_TEXT_MONTH_JANUARY &&
+                month_text_id(12) == UI_TEXT_MONTH_DECEMBER &&
+                month_text_id(13) == UI_TEXT_MONTH_JANUARY &&
+                month_text_id(0) == UI_TEXT_MONTH_DECEMBER,
+            "a month's name is found for any month number");
+}
+
 void run_task_assist_tests(void)
 {
     state_offers();
@@ -616,4 +787,10 @@ void run_task_assist_tests(void)
     month_refusals();
     month_steps();
     month_ends();
+    pick_begins();
+    pick_moves();
+    pick_ends();
+    pick_accepts();
+    pick_cells();
+    month_names();
 }

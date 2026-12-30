@@ -461,6 +461,29 @@ enum ui_text : unsigned short
     UI_TEXT_ASSIST_RANGE,
     UI_TEXT_ASSIST_HINT,
     UI_TEXT_ASSIST_SAID,
+    /* #1617 / ADR0137 decisions 15 and 16: the small month. */
+    UI_TEXT_MONTH_JANUARY,
+    UI_TEXT_MONTH_FEBRUARY,
+    UI_TEXT_MONTH_MARCH,
+    UI_TEXT_MONTH_APRIL,
+    UI_TEXT_MONTH_MAY,
+    UI_TEXT_MONTH_JUNE,
+    UI_TEXT_MONTH_JULY,
+    UI_TEXT_MONTH_AUGUST,
+    UI_TEXT_MONTH_SEPTEMBER,
+    UI_TEXT_MONTH_OCTOBER,
+    UI_TEXT_MONTH_NOVEMBER,
+    UI_TEXT_MONTH_DECEMBER,
+    UI_TEXT_MONTH_TITLE,      /* {n} the year, {name} the month's name */
+    UI_TEXT_MONTH_PREVIOUS,   /* the title's arrow to the month before */
+    UI_TEXT_MONTH_NEXT,       /* and to the month after */
+    UI_TEXT_MONTH_HINT_MOVE,  /* the keys that move the day and the month */
+    UI_TEXT_MONTH_HINT_PICK,  /* a single day is being picked */
+    UI_TEXT_MONTH_HINT_START, /* a range's first end is being picked */
+    UI_TEXT_MONTH_HINT_END,   /* a range's other end is being picked */
+    UI_TEXT_MONTH_SAID,       /* {from} the date, {to} the weekday */
+    UI_TEXT_MONTH_START_SAID, /* {from} the range's first end */
+    UI_TEXT_MONTH_RANGE_SAID, /* {from}..{to}: the range so far */
     UI_TEXT_GO_NOWHERE_BACK,
     UI_TEXT_GO_NOWHERE_FORWARD,
     UI_TEXT_TOOLTIP_GO_BACK,
