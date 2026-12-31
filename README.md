@@ -17,7 +17,7 @@ in the Agenda (Ctrl+T cycles through the list, the calendar and closed), and a "
 guide that puts a sample into the current line. The file formats are the same as in 1.8.0.
 See the [1.9.0 changes and update instructions](docs/release/1.9.0.md) (Japanese) and the
 [verification and publication record](docs/quality/2026-12-30-release-1.9.0.md).
-The 1.9.0 update was submitted to the Microsoft Store on December 30 and is in certification; the Store version is 1.8.0 until it passes.
+The 1.9.0 update was submitted to the Microsoft Store on December 30; the public Store catalog showed package 1.9.0.0 on December 31.
 The source on `main` may be ahead of the latest release, so this README and
 [docs/MARKDOWN.md](docs/MARKDOWN.md) on `main` may describe more than it does;
 the files at the [`v1.9.0` tag](https://github.com/hideyukiMORI/nene-folio/tree/v1.9.0) match that release.
