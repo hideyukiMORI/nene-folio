@@ -7,7 +7,7 @@
 
 /* 不変の説明catalog。実キーはshortcut/commandから参照し、操作を所有しない。 */
 struct key_guide;
-constexpr size_t key_guide_capacity = 96;
+constexpr size_t key_guide_capacity = 97;
 [[nodiscard]] size_t key_guide_count(void);
 [[nodiscard]] const struct key_guide *_Nonnull key_guide_at(size_t index);
 [[nodiscard]] enum ui_text key_guide_group(const struct key_guide *_Nonnull row);

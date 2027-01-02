@@ -5,6 +5,7 @@
 #include "accessible_request.h"
 #include "accessible_surface_button.h"
 #include "accessible_view.h"
+#include "adjustment_binding.h"
 #include "bookmark_list.h"
 #include "bookmark_place.h"
 #include "bounded_text.h"
@@ -119,6 +120,7 @@
 #include "utf8_text.h"
 #include "view_motion.h"
 #include "weekday_text.h"
+#include "window_adjustment.h"
 #include "window_restore.h"
 
 #include <commctrl.h>
@@ -174,7 +176,7 @@ struct folio_window
     enum pane_mode tidy_origin_mode;
     struct note_search_span *_Nullable tidy_spans;
     size_t tidy_span_count;
-    bool tidy_enter_held; /* answered with Enter still down: its repeats are no one's key */
+    bool surface_enter_held; /* answered with Enter still down: its repeats are no one's key */
     /* #1611 / ADR0137 decision 16: the application's offer the candidates at the caret were made
      * from, kept while the list is up: the row the reader hears and the choice a row stands for. */
     struct task_offer assist_offer;
@@ -381,6 +383,7 @@ struct folio_window
     uint64_t agenda_calendar_revision;
     /* #1622: the guide's line for a sample that was not put in; UI_TEXT_EMPTY without one. */
     enum ui_text guide_notice;
+    enum ui_text adjustment_notice;
     enum session_phase session_phase;
     HWND _Nullable session_return_focus;
     enum ui_text session_reason;
@@ -1025,6 +1028,7 @@ static bool view_toggle_command(enum folio_command command)
 static bool single_press_command(enum folio_command command)
 {
     return view_toggle_command(command) || command == FOLIO_COMMAND_TOGGLE_BOOKMARK ||
+           command == FOLIO_COMMAND_WINDOW_ADJUSTMENT ||
            command == FOLIO_COMMAND_TOGGLE_FULLSCREEN || command == FOLIO_COMMAND_TOGGLE_TASK ||
            command == FOLIO_COMMAND_HOLD_TASK || command == FOLIO_COMMAND_TOGGLE_TASK_LIST;
 }
@@ -1530,6 +1534,11 @@ constexpr size_t guide_text_capacity = 96;
 constexpr int base_guide_width = 560;
 constexpr int base_guide_sample_width = 260;
 
+static bool adjusting(const struct folio_window *_Nonnull self)
+{
+    return self->command_surface == COMMAND_SURFACE_WINDOW_ADJUSTMENT;
+}
+
 static bool guide_surface(const struct folio_window *_Nonnull self)
 {
     return self->command_surface == COMMAND_SURFACE_TASK_GUIDE;
@@ -1724,6 +1733,8 @@ static enum folio_state_outcome switch_note(struct folio_window *_Nonnull self, 
 static bool agenda_visit(struct folio_window *_Nonnull self, enum visit_direction direction);
 static void agenda_collected(struct folio_window *_Nonnull self);
 static void execute_agenda(struct folio_window *_Nonnull self, const char *_Nonnull argument);
+static RECT adjustment_rect(const struct folio_window *_Nonnull self);
+static void draw_adjustment(const struct folio_window *_Nonnull self, HDC device, RECT bounds);
 static RECT guide_surface_rect(const struct folio_window *_Nonnull self);
 static RECT guide_rows_rect(const struct folio_window *_Nonnull self);
 static RECT guide_notice_rect(const struct folio_window *_Nonnull self);
@@ -1799,6 +1810,7 @@ static int command_surface_rows(const struct folio_window *_Nonnull self)
         return (int)guide_row_count;
     case COMMAND_SURFACE_MENU:
         return (int)folio_menu_action_count(self->menu.context);
+    case COMMAND_SURFACE_WINDOW_ADJUSTMENT:
     case COMMAND_SURFACE_EX:
     case COMMAND_SURFACE_SEARCH:
     case COMMAND_SURFACE_REPLACE:
@@ -1831,6 +1843,7 @@ static int command_help_rows(const struct folio_window *_Nonnull self)
     case COMMAND_SURFACE_BOOKMARKS:
     case COMMAND_SURFACE_HISTORY:
     case COMMAND_SURFACE_AGENDA:
+    case COMMAND_SURFACE_WINDOW_ADJUSTMENT:
     case COMMAND_SURFACE_TASK_GUIDE:
         return 0;
     }
@@ -1852,14 +1865,16 @@ static bool command_surface_listing(enum command_surface_mode surface)
 {
     return surface == COMMAND_SURFACE_SETTINGS || surface == COMMAND_SURFACE_HISTORY ||
            surface == COMMAND_SURFACE_MENU || surface == COMMAND_SURFACE_ABOUT ||
-           surface == COMMAND_SURFACE_AGENDA || surface == COMMAND_SURFACE_TASK_GUIDE;
+           surface == COMMAND_SURFACE_WINDOW_ADJUSTMENT || surface == COMMAND_SURFACE_AGENDA ||
+           surface == COMMAND_SURFACE_TASK_GUIDE;
 }
 
 /* 行の一覧を自分で送る面。EDIT の無い面と、絞り込みの欄を持つブックマークの面（ADR 0132 の決定
  * 18）。 */
 static bool surface_lists(const struct folio_window *_Nonnull self)
 {
-    return command_surface_listing(self->command_surface) || bookmark_surface(self);
+    return !adjusting(self) &&
+           (command_surface_listing(self->command_surface) || bookmark_surface(self));
 }
 
 static struct folio_window *_Nullable self_of(HWND window)
@@ -2727,6 +2742,8 @@ static RECT command_surface_rect(const struct folio_window *_Nonnull self)
         return agenda_surface_rect(self);
     case COMMAND_SURFACE_TASK_GUIDE:
         return guide_surface_rect(self);
+    case COMMAND_SURFACE_WINDOW_ADJUSTMENT:
+        return adjustment_rect(self);
     }
     return command_palette_rect(self);
 }
@@ -8344,6 +8361,9 @@ static void draw_command_surface(const struct folio_window *_Nonnull self, HDC d
     case COMMAND_SURFACE_AGENDA:
     case COMMAND_SURFACE_TASK_GUIDE:
         draw_history_surface(self, device, bounds);
+        return;
+    case COMMAND_SURFACE_WINDOW_ADJUSTMENT:
+        draw_adjustment(self, device, bounds);
         return;
     }
 }
@@ -15350,7 +15370,7 @@ static void answer_tidy(struct folio_window *_Nonnull self, bool move)
 {
     const struct task_tidy *_Nullable tidy = folio_state_task_tidy(self->state);
     /* Answered with Enter still down: the editor that may come back must not take its repeats. */
-    self->tidy_enter_held = GetKeyState(VK_RETURN) < 0;
+    self->surface_enter_held = GetKeyState(VK_RETURN) < 0;
     if (!self->tidy_asking || tidy == nullptr || !move)
     {
         bool editing = self->tidy_origin_mode == PANE_MODE_EDIT;
@@ -16099,12 +16119,297 @@ static void execute_toggle_fullscreen(struct folio_window *_Nonnull self,
     if (self->root_composing || self->command_composing || self->filter_composing ||
         (self->pane != nullptr && note_pane_composing(self->pane)) || IsIconic(self->handle))
         return;
+    if (adjusting(self))
+        close_command_surface(self);
     if (self->fullscreen)
         leave_fullscreen(self);
     else
         enter_fullscreen(self);
     InvalidateRect(self->handle, nullptr, FALSE);
     accessibility_host_schedule(self->accessibility);
+}
+
+/* ADR 0138: WM_GETMINMAXINFO and a step use the very same physical limits. */
+static SIZE tracking_minimum(const struct folio_window *_Nullable self, UINT dpi)
+{
+    int width = self != nullptr && folio_state_layout_mode(self->state) == FOLIO_LAYOUT_DRAWER
+                    ? base_drawer_window_width
+                    : base_min_width;
+    return (SIZE){scale(width, dpi), scale(base_min_height, dpi)};
+}
+
+static struct window_area adjustment_area(RECT rect, UINT dpi)
+{
+    return (struct window_area){rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
+                                dpi};
+}
+
+static bool place_adjustment(HWND window, struct window_area target)
+{
+    RECT actual;
+    if (!SetWindowPos(window, nullptr, target.x, target.y, target.width, target.height,
+                      SWP_NOACTIVATE | SWP_NOZORDER) ||
+        !GetWindowRect(window, &actual))
+        return false;
+    return actual.left == target.x && actual.top == target.y &&
+           actual.right - actual.left == target.width &&
+           actual.bottom - actual.top == target.height;
+}
+
+static enum ui_text step_adjustment(const struct folio_window *_Nonnull self,
+                                    enum window_adjustment_action action)
+{
+    if (IsZoomed(self->handle))
+        return UI_TEXT_ADJUST_RESTORE_FIRST;
+    RECT rect;
+    MONITORINFO monitor = {.cbSize = sizeof monitor};
+    if (!GetMonitorInfoW(MonitorFromWindow(self->handle, MONITOR_DEFAULTTONEAREST), &monitor) ||
+        !GetWindowRect(self->handle, &rect))
+        return UI_TEXT_ADJUST_FAILED;
+    UINT dpi = GetDpiForWindow(self->handle);
+    SIZE minimum = tracking_minimum(self, dpi);
+    struct window_adjustment request = {adjustment_area(monitor.rcWork, dpi), minimum.cx,
+                                        minimum.cy};
+    struct window_area target = {0};
+    switch (window_adjustment_step(&request, adjustment_area(rect, dpi), action, &target))
+    {
+    case WINDOW_ADJUSTMENT_READY:
+        return place_adjustment(self->handle, target) ? UI_TEXT_EMPTY : UI_TEXT_ADJUST_FAILED;
+    case WINDOW_ADJUSTMENT_NO_ROOM:
+    case WINDOW_ADJUSTMENT_TOO_SMALL:
+    case WINDOW_ADJUSTMENT_AT_LIMIT:
+        return UI_TEXT_ADJUST_LIMIT;
+    case WINDOW_ADJUSTMENT_INVALID:
+    case WINDOW_ADJUSTMENT_NO_ZONE:
+        return UI_TEXT_ADJUST_FAILED;
+    }
+    return UI_TEXT_ADJUST_FAILED;
+}
+
+static void execute_window_adjustment(struct folio_window *_Nonnull self,
+                                      const char *_Nonnull argument)
+{
+    (void)argument;
+    if (session_composing(self) || IsIconic(self->handle))
+        return;
+    if (adjusting(self))
+    {
+        close_command_surface(self);
+        return;
+    }
+    if (self->command_surface != COMMAND_SURFACE_CLOSED && !hide_command_surface(self))
+        return;
+    if (self->fullscreen)
+    {
+        (void)bounded_text_copy(
+            self->result_line, sizeof self->result_line,
+            ui_text_line(UI_TEXT_ADJUST_FULLSCREEN, folio_state_language(self->state)));
+        show_result_line(self);
+        return;
+    }
+    self->adjustment_notice = UI_TEXT_EMPTY;
+    open_command_surface(self, COMMAND_SURFACE_WINDOW_ADJUSTMENT);
+}
+
+/* Each row owns both the keys it accepts and its visible explanation. */
+static bool direction_step(struct folio_window *_Nonnull self, WPARAM key, bool resize)
+{
+    enum window_adjustment_action action;
+    switch (key)
+    {
+    case 'H':
+    case VK_LEFT:
+        action = resize ? WINDOW_NARROW : WINDOW_MOVE_LEFT;
+        break;
+    case 'J':
+    case VK_DOWN:
+        action = resize ? WINDOW_HEIGHTEN : WINDOW_MOVE_DOWN;
+        break;
+    case 'K':
+    case VK_UP:
+        action = resize ? WINDOW_SHORTEN : WINDOW_MOVE_UP;
+        break;
+    case 'L':
+    case VK_RIGHT:
+        action = resize ? WINDOW_WIDEN : WINDOW_MOVE_RIGHT;
+        break;
+    default:
+        return false;
+    }
+    self->adjustment_notice = step_adjustment(self, action);
+    return true;
+}
+
+static bool adjust_move(struct folio_window *_Nonnull self, WPARAM key, bool shift)
+{
+    return !shift && direction_step(self, key, false);
+}
+
+static bool adjust_size(struct folio_window *_Nonnull self, WPARAM key, bool shift)
+{
+    return shift && direction_step(self, key, true);
+}
+
+/* '+' is Shift+; on a Japanese keyboard. Ask the current layout for both signs. */
+static bool adjustment_sign(WPARAM key, bool shift, wchar_t sign)
+{
+    SHORT scan = VkKeyScanW(sign);
+    return scan != -1 && key == LOBYTE(scan) && HIBYTE(scan) == (shift ? 1 : 0);
+}
+
+static bool adjust_both(struct folio_window *_Nonnull self, WPARAM key, bool shift)
+{
+    if (key == VK_ADD || adjustment_sign(key, shift, L'+'))
+        self->adjustment_notice = step_adjustment(self, WINDOW_ENLARGE);
+    else if (key == VK_SUBTRACT || adjustment_sign(key, shift, L'-'))
+        self->adjustment_notice = step_adjustment(self, WINDOW_SHRINK);
+    else
+        return false;
+    return true;
+}
+
+static bool adjust_center(struct folio_window *_Nonnull self, WPARAM key, bool shift)
+{
+    if (key != 'C' || shift)
+        return false;
+    self->adjustment_notice = step_adjustment(self, WINDOW_CENTER);
+    return true;
+}
+
+static bool adjust_maximize(struct folio_window *_Nonnull self, WPARAM key, bool shift)
+{
+    if (key != 'M' || shift)
+        return false;
+    ShowWindow(self->handle, SW_MAXIMIZE);
+    self->adjustment_notice = IsZoomed(self->handle) ? UI_TEXT_EMPTY : UI_TEXT_ADJUST_FAILED;
+    return true;
+}
+
+static bool adjust_restore(struct folio_window *_Nonnull self, WPARAM key, bool shift)
+{
+    if (key != 'R' || shift)
+        return false;
+    if (IsZoomed(self->handle))
+        ShowWindow(self->handle, SW_RESTORE);
+    self->adjustment_notice = IsZoomed(self->handle) ? UI_TEXT_ADJUST_FAILED : UI_TEXT_EMPTY;
+    return true;
+}
+
+static bool adjust_done(struct folio_window *_Nonnull self, WPARAM key, bool shift)
+{
+    if (shift || (key != VK_RETURN && key != VK_ESCAPE))
+        return false;
+    self->surface_enter_held = key == VK_RETURN;
+    close_command_surface(self);
+    return true;
+}
+
+static const struct adjustment_binding adjustment_rows[] = {
+    {UI_TEXT_ADJUST_MOVE, UI_TEXT_ADJUST_MOVE_KEYS, true, adjust_move},
+    {UI_TEXT_ADJUST_SIZE, UI_TEXT_ADJUST_SIZE_KEYS, true, adjust_size},
+    {UI_TEXT_ADJUST_BOTH, UI_TEXT_ADJUST_BOTH_KEYS, true, adjust_both},
+    {UI_TEXT_ADJUST_CENTER, UI_TEXT_ADJUST_CENTER_KEYS, false, adjust_center},
+    {UI_TEXT_ADJUST_MAXIMIZE, UI_TEXT_ADJUST_MAXIMIZE_KEYS, false, adjust_maximize},
+    {UI_TEXT_ADJUST_RESTORE, UI_TEXT_ADJUST_RESTORE_KEYS, false, adjust_restore},
+    {UI_TEXT_ADJUST_DONE, UI_TEXT_ADJUST_DONE_KEYS, false, adjust_done},
+};
+constexpr size_t adjustment_row_count = sizeof adjustment_rows / sizeof adjustment_rows[0];
+
+static void adjustment_key(struct folio_window *_Nonnull self, WPARAM key, LPARAM flags)
+{
+    BYTE modifiers = pressed_shortcut_modifiers();
+    if ((modifiers & (FCONTROL | FALT)) != 0 || session_composing(self))
+        return;
+    bool repeated = (HIWORD(flags) & KF_REPEAT) != 0;
+    for (size_t i = 0; i < adjustment_row_count; ++i)
+    {
+        const struct adjustment_binding *row = &adjustment_rows[i];
+        if (repeated && !row->repeat)
+            continue;
+        if (row->apply(self, key, (modifiers & FSHIFT) != 0))
+        {
+            redraw_command_layer(self);
+            accessibility_host_schedule(self->accessibility);
+            return;
+        }
+    }
+}
+
+static RECT adjustment_rect(const struct folio_window *_Nonnull self)
+{
+    UINT dpi = GetDpiForWindow(self->handle);
+    int edge = scale(ui_part_edge, dpi);
+    RECT client;
+    GetClientRect(self->handle, &client);
+    int width = scale(400, dpi);
+    if (width > client.right - edge * 2)
+        width = client.right - edge * 2;
+    int top = band_height(self, dpi) + edge;
+    RECT probe = {0, 0, width, client.bottom};
+    RECT content = ui_part_surface_rect(probe, dpi, UI_PART_SURFACE_CONTENT);
+    int frame = probe.bottom - (content.bottom - content.top);
+    int rows = (int)adjustment_row_count + 1;
+    int bottom = top + frame + scale(base_command_status_height * rows, dpi);
+    if (bottom > client.bottom - edge)
+        bottom = client.bottom - edge;
+    int left = (client.right - width) / 2;
+    return (RECT){left, top, left + width, bottom};
+}
+
+static RECT adjustment_line(const struct folio_window *_Nonnull self, size_t index)
+{
+    RECT area = surface_frame_rect(self, UI_PART_SURFACE_CONTENT);
+    int height = area.bottom - area.top;
+    int count = (int)adjustment_row_count + 1;
+    int top = area.top + MulDiv(height, (int)index, count);
+    int bottom = area.top + MulDiv(height, (int)index + 1, count);
+    return (RECT){area.left, top, area.right, bottom};
+}
+
+static void adjustment_status(const struct folio_window *_Nonnull self, char *_Nonnull out)
+{
+    enum folio_language language = folio_state_language(self->state);
+    if (self->adjustment_notice != UI_TEXT_EMPTY)
+    {
+        (void)bounded_text_copy(out, replace_status_capacity,
+                                ui_text_line(self->adjustment_notice, language));
+        return;
+    }
+    RECT bounds;
+    out[0] = '\0';
+    if (!GetWindowRect(self->handle, &bounds) || IsRectEmpty(&bounds))
+        return;
+    const struct ui_text_request dimensions = {.id = UI_TEXT_ADJUST_DIMENSIONS,
+                                               .language = language,
+                                               .k = (size_t)(bounds.right - bounds.left),
+                                               .n = (size_t)(bounds.bottom - bounds.top)};
+    if (ui_text_format(&dimensions, out, replace_status_capacity) != UI_TEXT_FORMAT_READY)
+        out[0] = '\0';
+}
+
+static void draw_adjustment(const struct folio_window *_Nonnull self, HDC device, RECT bounds)
+{
+    ui_part_draw_surface(device, &self->palette, bounds);
+    HGDIOBJ previous = SelectObject(device, word_font(self));
+    draw_floating_header(self, device, UI_TEXT_COMMAND_WINDOW_ADJUSTMENT);
+    enum folio_language language = folio_state_language(self->state);
+    UINT dpi = GetDpiForWindow(self->handle);
+    for (size_t i = 0; i < adjustment_row_count; ++i)
+    {
+        RECT keys = adjustment_line(self, i);
+        RECT label = keys;
+        keys.left += scale(100, dpi);
+        label.right = keys.left - scale(6, dpi);
+        SetTextColor(device, self->palette.dialog_secondary);
+        draw_utf8(device, ui_text_line(adjustment_rows[i].legend, language), label);
+        SetTextColor(device, self->palette.current_text);
+        draw_utf8(device, ui_text_line(adjustment_rows[i].keys, language), keys);
+    }
+    char status[replace_status_capacity];
+    adjustment_status(self, status);
+    SetTextColor(device, self->palette.dialog_secondary);
+    draw_utf8(device, status, adjustment_line(self, adjustment_row_count));
+    SelectObject(device, previous);
 }
 
 /* コマンドごとの行き先を 1 か所に置く（ADR 0027 の 2026-10-06 の補正）。全値を明示し、
@@ -16161,6 +16466,7 @@ static void (*_Nonnull const command_runs[])(struct folio_window *_Nonnull self,
     [FOLIO_COMMAND_REVEAL_NOTE] = execute_reveal_note,
     [FOLIO_COMMAND_REVEAL_CATEGORY] = execute_reveal_category,
     [FOLIO_COMMAND_TOGGLE_FULLSCREEN] = execute_toggle_fullscreen,
+    [FOLIO_COMMAND_WINDOW_ADJUSTMENT] = execute_window_adjustment,
     [FOLIO_COMMAND_TOGGLE_TASK] = execute_toggle_task,
     [FOLIO_COMMAND_HOLD_TASK] = execute_hold_task,
     [FOLIO_COMMAND_TOGGLE_TASK_LIST] = execute_toggle_task_list,
@@ -18740,6 +19046,7 @@ static void execute_command_input(struct folio_window *_Nonnull self)
     case COMMAND_SURFACE_BOOKMARKS:
     case COMMAND_SURFACE_HISTORY:
     case COMMAND_SURFACE_AGENDA:
+    case COMMAND_SURFACE_WINDOW_ADJUSTMENT:
     case COMMAND_SURFACE_TASK_GUIDE:
         utf8_text_destroy(query);
         return;
@@ -20700,11 +21007,9 @@ static LRESULT limit_size(HWND window, LPARAM lparam)
     limit_maximized(window, limits);
     UINT dpi = GetDpiForWindow(window);
     const struct folio_window *_Nullable self = self_of(window);
-    int width = self != nullptr && folio_state_layout_mode(self->state) == FOLIO_LAYOUT_DRAWER
-                    ? base_drawer_window_width
-                    : base_min_width;
-    limits->ptMinTrackSize.x = scale(width, dpi);
-    limits->ptMinTrackSize.y = scale(base_min_height, dpi);
+    SIZE minimum = tracking_minimum(self, dpi);
+    limits->ptMinTrackSize.x = minimum.cx;
+    limits->ptMinTrackSize.y = minimum.cy;
     return 0;
 }
 
@@ -20779,6 +21084,16 @@ static void paint_command_layer(struct folio_window *_Nonnull self)
         DeleteObject(changed);
 }
 
+static bool adjustment_input(struct folio_window *_Nonnull self, UINT message, WPARAM key,
+                             LPARAM flags)
+{
+    if (!adjusting(self))
+        return false;
+    if (message == WM_KEYDOWN)
+        adjustment_key(self, key, flags);
+    return message == WM_KEYDOWN || message == WM_CHAR;
+}
+
 static bool layer_input_handled(struct folio_window *_Nonnull self, UINT message, WPARAM wparam,
                                 LPARAM lparam)
 {
@@ -20791,6 +21106,8 @@ static bool layer_input_handled(struct folio_window *_Nonnull self, UINT message
         return true;
     accessibility_host_changed(self->accessibility, message);
     update_command_composition(self, message);
+    if (adjustment_input(self, message, wparam, lparam))
+        return true;
     if ((message == WM_KEYDOWN || message == WM_CHAR || message == WM_SYSKEYDOWN) &&
         command_input_handled(self, message, wparam))
     {
@@ -22199,7 +22516,7 @@ static LRESULT on_child_request(struct folio_window *_Nonnull self, UINT message
         return on_assist_request(self, message, wparam);
     case folio_message_tidy_answer:
         if (wparam == 2)
-            self->tidy_enter_held = false;
+            self->surface_enter_held = false;
         else
             answer_tidy(self, wparam != 0);
         return 0;
@@ -22780,6 +23097,8 @@ static WORD shortcut_virtual_key(enum folio_shortcut_key key)
         return 'B';
     case FOLIO_SHORTCUT_KEY_F11:
         return VK_F11;
+    case FOLIO_SHORTCUT_KEY_W:
+        return 'W';
     case FOLIO_SHORTCUT_KEY_T:
         return 'T';
     }
@@ -23278,12 +23597,55 @@ static bool translate_month_key(const struct folio_window *_Nonnull window,
     return true;
 }
 
+/* Resolve only the two global commands that apply on this card. Keep the other accelerators,
+ * translation to WM_CHAR, and note navigation out of its key path. */
+static bool adjustment_shortcut(const MSG *_Nonnull message, enum folio_command command)
+{
+    BYTE modifiers = pressed_shortcut_modifiers();
+    for (size_t i = 0; i < folio_shortcut_count(); ++i)
+    {
+        const struct folio_shortcut *binding = folio_shortcut_at(i);
+        if (folio_shortcut_command(binding) == command &&
+            message->wParam == shortcut_virtual_key(folio_shortcut_key(binding)) &&
+            modifiers == shortcut_virtual_modifiers(folio_shortcut_modifiers(binding)))
+            return true;
+    }
+    return false;
+}
+
+static bool adjustment_blocked(const struct folio_window *_Nonnull self)
+{
+    if (self->command_surface != COMMAND_SURFACE_CLOSED || session_composing(self) ||
+        tidy_asking(self))
+        return true;
+    return self->pane != nullptr &&
+           (note_pane_assisting(self->pane) || note_pane_monthing(self->pane));
+}
+
+static bool translate_adjustment(const struct folio_window *_Nonnull self,
+                                 const MSG *_Nonnull message)
+{
+    if ((message->message != WM_KEYDOWN && message->message != WM_SYSKEYDOWN) ||
+        !command_target(self, message->hwnd))
+        return false;
+    if (!adjusting(self))
+        return adjustment_blocked(self) &&
+               adjustment_shortcut(message, FOLIO_COMMAND_WINDOW_ADJUSTMENT);
+    if (adjustment_shortcut(message, FOLIO_COMMAND_WINDOW_ADJUSTMENT) ||
+        adjustment_shortcut(message, FOLIO_COMMAND_TOGGLE_FULLSCREEN))
+        return translate_command_shortcut(self, message);
+    if (message->message == WM_SYSKEYDOWN)
+        return false;
+    SendMessageW(self->command_layer, WM_KEYDOWN, message->wParam, message->lParam);
+    return true;
+}
+
 /* The confirmation was answered with Enter held down: until the key is released or pressed anew,
  * its repeats are dropped (the note may be edited again by then). wParam 2 says it ended. */
-static bool translate_tidy_held(const struct folio_window *_Nonnull window,
-                                const MSG *_Nonnull message)
+static bool translate_surface_held(const struct folio_window *_Nonnull window,
+                                   const MSG *_Nonnull message)
 {
-    if (!window->tidy_enter_held ||
+    if (!window->surface_enter_held || message->wParam != VK_RETURN ||
         (message->message != WM_KEYDOWN && message->message != WM_KEYUP))
         return false;
     bool repeated = message->message == WM_KEYDOWN && message->wParam == VK_RETURN &&
@@ -23296,8 +23658,9 @@ static bool translate_tidy_held(const struct folio_window *_Nonnull window,
 bool folio_window_translate(const struct folio_window *_Nonnull window, const MSG *_Nonnull message)
 {
     if (cancel_drawer_input(window, message) || session_blocks_queued_input(window, message) ||
-        translate_tidy_held(window, message) || translate_tidy_key(window, message) ||
-        translate_assist_key(window, message) || translate_month_key(window, message))
+        translate_surface_held(window, message) || translate_tidy_key(window, message) ||
+        translate_adjustment(window, message) || translate_assist_key(window, message) ||
+        translate_month_key(window, message))
         return true;
     if (translate_minimap_wheel(window, message))
         return true;
@@ -23442,6 +23805,8 @@ static enum ui_text surface_title(const struct folio_window *_Nonnull self)
         return UI_TEXT_AGENDA_TITLE;
     case COMMAND_SURFACE_TASK_GUIDE:
         return UI_TEXT_COMMAND_TASK_GUIDE;
+    case COMMAND_SURFACE_WINDOW_ADJUSTMENT:
+        return UI_TEXT_COMMAND_WINDOW_ADJUSTMENT;
     }
     return UI_TEXT_EMPTY;
 }
@@ -23455,6 +23820,7 @@ static HRESULT surface_row_count(const struct folio_window *_Nonnull self, size_
     case COMMAND_SURFACE_EX:
     case COMMAND_SURFACE_SEARCH:
     case COMMAND_SURFACE_REPLACE:
+    case COMMAND_SURFACE_WINDOW_ADJUSTMENT:
         return S_OK;
     case COMMAND_SURFACE_MENU:
         *out = folio_menu_action_count(self->menu.context);
@@ -23571,8 +23937,8 @@ static bool surface_button_visible(const struct folio_window *_Nonnull self, siz
          * 面（#1483）は、右下の「閉じる」だけを持つ。 */
         if (bare_tag_surface(self))
             return false;
-        return framed_surface(self) || command_band(self) || preview_surface(self) ||
-               self->command_surface == COMMAND_SURFACE_PALETTE;
+        return adjusting(self) || framed_surface(self) || command_band(self) ||
+               preview_surface(self) || self->command_surface == COMMAND_SURFACE_PALETTE;
     case ACCESSIBLE_SURFACE_BACK:
         return self->command_surface == COMMAND_SURFACE_THEMES || about_surface(self);
     case ACCESSIBLE_SURFACE_DONE:
@@ -24028,6 +24394,11 @@ static void surface_empty_status(const struct folio_window *_Nonnull self, char 
 {
     if (bookmark_status_text(self, out))
         return;
+    if (adjusting(self))
+    {
+        adjustment_status(self, out);
+        return;
+    }
     if (agenda_status_text(self, out))
         return;
     /* #941: the picker names the note it moves; it is moved without being opened. */
@@ -24482,6 +24853,20 @@ static RECT surface_help_rect(const struct folio_window *_Nonnull self, size_t s
     return visible_help_rect(self, slot);
 }
 
+static RECT floating_status_rect(const struct folio_window *_Nonnull self)
+{
+    if (bookmark_surface(self) && folio_state_bookmark_removed(self->state))
+        return bookmark_notice_rect(self); /* 押すと戻る 1 行そのもの */
+    if (adjusting(self))
+        return adjustment_line(self, adjustment_row_count);
+    if (agenda_surface(self) || guide_surface(self))
+        return agenda_status_rect(self);
+    RECT bounds = {0};
+    GetClientRect(self->command_layer, &bounds);
+    int height = scale(base_command_status_height, GetDpiForWindow(self->handle));
+    bounds.top = bounds.bottom - height;
+    return bounds;
+}
 static RECT surface_status_rect(const struct folio_window *_Nonnull self)
 {
     if (discovery_surface(self))
@@ -24496,15 +24881,7 @@ static RECT surface_status_rect(const struct folio_window *_Nonnull self)
         return settings_status_rect(self);
     if (about_surface(self))
         return about_notice_rect(self);
-    if (bookmark_surface(self) && folio_state_bookmark_removed(self->state))
-        return bookmark_notice_rect(self); /* 押すと戻る 1 行そのもの */
-    if (agenda_surface(self) || guide_surface(self))
-        return agenda_status_rect(self);
-    RECT bounds = {0};
-    GetClientRect(self->command_layer, &bounds);
-    int height = scale(base_command_status_height, GetDpiForWindow(self->handle));
-    bounds.top = bounds.bottom - height;
-    return bounds;
+    return floating_status_rect(self);
 }
 
 static RECT surface_list_bounds(const struct folio_window *_Nonnull self)

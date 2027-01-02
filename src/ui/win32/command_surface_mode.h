@@ -32,6 +32,8 @@ enum command_surface_mode : unsigned char
     /* #1518 / ADR0137 decision 4: the agenda of every task list, in the note's place (the right
      * area). Like the history, it has no EDIT: the layer takes the focus and the keys. */
     COMMAND_SURFACE_AGENDA,
+    /* #1645 / ADR 0138: the adjustment card owns the keys until it is dismissed. */
+    COMMAND_SURFACE_WINDOW_ADJUSTMENT,
     /* #1622 / ADR0137 decision 16: the guide of a task list's writing, a card over the note. No
      * EDIT: the layer takes the focus and the keys. */
     COMMAND_SURFACE_TASK_GUIDE
