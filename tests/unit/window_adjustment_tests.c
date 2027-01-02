@@ -215,10 +215,71 @@ static void check_neighbors(void)
             "thirds, limits, non-motion and absent zones");
 }
 
+static void check_screen_order(void)
+{
+    struct window_area areas[] = {{0, 0, 1920, 1040, 96},     {1920, 0, 1600, 900, 120},
+                                  {-1600, 0, 1600, 900, 144}, {0, -900, 1920, 900, 120},
+                                  {0, 0, 1920, 1040, 144},    {0, 0, 1600, 900, 96},
+                                  {0, 0, 1920, 900, 120}};
+    static const size_t order[] = {2, 3, 5, 6, 0, 1};
+    size_t count = sizeof areas / sizeof areas[0];
+    size_t distinct = sizeof order / sizeof order[0];
+    for (size_t i = 0; i < distinct; ++i)
+    {
+        size_t next = order[(i + 1) % distinct];
+        require(window_adjustment_screen(areas, count, order[i], false) == next &&
+                    window_adjustment_screen(areas, count, next, true) == order[i],
+                "cycle both ways through distinct work areas in geometric order");
+    }
+    require(window_adjustment_screen(areas, count, 4, false) == 1 &&
+                window_adjustment_screen(areas, count, 4, true) == 6,
+            "a co-located monitor never adds a step");
+    require(window_adjustment_screen(areas, 3, 0, true) == 2 &&
+                window_adjustment_screen(areas, 2, 0, true) == 1 &&
+                window_adjustment_screen(areas, 2, 2, false) == 2 &&
+                window_adjustment_screen(areas, 1, 0, false) == 0,
+            "unplug the left display, reject its stale index and stop when alone");
+    areas[1] = areas[0];
+    require(window_adjustment_screen(areas, 2, 1, false) == 1 &&
+                window_adjustment_screen(areas, 1, 0, true) == 0,
+            "one geometric destination");
+    areas[0].width = 0;
+    require(window_adjustment_screen(areas, count, 1, false) == count &&
+                window_adjustment_screen(areas, count, count, true) == count,
+            "do not transfer with an invalid snapshot");
+}
+
+static void check_transfer(void)
+{
+    struct window_area current = {100, 100, 641, 481, 96};
+    struct window_adjustment target = {{-1600, -120, 1600, 901, 144}, 840, 540};
+    struct window_area out = {0};
+    require(window_adjustment_transfer(&target, current, &out) == WINDOW_ADJUSTMENT_READY &&
+                same_area(out, (struct window_area){-1281, -31, 962, 722, 144}),
+            "round half pixels up and leave spare space on the right and bottom");
+    target.work = (struct window_area){0, 0, 900, 540, 144};
+    require(window_adjustment_transfer(&target, current, &out) == WINDOW_ADJUSTMENT_READY &&
+                same_area(out, target.work),
+            "fit both axes exactly at the minimum height");
+    target.work.height--;
+    require(window_adjustment_transfer(&target, current, &out) == WINDOW_ADJUSTMENT_TOO_SMALL &&
+                out.height == 540,
+            "refusal preserves the last output");
+    target.work.height++;
+    target.work.width = 839;
+    require(window_adjustment_transfer(&target, current, &out) == WINDOW_ADJUSTMENT_TOO_SMALL,
+            "a narrow work area does not widen the target");
+    current.dpi = 0;
+    require(window_adjustment_transfer(&target, current, &out) == WINDOW_ADJUSTMENT_INVALID,
+            "reject a missing source scale");
+}
+
 void run_window_adjustment_tests(void)
 {
     check_layouts();
     check_neighbors();
+    check_screen_order();
+    check_transfer();
     check_minimum();
     check_steps();
     check_limits();

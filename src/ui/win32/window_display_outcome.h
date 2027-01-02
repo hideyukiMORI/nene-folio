@@ -1,0 +1,10 @@
+#ifndef NENEFOLIO_WINDOW_DISPLAY_OUTCOME_H
+#define NENEFOLIO_WINDOW_DISPLAY_OUTCOME_H
+
+enum window_display_outcome : unsigned char
+{
+    WINDOW_DISPLAY_READY,
+    WINDOW_DISPLAY_SINGLE,
+    WINDOW_DISPLAY_UNAVAILABLE
+};
+#endif

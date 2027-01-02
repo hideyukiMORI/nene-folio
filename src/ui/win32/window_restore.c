@@ -1,14 +1,16 @@
 #include "window_restore.h"
+#include "window_adjustment.h"
 #include "window_fit.h"
 
 constexpr size_t screen_limit = 16;
 
-/* The work areas found so far. A screen's own DPI needs a library the UI does not link, so each
- * area carries the DPI the place was recorded with: the size is checked as recorded, and
- * window_restore_settle corrects it once the window reports its real DPI. */
+/* At startup the areas carry the recorded DPI until window_restore_settle. A transfer
+ * uses the current DPI to enumerate and measures the chosen destination separately. */
 struct window_restore
 {
     struct window_area areas[screen_limit];
+    HMONITOR monitors[screen_limit];
+    bool incomplete;
     size_t count;
     unsigned dpi;
 };
@@ -20,7 +22,11 @@ static BOOL CALLBACK add_screen(HMONITOR monitor, HDC device, LPRECT bounds, LPA
     struct window_restore *screens = (struct window_restore *)parameter;
     MONITORINFO info = {.cbSize = sizeof info};
     if (screens->count == screen_limit || !GetMonitorInfoW(monitor, &info))
+    {
+        screens->incomplete = true;
         return TRUE;
+    }
+    screens->monitors[screens->count] = monitor;
     screens->areas[screens->count++] =
         (struct window_area){.x = info.rcWork.left,
                              .y = info.rcWork.top,
@@ -28,6 +34,44 @@ static BOOL CALLBACK add_screen(HMONITOR monitor, HDC device, LPRECT bounds, LPA
                              .height = info.rcWork.bottom - info.rcWork.top,
                              .dpi = screens->dpi};
     return TRUE;
+}
+
+/* A hidden one-pixel window gives the destination's effective DPI through the same
+ * per-monitor Win32 path as the main window, before we move or resize anything. */
+static UINT display_dpi(HMONITOR monitor, struct window_area area)
+{
+    HWND probe = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", nullptr, WS_POPUP,
+                                 area.x + area.width / 2, area.y + area.height / 2, 1, 1, nullptr,
+                                 nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (probe == nullptr)
+        return 0;
+    UINT dpi =
+        MonitorFromWindow(probe, MONITOR_DEFAULTTONULL) == monitor ? GetDpiForWindow(probe) : 0;
+    DestroyWindow(probe);
+    return dpi;
+}
+
+enum window_display_outcome window_restore_destination(HWND _Nonnull window, bool previous,
+                                                       struct window_area *_Nonnull out)
+{
+    HMONITOR current = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+    struct window_restore screens = {.dpi = GetDpiForWindow(window)};
+    if (!EnumDisplayMonitors(nullptr, nullptr, add_screen, (LPARAM)&screens) || screens.incomplete)
+        return WINDOW_DISPLAY_UNAVAILABLE;
+    size_t source = 0;
+    while (source < screens.count && screens.monitors[source] != current)
+        ++source;
+    size_t index = window_adjustment_screen(screens.areas, screens.count, source, previous);
+    if (index == screens.count)
+        return WINDOW_DISPLAY_UNAVAILABLE;
+    if (index == source)
+        return WINDOW_DISPLAY_SINGLE;
+    struct window_area destination = screens.areas[index];
+    destination.dpi = display_dpi(screens.monitors[index], destination);
+    if (destination.dpi == 0)
+        return WINDOW_DISPLAY_UNAVAILABLE;
+    *out = destination;
+    return WINDOW_DISPLAY_READY;
 }
 
 bool window_restore_place(struct window_fit_request request, struct window_area *_Nonnull out)

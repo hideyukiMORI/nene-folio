@@ -20182,6 +20182,106 @@ static void zone_after_edit(struct folio_window *_Nonnull window,
     expect_native_body(window, before);
 }
 
+static void check_display_size(HWND root, RECT before, int source)
+{
+    RECT work = adjustment_work(root);
+    RECT actual = adjustment_bounds(root);
+    int dpi = (int)GetDpiForWindow(root);
+    int width = MulDiv(before.right - before.left, dpi, source);
+    int height = MulDiv(before.bottom - before.top, dpi, source);
+    if (width > work.right - work.left)
+        width = work.right - work.left;
+    if (height > work.bottom - work.top)
+        height = work.bottom - work.top;
+    int x = work.left + (work.right - work.left - width) / 2;
+    int y = work.top + (work.bottom - work.top - height) / 2;
+    RECT expected = {x, y, x + width, y + height};
+    printf("display %d -> %d dpi, work (%ld,%ld)-(%ld,%ld), window (%ld,%ld)-(%ld,%ld)\n", source,
+           dpi, work.left, work.top, work.right, work.bottom, actual.left, actual.top, actual.right,
+           actual.bottom);
+    require(EqualRect(&actual, &expected), "center the scaled size on the destination");
+}
+
+static void display_quarter(struct folio_window *_Nonnull window, HWND root)
+{
+    RECT work = adjustment_work(root);
+    if ((work.right - work.left) / 4 >= MulDiv(560, (int)GetDpiForWindow(root), 96))
+        return;
+    RECT before = adjustment_bounds(root);
+    HWND layer = GetFocus();
+    adjustment_press(window, '6', 0);
+    adjustment_press(window, VK_RETURN, 0);
+    RECT after = adjustment_bounds(root);
+    require(EqualRect(&before, &after) && GetFocus() == layer && IsWindowVisible(layer),
+            "too narrow on this display, keep the current window and the choice");
+    if (adjustment_visual)
+        tags_capture(layer, "display-limit.bmp");
+}
+
+static void display_step(struct folio_window *_Nonnull window, HWND root, UINT key, BYTE modifiers)
+{
+    RECT before = adjustment_bounds(root);
+    RECT work = adjustment_work(root);
+    int dpi = (int)GetDpiForWindow(root);
+    HWND layer = GetFocus();
+    adjustment_press(window, key, modifiers);
+    RECT destination = adjustment_work(root);
+    require(GetFocus() == layer && IsWindowVisible(layer), "keep the card across displays");
+    if (GetSystemMetrics(SM_CMONITORS) == 1)
+    {
+        RECT after = adjustment_bounds(root);
+        require(EqualRect(&before, &after), "no other display, leave the window alone");
+        (void)adjustment_status_bounds(window);
+        return;
+    }
+    require(!EqualRect(&work, &destination), "move to another work area");
+    check_display_size(root, before, dpi);
+}
+
+static void adjustment_displays(struct folio_window *_Nonnull window, HWND root)
+{
+    adjustment_press(window, 'W', FCONTROL);
+    HWND layer = GetFocus();
+    adjustment_press(window, 'M', 0);
+    RECT origin = adjustment_work(root);
+    adjustment_press(window, 'N', 0);
+    RECT zoomed = adjustment_work(root);
+    require(IsZoomed(root) && EqualRect(&origin, &zoomed), "restore before sending");
+    adjustment_press(window, 'R', 0);
+    RECT before = adjustment_bounds(root);
+    adjustment_press(window, 'N', FCONTROL);
+    MSG held = {.hwnd = layer, .message = WM_KEYDOWN, .wParam = 'N', .lParam = (LPARAM)1 << 30};
+    require(folio_window_translate(window, &held), "consume a repeating display key");
+    RECT after = adjustment_bounds(root);
+    require(EqualRect(&before, &after), "neither Ctrl+N nor held N sends a window");
+    display_step(window, root, 'P', 0);
+    display_step(window, root, VK_RIGHT, FCONTROL);
+    RECT back = adjustment_work(root);
+    require(EqualRect(&origin, &back), "Ctrl+Right reverses P");
+    adjustment_press(window, '5', 0);
+    display_step(window, root, 'N', 0);
+    display_step(window, root, VK_LEFT, FCONTROL);
+    back = adjustment_work(root);
+    require(EqualRect(&origin, &back), "Ctrl+Left reverses N");
+    int count = GetSystemMetrics(SM_CMONITORS);
+    for (int i = 0; i < count; ++i)
+    {
+        display_step(window, root, 'N', 0);
+        back = adjustment_work(root);
+        if (EqualRect(&origin, &back))
+            break;
+        if (adjustment_visual && i == 0)
+            tags_capture(root, "display-next.bmp");
+        display_quarter(window, root);
+    }
+    require(EqualRect(&origin, &back), "cycle back to the starting display");
+    before = adjustment_bounds(root);
+    adjustment_press(window, VK_RETURN, 0);
+    after = adjustment_bounds(root);
+    require(!IsWindowVisible(layer) && EqualRect(&before, &after),
+            "sending cleared any layout choice, Enter only closes");
+}
+
 static void adjustment_editor(struct native_fixture *_Nonnull fixture,
                               struct folio_window *_Nonnull window)
 {
@@ -20218,6 +20318,10 @@ static void adjustment_editor(struct native_fixture *_Nonnull fixture,
     expect_native_body(window, &before);
     require(!IsWindowVisible(layer) && folio_state_store_revision(fixture->state) == revision,
             "closing adjustment restores focus without saving");
+    adjustment_displays(window, root);
+    expect_native_body(window, &before);
+    require(folio_state_store_revision(fixture->state) == revision,
+            "moving does not save the draft");
     zone_after_edit(window, &before);
     history_undo(window);
     require(SendMessageW(body, EM_CANREDO, 0, 0) != 0, "the editor retained the undo action");

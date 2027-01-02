@@ -119,6 +119,70 @@ window_adjustment_zone(const struct window_adjustment *_Nonnull request, unsigne
     return WINDOW_ADJUSTMENT_READY;
 }
 
+static int compare_work(struct window_area a, struct window_area b)
+{
+    if (a.x != b.x)
+        return a.x < b.x ? -1 : 1;
+    if (a.y != b.y)
+        return a.y < b.y ? -1 : 1;
+    if (a.width != b.width)
+        return a.width < b.width ? -1 : 1;
+    return (a.height > b.height) - (a.height < b.height);
+}
+
+/* Prefer candidates strictly ahead. Among those (or on wrap) take the first rectangle
+ * in the requested order. Equal work areas occupy the same slot, independent of DPI. */
+static bool earlier(struct window_area current, struct window_area best,
+                    struct window_area candidate, int order)
+{
+    bool ahead = compare_work(candidate, current) * order > 0;
+    bool best_ahead = compare_work(best, current) * order > 0;
+    if (ahead != best_ahead)
+        return ahead;
+    return compare_work(candidate, best) * order < 0;
+}
+
+size_t window_adjustment_screen(const struct window_area *_Nonnull areas, size_t count,
+                                size_t current, bool previous)
+{
+    if (current >= count)
+        return count;
+    size_t best = current;
+    int order = previous ? -1 : 1;
+    for (size_t i = 0; i < count; ++i)
+    {
+        if (!valid_area(areas[i]))
+            return count;
+        if (compare_work(areas[i], areas[current]) == 0)
+            continue;
+        if (best == current || earlier(areas[current], areas[best], areas[i], order))
+            best = i;
+    }
+    return best;
+}
+
+static int fitted_length(int length, unsigned source, unsigned destination, int room)
+{
+    int64_t scaled = ((int64_t)length * destination + source / 2) / source;
+    return scaled > room ? room : (int)scaled;
+}
+
+enum window_adjustment_outcome
+window_adjustment_transfer(const struct window_adjustment *_Nonnull destination,
+                           struct window_area current, struct window_area *_Nonnull out)
+{
+    if (!valid_request(destination) || !valid_area(current))
+        return WINDOW_ADJUSTMENT_INVALID;
+    struct window_area work = destination->work;
+    int width = fitted_length(current.width, current.dpi, work.dpi, work.width);
+    int height = fitted_length(current.height, current.dpi, work.dpi, work.height);
+    if (width < destination->minimum_width || height < destination->minimum_height)
+        return WINDOW_ADJUSTMENT_TOO_SMALL;
+    *out = (struct window_area){work.x + (work.width - width) / 2,
+                                work.y + (work.height - height) / 2, width, height, work.dpi};
+    return WINDOW_ADJUSTMENT_READY;
+}
+
 static int bounded(int64_t value, int low, int high)
 {
     if (value < low)
