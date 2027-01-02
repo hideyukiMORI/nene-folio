@@ -1,0 +1,242 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1320" height="672" viewBox="0 0 1320 672" role="img" aria-labelledby="title desc">
+<title id="title">NeNe Folio のウィンドウ調整案</title>
+<desc id="desc">左は両方表示で配置図5の右上を選んだところ。右は一覧表示の最小寸法で、配置先が狭すぎたときの例。</desc>
+<style>
+text {font-family: "Yu Gothic UI","Meiryo",sans-serif; font-size: 14px; fill: #342832}
+.heading {font-size: 19px; font-weight: bold; fill: #400d38}
+.strong {font-weight: bold; fill: #570e4d}
+.muted {fill: #695d66}
+.key {font-family: Consolas, monospace; font-weight: bold; fill: #5a1b52}
+.selected {fill: white; font-weight: bold}
+</style>
+<defs>
+<g id="layout1">
+<rect x="0" y="0" width="28" height="34" fill="#eae4e9" stroke="#978593" stroke-width="1"/>
+<rect x="30" y="0" width="28" height="34" fill="#eae4e9" stroke="#978593" stroke-width="1"/>
+</g>
+<g id="layout2">
+<rect x="0" y="0" width="38" height="34" fill="#eae4e9" stroke="#978593" stroke-width="1"/>
+<rect x="40" y="0" width="18" height="34" fill="#eae4e9" stroke="#978593" stroke-width="1"/>
+</g>
+<g id="layout3">
+<rect x="0" y="0" width="18" height="34" fill="#eae4e9" stroke="#978593" stroke-width="1"/>
+<rect x="20" y="0" width="18" height="34" fill="#eae4e9" stroke="#978593" stroke-width="1"/>
+<rect x="40" y="0" width="18" height="34" fill="#eae4e9" stroke="#978593" stroke-width="1"/>
+</g>
+<g id="layout4">
+<rect x="0" y="0" width="28" height="34" fill="#eae4e9" stroke="#978593" stroke-width="1"/>
+<rect x="30" y="0" width="28" height="16" fill="#eae4e9" stroke="#978593" stroke-width="1"/>
+<rect x="30" y="18" width="28" height="16" fill="#eae4e9" stroke="#978593" stroke-width="1"/>
+</g>
+<g id="layout5">
+<rect x="0" y="0" width="28" height="16" fill="#eae4e9" stroke="#978593" stroke-width="1"/>
+<rect x="30" y="0" width="28" height="16" fill="#eae4e9" stroke="#978593" stroke-width="1"/>
+<rect x="0" y="18" width="28" height="16" fill="#eae4e9" stroke="#978593" stroke-width="1"/>
+<rect x="30" y="18" width="28" height="16" fill="#eae4e9" stroke="#978593" stroke-width="1"/>
+</g>
+<g id="layout6">
+<rect x="0" y="0" width="13" height="34" fill="#eae4e9" stroke="#978593" stroke-width="1"/>
+<rect x="15" y="0" width="28" height="34" fill="#eae4e9" stroke="#978593" stroke-width="1"/>
+<rect x="45" y="0" width="13" height="34" fill="#eae4e9" stroke="#978593" stroke-width="1"/>
+</g>
+<g id="layout7">
+<rect x="0" y="0" width="18" height="34" fill="#eae4e9" stroke="#978593" stroke-width="1"/>
+<rect x="20" y="0" width="38" height="34" fill="#eae4e9" stroke="#978593" stroke-width="1"/>
+</g>
+<g id="layout8">
+<rect x="0" y="0" width="28" height="16" fill="#eae4e9" stroke="#978593" stroke-width="1"/>
+<rect x="30" y="0" width="28" height="34" fill="#eae4e9" stroke="#978593" stroke-width="1"/>
+<rect x="0" y="18" width="28" height="16" fill="#eae4e9" stroke="#978593" stroke-width="1"/>
+</g>
+<g id="layout9">
+<rect x="0" y="0" width="58" height="16" fill="#eae4e9" stroke="#978593" stroke-width="1"/>
+<rect x="0" y="18" width="58" height="16" fill="#eae4e9" stroke="#978593" stroke-width="1"/>
+</g>
+</defs>
+<rect x="0" y="0" width="1320" height="672" fill="#f4f1f4" stroke="none" stroke-width="1"/>
+<text x="24" y="34" class="heading">両方  ｜  配置を選ぶ</text>
+<text x="976" y="34" class="heading">一覧  ｜  狭い窓での案内</text>
+<g transform="translate(24 56)">
+<rect x="0" y="0" width="928" height="592" fill="white" stroke="#bbacb7" stroke-width="1"/>
+<rect x="1" y="1" width="926" height="43" fill="#faf9fa" stroke="none" stroke-width="1"/>
+<rect x="1" y="44" width="239" height="518" fill="#faf9fa" stroke="none" stroke-width="1"/>
+<rect x="240" y="44" width="1" height="518" fill="#bbacb7" stroke="none" stroke-width="1"/>
+<text x="18" y="27" class="strong">＋  新しいノート</text>
+<text x="162" y="27" class="key">NENE FOLIO</text>
+<text x="512" y="27">表示　　 一覧</text>
+<rect x="617" y="6" width="56" height="31" fill="#f2e6ef" stroke="none" stroke-width="1"/>
+<rect x="617" y="36" width="56" height="2" fill="#480c3b" stroke="none" stroke-width="1"/>
+<text x="631" y="27" class="strong">両方</text>
+<text x="684" y="27">ノート</text>
+<text x="750" y="27">?</text>
+<text x="780" y="27">⚙</text>
+<text x="818" y="27">─</text>
+<text x="856" y="27">□</text>
+<text x="896" y="27">×</text>
+<rect x="16" y="55" width="208" height="29" fill="white" stroke="#bbacb7" stroke-width="1"/>
+<text x="24" y="75" class="muted">すべてのノートを検索</text>
+<text x="16" y="115" class="strong">カテゴリ</text>
+<text x="20" y="159" class="strong">01    仕事のメモ</text>
+<rect x="1" y="174" width="238" height="32" fill="#f2e6ef" stroke="none" stroke-width="1"/>
+<text x="42" y="196">今週の予定</text>
+<text x="42" y="229">議事録</text>
+<text x="42" y="262">アイデア</text>
+<text x="20" y="312" class="strong">02    読書</text>
+<text x="42" y="348">読みたい本</text>
+<text x="42" y="381">書き抜き</text>
+<text x="20" y="432" class="strong">03    暮らし</text>
+<text x="42" y="469">買い物リスト</text>
+<text x="42" y="502">旅行の計画</text>
+<text x="270" y="74" class="muted">仕事のメモ　›　今週の予定</text>
+<text x="800" y="74">閲覧</text>
+<rect x="848" y="53" width="60" height="30" fill="#f2e6ef" stroke="none" stroke-width="1"/>
+<rect x="848" y="82" width="60" height="2" fill="#480c3b" stroke="none" stroke-width="1"/>
+<text x="864" y="74" class="strong">編集</text>
+<text x="274" y="515">- [ ]  資料を確認する  @2027-01-04</text>
+<rect x="479" y="500" width="2" height="18" fill="#570e4d" stroke="none" stroke-width="1"/>
+<rect x="1" y="562" width="926" height="29" fill="#faf9fa" stroke="none" stroke-width="1"/>
+<text x="16" y="582" class="muted">更新　2027-01-02</text>
+<text x="726" y="582" class="muted">F1  ヘルプ　 Ctrl+P  コマンド</text>
+<rect x="1" y="44" width="926" height="518" fill="#39263b" opacity=".09"/>
+<g transform="translate(194 60)">
+<rect x="0" y="0" width="540" height="412" fill="white" stroke="#826c7e" stroke-width="1"/>
+<text x="20" y="32" class="heading">ウィンドウ調整</text>
+<text x="398" y="31" class="key">Ctrl+W</text>
+<text x="474" y="31">閉じる  ×</text>
+<rect x="0" y="48" width="540" height="1" fill="#bbacb7" stroke="none" stroke-width="1"/>
+<text x="20" y="77" class="strong">配置を選択</text>
+<text x="122" y="77" class="key">1 – 9   /   Tab</text>
+<text x="317" y="77" class="muted">矢印で移動、クリックで配置</text>
+<g transform="translate(20 92)">
+<rect x="0" y="0" width="160" height="54" fill="#faf9fa" stroke="#e0d8df" stroke-width="1"/>
+<text x="15" y="32" class="key">1</text>
+<use xlink:href="#layout1" x="52" y="10"/>
+</g>
+<g transform="translate(190 92)">
+<rect x="0" y="0" width="160" height="54" fill="#faf9fa" stroke="#e0d8df" stroke-width="1"/>
+<text x="15" y="32" class="key">2</text>
+<use xlink:href="#layout2" x="52" y="10"/>
+</g>
+<g transform="translate(360 92)">
+<rect x="0" y="0" width="160" height="54" fill="#faf9fa" stroke="#e0d8df" stroke-width="1"/>
+<text x="15" y="32" class="key">3</text>
+<use xlink:href="#layout3" x="52" y="10"/>
+</g>
+<g transform="translate(20 154)">
+<rect x="0" y="0" width="160" height="54" fill="#faf9fa" stroke="#e0d8df" stroke-width="1"/>
+<text x="15" y="32" class="key">4</text>
+<use xlink:href="#layout4" x="52" y="10"/>
+</g>
+<g transform="translate(190 154)">
+<rect x="0" y="0" width="160" height="54" fill="#f2e6ef" stroke="#7b246d" stroke-width="2"/>
+<text x="15" y="32" class="key">5</text>
+<use xlink:href="#layout5" x="52" y="10"/>
+<rect x="82" y="10" width="28" height="16" fill="#7b246d" stroke="#7b246d" stroke-width="1"/>
+<text x="96" y="23" class="selected" text-anchor="middle">✓</text>
+</g>
+<g transform="translate(360 154)">
+<rect x="0" y="0" width="160" height="54" fill="#faf9fa" stroke="#e0d8df" stroke-width="1"/>
+<text x="15" y="32" class="key">6</text>
+<use xlink:href="#layout6" x="52" y="10"/>
+</g>
+<g transform="translate(20 216)">
+<rect x="0" y="0" width="160" height="54" fill="#faf9fa" stroke="#e0d8df" stroke-width="1"/>
+<text x="15" y="32" class="key">7</text>
+<use xlink:href="#layout7" x="52" y="10"/>
+</g>
+<g transform="translate(190 216)">
+<rect x="0" y="0" width="160" height="54" fill="#faf9fa" stroke="#e0d8df" stroke-width="1"/>
+<text x="15" y="32" class="key">8</text>
+<use xlink:href="#layout8" x="52" y="10"/>
+</g>
+<g transform="translate(360 216)">
+<rect x="0" y="0" width="160" height="54" fill="#faf9fa" stroke="#e0d8df" stroke-width="1"/>
+<text x="15" y="32" class="key">9</text>
+<use xlink:href="#layout9" x="52" y="10"/>
+</g>
+<rect x="20" y="282" width="500" height="40" fill="#f2e6ef" stroke="none" stroke-width="1"/>
+<text x="33" y="307" class="strong">5　右上　960 × 520 px</text>
+<text x="326" y="307" class="key">Enter</text>
+<text x="376" y="307">配置</text>
+<text x="426" y="307" class="key">Esc</text>
+<text x="461" y="307">終了</text>
+<text x="20" y="352" class="key">h j k l</text>
+<text x="105" y="352">領域を選ぶ</text>
+<text x="285" y="352" class="strong">Shift + 矢印</text>
+<text x="393" y="352">幅・高さ</text>
+<text x="20" y="386" class="key">p / n</text>
+<text x="105" y="386">前後の画面</text>
+<text x="285" y="386" class="key">PgUp / PgDn</text>
+<text x="393" y="386">操作の説明</text>
+</g>
+</g>
+<g transform="translate(976 56)">
+<rect x="0" y="0" width="320" height="360" fill="#faf9fa" stroke="#bbacb7" stroke-width="1"/>
+<text x="16" y="27">＋　　 表示</text>
+<text x="142" y="27">?</text>
+<text x="172" y="27">⚙</text>
+<text x="210" y="27">─</text>
+<text x="248" y="27">□</text>
+<text x="288" y="27">×</text>
+<rect x="8" y="44" width="304" height="308" fill="white" stroke="#826c7e" stroke-width="1"/>
+<text x="20" y="71" class="strong">ウィンドウ調整</text>
+<text x="232" y="71">閉じる  ×</text>
+<rect x="8" y="84" width="304" height="1" fill="#bbacb7" stroke="none" stroke-width="1"/>
+<g transform="translate(18 96)">
+<text x="6" y="27" class="key">1</text>
+<use xlink:href="#layout1" x="26" y="5"/>
+</g>
+<g transform="translate(114 96)">
+<text x="6" y="27" class="key">2</text>
+<use xlink:href="#layout2" x="26" y="5"/>
+</g>
+<g transform="translate(210 96)">
+<text x="6" y="27" class="key">3</text>
+<use xlink:href="#layout3" x="26" y="5"/>
+</g>
+<g transform="translate(18 144)">
+<text x="6" y="27" class="key">4</text>
+<use xlink:href="#layout4" x="26" y="5"/>
+</g>
+<g transform="translate(114 144)">
+<text x="6" y="27" class="key">5</text>
+<use xlink:href="#layout5" x="26" y="5"/>
+</g>
+<g transform="translate(210 144)">
+<rect x="0" y="0" width="92" height="44" fill="#f2e6ef" stroke="#7b246d" stroke-width="2"/>
+<text x="6" y="27" class="key">6</text>
+<use xlink:href="#layout6" x="26" y="5"/>
+<rect x="26" y="5" width="13" height="34" fill="#7b246d" stroke="#7b246d" stroke-width="1"/>
+<text x="32" y="27" class="selected" text-anchor="middle">×</text>
+</g>
+<g transform="translate(18 192)">
+<text x="6" y="27" class="key">7</text>
+<use xlink:href="#layout7" x="26" y="5"/>
+</g>
+<g transform="translate(114 192)">
+<text x="6" y="27" class="key">8</text>
+<use xlink:href="#layout8" x="26" y="5"/>
+</g>
+<g transform="translate(210 192)">
+<text x="6" y="27" class="key">9</text>
+<use xlink:href="#layout9" x="26" y="5"/>
+</g>
+<rect x="18" y="243" width="284" height="60" fill="#fff1df" stroke="none" stroke-width="1"/>
+<text x="26" y="266" class="strong">この領域は幅が足りません。</text>
+<text x="26" y="289">矢印で別の領域を選んでください。</text>
+<text x="22" y="332">Tab  次の図　　 Esc  終了　　 PgDn  説明</text>
+</g>
+<text x="976" y="471" class="heading">右上に置く例</text>
+<rect x="976" y="490" width="74" height="30" fill="white" stroke="#bbacb7" stroke-width="1"/>
+<text x="1013" y="510" class="key" text-anchor="middle">Ctrl+W</text>
+<text x="1070" y="510">ウィンドウ調整を開く</text>
+<rect x="976" y="531" width="74" height="30" fill="white" stroke="#bbacb7" stroke-width="1"/>
+<text x="1013" y="551" class="key" text-anchor="middle">5</text>
+<text x="1070" y="551">4 分割を選ぶ</text>
+<rect x="976" y="572" width="74" height="30" fill="white" stroke="#bbacb7" stroke-width="1"/>
+<text x="1013" y="592" class="key" text-anchor="middle">→</text>
+<text x="1070" y="592">右上へ移る</text>
+<rect x="976" y="613" width="74" height="30" fill="white" stroke="#bbacb7" stroke-width="1"/>
+<text x="1013" y="633" class="key" text-anchor="middle">Enter</text>
+<text x="1070" y="633">配置して編集に戻る</text>
+</svg>
