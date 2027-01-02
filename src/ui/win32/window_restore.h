@@ -3,6 +3,7 @@
  * the result to the window and reads the place back at close. */
 #ifndef NENEFOLIO_WINDOW_RESTORE_H
 #define NENEFOLIO_WINDOW_RESTORE_H
+#include "window_display_outcome.h"
 #include "window_fit_request.h"
 #include <windows.h>
 /* Fills the request's screens and asks window_fit. True with the rectangle to create the window
@@ -18,4 +19,7 @@ void window_restore_settle(HWND _Nonnull window, const struct window_placement *
 /* The window's normal (not maximized, not minimized) rectangle, its DPI and whether it is
  * maximized now. */
 [[nodiscard]] struct window_placement window_restore_capture(HWND _Nonnull window);
+/* ADR 0138. Query only for an explicit display transfer. Only READY writes out. */
+[[nodiscard]] enum window_display_outcome
+window_restore_destination(HWND _Nonnull window, bool previous, struct window_area *_Nonnull out);
 #endif

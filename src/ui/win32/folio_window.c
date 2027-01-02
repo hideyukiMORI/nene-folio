@@ -16392,6 +16392,74 @@ static bool adjust_restore(struct folio_window *_Nonnull self, WPARAM key, bool 
     return true;
 }
 
+static bool reached_display(HWND window, struct window_area work)
+{
+    MONITORINFO monitor = {.cbSize = sizeof monitor};
+    if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONULL), &monitor))
+        return false;
+    struct window_area actual = adjustment_area(monitor.rcWork, GetDpiForWindow(window));
+    return actual.x == work.x && actual.y == work.y && actual.width == work.width &&
+           actual.height == work.height && actual.dpi == work.dpi;
+}
+
+static enum ui_text send_to_display(HWND window, struct window_adjustment request)
+{
+    RECT rect;
+    if (!GetWindowRect(window, &rect))
+        return UI_TEXT_ADJUST_FAILED;
+    struct window_area current = adjustment_area(rect, GetDpiForWindow(window));
+    struct window_area target;
+    switch (window_adjustment_transfer(&request, current, &target))
+    {
+    case WINDOW_ADJUSTMENT_TOO_SMALL:
+        return UI_TEXT_ADJUST_NO_FIT;
+    case WINDOW_ADJUSTMENT_INVALID:
+    case WINDOW_ADJUSTMENT_NO_ZONE:
+    case WINDOW_ADJUSTMENT_NO_ROOM:
+    case WINDOW_ADJUSTMENT_AT_LIMIT:
+        return UI_TEXT_ADJUST_FAILED;
+    case WINDOW_ADJUSTMENT_READY:
+        break;
+    }
+    bool exact = place_adjustment(window, target);
+    if (!reached_display(window, request.work))
+        return UI_TEXT_ADJUST_UNAVAILABLE;
+    /* WM_DPICHANGED may have applied the suggested rectangle during SetWindowPos. */
+    if (!exact && current.dpi != target.dpi)
+        exact = place_adjustment(window, target);
+    return exact ? UI_TEXT_EMPTY : UI_TEXT_ADJUST_FAILED;
+}
+
+static enum ui_text transfer_display(const struct folio_window *_Nonnull self, bool previous)
+{
+    HWND window = self->handle;
+    if (IsZoomed(window))
+        return UI_TEXT_ADJUST_RESTORE_FIRST;
+    if (!IsWindowVisible(window) || IsIconic(window))
+        return UI_TEXT_ADJUST_UNAVAILABLE;
+    struct window_area work;
+    switch (window_restore_destination(window, previous, &work))
+    {
+    case WINDOW_DISPLAY_SINGLE:
+        return UI_TEXT_ADJUST_SINGLE;
+    case WINDOW_DISPLAY_UNAVAILABLE:
+        return UI_TEXT_ADJUST_UNAVAILABLE;
+    case WINDOW_DISPLAY_READY:
+        break;
+    }
+    SIZE minimum = tracking_minimum(self, work.dpi);
+    return send_to_display(window, (struct window_adjustment){work, minimum.cx, minimum.cy});
+}
+
+static bool adjust_display(struct folio_window *_Nonnull self, WPARAM key, bool shift)
+{
+    if (shift || (key != 'P' && key != 'N'))
+        return false;
+    select_zone(self, (struct window_zone_choice){0});
+    self->adjustment_notice = transfer_display(self, key == 'P');
+    return true;
+}
+
 static bool adjust_done(struct folio_window *_Nonnull self, WPARAM key, bool shift)
 {
     if (shift || (key != VK_RETURN && key != VK_ESCAPE))
@@ -16407,6 +16475,7 @@ static bool adjust_done(struct folio_window *_Nonnull self, WPARAM key, bool shi
 static const struct adjustment_binding adjustment_rows[] = {
     {UI_TEXT_ADJUST_LAYOUT, UI_TEXT_ADJUST_LAYOUT_KEYS, false, adjust_layout},
     {UI_TEXT_ADJUST_MOVE, UI_TEXT_ADJUST_MOVE_KEYS, true, adjust_move},
+    {UI_TEXT_ADJUST_SCREEN, UI_TEXT_ADJUST_SCREEN_KEYS, false, adjust_display},
     {UI_TEXT_ADJUST_SIZE, UI_TEXT_ADJUST_SIZE_KEYS, true, adjust_size},
     {UI_TEXT_ADJUST_BOTH, UI_TEXT_ADJUST_BOTH_KEYS, true, adjust_both},
     {UI_TEXT_ADJUST_CENTER, UI_TEXT_ADJUST_CENTER_KEYS, false, adjust_center},
@@ -16562,11 +16631,25 @@ static void click_adjustment(struct folio_window *_Nonnull self, POINT point)
     accessibility_host_schedule(self->accessibility);
 }
 
+static WPARAM adjustment_alias(WPARAM key, BYTE modifiers)
+{
+    if ((modifiers & FCONTROL) == 0)
+        return key;
+    if (modifiers != (FVIRTKEY | FCONTROL))
+        return 0;
+    if (key == VK_LEFT)
+        return 'P';
+    if (key == VK_RIGHT)
+        return 'N';
+    return 0;
+}
+
 static void adjustment_key(struct folio_window *_Nonnull self, WPARAM key, LPARAM flags)
 {
     BYTE modifiers = pressed_shortcut_modifiers();
-    if ((modifiers & (FCONTROL | FALT)) != 0 || session_composing(self))
+    if ((modifiers & FALT) != 0 || session_composing(self))
         return;
+    key = adjustment_alias(key, modifiers);
     bool repeated = (HIWORD(flags) & KF_REPEAT) != 0;
     bool shift = (modifiers & FSHIFT) != 0;
     if (!shift && (key == VK_PRIOR || key == VK_NEXT))
@@ -16753,9 +16836,12 @@ static void draw_adjustment(const struct folio_window *_Nonnull self, HDC device
     if (card.visible < adjustment_hints)
     {
         SetTextColor(device, self->palette.dialog_secondary);
-        (void)draw_right_utf8(device,
-                              ui_text_line(UI_TEXT_ADJUST_PAGES, folio_state_language(self->state)),
-                              card.heading);
+        /* Keep both page keys readable even at fractional DPI. DT_RIGHT ignores tracking. */
+        int tracking = SetTextCharacterExtra(device, 0);
+        draw_units(device, ui_text_line(UI_TEXT_ADJUST_PAGES, folio_state_language(self->state)),
+                   card.heading, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
+        if (tracking != tracking_unavailable)
+            SetTextCharacterExtra(device, tracking);
     }
     for (unsigned i = 1; i <= window_layout_count; ++i)
         draw_layout_tile(self, device, &card, i);
