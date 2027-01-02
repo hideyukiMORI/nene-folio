@@ -3,7 +3,7 @@
 ## 2027-01-02 — 次の版にウィンドウ調整を入れる（#1640）
 
 - **次の版**　hide の指定で、NeNe Commander 1.1.0 と同じ `Ctrl+W` からウィンドウを調整できるようにする。[機能 #1640](https://github.com/hideyukiMORI/nene-folio/issues/1640)・[操作と画面案](../plans/2027-01-02-window-adjustment.md)。版番号と日程は未定。
-- **進み具合**　今回は計画と画面案まで（#1641）。製品は未変更。実装時は画面案と、一覧・編集・全画面での扱いを確認してから ADR に残す。
+- **進み具合**　計画と画面案（#1641）に続き、手動調整と9図の座標計算に着手（#1643・[ADR 0138](../adr/0138-window-adjustment.md)）。次は主窓と入力の接続。まだ `Ctrl+W` では開かない。
 
 GitHub の[最新の正式版](https://github.com/hideyukiMORI/nene-folio/releases/tag/v1.9.0)と Store の公開版はともに 1.9.0。
 タグと配布物は同じで、12月30日の ZIP を使っていれば入れ直しは不要。[確認記録](../quality/2026-12-30-release-1.9.0.md)。

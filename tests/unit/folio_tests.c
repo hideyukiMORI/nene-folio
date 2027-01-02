@@ -452,6 +452,12 @@ static bool run_menu_target_tests(const char *_Nonnull argument)
 
 static bool run_surface_target_tests(const char *_Nonnull argument)
 {
+    if (strcmp(argument, "--window-adjustment") == 0)
+    {
+        run_window_adjustment_tests();
+        printf("window adjustment geometry tests passed\n");
+        return true;
+    }
     if (strcmp(argument, "--inline-phrase") == 0)
     {
         require(run_markdown_inline_phrase_tests(),
@@ -696,6 +702,7 @@ static void run_part_tests(void)
     run_bookmark_state_tests();
     run_visit_trail_tests();
     run_fullscreen_header_tests();
+    run_window_adjustment_tests();
     run_line_index_tests();
     run_task_tests();
     run_task_agenda_tests();
