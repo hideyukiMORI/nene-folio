@@ -12,6 +12,13 @@ struct window_adjustment
     int minimum_height;
 };
 
+constexpr unsigned window_layout_count = 9;
+constexpr unsigned window_zone_capacity = 4;
+
+/* Stay put at an edge or for an absent zone. */
+[[nodiscard]] unsigned window_adjustment_neighbor(unsigned layout, unsigned zone,
+                                                  enum window_adjustment_action direction);
+
 /* Only READY writes out. Layout numbers match keys 1..9. Zones start at zero, in reading order. */
 [[nodiscard]] enum window_adjustment_outcome
 window_adjustment_zone(const struct window_adjustment *_Nonnull request, unsigned layout,

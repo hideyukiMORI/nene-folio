@@ -20053,6 +20053,135 @@ static void adjustment_steps(struct folio_window *_Nonnull window, HWND root)
     require(!IsZoomed(root), "return to normal");
 }
 
+static RECT adjustment_work(HWND root)
+{
+    MONITORINFO info = {.cbSize = sizeof info};
+    require(GetMonitorInfoW(MonitorFromWindow(root, MONITOR_DEFAULTTONEAREST), &info),
+            "work area for the adjustment test");
+    return info.rcWork;
+}
+
+static RECT adjustment_status_bounds(struct folio_window *_Nonnull window)
+{
+    struct accessible_item item = {.kind = ACCESSIBLE_SURFACE_STATUS,
+                                   .revision = folio_window_accessible_surface_revision(window)};
+    struct accessible_view view = {0};
+    require(folio_window_accessible_read(window, &item, &view) == S_OK && !view.offscreen &&
+                view.name[0] != L'\0',
+            "the current target or reason is readable");
+    return view.bounds;
+}
+
+/* Hit the upper-right quarter of the middle drawing using the card's public bounds. */
+static void click_upper_right(struct folio_window *_Nonnull window, HWND layer)
+{
+    RECT client;
+    require(GetClientRect(layer, &client), "card client");
+    UINT dpi = GetDpiForWindow(layer);
+    RECT content = ui_part_surface_rect(client, dpi, UI_PART_SURFACE_CONTENT);
+    RECT status = adjustment_status_bounds(window);
+    MapWindowPoints(nullptr, layer, (POINT *)&status, 2);
+    int top = content.top + MulDiv(24, (int)dpi, 96);
+    int x = content.left + (content.right - content.left) * 7 / 12;
+    int y = top + (status.top - top) * 5 / 12;
+    LPARAM point = MAKELPARAM(x, y);
+    SendMessageW(layer, WM_LBUTTONDOWN, MK_LBUTTON, point);
+    SendMessageW(layer, WM_LBUTTONUP, 0, point);
+    pump(window);
+}
+
+static void adjustment_preview(struct folio_window *_Nonnull window, HWND root)
+{
+    RECT before = adjustment_bounds(root);
+    adjustment_press(window, '5', 0);
+    adjustment_press(window, VK_RIGHT, 0);
+    adjustment_press(window, VK_NEXT, 0);
+    adjustment_press(window, VK_PRIOR, 0);
+    (void)adjustment_status_bounds(window);
+    RECT after = adjustment_bounds(root);
+    require(EqualRect(&before, &after), "preview and paging never move the window");
+    if (adjustment_visual)
+        tags_capture(root, "zone-five.bmp");
+    adjustment_press(window, VK_ESCAPE, 0);
+    after = adjustment_bounds(root);
+    require(EqualRect(&before, &after), "Escape only drops the selection");
+}
+
+/* The narrowest layout may not fit even on an otherwise wide monitor. */
+static void adjustment_refusal(struct folio_window *_Nonnull window, HWND root)
+{
+    int dpi = (int)GetDpiForWindow(root);
+    RECT work = adjustment_work(root);
+    if ((work.right - work.left) / 4 >= MulDiv(560, dpi, 96))
+        return;
+    adjustment_press(window, 'W', FCONTROL);
+    HWND layer = GetFocus();
+    adjustment_press(window, 'M', 0);
+    adjustment_press(window, '6', 0);
+    adjustment_press(window, VK_RETURN, 0);
+    require(IsZoomed(root) && GetFocus() == layer && IsWindowVisible(layer),
+            "the quarter is too narrow, so keep the card and maximized state");
+    (void)adjustment_status_bounds(window);
+    if (adjustment_visual)
+        tags_capture(layer, "zone-too-small.bmp");
+    adjustment_press(window, 'R', 0);
+    adjustment_press(window, VK_RETURN, 0);
+    require(!IsZoomed(root) && !IsWindowVisible(layer), "restore clears the rejected choice");
+}
+
+static void adjustment_place(struct folio_window *_Nonnull window, HWND root)
+{
+    adjustment_press(window, '1', FCONTROL | FSHIFT);
+    RECT work = adjustment_work(root);
+    RECT expected = work;
+    expected.left += (work.right - work.left) / 2;
+    expected.bottom = work.top + (work.bottom - work.top) / 2;
+    int dpi = (int)GetDpiForWindow(root);
+    bool fits = expected.right - expected.left >= MulDiv(320, dpi, 96) &&
+                expected.bottom - expected.top >= MulDiv(360, dpi, 96);
+    adjustment_press(window, 'W', FCONTROL);
+    HWND layer = GetFocus();
+    adjustment_press(window, 'M', 0);
+    adjustment_press(window, '4', 0);
+    adjustment_press(window, VK_TAB, 0);
+    adjustment_press(window, 'L', 0);
+    adjustment_press(window, VK_RETURN, 0);
+    require(IsWindowVisible(layer) == !fits, "only a successful placement closes the card");
+    if (!fits)
+    {
+        adjustment_press(window, VK_ESCAPE, 0);
+        return;
+    }
+    RECT keyed = adjustment_bounds(root);
+    require(!IsZoomed(root) && EqualRect(&keyed, &expected), "restore then place in the top right");
+    adjustment_press(window, 'W', FCONTROL);
+    adjustment_press(window, 'C', 0);
+    click_upper_right(window, layer);
+    RECT clicked = adjustment_bounds(root);
+    require(!IsWindowVisible(layer) && EqualRect(&clicked, &keyed),
+            "clicking the same quarter uses the same physical rectangle");
+}
+
+static void zone_after_edit(struct folio_window *_Nonnull window,
+                            const struct native_body_snapshot *_Nonnull before)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    RECT work = adjustment_work(root);
+    int minimum = MulDiv(560, (int)GetDpiForWindow(root), 96);
+    if (work.right - work.left < 2 * minimum)
+        return;
+    adjustment_press(window, 'W', FCONTROL);
+    adjustment_press(window, '9', 0);
+    adjustment_press(window, VK_TAB, 0);
+    adjustment_press(window, VK_RIGHT, 0);
+    adjustment_press(window, VK_RETURN, 0);
+    work.left += (work.right - work.left) / 2;
+    RECT actual = adjustment_bounds(root);
+    require(EqualRect(&work, &actual),
+            "Tab wraps to the first layout and Enter places the right half");
+    expect_native_body(window, before);
+}
+
 static void adjustment_editor(struct native_fixture *_Nonnull fixture,
                               struct folio_window *_Nonnull window)
 {
@@ -20074,6 +20203,9 @@ static void adjustment_editor(struct native_fixture *_Nonnull fixture,
     require(layer != body && GetParent(layer) == root && IsWindowVisible(layer), "Ctrl+W opens");
     if (adjustment_visual)
         tags_capture(root, "adjustment.bmp");
+    adjustment_preview(window, root);
+    expect_native_body(window, &before);
+    adjustment_press(window, 'W', FCONTROL);
     adjustment_press(window, 'S', FCONTROL);
     adjustment_press(window, 'E', FCONTROL);
     adjustment_steps(window, root);
@@ -20086,6 +20218,7 @@ static void adjustment_editor(struct native_fixture *_Nonnull fixture,
     expect_native_body(window, &before);
     require(!IsWindowVisible(layer) && folio_state_store_revision(fixture->state) == revision,
             "closing adjustment restores focus without saving");
+    zone_after_edit(window, &before);
     history_undo(window);
     require(SendMessageW(body, EM_CANREDO, 0, 0) != 0, "the editor retained the undo action");
 }
@@ -20100,7 +20233,14 @@ static void adjustment_list(struct folio_window *_Nonnull window, HWND root)
     require(fullscreen_width(root) == MulDiv(320, (int)GetDpiForWindow(root), 96),
             "the list has its own minimum");
     if (adjustment_visual)
+    {
+        for (int i = 0; i < 3; ++i)
+            adjustment_press(window, VK_UP, FSHIFT);
+        adjustment_press(window, '6', 0);
         tags_capture(root, "adjustment-list.bmp");
+        adjustment_press(window, VK_NEXT, 0);
+        tags_capture(root, "zone-page.bmp");
+    }
     adjustment_press(window, 'W', FCONTROL);
     adjustment_press(window, '2', FCONTROL | FSHIFT);
     require(fullscreen_width(root) == width, "adjusting the list keeps the wider return width");
@@ -20162,15 +20302,23 @@ static void adjustment_window(struct native_fixture *_Nonnull fixture)
                 "Chinese at list width");
         adjustment_press(window, '1', FCONTROL | FSHIFT);
         adjustment_press(window, 'W', FCONTROL);
+        adjustment_press(window, '8', 0);
+        adjustment_press(window, VK_DOWN, 0);
         tags_capture(root, "adjustment-zh.bmp");
         adjustment_press(window, VK_ESCAPE, 0);
         adjustment_press(window, '2', FCONTROL | FSHIFT);
+        require(SetWindowPos(root, nullptr, 0, 0, MulDiv(640, dpi, 96), MulDiv(440, dpi, 96),
+                             SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE),
+                "reset height after narrow captures");
+        pump(window);
         require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
                 "back to Japanese");
     }
     else
         adjustment_list(window, root);
     adjustment_editor(fixture, window);
+    adjustment_refusal(window, root);
+    adjustment_place(window, root);
     folio_window_destroy(window);
 }
 

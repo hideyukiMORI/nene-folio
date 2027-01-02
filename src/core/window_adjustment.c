@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* Zero-filled slots have no right edge. */
-static const struct window_zone_edges layouts[][4] = {
+static const struct window_zone_edges layouts[][window_zone_capacity] = {
     {{0, 0, 6, 12}, {6, 0, 12, 12}},
     {{0, 0, 8, 12}, {8, 0, 12, 12}},
     {{0, 0, 4, 12}, {4, 0, 8, 12}, {8, 0, 12, 12}},
@@ -15,6 +15,73 @@ static const struct window_zone_edges layouts[][4] = {
     {{0, 0, 6, 6}, {6, 0, 12, 12}, {0, 6, 6, 12}},
     {{0, 0, 12, 6}, {0, 6, 12, 12}},
 };
+
+static_assert(sizeof layouts / sizeof layouts[0] == window_layout_count);
+
+static bool has_zone(unsigned layout, unsigned zone)
+{
+    return layout > 0 && layout <= window_layout_count && zone < window_zone_capacity &&
+           layouts[layout - 1][zone].right != 0;
+}
+
+/* Only a shared side counts. Touching at one corner never makes a diagonal neighbour. */
+static bool adjacent(struct window_zone_edges from, struct window_zone_edges to,
+                     enum window_adjustment_action direction)
+{
+    bool same_row = from.top < to.bottom && to.top < from.bottom;
+    bool same_column = from.left < to.right && to.left < from.right;
+    switch (direction)
+    {
+    case WINDOW_MOVE_LEFT:
+        return same_row && from.left == to.right;
+    case WINDOW_MOVE_RIGHT:
+        return same_row && from.right == to.left;
+    case WINDOW_MOVE_UP:
+        return same_column && from.top == to.bottom;
+    case WINDOW_MOVE_DOWN:
+        return same_column && from.bottom == to.top;
+    case WINDOW_NARROW:
+    case WINDOW_WIDEN:
+    case WINDOW_SHORTEN:
+    case WINDOW_HEIGHTEN:
+    case WINDOW_SHRINK:
+    case WINDOW_ENLARGE:
+    case WINDOW_CENTER:
+        return false;
+    }
+    return false;
+}
+
+static enum window_adjustment_action along_layout(unsigned layout,
+                                                  enum window_adjustment_action direction)
+{
+    const struct window_zone_edges *zones = layouts[layout - 1];
+    bool column = zones[0].right == 12;
+    bool row = zones[0].bottom == 12 && zones[1].bottom == 12;
+    if (column && direction == WINDOW_MOVE_LEFT)
+        return WINDOW_MOVE_UP;
+    if (column && direction == WINDOW_MOVE_RIGHT)
+        return WINDOW_MOVE_DOWN;
+    if (row && direction == WINDOW_MOVE_UP)
+        return WINDOW_MOVE_LEFT;
+    if (row && direction == WINDOW_MOVE_DOWN)
+        return WINDOW_MOVE_RIGHT;
+    return direction;
+}
+
+unsigned window_adjustment_neighbor(unsigned layout, unsigned zone,
+                                    enum window_adjustment_action direction)
+{
+    if (!has_zone(layout, zone))
+        return zone;
+    const struct window_zone_edges *zones = layouts[layout - 1];
+    direction = along_layout(layout, direction);
+    /* Reading order breaks ties: top first, then left. */
+    for (unsigned i = 0; has_zone(layout, i); ++i)
+        if (adjacent(zones[zone], zones[i], direction))
+            return i;
+    return zone;
+}
 
 static bool valid_area(struct window_area area)
 {
@@ -38,12 +105,9 @@ window_adjustment_zone(const struct window_adjustment *_Nonnull request, unsigne
 {
     if (!valid_request(request))
         return WINDOW_ADJUSTMENT_INVALID;
-    if (layout == 0 || layout > sizeof layouts / sizeof layouts[0] ||
-        zone >= sizeof layouts[0] / sizeof layouts[0][0])
+    if (!has_zone(layout, zone))
         return WINDOW_ADJUSTMENT_NO_ZONE;
     const struct window_zone_edges edges = layouts[layout - 1][zone];
-    if (edges.right == 0)
-        return WINDOW_ADJUSTMENT_NO_ZONE;
     struct window_area area = request->work;
     int left = edge(area.width, edges.left);
     int top = edge(area.height, edges.top);

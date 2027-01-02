@@ -182,9 +182,43 @@ static void check_extremes(void)
             "no current monitor scale");
 }
 
+static void check_neighbors(void)
+{
+    require(window_adjustment_neighbor(5, 0, WINDOW_MOVE_RIGHT) == 1 &&
+                window_adjustment_neighbor(5, 1, WINDOW_MOVE_DOWN) == 3 &&
+                window_adjustment_neighbor(5, 3, WINDOW_MOVE_LEFT) == 2 &&
+                window_adjustment_neighbor(5, 2, WINDOW_MOVE_UP) == 0,
+            "the four directions go around the grid");
+    require(window_adjustment_neighbor(4, 0, WINDOW_MOVE_RIGHT) == 1 &&
+                window_adjustment_neighbor(4, 2, WINDOW_MOVE_LEFT) == 0 &&
+                window_adjustment_neighbor(4, 0, WINDOW_MOVE_DOWN) == 0 &&
+                window_adjustment_neighbor(8, 1, WINDOW_MOVE_LEFT) == 0 &&
+                window_adjustment_neighbor(8, 2, WINDOW_MOVE_RIGHT) == 1,
+            "prefer the upper neighbour along a split side");
+    for (unsigned layout = 1; layout <= window_layout_count; ++layout)
+    {
+        require(window_adjustment_neighbor(layout, 0, WINDOW_MOVE_UP) == 0 &&
+                    window_adjustment_neighbor(layout, 0, WINDOW_MOVE_LEFT) == 0,
+                "the edge stops the selection");
+        if (layout != 4 && layout != 5 && layout != 8)
+            require(window_adjustment_neighbor(layout, 0, WINDOW_MOVE_DOWN) == 1 &&
+                        window_adjustment_neighbor(layout, 0, WINDOW_MOVE_RIGHT) == 1 &&
+                        window_adjustment_neighbor(layout, 1, WINDOW_MOVE_UP) == 0 &&
+                        window_adjustment_neighbor(layout, 1, WINDOW_MOVE_LEFT) == 0,
+                    "both axes work on a single row or column");
+    }
+    require(window_adjustment_neighbor(6, 1, WINDOW_MOVE_DOWN) == 2 &&
+                window_adjustment_neighbor(3, 2, WINDOW_MOVE_RIGHT) == 2 &&
+                window_adjustment_neighbor(5, 0, WINDOW_WIDEN) == 0 &&
+                window_adjustment_neighbor(0, 2, WINDOW_MOVE_UP) == 2 &&
+                window_adjustment_neighbor(9, 2, WINDOW_MOVE_UP) == 2,
+            "thirds, limits, non-motion and absent zones");
+}
+
 void run_window_adjustment_tests(void)
 {
     check_layouts();
+    check_neighbors();
     check_minimum();
     check_steps();
     check_limits();
