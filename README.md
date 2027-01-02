@@ -4,13 +4,13 @@ A frameless Markdown notebook for Windows with a category drawer. Plain C (C23),
 
 > **Microsoft Store:** [Get NeNe Folio for Windows](https://apps.microsoft.com/detail/9PCHS225SWBX).
 >
-> **Windows x64 portable beta:** Download the ZIP and `SHA256SUMS` from
-> [GitHub Releases](https://github.com/hideyukiMORI/nene-folio/releases).
+> **Windows x64 portable edition:** Download the ZIP and `SHA256SUMS` from
+> the [latest GitHub release](https://github.com/hideyukiMORI/nene-folio/releases/latest).
 > Extract the whole product folder and run `NeNeFolio.exe`. The portable package is unsigned.
 > Windows 10 version 2004 or later is required. Notes and settings use `data/` beside the executable
 > by default; Settings can select another location.
 
-The latest published GitHub release is [1.9.0 Beta](https://github.com/hideyukiMORI/nene-folio/releases/tag/v1.9.0)
+The latest stable GitHub release is [1.9.0](https://github.com/hideyukiMORI/nene-folio/releases/tag/v1.9.0)
 (December 30), adding suggestions while you write tasks
 (dates after `@`, states after `- [`), a small month to pick a date or a range of days, a calendar
 in the Agenda (Ctrl+T cycles through the list, the calendar and closed), and a "How to write tasks"
