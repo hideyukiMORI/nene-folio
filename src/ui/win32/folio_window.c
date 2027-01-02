@@ -6,6 +6,7 @@
 #include "accessible_surface_button.h"
 #include "accessible_view.h"
 #include "adjustment_binding.h"
+#include "adjustment_card.h"
 #include "bookmark_list.h"
 #include "bookmark_place.h"
 #include "bounded_text.h"
@@ -122,6 +123,7 @@
 #include "weekday_text.h"
 #include "window_adjustment.h"
 #include "window_restore.h"
+#include "window_zone_choice.h"
 
 #include <commctrl.h>
 #include <commdlg.h>
@@ -384,6 +386,7 @@ struct folio_window
     /* #1622: the guide's line for a sample that was not put in; UI_TEXT_EMPTY without one. */
     enum ui_text guide_notice;
     enum ui_text adjustment_notice;
+    struct window_zone_choice adjustment_choice;
     enum session_phase session_phase;
     HWND _Nullable session_return_focus;
     enum ui_text session_reason;
@@ -1734,6 +1737,7 @@ static bool agenda_visit(struct folio_window *_Nonnull self, enum visit_directio
 static void agenda_collected(struct folio_window *_Nonnull self);
 static void execute_agenda(struct folio_window *_Nonnull self, const char *_Nonnull argument);
 static RECT adjustment_rect(const struct folio_window *_Nonnull self);
+static int draw_right_utf8(HDC device, const char *_Nonnull text, RECT bounds);
 static void draw_adjustment(const struct folio_window *_Nonnull self, HDC device, RECT bounds);
 static RECT guide_surface_rect(const struct folio_window *_Nonnull self);
 static RECT guide_rows_rect(const struct folio_window *_Nonnull self);
@@ -16156,22 +16160,32 @@ static bool place_adjustment(HWND window, struct window_area target)
            actual.bottom - actual.top == target.height;
 }
 
-static enum ui_text step_adjustment(const struct folio_window *_Nonnull self,
+static bool adjustment_request(const struct folio_window *_Nonnull self,
+                               struct window_adjustment *_Nonnull request)
+{
+    MONITORINFO monitor = {.cbSize = sizeof monitor};
+    if (!GetMonitorInfoW(MonitorFromWindow(self->handle, MONITOR_DEFAULTTONEAREST), &monitor))
+        return false;
+    UINT dpi = GetDpiForWindow(self->handle);
+    SIZE minimum = tracking_minimum(self, dpi);
+    *request =
+        (struct window_adjustment){adjustment_area(monitor.rcWork, dpi), minimum.cx, minimum.cy};
+    return true;
+}
+
+static enum ui_text step_adjustment(struct folio_window *_Nonnull self,
                                     enum window_adjustment_action action)
 {
+    self->adjustment_choice = (struct window_zone_choice){0};
     if (IsZoomed(self->handle))
         return UI_TEXT_ADJUST_RESTORE_FIRST;
     RECT rect;
-    MONITORINFO monitor = {.cbSize = sizeof monitor};
-    if (!GetMonitorInfoW(MonitorFromWindow(self->handle, MONITOR_DEFAULTTONEAREST), &monitor) ||
-        !GetWindowRect(self->handle, &rect))
+    struct window_adjustment request;
+    if (!adjustment_request(self, &request) || !GetWindowRect(self->handle, &rect))
         return UI_TEXT_ADJUST_FAILED;
-    UINT dpi = GetDpiForWindow(self->handle);
-    SIZE minimum = tracking_minimum(self, dpi);
-    struct window_adjustment request = {adjustment_area(monitor.rcWork, dpi), minimum.cx,
-                                        minimum.cy};
     struct window_area target = {0};
-    switch (window_adjustment_step(&request, adjustment_area(rect, dpi), action, &target))
+    switch (
+        window_adjustment_step(&request, adjustment_area(rect, request.work.dpi), action, &target))
     {
     case WINDOW_ADJUSTMENT_READY:
         return place_adjustment(self->handle, target) ? UI_TEXT_EMPTY : UI_TEXT_ADJUST_FAILED;
@@ -16207,8 +16221,89 @@ static void execute_window_adjustment(struct folio_window *_Nonnull self,
         show_result_line(self);
         return;
     }
+    self->adjustment_choice = (struct window_zone_choice){0};
     self->adjustment_notice = UI_TEXT_EMPTY;
     open_command_surface(self, COMMAND_SURFACE_WINDOW_ADJUSTMENT);
+}
+
+static void select_zone(struct folio_window *_Nonnull self, struct window_zone_choice choice)
+{
+    self->adjustment_choice = choice;
+    self->adjustment_notice = UI_TEXT_EMPTY;
+}
+
+/* Preview and acceptance consult the current monitor independently. Never restore a maximized
+ * window just to find out that the destination is too small. */
+static enum ui_text zone_target(const struct folio_window *_Nonnull self,
+                                struct window_adjustment *_Nonnull request,
+                                struct window_area *_Nonnull target)
+{
+    if (!adjustment_request(self, request))
+        return UI_TEXT_ADJUST_FAILED;
+    struct window_zone_choice choice = self->adjustment_choice;
+    switch (window_adjustment_zone(request, choice.layout, choice.zone, target))
+    {
+    case WINDOW_ADJUSTMENT_READY:
+        return UI_TEXT_EMPTY;
+    case WINDOW_ADJUSTMENT_TOO_SMALL:
+        return UI_TEXT_ADJUST_SMALL;
+    case WINDOW_ADJUSTMENT_INVALID:
+    case WINDOW_ADJUSTMENT_NO_ZONE:
+    case WINDOW_ADJUSTMENT_NO_ROOM:
+    case WINDOW_ADJUSTMENT_AT_LIMIT:
+        return UI_TEXT_ADJUST_FAILED;
+    }
+    return UI_TEXT_ADJUST_FAILED;
+}
+
+static void accept_zone(struct folio_window *_Nonnull self)
+{
+    struct window_adjustment request;
+    struct window_area target;
+    if (zone_target(self, &request, &target) != UI_TEXT_EMPTY)
+        return;
+    bool zoomed = IsZoomed(self->handle) != FALSE;
+    if (zoomed)
+        ShowWindow(self->handle, SW_RESTORE);
+    if (IsZoomed(self->handle) || !place_adjustment(self->handle, target))
+    {
+        if (zoomed)
+            ShowWindow(self->handle, SW_MAXIMIZE);
+        self->adjustment_notice = UI_TEXT_ADJUST_FAILED;
+        return;
+    }
+    close_command_surface(self);
+}
+
+static bool adjust_layout(struct folio_window *_Nonnull self, WPARAM key, bool shift)
+{
+    if (shift)
+        return false;
+    unsigned layout;
+    if (key == VK_TAB)
+        layout = self->adjustment_choice.layout % window_layout_count + 1;
+    else if (key >= '1' && key <= '9')
+        layout = (unsigned)(key - '0');
+    else if (key >= VK_NUMPAD1 && key <= VK_NUMPAD9)
+        layout = (unsigned)(key - VK_NUMPAD0);
+    else
+        return false;
+    select_zone(self, (struct window_zone_choice){layout, 0});
+    self->command_help_scroll = 0;
+    return true;
+}
+
+static void apply_direction(struct folio_window *_Nonnull self,
+                            enum window_adjustment_action action, bool resize)
+{
+    struct window_zone_choice choice = self->adjustment_choice;
+    if (choice.layout != 0 && !resize)
+    {
+        choice.zone = window_adjustment_neighbor(choice.layout, choice.zone, action);
+        select_zone(self, choice);
+        return;
+    }
+    self->adjustment_notice = step_adjustment(self, action);
 }
 
 /* Each row owns both the keys it accepts and its visible explanation. */
@@ -16236,7 +16331,7 @@ static bool direction_step(struct folio_window *_Nonnull self, WPARAM key, bool 
     default:
         return false;
     }
-    self->adjustment_notice = step_adjustment(self, action);
+    apply_direction(self, action, resize);
     return true;
 }
 
@@ -16280,6 +16375,7 @@ static bool adjust_maximize(struct folio_window *_Nonnull self, WPARAM key, bool
 {
     if (key != 'M' || shift)
         return false;
+    select_zone(self, (struct window_zone_choice){0});
     ShowWindow(self->handle, SW_MAXIMIZE);
     self->adjustment_notice = IsZoomed(self->handle) ? UI_TEXT_EMPTY : UI_TEXT_ADJUST_FAILED;
     return true;
@@ -16289,6 +16385,7 @@ static bool adjust_restore(struct folio_window *_Nonnull self, WPARAM key, bool 
 {
     if (key != 'R' || shift)
         return false;
+    select_zone(self, (struct window_zone_choice){0});
     if (IsZoomed(self->handle))
         ShowWindow(self->handle, SW_RESTORE);
     self->adjustment_notice = IsZoomed(self->handle) ? UI_TEXT_ADJUST_FAILED : UI_TEXT_EMPTY;
@@ -16300,11 +16397,15 @@ static bool adjust_done(struct folio_window *_Nonnull self, WPARAM key, bool shi
     if (shift || (key != VK_RETURN && key != VK_ESCAPE))
         return false;
     self->surface_enter_held = key == VK_RETURN;
-    close_command_surface(self);
+    if (key == VK_RETURN && self->adjustment_choice.layout != 0)
+        accept_zone(self);
+    else
+        close_command_surface(self);
     return true;
 }
 
 static const struct adjustment_binding adjustment_rows[] = {
+    {UI_TEXT_ADJUST_LAYOUT, UI_TEXT_ADJUST_LAYOUT_KEYS, false, adjust_layout},
     {UI_TEXT_ADJUST_MOVE, UI_TEXT_ADJUST_MOVE_KEYS, true, adjust_move},
     {UI_TEXT_ADJUST_SIZE, UI_TEXT_ADJUST_SIZE_KEYS, true, adjust_size},
     {UI_TEXT_ADJUST_BOTH, UI_TEXT_ADJUST_BOTH_KEYS, true, adjust_both},
@@ -16315,18 +16416,16 @@ static const struct adjustment_binding adjustment_rows[] = {
 };
 constexpr size_t adjustment_row_count = sizeof adjustment_rows / sizeof adjustment_rows[0];
 
-static void adjustment_key(struct folio_window *_Nonnull self, WPARAM key, LPARAM flags)
+static void apply_adjustment_key(struct folio_window *_Nonnull self, WPARAM key, bool shift,
+                                 bool repeated)
 {
-    BYTE modifiers = pressed_shortcut_modifiers();
-    if ((modifiers & (FCONTROL | FALT)) != 0 || session_composing(self))
-        return;
-    bool repeated = (HIWORD(flags) & KF_REPEAT) != 0;
     for (size_t i = 0; i < adjustment_row_count; ++i)
     {
         const struct adjustment_binding *row = &adjustment_rows[i];
-        if (repeated && !row->repeat)
+        bool navigating = row->apply == adjust_move && self->adjustment_choice.layout != 0;
+        if (repeated && (!row->repeat || navigating))
             continue;
-        if (row->apply(self, key, (modifiers & FSHIFT) != 0))
+        if (row->apply(self, key, shift))
         {
             redraw_command_layer(self);
             accessibility_host_schedule(self->accessibility);
@@ -16335,35 +16434,193 @@ static void adjustment_key(struct folio_window *_Nonnull self, WPARAM key, LPARA
     }
 }
 
+constexpr int zone_grid_height = 132;
+constexpr int zone_line_height = 24;
+constexpr size_t adjustment_hints = adjustment_row_count - 2;
+
 static RECT adjustment_rect(const struct folio_window *_Nonnull self)
 {
     UINT dpi = GetDpiForWindow(self->handle);
     int edge = scale(ui_part_edge, dpi);
     RECT client;
     GetClientRect(self->handle, &client);
-    int width = scale(400, dpi);
+    int width = scale(440, dpi);
     if (width > client.right - edge * 2)
         width = client.right - edge * 2;
     int top = band_height(self, dpi) + edge;
     RECT probe = {0, 0, width, client.bottom};
     RECT content = ui_part_surface_rect(probe, dpi, UI_PART_SURFACE_CONTENT);
     int frame = probe.bottom - (content.bottom - content.top);
-    int rows = (int)adjustment_row_count + 1;
-    int bottom = top + frame + scale(base_command_status_height * rows, dpi);
+    int rows = (int)adjustment_hints + 3;
+    int bottom = top + frame + scale(zone_grid_height, dpi) + rows * scale(zone_line_height, dpi);
     if (bottom > client.bottom - edge)
         bottom = client.bottom - edge;
     int left = (client.right - width) / 2;
     return (RECT){left, top, left + width, bottom};
 }
 
-static RECT adjustment_line(const struct folio_window *_Nonnull self, size_t index)
+static struct adjustment_card adjustment_geometry(const struct folio_window *_Nonnull self)
 {
+    UINT dpi = GetDpiForWindow(self->handle);
     RECT area = surface_frame_rect(self, UI_PART_SURFACE_CONTENT);
-    int height = area.bottom - area.top;
-    int count = (int)adjustment_row_count + 1;
-    int top = area.top + MulDiv(height, (int)index, count);
-    int bottom = area.top + MulDiv(height, (int)index + 1, count);
-    return (RECT){area.left, top, area.right, bottom};
+    int row = scale(zone_line_height, dpi);
+    int room = area.bottom - area.top;
+    int grid = scale(zone_grid_height, dpi);
+    if (room < grid + row * 5)
+        grid = scale(108, dpi);
+    int top = area.top + row;
+    int end = top + grid;
+    int bottom = area.bottom - row;
+    int height = bottom - end - row;
+    size_t visible = height > 0 ? (size_t)(height / row) : 0;
+    return (struct adjustment_card){.heading = {area.left, area.top, area.right, top},
+                                    .grid = {area.left, top, area.right, end},
+                                    .status = {area.left, end, area.right, end + row},
+                                    .hints = {area.left, end + row, area.right, bottom},
+                                    .exit = {area.left, bottom, area.right, area.bottom},
+                                    .row_height = row,
+                                    .visible =
+                                        visible < adjustment_hints ? visible : adjustment_hints,
+                                    .dpi = dpi};
+}
+
+static size_t first_adjustment_hint(const struct folio_window *_Nonnull self, size_t visible)
+{
+    size_t last = adjustment_hints - visible;
+    return self->command_help_scroll < last ? self->command_help_scroll : last;
+}
+
+static void page_adjustment(struct folio_window *_Nonnull self, WPARAM key)
+{
+    size_t visible = adjustment_geometry(self).visible;
+    size_t step = (visible + 1) / 2;
+    size_t first = first_adjustment_hint(self, visible);
+    if (key == VK_PRIOR)
+        self->command_help_scroll = first > step ? first - step : 0;
+    else
+        self->command_help_scroll = first + step;
+    self->command_help_scroll = first_adjustment_hint(self, visible);
+}
+
+static RECT layout_tile(const struct adjustment_card *_Nonnull card, unsigned layout)
+{
+    int column = (int)(layout - 1) % 3;
+    int row = (int)(layout - 1) / 3;
+    RECT grid = card->grid;
+    int width = grid.right - grid.left;
+    int height = grid.bottom - grid.top;
+    int gap = scale(2, card->dpi);
+    return (RECT){grid.left + column * width / 3 + gap, grid.top + row * height / 3 + gap,
+                  grid.left + (column + 1) * width / 3 - gap,
+                  grid.top + (row + 1) * height / 3 - gap};
+}
+
+/* The small picture and its hit test share exactly the same integer edges as placement. */
+static bool zone_picture(const struct adjustment_card *_Nonnull card,
+                         struct window_zone_choice choice, RECT *_Nonnull rect)
+{
+    RECT tile = layout_tile(card, choice.layout);
+    InflateRect(&tile, -scale(4, card->dpi), -scale(4, card->dpi));
+    tile.left += scale(16, card->dpi);
+    struct window_adjustment request = {adjustment_area(tile, card->dpi), 1, 1};
+    struct window_area area;
+    if (window_adjustment_zone(&request, choice.layout, choice.zone, &area) !=
+        WINDOW_ADJUSTMENT_READY)
+        return false;
+    *rect = (RECT){area.x, area.y, area.x + area.width, area.y + area.height};
+    return true;
+}
+
+static struct window_zone_choice zone_at(const struct folio_window *_Nonnull self, POINT point)
+{
+    struct adjustment_card card = adjustment_geometry(self);
+    for (unsigned layout = 1; layout <= window_layout_count; ++layout)
+    {
+        RECT tile = layout_tile(&card, layout);
+        if (!PtInRect(&tile, point))
+            continue;
+        for (unsigned zone = 0; zone < window_zone_capacity; ++zone)
+        {
+            struct window_zone_choice choice = {layout, zone};
+            RECT bounds;
+            if (zone_picture(&card, choice, &bounds) && PtInRect(&bounds, point))
+                return choice;
+        }
+        break;
+    }
+    return (struct window_zone_choice){0};
+}
+
+static void click_adjustment(struct folio_window *_Nonnull self, POINT point)
+{
+    struct window_zone_choice choice = zone_at(self, point);
+    if (choice.layout == 0)
+        return;
+    select_zone(self, choice);
+    accept_zone(self);
+    redraw_command_layer(self);
+    accessibility_host_schedule(self->accessibility);
+}
+
+static void adjustment_key(struct folio_window *_Nonnull self, WPARAM key, LPARAM flags)
+{
+    BYTE modifiers = pressed_shortcut_modifiers();
+    if ((modifiers & (FCONTROL | FALT)) != 0 || session_composing(self))
+        return;
+    bool repeated = (HIWORD(flags) & KF_REPEAT) != 0;
+    bool shift = (modifiers & FSHIFT) != 0;
+    if (!shift && (key == VK_PRIOR || key == VK_NEXT))
+    {
+        if (!repeated)
+            page_adjustment(self, key);
+        redraw_command_layer(self);
+        return;
+    }
+    apply_adjustment_key(self, key, shift, repeated);
+}
+
+static enum ui_text zone_corner(bool top, bool left)
+{
+    if (top)
+        return left ? UI_TEXT_ADJUST_TL : UI_TEXT_ADJUST_TR;
+    return left ? UI_TEXT_ADJUST_BL : UI_TEXT_ADJUST_BR;
+}
+
+static enum ui_text zone_name(struct window_area work, struct window_area target)
+{
+    bool left = target.x == work.x;
+    bool top = target.y == work.y;
+    if (target.width == work.width)
+        return top ? UI_TEXT_ADJUST_TOP : UI_TEXT_ADJUST_BOTTOM;
+    if (target.height != work.height)
+        return zone_corner(top, left);
+    if (left)
+        return UI_TEXT_ADJUST_LEFT;
+    return target.x + target.width == work.x + work.width ? UI_TEXT_ADJUST_RIGHT
+                                                          : UI_TEXT_ADJUST_MIDDLE;
+}
+
+static void zone_status(const struct folio_window *_Nonnull self, char *_Nonnull out)
+{
+    struct window_adjustment request;
+    struct window_area target;
+    enum ui_text notice = zone_target(self, &request, &target);
+    enum folio_language language = folio_state_language(self->state);
+    if (notice == UI_TEXT_ADJUST_FAILED)
+    {
+        (void)bounded_text_copy(out, replace_status_capacity, ui_text_line(notice, language));
+        return;
+    }
+    bool too_small = notice == UI_TEXT_ADJUST_SMALL;
+    struct ui_text_request line = {
+        .language = language,
+        .id = too_small ? notice : UI_TEXT_ADJUST_TARGET,
+        .k = (size_t)(too_small ? request.minimum_width : target.width),
+        .n = (size_t)(too_small ? request.minimum_height : target.height)};
+    if (!too_small)
+        line.name = ui_text_line(zone_name(request.work, target), language);
+    if (ui_text_format(&line, out, replace_status_capacity) != UI_TEXT_FORMAT_READY)
+        out[0] = '\0';
 }
 
 static void adjustment_status(const struct folio_window *_Nonnull self, char *_Nonnull out)
@@ -16373,6 +16630,11 @@ static void adjustment_status(const struct folio_window *_Nonnull self, char *_N
     {
         (void)bounded_text_copy(out, replace_status_capacity,
                                 ui_text_line(self->adjustment_notice, language));
+        return;
+    }
+    if (self->adjustment_choice.layout != 0)
+    {
+        zone_status(self, out);
         return;
     }
     RECT bounds;
@@ -16387,28 +16649,123 @@ static void adjustment_status(const struct folio_window *_Nonnull self, char *_N
         out[0] = '\0';
 }
 
+static void zone_check(HDC device, RECT bounds, COLORREF color)
+{
+    int size = bounds.right - bounds.left;
+    if (size > bounds.bottom - bounds.top)
+        size = bounds.bottom - bounds.top;
+    int x = (bounds.left + bounds.right) / 2;
+    int y = (bounds.top + bounds.bottom) / 2;
+    int unit = size / 4;
+    HPEN pen = CreatePen(PS_SOLID, unit > 1 ? 2 : 1, color);
+    if (pen == nullptr)
+        return;
+    HGDIOBJ previous = SelectObject(device, pen);
+    POINT mark[] = {{x - unit, y}, {x - unit / 3, y + unit}, {x + unit + 1, y - unit}};
+    Polyline(device, mark, 3);
+    SelectObject(device, previous);
+    DeleteObject(pen);
+}
+
+static void draw_zone(const struct folio_window *_Nonnull self, HDC device, RECT area, bool chosen)
+{
+    area.right -= 1;
+    area.bottom -= 1;
+    fill_settings_rect(device, area,
+                       chosen ? self->palette.primary_hover_fill : self->palette.dialog_control);
+    frame_settings_rect(device, area, chosen ? self->palette.focus_line : self->palette.field_line);
+    if (chosen)
+        zone_check(device, area, self->palette.primary_hover_ink);
+}
+
+static void draw_layout_tile(const struct folio_window *_Nonnull self, HDC device,
+                             const struct adjustment_card *_Nonnull card, unsigned layout)
+{
+    bool active = self->adjustment_choice.layout == layout;
+    RECT tile = layout_tile(card, layout);
+    if (active)
+        frame_settings_rect(device, tile, self->palette.focus_line);
+    RECT number = tile;
+    number.right = number.left + scale(20, card->dpi);
+    wchar_t digits[2];
+    int length = number_units(layout, digits, 2);
+    SetTextColor(device, active ? self->palette.current_text : self->palette.dialog_secondary);
+    DrawTextW(device, digits, length, &number,
+              DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+    for (unsigned i = 0; i < window_zone_capacity; ++i)
+    {
+        RECT area;
+        if (!zone_picture(card, (struct window_zone_choice){layout, i}, &area))
+            break;
+        bool chosen = active && self->adjustment_choice.zone == i;
+        draw_zone(self, device, area, chosen);
+    }
+}
+
+static void draw_adjustment_row(const struct folio_window *_Nonnull self, HDC device, RECT line,
+                                struct adjustment_binding binding)
+{
+    UINT dpi = GetDpiForWindow(self->handle);
+    RECT label = line;
+    line.left += scale(100, dpi);
+    label.right = line.left - scale(6, dpi);
+    enum folio_language language = folio_state_language(self->state);
+    SetTextColor(device, self->palette.dialog_secondary);
+    draw_utf8(device, ui_text_line(binding.legend, language), label);
+    SetTextColor(device, self->palette.current_text);
+    draw_utf8(device, ui_text_line(binding.keys, language), line);
+}
+
+static void draw_adjustment_hints(const struct folio_window *_Nonnull self, HDC device,
+                                  const struct adjustment_card *_Nonnull card)
+{
+    size_t first = first_adjustment_hint(self, card->visible);
+    bool selected = self->adjustment_choice.layout != 0;
+    for (size_t i = 0; i < card->visible; ++i)
+    {
+        struct adjustment_binding row = adjustment_rows[first + i + 1];
+        if (selected && row.apply == adjust_move)
+            row.legend = UI_TEXT_ADJUST_SELECT;
+        RECT line = card->hints;
+        line.top += (int)i * card->row_height;
+        line.bottom = line.top + card->row_height;
+        draw_adjustment_row(self, device, line, row);
+    }
+    if (!selected)
+    {
+        draw_adjustment_row(self, device, card->exit, adjustment_rows[adjustment_row_count - 1]);
+        return;
+    }
+    enum folio_language language = folio_state_language(self->state);
+    SetTextColor(device, self->palette.current_text);
+    draw_utf8(device, ui_text_line(UI_TEXT_ADJUST_PLACE_KEYS, language), card->exit);
+    SetTextColor(device, self->palette.dialog_secondary);
+    (void)draw_right_utf8(device, ui_text_line(UI_TEXT_ADJUST_CANCEL_KEYS, language), card->exit);
+}
+
 static void draw_adjustment(const struct folio_window *_Nonnull self, HDC device, RECT bounds)
 {
     ui_part_draw_surface(device, &self->palette, bounds);
     HGDIOBJ previous = SelectObject(device, word_font(self));
     draw_floating_header(self, device, UI_TEXT_COMMAND_WINDOW_ADJUSTMENT);
-    enum folio_language language = folio_state_language(self->state);
-    UINT dpi = GetDpiForWindow(self->handle);
-    for (size_t i = 0; i < adjustment_row_count; ++i)
+    struct adjustment_card card = adjustment_geometry(self);
+    draw_adjustment_row(self, device, card.heading, adjustment_rows[0]);
+    if (card.visible < adjustment_hints)
     {
-        RECT keys = adjustment_line(self, i);
-        RECT label = keys;
-        keys.left += scale(100, dpi);
-        label.right = keys.left - scale(6, dpi);
         SetTextColor(device, self->palette.dialog_secondary);
-        draw_utf8(device, ui_text_line(adjustment_rows[i].legend, language), label);
-        SetTextColor(device, self->palette.current_text);
-        draw_utf8(device, ui_text_line(adjustment_rows[i].keys, language), keys);
+        (void)draw_right_utf8(device,
+                              ui_text_line(UI_TEXT_ADJUST_PAGES, folio_state_language(self->state)),
+                              card.heading);
     }
+    for (unsigned i = 1; i <= window_layout_count; ++i)
+        draw_layout_tile(self, device, &card, i);
     char status[replace_status_capacity];
     adjustment_status(self, status);
-    SetTextColor(device, self->palette.dialog_secondary);
-    draw_utf8(device, status, adjustment_line(self, adjustment_row_count));
+    fill_settings_rect(device, card.status, self->palette.selected_background);
+    SetTextColor(device, self->palette.selected_text);
+    draw_units(device, status, card.status,
+               DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    draw_adjustment_hints(self, device, &card);
     SelectObject(device, previous);
 }
 
@@ -17483,6 +17840,8 @@ static bool tag_return(struct folio_window *_Nonnull self)
     return true;
 }
 
+static void click_floating_surface(struct folio_window *_Nonnull self, POINT point);
+
 static void click_command_surface(struct folio_window *_Nonnull self, POINT point)
 {
     if (discovery_surface(self))
@@ -17510,9 +17869,19 @@ static void click_command_surface(struct folio_window *_Nonnull self, POINT poin
         click_settings_surface(self, point);
         return;
     }
+    click_floating_surface(self, point);
+}
+
+static void click_floating_surface(struct folio_window *_Nonnull self, POINT point)
+{
     if (preview_surface(self))
     {
         click_history_surface(self, point);
+        return;
+    }
+    if (adjusting(self))
+    {
+        click_adjustment(self, point);
         return;
     }
     if (click_task_surface(self, point))
@@ -24858,7 +25227,7 @@ static RECT floating_status_rect(const struct folio_window *_Nonnull self)
     if (bookmark_surface(self) && folio_state_bookmark_removed(self->state))
         return bookmark_notice_rect(self); /* 押すと戻る 1 行そのもの */
     if (adjusting(self))
-        return adjustment_line(self, adjustment_row_count);
+        return adjustment_geometry(self).status;
     if (agenda_surface(self) || guide_surface(self))
         return agenda_status_rect(self);
     RECT bounds = {0};
@@ -24908,6 +25277,8 @@ static bool surface_row_actionable(const struct folio_window *_Nonnull self, siz
 /* 描画/UIAと同じ可視行矩形。見出しと無効menuは操作対象に含めない。 */
 static bool surface_row_action_at(const struct folio_window *_Nonnull self, POINT point)
 {
+    if (adjusting(self))
+        return zone_at(self, point).layout != 0;
     if (!surface_has_list(self) || self->command_composing)
         return false;
     RECT rows = surface_list_bounds(self);
