@@ -403,6 +403,8 @@ add_test(NAME code_copy_scroll_96_native COMMAND image_status_tests --code-copy-
 add_test(NAME text_menu_native COMMAND image_status_tests --text-menu)
 add_test(NAME window_place_native COMMAND image_status_tests --window-place)
 add_test(NAME fullscreen_native COMMAND image_status_tests --fullscreen)
+add_test(NAME adjustment_native COMMAND image_status_tests --adjustment)
+set_tests_properties(adjustment_native PROPERTIES TIMEOUT 30 RESOURCE_LOCK image_status_data)
 add_test(NAME footnote_jump_native COMMAND image_status_tests --footnote-jump)
 add_test(NAME task_toggle_native COMMAND image_status_tests --task-toggle)
 add_test(NAME agenda_native COMMAND image_status_tests --agenda)

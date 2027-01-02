@@ -157,7 +157,9 @@ static bool bare_url_visual_case;
 static bool search_key_visual_case;
 static bool text_menu_case;
 static bool window_place_case;
-static bool fullscreen_case;  /* #1504: F11 / Alt+Enter */
+static bool fullscreen_case; /* #1504: F11 / Alt+Enter */
+static bool adjustment_case;
+static bool adjustment_visual;
 static bool task_toggle_case; /* #1517: a task list's marks */
 static bool archive_case;     /* #1543: the archives kept out of the drawer (the same note) */
 static bool tidy_case;        /* #1544: the done tasks are put away (its own task list) */
@@ -20008,6 +20010,170 @@ static void fullscreen_window(struct native_fixture *_Nonnull fixture)
     fullscreen_closes(fixture);
 }
 
+/* ADR 0138: drive the real accelerator and card before TranslateMessage, as main does. */
+static void adjustment_press(struct folio_window *_Nonnull window, UINT key, BYTE modifiers)
+{
+    require(fullscreen_key(window, GetFocus(), key, modifiers), "the adjustment owns the key");
+}
+
+static RECT adjustment_bounds(HWND root)
+{
+    RECT bounds;
+    require(GetWindowRect(root, &bounds), "read the adjusted position");
+    return bounds;
+}
+
+static void adjustment_steps(struct folio_window *_Nonnull window, HWND root)
+{
+    int dpi = (int)GetDpiForWindow(root);
+    int step = MulDiv(32, dpi, 96);
+    adjustment_press(window, 'C', 0);
+    RECT centered = adjustment_bounds(root);
+    adjustment_press(window, 'H', 0);
+    RECT moved = adjustment_bounds(root);
+    require(moved.left == centered.left - step && moved.top == centered.top, "move by 32 DIP");
+    adjustment_press(window, VK_RIGHT, 0);
+    adjustment_press(window, 'H', FSHIFT);
+    adjustment_press(window, VK_UP, FSHIFT);
+    RECT smaller = adjustment_bounds(root);
+    require(smaller.left == centered.left && smaller.top == centered.top &&
+                smaller.right == centered.right - step && smaller.bottom == centered.bottom - step,
+            "Shift changes one axis at a time");
+    adjustment_press(window, VK_ADD, 0);
+    RECT original = adjustment_bounds(root);
+    require(EqualRect(&original, &centered), "plus grows both axes");
+    adjustment_press(window, VK_SUBTRACT, 0);
+    RECT shrunk = adjustment_bounds(root);
+    require(EqualRect(&shrunk, &smaller), "minus shrinks both axes");
+    adjustment_press(window, 'M', 0);
+    require(IsZoomed(root), "maximize while adjusting");
+    adjustment_press(window, 'L', 0);
+    require(IsZoomed(root), "moving a maximized window requires restore");
+    adjustment_press(window, 'R', 0);
+    require(!IsZoomed(root), "return to normal");
+}
+
+static void adjustment_editor(struct native_fixture *_Nonnull fixture,
+                              struct folio_window *_Nonnull window)
+{
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    if (folio_state_pane_mode(fixture->state) != PANE_MODE_EDIT)
+        submit_ex(window, L":startinsert");
+    SetFocus(body);
+    SendMessageW(body, EM_SETSEL, 0, -1);
+    SendMessageW(body, EM_REPLACESEL, TRUE, (LPARAM)L"draft 未保存");
+    SendMessageW(body, EM_SETSEL, 1, 4);
+    pump(window);
+    expect_editor(window, fixture->state, L"draft 未保存", FOLIO_NOTE_CHANGED);
+    struct native_body_snapshot before = {0};
+    capture_native_body(window, &before);
+    size_t revision = folio_state_store_revision(fixture->state);
+    adjustment_press(window, 'W', FCONTROL);
+    HWND layer = GetFocus();
+    require(layer != body && GetParent(layer) == root && IsWindowVisible(layer), "Ctrl+W opens");
+    if (adjustment_visual)
+        tags_capture(root, "adjustment.bmp");
+    adjustment_press(window, 'S', FCONTROL);
+    adjustment_press(window, 'E', FCONTROL);
+    adjustment_steps(window, root);
+    adjustment_press(window, VK_RETURN, 0);
+    MSG held = {
+        .hwnd = body, .message = WM_KEYDOWN, .wParam = VK_RETURN, .lParam = (LPARAM)1 << 30};
+    require(folio_window_translate(window, &held), "a held Enter cannot insert a line");
+    held.message = WM_KEYUP;
+    (void)folio_window_translate(window, &held);
+    expect_native_body(window, &before);
+    require(!IsWindowVisible(layer) && folio_state_store_revision(fixture->state) == revision,
+            "closing adjustment restores focus without saving");
+    history_undo(window);
+    require(SendMessageW(body, EM_CANREDO, 0, 0) != 0, "the editor retained the undo action");
+}
+
+static void adjustment_list(struct folio_window *_Nonnull window, HWND root)
+{
+    int width = fullscreen_width(root);
+    adjustment_press(window, '1', FCONTROL | FSHIFT);
+    adjustment_press(window, 'W', FCONTROL);
+    for (int i = 0; i < 12; ++i)
+        adjustment_press(window, VK_LEFT, FSHIFT);
+    require(fullscreen_width(root) == MulDiv(320, (int)GetDpiForWindow(root), 96),
+            "the list has its own minimum");
+    if (adjustment_visual)
+        tags_capture(root, "adjustment-list.bmp");
+    adjustment_press(window, 'W', FCONTROL);
+    adjustment_press(window, '2', FCONTROL | FSHIFT);
+    require(fullscreen_width(root) == width, "adjusting the list keeps the wider return width");
+}
+
+static void adjustment_inputs(struct folio_window *_Nonnull window, HWND root)
+{
+    HWND body = folio_window_accessible_window(window, ACCESSIBLE_BODY);
+    SetFocus(body);
+    SendMessageW(body, WM_IME_STARTCOMPOSITION, 0, 0);
+    (void)fullscreen_key(window, body, 'W', FCONTROL);
+    require(GetFocus() == body, "no adjustment while composing");
+    SendMessageW(body, WM_IME_ENDCOMPOSITION, 0, 0);
+    invoke_operation(window, FOLIO_COMMAND_FIND);
+    HWND input = GetFocus();
+    adjustment_press(window, 'W', FCONTROL);
+    require(GetFocus() == input && IsWindowVisible(input), "no interruption of a search");
+    (void)fullscreen_key(window, input, VK_ESCAPE, 0);
+    submit_ex(window, L":winadjust");
+    HWND layer = GetFocus();
+    adjustment_press(window, VK_ESCAPE, 0);
+    require(!IsWindowVisible(layer), "Escape ends adjustment from Ex");
+    palette_query(window, L"winadjust", S_OK);
+    SendMessageW(GetFocus(), WM_KEYDOWN, VK_RETURN, 0);
+    pump(window);
+    require(GetFocus() == layer && IsWindowVisible(layer), "palette opens the same card");
+    surface_button(window, ACCESSIBLE_SURFACE_CLOSE);
+    require(!IsWindowVisible(layer), "the close button ends adjustment");
+    invoke_operation(window, FOLIO_COMMAND_WINDOW_ADJUSTMENT);
+    require(GetFocus() == layer, "menu and Ex open the same card");
+    adjustment_press(window, VK_RETURN, FALT);
+    require(!IsWindowVisible(layer) && fullscreen_covers(root),
+            "Alt+Enter closes and fills screen");
+    adjustment_press(window, 'W', FCONTROL);
+    require(!IsWindowVisible(layer) && fullscreen_covers(root), "no adjustment in full screen");
+    adjustment_press(window, VK_F11, 0);
+}
+
+static void adjustment_window(struct native_fixture *_Nonnull fixture)
+{
+    struct folio_window *window = nullptr;
+    require(folio_window_create(fixture->state, fixture->location, FONT_BUNDLE_READY, &window) ==
+                FOLIO_WINDOW_CREATED,
+            "adjustment window");
+    HWND root = folio_window_accessible_window(window, ACCESSIBLE_WINDOW);
+    int dpi = (int)GetDpiForWindow(root);
+    require(SetWindowPos(root, nullptr, 90, 70, MulDiv(640, dpi, 96), MulDiv(440, dpi, 96),
+                         SWP_NOZORDER | SWP_NOACTIVATE),
+            "initial adjustment size");
+    pump(window);
+    adjustment_inputs(window, root);
+    if (adjustment_visual)
+    {
+        require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_EN) == FOLIO_STATE_READY,
+                "English at list width");
+        adjustment_list(window, root);
+        require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_ZH_HANS) ==
+                    FOLIO_STATE_READY,
+                "Chinese at list width");
+        adjustment_press(window, '1', FCONTROL | FSHIFT);
+        adjustment_press(window, 'W', FCONTROL);
+        tags_capture(root, "adjustment-zh.bmp");
+        adjustment_press(window, VK_ESCAPE, 0);
+        adjustment_press(window, '2', FCONTROL | FSHIFT);
+        require(folio_state_set_language(fixture->state, FOLIO_LANGUAGE_JA) == FOLIO_STATE_READY,
+                "back to Japanese");
+    }
+    else
+        adjustment_list(window, root);
+    adjustment_editor(fixture, window);
+    folio_window_destroy(window);
+}
+
 /* #1517 / ADR0137: the source the window saved (VIEW reads the saved body). */
 static bool task_saved_has(struct native_fixture *_Nonnull fixture, const char *_Nonnull text)
 {
@@ -23843,7 +24009,7 @@ static void task_month_pane(struct native_fixture *_Nonnull fixture)
 static bool window_or_footnote_case(void)
 {
     return window_place_case || footnote_jump_case || definition_list_case || outline_case ||
-           open_link_case || fullscreen_case || task_toggle_case;
+           open_link_case || fullscreen_case || adjustment_case || task_toggle_case;
 }
 
 /* The cases that open the fixture's task list note. */
@@ -23869,6 +24035,8 @@ static void run_window_or_footnote(struct native_fixture *_Nonnull fixture)
         window_place(fixture);
     else if (fullscreen_case)
         fullscreen_window(fixture);
+    else if (adjustment_case)
+        adjustment_window(fixture);
     else if (task_toggle_case)
         run_task_list(fixture);
     else if (definition_list_case)
@@ -28559,6 +28727,8 @@ static void select_clipboard_fixture(const char *_Nonnull selector)
     text_menu_case = strcmp(selector, "--text-menu") == 0;
     window_place_case = strcmp(selector, "--window-place") == 0;
     fullscreen_case = strcmp(selector, "--fullscreen") == 0;
+    adjustment_visual = strcmp(selector, "--adjustment-visual") == 0;
+    adjustment_case = strcmp(selector, "--adjustment") == 0 || adjustment_visual;
     footnote_jump_case = strcmp(selector, "--footnote-jump") == 0;
     agenda_case = strcmp(selector, "--agenda") == 0;
     archive_case = strcmp(selector, "--archive") == 0;
@@ -28576,8 +28746,8 @@ static void select_clipboard_fixture(const char *_Nonnull selector)
     outline_case = strcmp(selector, "--outline") == 0 || outline_96;
     bare_url_visual_case = strcmp(selector, "--bare-url-visual") == 0 || search_key_visual_case ||
                            text_menu_case || window_place_case || fullscreen_case ||
-                           footnote_jump_case || definition_list_case || outline_case ||
-                           open_link_case || task_toggle_case;
+                           adjustment_case || footnote_jump_case || definition_list_case ||
+                           outline_case || open_link_case || task_toggle_case;
     code_copy_visual_case = strcmp(selector, "--code-copy-visual") == 0 || bare_url_visual_case;
     code_copy_keys_case_selected = strcmp(selector, "--code-copy-keys") == 0;
     code_copy_scroll_96 = strcmp(selector, "--code-copy-scroll-96") == 0;

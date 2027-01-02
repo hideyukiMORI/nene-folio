@@ -252,7 +252,7 @@ static void verify_listed(void)
                                   FOLIO_LANGUAGE_JA),
             "the palette finds the toggle by label");
     /* パレットの箱の高さはlisted数で決まり、Ex専用の2操作は数えない（補正9）。 */
-    require(folio_command_listed_count() == 55, "fifty-five operations are offered on a surface");
+    require(folio_command_listed_count() == 56, "fifty-six operations are offered on a surface");
     require(folio_command_listed_count() == folio_command_count() - 2,
             "exactly the two unlisted Ex grammars are left out");
     require(folio_command_alias_count(FOLIO_COMMAND_REPLACE) == 0 &&
@@ -475,11 +475,12 @@ static const enum folio_command catalog_order[] = {FOLIO_COMMAND_SAVE,
                                                    FOLIO_COMMAND_OPEN_ARCHIVE,
                                                    FOLIO_COMMAND_TIDY_TASKS,
                                                    FOLIO_COMMAND_UNDO_TIDY,
-                                                   FOLIO_COMMAND_TASK_GUIDE};
+                                                   FOLIO_COMMAND_TASK_GUIDE,
+                                                   FOLIO_COMMAND_WINDOW_ADJUSTMENT};
 
 static void verify_catalog(void)
 {
-    require(folio_command_count() == 57, "only implemented commands are registered");
+    require(folio_command_count() == 58, "only implemented commands are registered");
     for (size_t index = 0; index < folio_command_count(); ++index)
     {
         enum folio_command command = folio_command_at(index);
@@ -963,6 +964,7 @@ static const enum folio_command operation_commands[] = {FOLIO_COMMAND_SAVE_AS,
                                                         FOLIO_COMMAND_TOGGLE_OUTLINE,
                                                         FOLIO_COMMAND_TOGGLE_NOTE_HEADER,
                                                         FOLIO_COMMAND_TOGGLE_FULLSCREEN,
+                                                        FOLIO_COMMAND_WINDOW_ADJUSTMENT,
                                                         FOLIO_COMMAND_IMPORT,
                                                         FOLIO_COMMAND_EXPORT_NOTE,
                                                         FOLIO_COMMAND_EXPORT_CATEGORY,
@@ -973,11 +975,11 @@ static const enum folio_command operation_commands[] = {FOLIO_COMMAND_SAVE_AS,
 static void verify_menu_catalog(void)
 {
     const size_t counts[] = {
-        [FOLIO_MENU_OPERATIONS] = 33, [FOLIO_MENU_LAYOUT] = 3,        [FOLIO_MENU_CATEGORY] = 8,
+        [FOLIO_MENU_OPERATIONS] = 34, [FOLIO_MENU_LAYOUT] = 3,        [FOLIO_MENU_CATEGORY] = 8,
         [FOLIO_MENU_NOTE] = 5,        [FOLIO_MENU_NOTE_ARCHIVED] = 6, [FOLIO_MENU_EMPTY] = 1,
         [FOLIO_MENU_TEXT_EDIT] = 5,   [FOLIO_MENU_TEXT_VIEW] = 4,     [FOLIO_MENU_TEXT_LINK] = 6,
         [FOLIO_MENU_TEXT_TASK] = 7};
-    require(folio_command_count() == 57, "stable command IDs and count");
+    require(folio_command_count() == 58, "stable command IDs and count");
     for (size_t context = 0; context < sizeof counts / sizeof counts[0]; ++context)
     {
         require(folio_menu_action_count((enum folio_menu_context)context) == counts[context],
@@ -1217,6 +1219,14 @@ static void verify_menu_shortcuts(void)
     verify_note_shortcut(FOLIO_SHORTCUT_ACTION_TOGGLE_MODE, FOLIO_SHORTCUT_KEY_E);
     verify_note_shortcut(FOLIO_SHORTCUT_ACTION_OPERATIONS, FOLIO_SHORTCUT_KEY_M);
     verify_fullscreen_shortcuts();
+    expect_command(":winadjust", FOLIO_COMMAND_WINDOW_ADJUSTMENT, "adjust the window");
+    require(folio_command_scope(FOLIO_COMMAND_WINDOW_ADJUSTMENT) == FOLIO_COMMAND_SCOPE_APP &&
+                !folio_command_needs_input(FOLIO_COMMAND_WINDOW_ADJUSTMENT) &&
+                !folio_command_destructive(FOLIO_COMMAND_WINDOW_ADJUSTMENT) &&
+                same_text(
+                    folio_shortcut_command_hint(FOLIO_COMMAND_WINDOW_ADJUSTMENT, FOLIO_LANGUAGE_EN),
+                    "Ctrl+W"),
+            "adjustment is a window command with a single shortcut");
     for (size_t at = 0; at < folio_shortcut_count(); ++at)
     {
         const struct folio_shortcut *binding = folio_shortcut_at(at);
